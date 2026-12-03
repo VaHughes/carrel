@@ -582,6 +582,10 @@ pub fn sequence_cells(
 /// [`Refused::Budget`] without being drawn.
 #[must_use]
 pub fn spawn(plan: Plan) -> Receiver<Reply> {
+    spawn_with_budget(plan, MAX_DOC_ART_CELLS, RENDER_BUDGET)
+}
+
+fn spawn_with_budget(plan: Plan, max_cells: usize, time_limit: Duration) -> Receiver<Reply> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for (block, why) in plan.refused {
@@ -594,14 +598,14 @@ pub fn spawn(plan: Plan) -> Receiver<Reply> {
         let mut cells = 0usize;
         let mut spent = false;
         for (block, src) in plan.requests {
-            spent = spent || started.elapsed() > RENDER_BUDGET;
+            spent = spent || started.elapsed() > time_limit;
             let reply = if spent {
                 Err(Refused::Budget)
             } else {
                 match renderer.render(&src) {
                     Ok(lines) => {
                         cells = cells.saturating_add(art_cells(&lines));
-                        if cells > MAX_DOC_ART_CELLS {
+                        if cells > max_cells {
                             spent = true;
                             Err(Refused::Budget)
                         } else {
@@ -1419,12 +1423,15 @@ mod tests {
         let src = format!("graph TD\n a[{}]\n", "x".repeat(996));
         let each_cells = art_cells(&Renderer::new().render(&src).expect("drawn"));
         assert_eq!(each_cells, 5000);
-        let fits = MAX_DOC_ART_CELLS / each_cells;
-        let reqs: Vec<Request> = (0..fits + 50)
+        // Exercise the cell cap independently of machine speed.
+        let fits = 2;
+        let reqs: Vec<Request> = (0..fits + 2)
             .map(|i| (BlockIdx(u32::try_from(i).unwrap()), src.clone()))
             .collect();
-        let replies: Vec<Reply> = spawn(only(reqs)).iter().collect();
-        assert_eq!(replies.len(), fits + 50, "every block is answered");
+        let replies: Vec<Reply> = spawn_with_budget(only(reqs), fits * each_cells, Duration::MAX)
+            .iter()
+            .collect();
+        assert_eq!(replies.len(), fits + 2, "every block is answered");
         assert!(replies[..fits].iter().all(|(_, r)| r.is_ok()));
         assert!(
             replies[fits..]

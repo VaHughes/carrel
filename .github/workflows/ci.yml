@@ -101,3 +101,20 @@ jobs:
 
       - name: It builds on the version we tell people to have
         run: cargo check --workspace --all-targets --locked
+
+  desktop-preview:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+        with:
+          toolchain: "1.97"
+          components: rustfmt
+      - name: Desktop development libraries
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
+      - name: Build desktop reader
+        run: cargo build --locked --manifest-path frontends/carrel-gtk/Cargo.toml
+      - name: Desktop file handling
+        run: cargo test --locked --manifest-path frontends/carrel-gtk/Cargo.toml
+      - name: Desktop formatting
+        run: cargo fmt --manifest-path frontends/carrel-gtk/Cargo.toml --check

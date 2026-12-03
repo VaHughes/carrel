@@ -14,10 +14,8 @@
 Carrel is a free and open-source markdown **reader**. Not an editor, not a workbench — a reading desk.
 It opens showing you the documents around you, renders them properly, and has a search that actually works.
 
-**Carrel is a terminal application today, and that is the only version that exists.** A native GTK4
-GUI is planned, and the codebase is deliberately built so one can be added without rewriting the
-core — but it is **not written yet**. There is no GUI build to download, no preview, and no date.
-Everything below installs the terminal reader.
+The released Carrel application runs in the terminal. A GTK4 desktop preview can open
+local Markdown files from a window or the command line. [Build and run the preview](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md).
 
 <div align="center">
 
@@ -84,7 +82,7 @@ Carrel targets what terminal markdown readers mostly haven't shipped:
 | **Clickable links** | Click a link, wherever it is painted: a markdown file beside it opens in the reader, and a URL is copied to your clipboard to paste where you want it. In a terminal that supports it, a link is a real hyperlink too; elsewhere it is plain text. Carrel never fetches a URL and never launches a program to open one. |
 | **Correct emoji and wide characters** | Width is measured per visible character, not per code point, so emoji and CJK text line up instead of drifting. |
 | **Complete markdown** | CommonMark + GFM, footnotes, tables, definition lists, frontmatter, and LaTeX math as terminal box art. Every claim here is [a test](https://github.com/VaHughes/carrel/blob/main/crates/carrel/tests/conformance.rs). |
-| **A GUI, eventually** | Planned and designed for, **not yet built.** So that people who don't use terminals can read markdown too. |
+| **Desktop preview** | Open a local file in a GTK4 window. Build instructions are in the [desktop README](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md). |
 
 ## Install
 
@@ -451,15 +449,11 @@ Two shared crates, one frontend.
 carrel-core/   document model, search, layout primitives.  NO UI DEPENDENCIES, EVER.
 carrel-state/  what every frontend shares above the model: the intents a reader can ask
                for, persistence, file discovery.  no UI dependencies, no terminal geometry.
-carrel/        the terminal frontend (ratatui).  the only frontend that exists today.
+carrel/        the released terminal frontend (ratatui).
 ```
 
-A GTK4 + WebKitGTK frontend is intended to sit *alongside* `carrel/`, never inside it. None of it
-is written — what exists today is the discipline that keeps it possible: `carrel-core` has no UI
-dependency, emits semantic scopes rather than ANSI, and exposes no width-dependent type, and
-`carrel-state` carries no terminal cell, row or rectangle in its API. Every
-project surveyed during research that planned a second frontend for "later" never got one, so
-those constraints are treated as load-bearing rather than aspirational.
+The GTK4 + WebKitGTK desktop preview lives in `frontends/carrel-gtk/` and uses both shared
+crates. It builds separately so terminal builds and packages need only the terminal dependencies.
 
 Clicks go through the same seam. Keys and pointer events both become an `Action` before
 anything downstream sees them, so the state machine has never heard of either. Every action
@@ -585,7 +579,7 @@ The module map, the decisions already made, and the pinned dependencies are in
 - [x] A help sheet whose rows are buttons; collapsed sections remembered per document
 - [x] Packaging: `.deb` for Debian and Ubuntu, amd64 and arm64
 - [ ] Packaging, remaining: AUR and nixpkgs (recipes prepared, not yet submitted)
-- [ ] The GUI: GTK4 shell + WebKitGTK content view — **not started, no date**
+- [ ] Desktop release: the GTK4 + WebKitGTK local-file reading preview is available from source
 
 ## Contributing
 

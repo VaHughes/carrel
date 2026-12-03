@@ -291,7 +291,9 @@ fn a_pipe_past_the_limit_is_cut_in_the_modes_that_print() {
 #[test]
 fn a_cut_pipe_is_reported_by_every_mode_that_prints() {
     let d = tempfile::tempdir().unwrap();
-    let input = "word\n".repeat(2_000_500);
+    // Cross the line limit without building a two-million-word paragraph.
+    // This checks the search report, including one real word to search.
+    let input = format!("word\n{}", "\n".repeat(2_000_500));
     let r = run(
         d.path(),
         &[os("-"), os("nothing-matches")],

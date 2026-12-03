@@ -18,7 +18,7 @@ on `PATH` in a fresh shell: `. "$HOME/.cargo/env"`.
 ## Commands
 
 ```bash
-cargo test --workspace                                  # every test; keep green
+cargo test --workspace                                  # terminal and shared-crate tests
 cargo clippy --workspace --all-targets -- -D warnings   # zero warnings is the bar
 cargo fmt --all --check
 cargo check --workspace --all-targets                   # benches still compile
@@ -49,6 +49,10 @@ gate on exit codes: `set -e` does not abort on the left side of `&&`, and `grep 
 zero count, which is the *clean* clippy case. After any multi-part scripted edit, grep the
 written file for each piece — a mid-script abort has silently dropped tests and a paint arm
 before.
+
+The desktop preview has a separate Cargo manifest. Its CI job builds and tests it
+with GTK4 and WebKitGTK installed. Local build instructions are in the
+[desktop README](../frontends/carrel-gtk/README.md).
 
 ## Running your own build
 

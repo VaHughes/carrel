@@ -1,0 +1,168 @@
+diff --git i/crates/carrel/src/diagrams.rs w/crates/carrel/src/diagrams.rs
+index e805e02..11327c2 100644
+--- i/crates/carrel/src/diagrams.rs
++++ w/crates/carrel/src/diagrams.rs
+@@ -582,6 +582,10 @@ pub fn sequence_cells(
+ /// [`Refused::Budget`] without being drawn.
+ #[must_use]
+ pub fn spawn(plan: Plan) -> Receiver<Reply> {
++    spawn_with_budget(plan, MAX_DOC_ART_CELLS, RENDER_BUDGET)
++}
++
++fn spawn_with_budget(plan: Plan, max_cells: usize, time_limit: Duration) -> Receiver<Reply> {
+     let (tx, rx) = mpsc::channel();
+     std::thread::spawn(move || {
+         for (block, why) in plan.refused {
+@@ -594,14 +598,14 @@ pub fn spawn(plan: Plan) -> Receiver<Reply> {
+         let mut cells = 0usize;
+         let mut spent = false;
+         for (block, src) in plan.requests {
+-            spent = spent || started.elapsed() > RENDER_BUDGET;
++            spent = spent || started.elapsed() > time_limit;
+             let reply = if spent {
+                 Err(Refused::Budget)
+             } else {
+                 match renderer.render(&src) {
+                     Ok(lines) => {
+                         cells = cells.saturating_add(art_cells(&lines));
+-                        if cells > MAX_DOC_ART_CELLS {
++                        if cells > max_cells {
+                             spent = true;
+                             Err(Refused::Budget)
+                         } else {
+@@ -1419,12 +1423,15 @@ mod tests {
+         let src = format!("graph TD\n a[{}]\n", "x".repeat(996));
+         let each_cells = art_cells(&Renderer::new().render(&src).expect("drawn"));
+         assert_eq!(each_cells, 5000);
+-        let fits = MAX_DOC_ART_CELLS / each_cells;
+-        let reqs: Vec<Request> = (0..fits + 50)
++        // Exercise the cell cap independently of machine speed.
++        let fits = 2;
++        let reqs: Vec<Request> = (0..fits + 2)
+             .map(|i| (BlockIdx(u32::try_from(i).unwrap()), src.clone()))
+             .collect();
+-        let replies: Vec<Reply> = spawn(only(reqs)).iter().collect();
+-        assert_eq!(replies.len(), fits + 50, "every block is answered");
++        let replies: Vec<Reply> = spawn_with_budget(only(reqs), fits * each_cells, Duration::MAX)
++            .iter()
++            .collect();
++        assert_eq!(replies.len(), fits + 2, "every block is answered");
+         assert!(replies[..fits].iter().all(|(_, r)| r.is_ok()));
+         assert!(
+             replies[fits..]
+diff --git i/crates/carrel/src/render.rs w/crates/carrel/src/render.rs
+index ccc5dd0..96ae327 100644
+--- i/crates/carrel/src/render.rs
++++ w/crates/carrel/src/render.rs
+@@ -4850,10 +4850,17 @@ fn paint_picker_row(
+         put(buf, &mut x, yy, right, "..", style);
+     } else {
+         let full = root.display().to_string();
+-        let shown = crate::layout::tail_text(&full, right.saturating_sub(x));
++        let room = right.saturating_sub(x);
++        // Keep “here” legible beside a long folder name. In a very small
++        // picker the leading dot already marks it; give the name the room.
++        let here = "  · here";
++        let suffix_width = display_width(here);
++        let show_here = is_here && room >= 2 * suffix_width;
++        let path_width = if show_here { room - suffix_width } else { room };
++        let shown = crate::layout::tail_text(&full, path_width);
+         put(buf, &mut x, yy, right, &shown, style);
+-        if is_here {
+-            put(buf, &mut x, yy, right, "  · here", theme::dim());
++        if show_here {
++            put(buf, &mut x, yy, right, here, theme::dim());
+         }
+     }
+ }
+@@ -6086,25 +6093,17 @@ mod tests {
+     /// is `/`. It is its own separator: `/ tmp / x`, never `/ / tmp / x`.
+     #[test]
+     fn the_root_segment_is_not_followed_by_a_second_slash() {
+-        let d = tempfile::tempdir().unwrap();
+-        let app = App::new_home(d.path().into(), vec![], 80, 24);
++        // Only the painted path matters. A long TMPDIR can hide the root
++        // behind the breadcrumb's ellipsis before the assertion sees it.
++        let app = App::new_home("/library/notes".into(), vec![], 80, 24);
+         let buf = buffer_of(&app, 80, 24);
+         let row = (0..24)
+             .map(|y| line(&buf, y))
+-            .find(|l| l.contains(&*d.path().file_name().unwrap().to_string_lossy()))
++            .find(|row| row.contains("notes"))
+             .expect("the path row");
+         assert!(!row.contains("/ /"), "doubled root: {row:?}");
+-        // The temp dir's own first component — `tmp` usually, `build` in
+-        // the nix sandbox, whose TMPDIR is /build.
+-        let first = d
+-            .path()
+-            .components()
+-            .nth(1)
+-            .unwrap()
+-            .as_os_str()
+-            .to_string_lossy();
+         assert!(
+-            row.contains(&format!("/ {first} /")),
++            row.contains("/ library / notes"),
+             "root then one separator: {row:?}"
+         );
+     }
+@@ -6299,8 +6298,12 @@ mod tests {
+     #[test]
+     fn the_picker_marks_where_you_are_and_where_you_can_go() {
+         let d = tempfile::tempdir().unwrap();
+-        std::fs::create_dir(d.path().join("live")).unwrap();
+-        let mut app = App::new_home(d.path().into(), vec![], 60, 20);
++        let root = d
++            .path()
++            .join("a-long-parent-directory-that-will-fill-the-path-column")
++            .join("library");
++        std::fs::create_dir_all(root.join("live")).unwrap();
++        let mut app = App::new_home(root, vec![], 60, 20);
+         crate::app::update(&mut app, Action::PickerOpen);
+         let buf = buffer_of(&app, 60, 20);
+         let all: String = (0..20)
+diff --git i/crates/carrel/tests/command_line.rs w/crates/carrel/tests/command_line.rs
+index a1e5aa4..4c41d0f 100644
+--- i/crates/carrel/tests/command_line.rs
++++ w/crates/carrel/tests/command_line.rs
+@@ -291,7 +291,9 @@ fn a_pipe_past_the_limit_is_cut_in_the_modes_that_print() {
+ #[test]
+ fn a_cut_pipe_is_reported_by_every_mode_that_prints() {
+     let d = tempfile::tempdir().unwrap();
+-    let input = "word\n".repeat(2_000_500);
++    // Cross the line limit without building a two-million-word paragraph.
++    // This checks the search report, including one real word to search.
++    let input = format!("word\n{}", "\n".repeat(2_000_500));
+     let r = run(
+         d.path(),
+         &[os("-"), os("nothing-matches")],
+diff --git i/crates/carrel/tests/home.rs w/crates/carrel/tests/home.rs
+index 0a50d02..7e67a2f 100644
+--- i/crates/carrel/tests/home.rs
++++ w/crates/carrel/tests/home.rs
+@@ -757,7 +757,12 @@ fn clicking_a_picker_row_resolves_to_the_directory_painted_on_it() {
+             let path = root.display().to_string();
+             // A clipped path keeps its END — the part that tells two deep
+             // paths apart — behind an ellipsis.
+-            let shown = carrel::layout::tail_text(&path, u16::try_from(budget).unwrap());
++            let room = if root == &browsing {
++                budget - "  · here".chars().count()
++            } else {
++                budget
++            };
++            let shown = carrel::layout::tail_text(&path, u16::try_from(room).unwrap());
+             assert!(
+                 painted.contains(&shown),
+                 "row {row}: click resolves to {path:?} but the row paints {painted:?}",
+@@ -869,9 +874,8 @@ fn every_path_segment_target_covers_its_own_label() {
+     use ratatui::Terminal;
+     use ratatui::backend::TestBackend;
+ 
+-    let d = tempfile::tempdir().unwrap();
+-    std::fs::create_dir_all(d.path().join("docs/today/current")).unwrap();
+-    let root = d.path().join("docs/today/current");
++    // This frame verifies every segment of a path that fits.
++    let root = std::path::PathBuf::from("/docs/today/current");
+     let app = App::new_home(root.clone(), vec![], 100, 24);
+ 
+     let mut painted = carrel::render::Painted::default();

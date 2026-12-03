@@ -1,18 +1,17 @@
 # Architecture
 
-Carrel is a markdown **reader** (not an editor) built as two shared crates and one
-terminal frontend, with a GTK4 + WebKitGTK frontend designed for but not written.
+Carrel is a markdown **reader** (not an editor) with two shared crates, a terminal frontend and a GTK4 desktop preview.
 
 ```
 crates/carrel-core/   document model · search · layout primitives.  NO UI DEPENDENCIES, EVER.
 crates/carrel-state/  what every frontend shares above the model: the intents a reader can
                       ask for, persistence, file discovery.  No UI dependencies, no terminal
                       geometry in its API.
-crates/carrel/        the terminal frontend (ratatui).  The only frontend that exists today.
-                      A GTK4 + WebKitGTK frontend will sit ALONGSIDE it, never inside it.
+crates/carrel/        the released terminal frontend (ratatui).
+frontends/carrel-gtk/ the GTK4 + WebKitGTK local-file preview, built separately.
 ```
 
-All three link in-process and release in lockstep from one tag, each pinning the others
+The three crates under `crates/` link in-process and release in lockstep from one tag, each pinning the others
 exactly — the shape research.md Q29/Q33 (private notes) found holding up wherever two
 frontends ship.
 
@@ -89,7 +88,7 @@ reopens one.
 | Parser | **pulldown-cmark**, for per-event byte offsets *including inlines*. comrak gives line/column only and was reversed out |
 | Architecture | **One core crate + independent frontends**, seam **below** layout |
 | GUI toolkit | **GTK4 shell + WebKitGTK 6 content view** (`gtk4-rs` + `webkit6`), floor WebKitGTK 2.44 |
-| Sequencing | **Terminal first**, GUI designed for from day one; not started, no date |
+| Sequencing | **Terminal first**. The desktop preview opens local files using the shared model |
 | Scrollbar vs O(1) resize | **Keep the scrollbar.** Eager O(N) height pass behind a 40 ms debounce — confirmed by measurement (11 ms/MB ASCII, 31 ms/MB CJK; resize 15.4 ms per `App::on_resize` on a 1 MB corpus). Input bypasses the debounce to refresh dimensions before dispatch. The estimate-then-refine fallback stays unwritten |
 | Highlighting | **syntect**, not tree-sitter (0.8 ms load vs 37.9 ms per language). `regex-fancy` engine, because `regex` is already linked and onig's C toolchain breaks on GCC 15 / Fedora 42 / musl / wasm |
 | Text storage | **`String` + line-start index. No rope** — the document is read-only |

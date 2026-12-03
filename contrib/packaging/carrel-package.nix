@@ -10,6 +10,7 @@
 #   3. Re-run once more to a successful build, then `./result/bin/carrel --version`.
 # Between the release commit and the stamp, they are the previous release's.
 # Submitting: copy into a nixpkgs checkout as pkgs/by-name/ca/carrel/package.nix,
+# copy both sibling patches alongside it for 2026.11.24,
 # add the maintainer to maintainers/maintainer-list.nix (first PR can do both),
 # commit as "carrel: init at <version>", open the PR against master.
 {
@@ -31,6 +32,16 @@ rustPlatform.buildRustPackage (finalAttrs: {
   };
 
   cargoHash = "sha256-FrcYkL6kR3GzzrxAfkUyS0wsh4ImvvQNxM6JgUGze4I=";
+
+  # The tag predates the PTY, diagram budget and long-path picker fixes.
+  patches = lib.optionals (finalAttrs.version == "2026.11.24") [
+    ./carrel-2026.11.24-pty-tests.patch
+    ./carrel-2026.11.24-reader-fixes.patch
+  ];
+
+  # Keep debug assertions during checks. The tagged release uses thin LTO,
+  # which otherwise runs again for each of the integration test binaries.
+  checkType = "debug";
 
   nativeBuildInputs = [ installShellFiles ];
 

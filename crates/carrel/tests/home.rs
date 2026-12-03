@@ -757,7 +757,12 @@ fn clicking_a_picker_row_resolves_to_the_directory_painted_on_it() {
             let path = root.display().to_string();
             // A clipped path keeps its END — the part that tells two deep
             // paths apart — behind an ellipsis.
-            let shown = carrel::layout::tail_text(&path, u16::try_from(budget).unwrap());
+            let available = if root == &browsing {
+                budget - "  · here".chars().count()
+            } else {
+                budget
+            };
+            let shown = carrel::layout::tail_text(&path, u16::try_from(available).unwrap());
             assert!(
                 painted.contains(&shown),
                 "row {row}: click resolves to {path:?} but the row paints {painted:?}",
@@ -869,9 +874,8 @@ fn every_path_segment_target_covers_its_own_label() {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    let d = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(d.path().join("docs/today/current")).unwrap();
-    let root = d.path().join("docs/today/current");
+    // This frame verifies every segment of a path that fits.
+    let root = std::path::PathBuf::from("/docs/today/current");
     let app = App::new_home(root.clone(), vec![], 100, 24);
 
     let mut painted = carrel::render::Painted::default();

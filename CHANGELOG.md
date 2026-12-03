@@ -4,6 +4,14 @@ Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
 ## Unreleased
 
+- The GTK4 desktop preview opens local Markdown files from the command line or a
+  file chooser. Build it separately from `frontends/carrel-gtk/`.
+- Resizing a single-column table in card view keeps the same empty cell or divider
+  at the top. The folder picker keeps its current-folder label beside long names
+  when there is room.
+- The AUR and Nix source recipes carry the fixes needed to test the 2026.11.24
+  tarball. Both prebuilt AUR packages preserve the released executable byte for byte.
+
 - **The Fedora package builds again.** One test in 2026.11.24 ran `script`(1) without
   checking that it was installed, and Fedora's build machines do not have it, so the COPR
   build failed on every chroot. Three other terminal tests checked the reader's last

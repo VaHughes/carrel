@@ -2344,7 +2344,7 @@ impl App {
         if self.unfold_to(anchor) {
             self.relayout();
         }
-        self.view.anchor = anchor;
+        self.view.set_anchor(anchor);
         self.view.restore(&self.doc, &self.layout, h);
     }
 
@@ -2587,7 +2587,7 @@ impl App {
             .copied()
             .find(|p| kept_found(*p, &self.doc))
             .unwrap_or(fresh);
-        self.view.anchor = place.resolve(&self.doc).0;
+        self.view.set_anchor(place.resolve(&self.doc).0);
         if let (Mode::Search { saved, .. }, Some(place)) = (&mut self.mode, search_place) {
             *saved = place.resolve(&self.doc).0;
         }
@@ -2833,7 +2833,8 @@ impl App {
                 // came back in the next section.
                 .find(|id| self.folded.contains(id))
             {
-                self.view.anchor = self.doc.nodes[id.0 as usize].doc.start;
+                self.view
+                    .set_anchor(self.doc.nodes[id.0 as usize].doc.start);
             }
             let h = self.text_h();
             self.view.restore(&self.doc, &self.layout, h);
@@ -2913,7 +2914,7 @@ impl App {
             && let DocByte(at) = saved.resolve(&self.doc)
             && at > 0
         {
-            self.view.anchor = at;
+            self.view.set_anchor(at);
             self.view.restore(&self.doc, &self.layout, self.text_h());
             self.note = Some("resumed where you left off · Home for the top".into());
         }
@@ -8093,7 +8094,7 @@ fn search_key(app: &mut App, k: SearchKey, h: u16) -> Outcome {
             let saved = *saved;
             app.mode = Mode::Normal;
             app.matches = None;
-            app.view.anchor = saved;
+            app.view.set_anchor(saved);
             app.view.restore(&app.doc, &app.layout, h);
         }
     }
@@ -12694,7 +12695,8 @@ diff --git a/x.rs b/x.rs
             }
         }
         let mut a = App::new("t.md".into(), Document::parse(&src), 60, 20);
-        a.view.anchor = u32::try_from(a.doc.text.find("S20 body 3").unwrap()).unwrap();
+        a.view
+            .set_anchor(u32::try_from(a.doc.text.find("S20 body 3").unwrap()).unwrap());
         a.relayout();
         update(&mut a, Action::FoldAll);
         let b = a.doc.block_at_doc(DocByte(a.view.anchor));
@@ -12743,7 +12745,7 @@ diff --git a/x.rs b/x.rs
             let at = |a: &App, n: usize| {
                 u32::try_from(a.doc.text.find(&format!("Paragraph {n} ")).unwrap()).unwrap()
             };
-            a.view.anchor = at(&a, 100);
+            a.view.set_anchor(at(&a, 100));
             a.relayout();
             a.marks = vec![at(&a, 50)];
             std::fs::write(&f, &between).unwrap();
@@ -12778,7 +12780,8 @@ diff --git a/x.rs b/x.rs
         std::fs::write(&f, &full).unwrap();
         let mut a = App::new("plan.md".into(), Document::parse(&full), 80, 24);
         a.file = Some(f.clone());
-        a.view.anchor = u32::try_from(a.doc.text.find("Paragraph 100 ").unwrap()).unwrap();
+        a.view
+            .set_anchor(u32::try_from(a.doc.text.find("Paragraph 100 ").unwrap()).unwrap());
         a.relayout();
         std::fs::write(&f, &full[..300]).unwrap();
         a.reload().unwrap();
@@ -12815,7 +12818,8 @@ diff --git a/x.rs b/x.rs
         std::fs::write(&f, &v1).unwrap();
         let mut a = App::new("plan.md".into(), Document::parse(&v1), 80, 24);
         a.file = Some(f.clone());
-        a.view.anchor = u32::try_from(a.doc.text.find("Paragraph 30 ").unwrap()).unwrap();
+        a.view
+            .set_anchor(u32::try_from(a.doc.text.find("Paragraph 30 ").unwrap()).unwrap());
         a.relayout();
         std::fs::write(&f, &v2).unwrap();
         a.reload().unwrap();
@@ -12862,7 +12866,8 @@ diff --git a/x.rs b/x.rs
         std::fs::write(&f, &v1).unwrap();
         let mut a = App::new("plan.md".into(), Document::parse(&v1), 80, 24);
         a.file = Some(f.clone());
-        a.view.anchor = u32::try_from(a.doc.text.find("Paragraph 50 ").unwrap()).unwrap();
+        a.view
+            .set_anchor(u32::try_from(a.doc.text.find("Paragraph 50 ").unwrap()).unwrap());
         a.relayout();
         a.marks = vec![u32::try_from(a.doc.text.find("Paragraph 30 ").unwrap()).unwrap()];
         std::fs::write(&f, &v2).unwrap();

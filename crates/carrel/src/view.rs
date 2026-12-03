@@ -11,11 +11,20 @@ use crate::action::Where;
 use crate::layout::Layout;
 
 #[derive(Debug)]
+struct CardRow {
+    rule: bool,
+    occurrence: usize,
+}
+
+#[derive(Debug)]
 pub struct ViewState {
     /// DOC byte of the first content character on the top visible row.
     /// **This is the scroll position.**
     pub anchor: u32,
     pub affinity: Affinity,
+    // Empty one-column cards can share a byte with adjoining rules. Keep
+    // which occurrence was visible while this document is being reflowed.
+    card_row: Option<CardRow>,
     /// DERIVED. Absolute visual row of the viewport top at the current width.
     /// Recomputed from `anchor` after every relayout; never persisted across
     /// a width change.
@@ -27,6 +36,7 @@ impl Default for ViewState {
         Self {
             anchor: 0,
             affinity: Affinity::Right,
+            card_row: None,
             scroll_row: 0,
         }
     }
@@ -70,15 +80,66 @@ impl ViewState {
     /// at the end of the document, and the reader's position should survive
     /// that rather than be overwritten by it.
     pub fn restore(&mut self, doc: &Document, l: &Layout, h: u16) {
-        self.scroll_row = row_of(doc, l, self.anchor, self.affinity).min(l.max_scroll(h));
+        let card_row = self.card_row.as_ref().and_then(|card| {
+            let block = anchor_block(doc, self.anchor);
+            if !single_column_cards(doc, l, block) {
+                return None;
+            }
+            let mut rows = Vec::new();
+            l.rows_for(doc, block, &mut rows);
+            rows.iter()
+                .take(l.content_height(doc, block) as usize)
+                .enumerate()
+                .filter(|(_, row)| row.doc.start == self.anchor && is_rule(row) == card.rule)
+                .nth(card.occurrence)
+                .map(|(i, _)| l.row_start(block) + i as u32)
+        });
+        self.scroll_row = card_row
+            .unwrap_or_else(|| row_of(doc, l, self.anchor, self.affinity))
+            .min(l.max_scroll(h));
+    }
+
+    pub fn set_anchor(&mut self, byte: u32) {
+        self.anchor = byte;
+        self.affinity = Affinity::Right;
+        self.card_row = None;
     }
 
     fn reanchor(&mut self, doc: &Document, l: &Layout) {
-        if let Some(at) = row_anchor(doc, l, self.scroll_row) {
-            self.anchor = at;
-            self.affinity = Affinity::Right;
+        let block = l.block_at_row(self.scroll_row);
+        if block.get() >= doc.block_count() {
+            return;
+        }
+        let sub = (self.scroll_row - l.row_start(block)) as usize;
+        if single_column_cards(doc, l, block) && sub < l.content_height(doc, block) as usize {
+            let mut rows = Vec::new();
+            l.rows_for(doc, block, &mut rows);
+            let row = &rows[sub];
+            self.set_anchor(row.doc.start);
+            let rule = is_rule(row);
+            if !row.doc.is_empty() {
+                return;
+            }
+            let occurrence = rows[..sub]
+                .iter()
+                .filter(|r| r.doc.start == self.anchor && is_rule(r) == rule)
+                .count();
+            self.card_row = Some(CardRow { rule, occurrence });
+        } else if let Some(at) = row_anchor(doc, l, self.scroll_row) {
+            self.set_anchor(at);
         }
     }
+}
+
+fn is_rule(row: &carrel_core::Row) -> bool {
+    matches!(row.kind, carrel_core::RowKind::Decoration)
+}
+
+fn single_column_cards(doc: &Document, layout: &Layout, block: BlockIdx) -> bool {
+    let node = doc.node_for_block(block);
+    matches!(&node.kind, carrel_core::NodeKind::Table { cols, .. } if cols.len() == 1)
+        && !layout.wrap_tables()
+        && crate::layout::table_overflows(node, layout.width())
 }
 
 /// The anchor that names absolute row `row`: the doc byte [`row_of`] turns
@@ -327,6 +388,38 @@ mod tests {
             out.push(s);
         }
         out
+    }
+
+    #[test]
+    fn single_column_empty_card_rows_survive_a_resize() {
+        let doc = Document::parse(
+            "| |\n|---|\n| |\n| a value wide enough to force cards at both widths |\n| |\n| |\n\nend",
+        );
+        let narrow = Layout::new(&doc, 14);
+        let wide = Layout::new(&doc, 19);
+        let blank_or_rule = |layout: &Layout| {
+            let mut rows = Vec::new();
+            layout.rows_for(&doc, BlockIdx(0), &mut rows);
+            rows.into_iter()
+                .take(layout.content_height(&doc, BlockIdx(0)) as usize)
+                .enumerate()
+                .filter_map(|(index, row)| row.doc.is_empty().then_some(index as u32))
+                .collect::<Vec<_>>()
+        };
+        let narrow_empty = blank_or_rule(&narrow);
+        let wide_empty = blank_or_rule(&wide);
+        assert!(narrow_empty.len() >= 6);
+        assert_eq!(narrow_empty.len(), wide_empty.len());
+        for row in 0..narrow.content_height(&doc, BlockIdx(0)) {
+            let mut view = ViewState::new();
+            view.scroll_to(&doc, &narrow, row, 1);
+            view.restore(&doc, &wide, 1);
+            if let Some(i) = narrow_empty.iter().position(|&at| at == row) {
+                assert_eq!(view.scroll_row, wide_empty[i], "widening at row {row}");
+            }
+            view.restore(&doc, &narrow, 1);
+            assert_eq!(view.scroll_row, row, "top row {row}");
+        }
     }
 
     /// The card view's rule rows round-trip like every other row. A rule

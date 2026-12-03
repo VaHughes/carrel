@@ -8,6 +8,8 @@ pkgver=2026.11.24
 pkgrel=1
 pkgdesc="A quiet place to read your markdown — a terminal markdown reader (prebuilt)"
 arch=('x86_64' 'aarch64')
+# Install the upstream release executable byte for byte.
+options=('!strip' '!debug')
 url="https://github.com/VaHughes/carrel"
 license=('(MIT OR Apache-2.0) AND MIT AND BSD-3-Clause AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN')
 provides=('carrel')

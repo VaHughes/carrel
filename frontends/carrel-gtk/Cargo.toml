@@ -1,0 +1,20 @@
+[package]
+name = "carrel-gtk"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep desktop build requirements out of terminal release builds and vendoring.
+[workspace]
+
+[dependencies]
+carrel-core = { path = "../../crates/carrel-core" }
+carrel-state = { path = "../../crates/carrel-state" }
+gtk4 = { version = "0.11", features = ["v4_10"] }
+webkit6 = { version = "0.6", features = ["v2_44"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dev-dependencies]
+tempfile = "3"

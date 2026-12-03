@@ -4850,10 +4850,21 @@ fn paint_picker_row(
         put(buf, &mut x, yy, right, "..", style);
     } else {
         let full = root.display().to_string();
-        let shown = crate::layout::tail_text(&full, right.saturating_sub(x));
+        let available = right.saturating_sub(x);
+        // Keep “here” legible beside a long folder name. In a very small
+        // picker the leading dot already marks it; give the name the room.
+        let here = "  · here";
+        let suffix_width = display_width(here);
+        let show_here = is_here && available >= 2 * suffix_width;
+        let path_width = if show_here {
+            available - suffix_width
+        } else {
+            available
+        };
+        let shown = crate::layout::tail_text(&full, path_width);
         put(buf, &mut x, yy, right, &shown, style);
-        if is_here {
-            put(buf, &mut x, yy, right, "  · here", theme::dim());
+        if show_here {
+            put(buf, &mut x, yy, right, here, theme::dim());
         }
     }
 }
@@ -6086,25 +6097,17 @@ mod tests {
     /// is `/`. It is its own separator: `/ tmp / x`, never `/ / tmp / x`.
     #[test]
     fn the_root_segment_is_not_followed_by_a_second_slash() {
-        let d = tempfile::tempdir().unwrap();
-        let app = App::new_home(d.path().into(), vec![], 80, 24);
+        // Only the painted path matters. A long TMPDIR can hide the root
+        // behind the breadcrumb's ellipsis before the assertion sees it.
+        let app = App::new_home("/library/notes".into(), vec![], 80, 24);
         let buf = buffer_of(&app, 80, 24);
         let row = (0..24)
             .map(|y| line(&buf, y))
-            .find(|l| l.contains(&*d.path().file_name().unwrap().to_string_lossy()))
+            .find(|row| row.contains("notes"))
             .expect("the path row");
         assert!(!row.contains("/ /"), "doubled root: {row:?}");
-        // The temp dir's own first component — `tmp` usually, `build` in
-        // the nix sandbox, whose TMPDIR is /build.
-        let first = d
-            .path()
-            .components()
-            .nth(1)
-            .unwrap()
-            .as_os_str()
-            .to_string_lossy();
         assert!(
-            row.contains(&format!("/ {first} /")),
+            row.contains("/ library / notes"),
             "root then one separator: {row:?}"
         );
     }
@@ -6299,8 +6302,12 @@ mod tests {
     #[test]
     fn the_picker_marks_where_you_are_and_where_you_can_go() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir(d.path().join("live")).unwrap();
-        let mut app = App::new_home(d.path().into(), vec![], 60, 20);
+        let root = d
+            .path()
+            .join("a-long-parent-directory-that-will-fill-the-path-column")
+            .join("library");
+        std::fs::create_dir_all(root.join("live")).unwrap();
+        let mut app = App::new_home(root, vec![], 60, 20);
         crate::app::update(&mut app, Action::PickerOpen);
         let buf = buffer_of(&app, 60, 20);
         let all: String = (0..20)

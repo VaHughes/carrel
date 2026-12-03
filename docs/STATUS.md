@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-11-24 (v2026.11.24 released)
+Last updated: 2026-12-03 (desktop preview and packaging verification)
 
 ## Current state
 
@@ -26,8 +26,8 @@ Last updated: 2026-11-24 (v2026.11.24 released)
   rebuild then failed Fedora 44 aarch64 alone: the three Python pty drivers asserted on
   the terminal's restore sequence before reading the bytes left after the child exited
   (`resize_pty::drain_after_exit` now reads them; break-checked by forcing the race).
-  COPR is **2026.11.24-3**, both fixes as `Patch0` — drop the patch at the next release. The nix job builds the tag and stays red until then, so
-  the nixpkgs PR waits for the next release again.
+  COPR is **2026.11.24-3**, both fixes as `Patch0` — drop the patch at the next release. The hosted Nix job failed for that tag. The corrected Nix recipe
+  passed a local build against the release source on 2026-12-03.
 - Previous: v2026.10.8 (2026-10-08) — the crash on closing the terminal fixed, and the
   reader-beside-an-agent slate.
 - Previous baseline: all five local gates passed on 2026-11-02: **1,412 tests**, zero-warning clippy,
@@ -53,6 +53,18 @@ Last updated: 2026-11-24 (v2026.11.24 released)
   and the GUI.
 
 ## Recently completed
+
+- **Unreleased (2026-12-03).** The GTK4 + WebKitGTK preview opens a local file from
+  the command line or file chooser. The terminal reader keeps the exact visible cell
+  or rule when resizing an empty single-column table in card view. The folder picker
+  keeps its “here” label beside long names when space permits.
+- The workspace passed 1,876 tests with two intentionally ignored in a serial run.
+  The desktop file-handling test and all five terminal gates passed. Timing checks
+  for search painting and wrapping varied under concurrent builds.
+- Both AUR binary packages preserve the upstream executable byte for byte. The
+  x86-64 executable ran locally and the ARM64 executable ran under emulation. The
+  source AUR and Nix recipes each passed 1,873 tests on the patched 2026.11.24 tag,
+  and both packaged binaries rendered Markdown.
 
 - Unreleased (2026-11-21) — **a second adversarial hunt: eight hunters, five fixers, then
   six rounds of cold review of the fixes.** Hunters: cargo-fuzz over core with invariant
@@ -550,8 +562,8 @@ Packaging / discoverability (quiet channels only; announcements are deferred by 
 decision — do not propose them):
 
 1. **nixpkgs by-name PR** — `publish.yml` now computes `carrel-package.nix`'s two hashes
-   and builds it after each release, so the file on `main` is submittable from the next
-   release on. The PR itself (and a nixpkgs maintainer entry) is still the owner's.
+   and builds it after each release. The locally verified recipe for 2026.11.24
+   includes both sibling patches. The PR and maintainer entry are still the owner's.
 2. **AUR** — recipes prepared but not published. The AUR RPC returned no `carrel` or
    `carrel-bin` package on 2026-11-11. Account registration could not be verified through
    its browser challenge; do not treat the old registration-closure claim as current fact.
@@ -562,13 +574,13 @@ decision — do not propose them):
    Terminal Trove: still PNG and reproducible capture are now ready (`assets/screenshot.png`).
    awesome-tuis: not before 2027-02-12
    (six-month minimum age). awesome-cli-apps: archived, skip.
-4. **Before the next release:** drop `contrib/packaging/carrel-2026.11.24-pty-tests.patch`
-   and its `Patch0` line, and reset `Release:` to 1. Repository secrets
+4. **Before the next release:** retire both 2026.11.24 backports from the source AUR and Nix recipes,
+   regenerate `SRCINFO-carrel`, remove the two patch files, drop COPR’s `Patch0`
+   and reset its `Release:` to 1. Repository secrets
    (`CARGO_REGISTRY_TOKEN`, `HOMEBREW_TAP_DEPLOY_KEY`, `COPR_CONFIG`) all worked at
    2026.11.24; the COPR token expires 2027-02-12.
 
-Every feature line on the README roadmap is checked. Known limits, recorded rather than
-planned:
+Known terminal reader limits:
 
 - Hyphenation covers ten languages, chosen only by frontmatter `lang:`; Swedish, Russian
   and Catalan patterns are LPPL-only and stay out. Dutch was relicensed to MIT upstream
@@ -584,13 +596,9 @@ planned:
   design: letters are the filter; the border says `esc close`).
 - The lightbox and the notes pane cover the whole frame, `≡` and the lamp included (by
   design; both have their own buttons).
-- In a single-column table shown as cards, a row beside an EMPTY cell can come back one
-  row off after a resize, when that exact row was on top: the rule under an empty body
-  cell (one lower), the top rule over an empty header cell (as the first body row), and
-  the blank text row of an empty last cell (as the rule under it). The blank cell's row
-  holds its line's only byte, so two rows share it. Every other rule is named by the
-  `\n` ending the card above it (`layout::card_rows`, guarded by
-  `view::tests::every_card_row_restores_to_itself`).
+- A live resize preserves the visible empty cell or rule in a one-column card table.
+  A saved position still carries only the document byte. After closing and reopening
+  the reader, an empty cell that shares its byte with a rule can resume one row off.
 - Math with more than 64 commands waiting on an argument at once, written without braces
   (`\sqrt\sqrt…x`), shows as source: pulldown-latex parses a bare argument by recursion.
   A long ROW of them (`\hat a\hat a …`) renders at any length. More than 64 unknown
@@ -667,7 +675,7 @@ The Q29/Q33 architecture follow-ups are done (see Recently completed). What a GT
 would still find: the TUI's `App` is sized in cells and stays in `carrel`, deliberately — a
 GUI shares `carrel-core`, `carrel-state` and the `Intent` vocabulary, and writes its own
 state machine over them, dispatching on `Intent` with one explicit arm for what it does not
-implement. The GTK4 GUI phase is not started and has no date.
+implement. The GTK4 preview now opens local files. Build instructions are in the [desktop README](../frontends/carrel-gtk/README.md).
 
 ## Recent decisions
 

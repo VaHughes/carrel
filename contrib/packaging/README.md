@@ -31,8 +31,13 @@ flattens `include` paths to the archive root**: `contrib/carrel.1` arrives as `c
 AUR publishing itself still waits on an AUR account for carrel.
 
 **`carrel-package.nix`** is the nixpkgs by-name package. `publish.yml` fills its two
-hashes after each release and builds it with them, so the copy on `main` is ready to drop
-into a nixpkgs checkout; until the first stamp it carries `lib.fakeHash`.
+hashes after each release and builds it with them, so use the stamped copy on `main`. For 2026.11.24, copy both
+`carrel-2026.11.24-*.patch` files beside `package.nix` or the source AUR
+`PKGBUILD`. They fix the PTY tests and separate the diagram cell-budget test from
+its wall-clock deadline. The picker keeps its current-folder label visible along a long
+build path, and the breadcrumb tests use paths that fit their viewports. The pipe
+report test crosses the line limit using blank lines so it also runs on slow builders. Retire these backports from both recipes when the next
+tag contains the fixes, then regenerate the source AUR metadata.
 
 ## `release.yml` is hand-edited, and dist must be told so
 

@@ -44,7 +44,8 @@ v=$(sed -n 's/^[[:space:]]*version = "\([^"]*\)".*/\1/p' carrel-package.nix | he
 [ "$v" = "$version" ] || { echo "carrel-package.nix is at $v, not $version; refusing to stamp" >&2; exit 3; }
 
 sed -i "s/^sha256sums=('[0-9a-f]*')/sha256sums=('$tar_sum')/" PKGBUILD-carrel
-sed -i "s/^\tsha256sums = [0-9a-f]*$/\tsha256sums = $tar_sum/" SRCINFO-carrel
+# The first source is the release archive. Later sums belong to local patches.
+sed -i "0,/^\tsha256sums = /s/^\tsha256sums = [0-9a-f]*$/\tsha256sums = $tar_sum/" SRCINFO-carrel
 sed -i "s/^sha256sums_x86_64=('[0-9a-f]*')/sha256sums_x86_64=('$x86_sum')/" PKGBUILD-carrel-bin
 sed -i "s/^sha256sums_aarch64=('[0-9a-f]*')/sha256sums_aarch64=('$arm_sum')/" PKGBUILD-carrel-bin
 

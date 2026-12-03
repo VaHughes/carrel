@@ -38,6 +38,7 @@ pub mod diff;
 pub mod document;
 pub mod hidden;
 pub mod highlight;
+pub mod html;
 pub mod hyphen;
 pub mod layout;
 pub mod math;

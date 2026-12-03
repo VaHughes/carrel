@@ -1,8 +1,7 @@
 //! # carrel-state
 //!
 //! The part of [Carrel] above the document model that every frontend shares.
-//! The terminal reader is one frontend; a GTK4 one is designed for and not
-//! written. Both link this crate and [`carrel_core`] in-process — the shape
+//! The terminal reader and GTK4 desktop preview both link this crate and [`carrel_core`] in-process — the shape
 //! research.md Q29 found holding up wherever two frontends ship (Ghostty,
 //! Transmission's GTK and macOS apps, Fractal).
 //!
