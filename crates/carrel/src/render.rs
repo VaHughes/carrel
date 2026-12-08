@@ -4566,6 +4566,12 @@ fn paint_hits(frame: &mut Frame, home: &Home, area: Rect) {
 
 fn paint_home_status(frame: &mut Frame, app: &App, home: &Home, area: Rect, targets: &mut Targets) {
     let left = match home.mode {
+        // A note outranks the filter's or the search's echo until the next
+        // edit, which clears it: Enter on a row that cannot be opened said
+        // nothing here.
+        HomeMode::Filter | HomeMode::Search if home.note.is_some() => {
+            home.note.clone().unwrap_or_default()
+        }
         HomeMode::Filter => format!("filter: {}", home.filter),
         HomeMode::Normal => home.note.clone().unwrap_or_default(),
         HomeMode::Picker => "choose a folder".into(),
@@ -4585,13 +4591,20 @@ fn paint_home_status(frame: &mut Frame, app: &App, home: &Home, area: Rect, targ
             String::new()
         } else if busy {
             format!("{count} searching…")
+        } else if home.mode == HomeMode::Search && home.grep_capped {
+            // Stopped at the cap: say so, as the tags page and `L` do.
+            format!("first {count} matching files")
         } else {
             format!("{count} file{}", if count == 1 { "" } else { "s" })
         };
         let compact = if idle {
             String::new()
+        } else if busy {
+            format!("{count}…")
+        } else if home.mode == HomeMode::Search && home.grep_capped {
+            format!("{count}+")
         } else {
-            format!("{count}{}", if busy { "…" } else { "" })
+            count.to_string()
         };
         paint_query_status(frame, app, area, targets, &left, &feedback, &compact);
         return;

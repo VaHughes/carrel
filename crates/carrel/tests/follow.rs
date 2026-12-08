@@ -153,7 +153,7 @@ fn a_background_pipe_does_not_make_the_current_document_a_live_pipe() {
         app.piped = Some(source(60));
         update(&mut app, Action::FollowToggle);
         if generated {
-            app.open_results(dir.path(), "missing", &[]);
+            app.open_results(dir.path(), "missing", &[], false);
         } else {
             app.open_welcome();
         }

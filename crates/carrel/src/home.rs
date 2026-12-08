@@ -457,6 +457,9 @@ pub struct Home {
     pub hit_top: usize,
     /// The background grep finished (footer honesty: "searching…" vs count).
     pub grep_done: bool,
+    /// The grep stopped at its cap ([`crate::grep::MAX_HITS`]) with files
+    /// left unread: the count says `first 500`, never a bare `500`.
+    pub grep_capped: bool,
     /// The order of the list when nothing is typed (config `sort`).
     pub sort: Sort,
     /// What the state file remembers, by path as the walk spells it.
@@ -501,6 +504,7 @@ impl Home {
             hit_selected: 0,
             hit_top: 0,
             grep_done: false,
+            grep_capped: false,
             sort: Sort::Newest,
             reading: HashMap::new(),
             show_preview: true,

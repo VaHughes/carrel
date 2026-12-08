@@ -413,14 +413,74 @@ pub fn export_markdown(file: &Path, annotations: &[Annotation]) -> String {
                 "*Unresolved: this passage could not be located in the current document.*\n\n",
             );
         }
-        for line in annotation.quote.split('\n') {
-            let _ = writeln!(output, "> {line}");
+        for line in literal(&annotation.quote).split('\n') {
+            if line.is_empty() {
+                output.push_str(">\n");
+            } else {
+                let _ = writeln!(output, "> {line}");
+            }
         }
         if !annotation.note.is_empty() {
-            let _ = write!(output, "\n{}\n", annotation.note);
+            let _ = write!(output, "\n{}\n", literal(&annotation.note));
         }
     }
     output
+}
+
+/// `text` as markdown that reads back as exactly `text`: every character
+/// markdown could take for syntax is escaped, and the lines of a paragraph
+/// are joined by hard breaks, so a `<tag>` in a note stays a `<tag>` and a
+/// note typed on three lines stays on three (owner decision, 2026-12-08).
+///
+/// What is escaped, and where. Inline syntax anywhere on a line — the
+/// characters carrel's own parser acts on (`\` `` ` `` `*` `_` `[` `]` `<`
+/// `>` `&` `~` `^` `$` `|` `!`). Block syntax only where it opens a block:
+/// a line's first character when it is `#`, `+`, `-`, `=`, `:` or `>`, and
+/// the `.` or `)` after a line's leading digits. Smart punctuation too: every
+/// `'` and `"`, and the second and later of a run of `-` or `.`, which the
+/// parser would curl or turn into a dash or an ellipsis. Leading spaces and
+/// tabs are kept as `&#32;` and `&#9;`, because as themselves they would be
+/// indent. A blank line stays blank: it was a paragraph break, and still is.
+///
+/// Escaping every ASCII punctuation character would also be correct, and
+/// unreadable: this is text a person pastes, and `e\.g\.` is a tax on them.
+#[must_use]
+pub fn literal(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    for (i, raw) in lines.iter().enumerate() {
+        let line = raw.trim_end_matches('\r');
+        let body = line.trim_start_matches([' ', '\t']);
+        // Leading blanks as entities: as themselves they would be indent.
+        for blank in line[..line.len() - body.len()].chars() {
+            out.push_str(if blank == '\t' { "&#9;" } else { "&#32;" });
+        }
+        let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+        let mut prev = None;
+        for (at, ch) in body.char_indices() {
+            let opens_block = (at == 0 && "#+-=:>".contains(ch))
+                || (digits > 0 && at == digits && ".)".contains(ch));
+            // Smart punctuation: quotes curl, and `--` and `...` become
+            // dashes and an ellipsis. Escaping a quote, or the second of a
+            // run of `-` or `.`, keeps each one as typed.
+            let smart = "'\"".contains(ch) || (prev == Some(ch) && "-.".contains(ch));
+            if opens_block || smart || "\\`*_[]<>&~^$|!".contains(ch) {
+                out.push('\\');
+            }
+            out.push(ch);
+            prev = Some(ch);
+        }
+        let next = lines.get(i + 1).map(|l| l.trim_end_matches('\r'));
+        if let Some(next) = next {
+            // A hard break between two lines of one paragraph. Trailing
+            // spaces would do it too, invisibly, and editors strip them.
+            if !body.is_empty() && !next.trim().is_empty() {
+                out.push('\\');
+            }
+            out.push('\n');
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -589,7 +649,55 @@ mod tests {
         assert_eq!(load_in(temp.path(), &file, "").unwrap(), vec![a.clone()]);
         let exported = export_markdown(&file, &[a]);
         assert!(exported.contains("Unresolved"));
-        assert!(exported.contains("> first\n> second\n\nmy\nnote\n"));
+        assert!(
+            exported.contains("> first\\\n> second\n\nmy\\\nnote\n"),
+            "{exported}"
+        );
+    }
+
+    /// What the export says reads back, through carrel's own parser, as the
+    /// note that was typed: tags, markup, list and heading markers, numbers,
+    /// indentation and line breaks included.
+    #[test]
+    fn an_exported_note_reads_back_as_the_text_that_was_typed() {
+        let typed = [
+            "keep the <details> tag and <br> here",
+            "first line\nsecond line\nthird",
+            "*not emphasis* and _not_ either, `not code`",
+            "# not a heading",
+            "- not a list\n+ nor this\n1. nor this\n2) nor this",
+            "> not a quote",
+            ": not a definition",
+            "[[not a wiki link]] and [not](a link) and ![not](an image)",
+            "a & b &amp; c, ~~not struck~~, x^2^, $not math$, a | b",
+            "        not code, just indented",
+            "a backslash \\ and one at the end\\",
+            "one paragraph\n\nand another",
+            "3.14 is a number, and so is 10",
+            "e.g. this, i.e. that",
+            "don't \"quote\" -- dash... end",
+            "<!-- c -->",
+            "Setext\n---",
+            "a --- b ---- c .... d",
+        ];
+        for note in typed {
+            let md = literal(note);
+            let doc = carrel_core::Document::parse(&md);
+            // Hard breaks are newlines in the display text; paragraphs are
+            // separated by the document's own block separator.
+            // The display text separates two paragraphs with one newline,
+            // so a blank line in the note is one there; the markdown keeps it.
+            assert_eq!(md.contains("\n\n"), note.contains("\n\n"), "{md:?}");
+            assert_eq!(
+                doc.text.trim_end_matches('\n'),
+                note.replace("\n\n", "\n"),
+                "{note:?} exported as {md:?}"
+            );
+        }
+        // A leading tab is kept as one (the parser would read it as indent).
+        assert_eq!(literal("\tindented"), "&#9;indented");
+        // Prose with no syntax in it is left as it was typed.
+        assert_eq!(literal("e.g. this, i.e. that"), "e.g. this, i.e. that");
     }
 
     fn on(quote: &str, note: &str) -> Annotation {

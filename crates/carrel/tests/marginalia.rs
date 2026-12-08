@@ -237,7 +237,9 @@ fn export_reports_success_and_failure_without_losing_entries() {
         .unwrap();
     let markdown = std::fs::read_to_string(&export).unwrap();
     assert!(markdown.contains("> café quote"));
-    assert!(markdown.contains("My thought\nSecond line"));
+    // A hard break keeps the note's second line its own when the export is
+    // read back as markdown.
+    assert!(markdown.contains("My thought\\\nSecond line"), "{markdown}");
     // The exact path, in the note and on the clipboard: the next thing
     // anyone does with an export is open, attach or move it.
     let shown = export.display().to_string();

@@ -120,7 +120,7 @@ fn hit(path: &Path) -> carrel::grep::Hit {
 fn search_results_are_somewhere_to_come_back_to() {
     let d = tempfile::tempdir().unwrap();
     let mut app = chain(d.path());
-    app.open_results(d.path(), "third", &[hit(&d.path().join("c.md"))]);
+    app.open_results(d.path(), "third", &[hit(&d.path().join("c.md"))], false);
     assert_eq!(app.path, "search: third");
 
     update(&mut app, Action::LinkOpen(0));
@@ -141,10 +141,10 @@ fn two_generated_pages_on_one_trail_stay_distinct() {
     let d = tempfile::tempdir().unwrap();
     let mut app = chain(d.path());
     let c = d.path().join("c.md");
-    app.open_results(d.path(), "first", &[hit(&c)]);
+    app.open_results(d.path(), "first", &[hit(&c)], false);
     update(&mut app, Action::LinkOpen(0)); // → c.md
     // From inside a document, a second search page.
-    app.open_results(d.path(), "second", &[hit(&c)]);
+    app.open_results(d.path(), "second", &[hit(&c)], false);
     assert_eq!(app.desks.len(), 2);
     update(&mut app, Action::LinkOpen(0)); // → c.md again
 
@@ -156,7 +156,7 @@ fn two_generated_pages_on_one_trail_stay_distinct() {
         "each Back reopens the page it left"
     );
     // Opening the same page again is the same desk, not a third copy.
-    app.open_results(d.path(), "second", &[hit(&c)]);
+    app.open_results(d.path(), "second", &[hit(&c)], false);
     assert_eq!(app.desks.len(), 2);
 }
 

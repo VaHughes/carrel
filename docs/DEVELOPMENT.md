@@ -50,7 +50,7 @@ zero count, which is the *clean* clippy case. After any multi-part scripted edit
 written file for each piece — a mid-script abort has silently dropped tests and a paint arm
 before.
 
-The desktop preview has a separate Cargo manifest. Its CI job builds and tests it
+The desktop reader has a separate Cargo manifest. Its CI job builds and tests it
 with GTK4 and WebKitGTK installed. Local build instructions are in the
 [desktop README](../frontends/carrel-gtk/README.md).
 
@@ -123,8 +123,9 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
   kernel skips a piped handler only for a core limit of exactly 1: `ulimit -c 0` still
   records every abort (and on a desktop that announces crashes, announces each one).
 - **Esc and a key are two writes.** A terminal reads ESC and a letter arriving together as
-  Alt-letter, which carrel does not bind: a driver that sends `\x1bgg` in one write sends
-  Alt-g, then `g`. Send Esc, wait for its effect, then send the rest.
+  Alt-letter: a driver that sends `\x1bgg` in one write sends Alt-g, then `g`. Where no
+  text is typed carrel reads Alt-g as Esc, but the first `g` goes with it. Send Esc, wait
+  for its effect, then send the rest.
 - **In a script under `pipefail`, never pipe into `grep -q`.** grep exits at its first
   match, the writer gets SIGPIPE, and the pipeline fails at random; both check scripts did
   this and reported a missing file once in a few dozen runs. Use `grep … >/dev/null`.

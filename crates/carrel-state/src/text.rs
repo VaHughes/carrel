@@ -115,6 +115,28 @@ pub fn decode_document(bytes: Vec<u8>) -> std::io::Result<(String, usize)> {
     Ok((text, replaced))
 }
 
+/// Why a document would not open, said the way a person would say it.
+///
+/// `std`'s own wording reaches the screen as
+/// `No such file or directory (os error 2)` and
+/// `stream did not contain valid UTF-8` — accurate, and noise to someone
+/// whose way into a terminal (or a window) was an AI agent handing them a
+/// file. The errno tail in particular tells a reader nothing they can act on.
+#[must_use]
+pub fn open_failure_reason(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::NotFound => "there is no such file".to_string(),
+        K::PermissionDenied => "you do not have permission to read it".to_string(),
+        // `read_to_string` on a binary. Carrel reads text; saying which is
+        // the whole of what the reader needs to know.
+        K::InvalidData => {
+            "this is not text — carrel reads markdown and other text files".to_string()
+        }
+        _ => e.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

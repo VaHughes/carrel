@@ -66,6 +66,7 @@ impl Keys {
             };
             return Some(Action::NoteInput(input));
         }
+        let key = esc_alias(key);
         if stray_chord(key, "c") {
             return None;
         }
@@ -93,6 +94,7 @@ impl Keys {
         if searching {
             return Self::map_search(key);
         }
+        let key = esc_alias(key);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
         // Two-key prefixes resolve before anything else.
@@ -279,7 +281,7 @@ impl Keys {
     pub fn map_home(&mut self, key: KeyEvent, mode: HomeMode) -> Option<Action> {
         // Every mode but Normal is a text input.
         let key = if mode == HomeMode::Normal {
-            key
+            esc_alias(key)
         } else {
             erase_alias(key)
         };
@@ -419,6 +421,7 @@ impl Keys {
     /// nothing is lost by spending them. `Q` still quits outright.
     #[must_use]
     pub fn map_lightbox(key: KeyEvent) -> Option<Action> {
+        let key = esc_alias(key);
         if stray_chord(key, "c") {
             return None;
         }
@@ -469,6 +472,7 @@ impl Keys {
     /// No filter, so the letters stay free — `L` closes it the way it opened.
     #[must_use]
     pub fn map_backlinks(key: KeyEvent) -> Option<Action> {
+        let key = esc_alias(key);
         if stray_chord(key, "njpkc") {
             return None;
         }
@@ -489,6 +493,7 @@ impl Keys {
     /// feel like one pane read in either direction.
     #[must_use]
     pub fn map_forward(key: KeyEvent) -> Option<Action> {
+        let key = esc_alias(key);
         if stray_chord(key, "njpkc") {
             return None;
         }
@@ -508,6 +513,7 @@ impl Keys {
     /// Bookmark-list bindings: the same short list shape as the link panes.
     #[must_use]
     pub fn map_marks(key: KeyEvent) -> Option<Action> {
+        let key = esc_alias(key);
         if stray_chord(key, "njpkc") {
             return None;
         }
@@ -537,6 +543,7 @@ impl Keys {
     /// and on a card there is nothing else for `g` to begin.
     #[must_use]
     pub fn map_info(key: KeyEvent) -> Option<Action> {
+        let key = esc_alias(key);
         if stray_chord(key, "njpkcdufb") {
             return None;
         }
@@ -566,6 +573,7 @@ impl Keys {
     /// do not mind.
     #[must_use]
     pub fn map_settings(key: KeyEvent) -> Option<Action> {
+        let key = esc_alias(key);
         if stray_chord(key, "njpkc") {
             return None;
         }
@@ -649,6 +657,7 @@ impl Keys {
     /// choosing and leaving is a key that does something invisible.
     #[must_use]
     pub fn map_menu(key: KeyEvent) -> Option<Action> {
+        let key = esc_alias(key);
         if stray_chord(key, "cnjpk") {
             return None;
         }
@@ -850,6 +859,26 @@ fn stray_chord(key: KeyEvent, bound: &str) -> bool {
     is_chord(key) && (key.modifiers.contains(KeyModifiers::ALT) || !bound.contains(c))
 }
 
+/// An Alt chord on a character, read as the Esc it most likely was — for the
+/// maps where letters type nothing.
+///
+/// A terminal sends Alt-j as `ESC j`, so Esc then `j` arriving in one read
+/// IS Alt-j to crossterm. Since unbound chords became inert (2026-11-21) a
+/// fast Esc-then-letter on a slow link lost both keys; carrel binds no Alt
+/// chord, so the Esc is the half worth keeping (owner decision, 2026-12-08).
+/// Never in an input that types: there the letter was text, and a Cancel
+/// would throw away what the reader typed before it.
+fn esc_alias(key: KeyEvent) -> KeyEvent {
+    if matches!(key.code, KeyCode::Char(_))
+        && key.modifiers.contains(KeyModifiers::ALT)
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+    {
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+    } else {
+        key
+    }
+}
+
 /// Ctrl-H as the Backspace it is, for the inputs that type.
 ///
 /// crossterm maps only 0x7F to Backspace; 0x08 — what terminals and ssh
@@ -1040,10 +1069,28 @@ mod tests {
         let ctrl = KeyModifiers::CONTROL;
         let alt = KeyModifiers::ALT;
         let shift = KeyModifiers::SHIFT;
+        // The maps where letters type: an Alt chord there is still nothing.
+        let typing = [
+            "reader search",
+            "file filter",
+            "file search",
+            "folder picker",
+            "help",
+            "outline",
+            "note draft",
+        ];
         for (name, bound, map) in &maps {
+            let esc = map(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
             for c in (' '..='~').filter(char::is_ascii_graphic).chain([' ']) {
                 for mods in [ctrl, alt, ctrl | alt, ctrl | shift, alt | shift] {
                     let got = map(KeyEvent::new(KeyCode::Char(c), mods));
+                    // Esc and a letter typed fast arrive as one Alt chord
+                    // (owner decision, 2026-12-08): where letters type
+                    // nothing, it is the Esc alone.
+                    if !typing.contains(name) && mods.contains(alt) && !mods.contains(ctrl) {
+                        assert_eq!(got, esc, "{mods:?}+{c:?} in the {name} is Esc");
+                        continue;
+                    }
                     let is_bound = !mods.contains(alt) && bound.contains(c);
                     assert_eq!(
                         got.is_some(),

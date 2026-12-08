@@ -72,14 +72,14 @@ USAGE:
     carrel --plain - [W]         piped input as plain text
     carrel --tasks <FILE>        the task list as checkbox lines, then exit
     carrel --render <FILE> [W]   styled ANSI text (attributes and links,
-                                 never colours) for embedding elsewhere
+                                 never colors) for embedding elsewhere
     carrel --render - [W]        piped input as styled ANSI text
     carrel --tutorial            the built-in first document: what carrel
                                  does, on a page you can try it all on
     carrel --help                (-h)
     carrel --version             (-V)
 
-    NO_COLOR is honoured: colours off, weight and emphasis kept.
+    NO_COLOR is honored: colors off, weight and emphasis kept.
     Options come first; --diff and --no-diff are the exception and may
     appear anywhere before a `--`. `--` ends the options, for a file whose name starts
     with a dash. On a pipe, the flags a tool hands `less` (-R, -FRX) are
@@ -2543,11 +2543,12 @@ impl Grep {
                         h.hits.push(hit);
                     }
                 }
-                Ok(carrel::grep::Msg::Done(generation)) => {
+                Ok(carrel::grep::Msg::Done(generation, capped)) => {
                     if generation == self.generation
                         && let Some(h) = app.home_mut()
                     {
                         h.grep_done = true;
+                        h.grep_capped = capped;
                     }
                     disconnect = true;
                     break;

@@ -4,8 +4,8 @@ Carrel is a free and open-source markdown **reader** for the terminal (not an ed
 Rust workspace with `crates/carrel-core` (document model, search, reflow layout — no UI
 dependencies, ever), `crates/carrel-state` (what every frontend shares above it: intents,
 persistence, file discovery — no UI dependencies, no terminal geometry) and `crates/carrel`
-(the ratatui frontend). The GTK4 + WebKitGTK preview in `frontends/carrel-gtk/` builds separately
-and opens local documents. Search survives reflow by construction because every
+(the ratatui frontend). The GTK4 + WebKitGTK desktop reader in `frontends/carrel-gtk/` builds separately,
+opens local documents and is not yet packaged. Search survives reflow by construction because every
 position is a byte offset into one flattened display text. Published to crates.io, GitHub
 releases, Homebrew and Fedora COPR under CalVer.
 

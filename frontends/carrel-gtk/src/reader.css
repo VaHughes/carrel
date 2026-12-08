@@ -1,0 +1,94 @@
+/* The window decides light or dark, from the GTK theme it is drawn in, and
+   says so with a class: the page cannot ask the desktop itself, and the two
+   halves of one window must never disagree. */
+:root {
+  color-scheme: light;
+  --fg: #1f1d1a; --dim: #6b665d; --bg: #fbf9f4; --panel: #f0ece3; --rule: #d8d1c2;
+  --accent: #2c6e49; --match: #ffe07a; --current: #f4a340; --on-mark: #1f1d1a;
+  --keyword: #8a3b8f; --string: #2c6e49; --comment: #8a857a; --number: #a6551b;
+  --function: #2d5f9a; --type: #8a6a10; --inserted: #2c6e49; --deleted: #b03a2e;
+  --note: #2d5f9a; --tip: #2c6e49; --important: #6f42c1; --warning: #a6551b; --caution: #b03a2e;
+}
+:root.dark {
+  color-scheme: dark;
+    --fg: #e8e4da; --dim: #a39e93; --bg: #1c1d1a; --panel: #26272a; --rule: #3c3d3a;
+    --accent: #7cc59a; --match: #8a6d1b; --current: #c46d1a; --on-mark: #fffaf0;
+    --keyword: #d49be0; --string: #8fcf9f; --comment: #8a8f85; --number: #e8a46a;
+    --function: #8bb7ec; --type: #e3c26b; --inserted: #8fcf9f; --deleted: #f08a7e;
+    --note: #8bb7ec; --tip: #8fcf9f; --important: #c3a6f2; --warning: #e8a46a; --caution: #f08a7e;
+}
+html { background: var(--bg); }
+body {
+  color: var(--fg); background: var(--bg);
+  font: 1.08rem/1.6 system-ui, sans-serif;
+  max-width: 72ch; margin: 2.5rem auto 40vh; padding: 0 1.75rem;
+  overflow-wrap: anywhere;
+}
+p, h1, h2, h3, h4, h5, h6, figcaption, td, th { white-space: pre-line; }
+p { margin: .55em 0; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.4em 0 .5em; scroll-margin-top: 1rem; }
+h1 { font-size: 1.85em; } h2 { font-size: 1.45em; } h3 { font-size: 1.2em; }
+h4, h5, h6 { font-size: 1em; }
+a { color: var(--accent); text-underline-offset: .18em; }
+code, pre { font-family: ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", monospace; }
+code { font-size: .9em; background: var(--panel); padding: .05em .3em; border-radius: 4px; }
+pre {
+  white-space: pre; overflow-x: auto; font-size: .88em; line-height: 1.45;
+  background: var(--panel); padding: .8em 1em; border-radius: 6px; margin: .8em 0;
+}
+pre.meta { border-left: 3px solid var(--rule); }
+pre.math { background: transparent; text-align: center; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 1.6em 0; }
+table { border-collapse: collapse; display: block; overflow-x: auto; margin: .8em 0; }
+th, td { border: 1px solid var(--rule); padding: .3em .65em; text-align: left; vertical-align: top; }
+th { background: var(--panel); }
+figure { margin: 1em 0; }
+figure img { display: block; max-width: 100%; height: auto; }
+figcaption { color: var(--dim); font-size: .92em; }
+.dt { font-weight: 600; margin-bottom: 0; }
+.dd { margin-top: .1em; padding-left: 2ch; }
+.alert-label { font-weight: 650; }
+
+/* The terminal reader's geometry, in character widths: a block's indent,
+   its list marker hanging in that indent, and one bar per enclosing quote. */
+[style*="--indent"] { padding-left: calc(var(--indent) * 1ch); }
+[data-p]::before {
+  content: attr(data-p); display: inline-block; white-space: pre;
+  box-sizing: border-box; text-align: right; padding-right: .75ch;
+  width: calc(var(--pw, 2) * 1ch + .75ch); margin-left: calc(var(--pw, 2) * -1ch - .75ch);
+  color: var(--dim); font-variant-emoji: text;
+  font-family: system-ui, "Noto Sans Symbols 2", "DejaVu Sans", "Segoe UI Symbol", sans-serif;
+}
+/* A quote's bars: one per enclosing quote, two character widths apart,
+   where the terminal draws its `│ `; the indent already makes their room. */
+[data-q] { --bar: var(--rule); margin: 0; padding-top: .15em; padding-bottom: .15em; }
+[data-q="1"] { background: linear-gradient(var(--bar), var(--bar)) calc(var(--b1) * 1ch) 0 / 3px 100% no-repeat; }
+[data-q="2"] {
+  background: linear-gradient(var(--rule), var(--rule)) calc(var(--b1) * 1ch) 0 / 3px 100% no-repeat,
+              linear-gradient(var(--bar), var(--bar)) calc(var(--b2) * 1ch) 0 / 3px 100% no-repeat;
+}
+[data-q="3"], [data-q="4"], [data-q="5"], [data-q="6"] {
+  background: linear-gradient(var(--rule), var(--rule)) calc(var(--b1) * 1ch) 0 / 3px 100% no-repeat,
+              linear-gradient(var(--rule), var(--rule)) calc(var(--b2) * 1ch) 0 / 3px 100% no-repeat,
+              linear-gradient(var(--bar), var(--bar)) calc(var(--b3) * 1ch) 0 / 3px 100% no-repeat;
+}
+[data-alert="note"] { --bar: var(--note); } [data-alert="tip"] { --bar: var(--tip); }
+[data-alert="important"] { --bar: var(--important); }
+[data-alert="warning"] { --bar: var(--warning); } [data-alert="caution"] { --bar: var(--caution); }
+[data-alert] .alert-label, .alert-label[data-alert] { color: var(--bar); }
+
+.t-keyword { color: var(--keyword); } .t-string { color: var(--string); }
+.t-comment { color: var(--comment); font-style: italic; } .t-number { color: var(--number); }
+.t-function { color: var(--function); } .t-type { color: var(--type); }
+.t-punctuation { color: var(--dim); } .t-meta { color: var(--dim); }
+.t-inserted { color: var(--inserted); } .t-deleted { color: var(--deleted); }
+.t-inserted-word { color: var(--inserted); font-weight: 700; text-decoration: underline; }
+.t-deleted-word { color: var(--deleted); font-weight: 700; text-decoration: line-through; }
+
+::highlight(carrel-match) { background-color: var(--match); color: var(--on-mark); }
+::highlight(carrel-current) { background-color: var(--current); color: var(--on-mark); }
+
+.empty, .welcome { color: var(--dim); }
+.empty::before { content: attr(data-empty); }
+.welcome { margin-top: 20vh; text-align: center; }
+.welcome .title { font-size: 2em; color: var(--fg); font-weight: 600; }

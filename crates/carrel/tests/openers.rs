@@ -147,7 +147,7 @@ fn a_search_hit_in_an_awkwardly_named_file_opens_at_its_line() {
         };
         let mut app = blank(60, 20);
         app.library_root = Some(d.path().to_path_buf());
-        app.open_results(d.path(), "needle", &[hit]);
+        app.open_results(d.path(), "needle", &[hit], false);
         update(&mut app, Action::LinkOpen(0));
         assert_eq!(
             app.file.as_deref(),

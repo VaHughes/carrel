@@ -4,6 +4,18 @@ Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
 ## Unreleased
 
+- **The desktop reader can be read in.** Links to Markdown files open (Back returns),
+  web links are copied, an outline marks where you are, find paints every match in the
+  page, live reload keeps your place, light and dark follow your GTK theme, and your
+  place is shared with the terminal reader. A document's own scripts never run.
+- The file list names a file it cannot open and says why, and the next key clears the
+  note. A search that stopped at its 500-file cap says so. Typing `exact` ranks
+  `exact.md` above `e_x_a_c_t.md`.
+- Alt and a letter acts as Esc wherever no text is being typed, so Esc followed quickly
+  by a key on a slow connection still closes what Esc would.
+- An exported note reads back as exactly what was typed.
+- `--help`, the man page, the README and the shell completions use US spelling.
+
 - The GTK4 desktop preview opens local Markdown files from the command line or a
   file chooser. Build it separately from `frontends/carrel-gtk/`.
 - Resizing a single-column table in card view keeps the same empty cell or divider

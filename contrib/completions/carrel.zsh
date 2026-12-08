@@ -5,7 +5,7 @@ _arguments \
   '(- *)'{-h,--help}'[show usage]' \
   '(- *)'{-V,--version}'[show version]' \
   '--plain[render the document as plain text]:file:_files -g "*.(md|markdown|diff|patch)"' \
-  '--render[styled ANSI text: attributes and links, never colours]' \
+  '--render[styled ANSI text: attributes and links, never colors]' \
   '--tutorial[open the built-in first document]' \
   '--latest[read the document written most recently]:folder:_files -/' \
   '--tasks[print the task list as checkbox lines and exit]' \

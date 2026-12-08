@@ -14,8 +14,9 @@
 Carrel is a free and open-source markdown **reader**. Not an editor, not a workbench — a reading desk.
 It opens showing you the documents around you, renders them properly, and has a search that actually works.
 
-The released Carrel application runs in the terminal. A GTK4 desktop preview can open
-local Markdown files from a window or the command line. [Build and run the preview](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md).
+The released Carrel application runs in the terminal. A GTK4 desktop preview, built from
+source, reads the same documents in a window: links, an outline, find, and your place shared
+with the terminal reader. [Build and run the preview](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md).
 
 <div align="center">
 
@@ -35,7 +36,7 @@ local Markdown files from a window or the command line. [Build and run the previ
 Carrel reads only the folder you point it at: the one named on the command line, else the
 `root` you last chose, else the folder you are standing in. Anything wider is a root you
 choose yourself — `d` opens a folder browser on the folder you ran `carrel` in, offering
-parent, itself, children and your favourites, narrowed by typing; a filter with a `/` in it
+parent, itself, children and your favorites, narrowed by typing; a filter with a `/` in it
 completes a path against the filesystem instead. It
 sends nothing anywhere — remote images in documents are never fetched; they render as their alt
 text. The index it caches lives under `$XDG_CACHE_HOME/carrel` and holds file paths and
@@ -52,7 +53,7 @@ names the file and asks; `[show]` or a second Enter there, as for a link, shows 
 as long as carrel runs. Nothing is written down, so the next launch asks again, and no other file
 is opened by it. A file you name directly is
 read within the folder you are standing in when it lies inside it, so `carrel docs/guide.md`
-can show `../assets/diagram.png`, and within its own folder when it does not. Both paths are canonicalised,
+can show `../assets/diagram.png`, and within its own folder when it does not. Both paths are canonicalized,
 so a symlink out of the tree is caught too. The walk itself never follows symlinks and never reads an ignore file
 above your root.
 
@@ -75,14 +76,14 @@ Carrel targets what terminal markdown readers mostly haven't shipped:
 |---|---|
 | **Search that survives a resize** | A match is a place in the text, not a place on the screen, so the same matches exist at any width and a highlight follows its text when the lines rewrap. Most readers lose or shift matches when the window resizes; carrel can't, by construction. The headline feature and the hardest part. |
 | **Everything worth doing is clickable** | Links, headings, collapse markers, the outline, the panes, the hint row along the bottom — click them. Right-click for a menu of what is under the pointer, or press `≡` on the status row for everything else. Carrel is built for people whose way into the terminal was an AI coding agent and who now have a `PLAN.md` to read; they should not have to learn `zR` first. Every key still works, and `--no-mouse` hands the pointer back. |
-| **A comfortable line length** | Prose caps at 90 columns and centres, instead of stretching a paragraph across a 200-column terminal. Tables, code and diagrams still use the whole width. |
+| **A comfortable line length** | Prose caps at 90 columns and centers, instead of stretching a paragraph across a 200-column terminal. Tables, code and diagrams still use the whole width. |
 | **A pager for what your tools print** | `git show \| carrel` reads a diff as a document — a section per file, collapsible, searchable. `git config core.pager carrel` and every git command that pages goes through it. |
 | **Made for the pane beside an agent** | `carrel --latest` opens what was just written; a reload marks what changed; a right-click copies `PLAN.md:42` or a signed quote to paste back. See [Reading what an agent just wrote](#reading-what-an-agent-just-wrote). |
 | **A file-discovery home screen** | Open `carrel` and see what's around you to read, instead of needing a filename — and walk the tree from the path row above the list, a segment at a time. `#` answers what the folder is *about*: every tag — frontmatter or inline `#tag`, nested `project/alpha` under `project` — with its documents under it. |
 | **Clickable links** | Click a link, wherever it is painted: a markdown file beside it opens in the reader, and a URL is copied to your clipboard to paste where you want it. In a terminal that supports it, a link is a real hyperlink too; elsewhere it is plain text. Carrel never fetches a URL and never launches a program to open one. |
 | **Correct emoji and wide characters** | Width is measured per visible character, not per code point, so emoji and CJK text line up instead of drifting. |
 | **Complete markdown** | CommonMark + GFM, footnotes, tables, definition lists, frontmatter, and LaTeX math as terminal box art. Every claim here is [a test](https://github.com/VaHughes/carrel/blob/main/crates/carrel/tests/conformance.rs). |
-| **Desktop preview** | Open a local file in a GTK4 window. Build instructions are in the [desktop README](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md). |
+| **Desktop preview** | Read in a GTK4 window: links, an outline, find painted in the page, live reload, light and dark, and the same saved place as the terminal. Build instructions are in the [desktop README](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md). |
 
 ## Install
 
@@ -154,7 +155,7 @@ an-agent --stream | carrel     # content appears as it arrives
 `carrel -` forces stdin mode, and `cmd | carrel - pattern` prints a match report — exiting 1
 when nothing matched, so `if carrel doc.md pattern; then` behaves like grep. Piping
 *out* produces plain text, so `cmd | carrel | grep` behaves; `carrel --render FILE` keeps
-weight, slant, strike and OSC 8 links (never a colour) for embedding in another tool's
+weight, slant, strike and OSC 8 links (never a color) for embedding in another tool's
 output, and `carrel --tasks FILE` prints the document's task list as checkbox lines. While a producer is
 still writing, the reader is already open — and your position and search matches hold as
 content arrives. Collapsed sections and bookmarks stay in place too. An endless pipe stops
@@ -187,7 +188,7 @@ an answer to give. Several things exist for exactly that:
 ### Diffs, and git's pager
 
 A pipe — or a `.diff` / `.patch` file — is read as a diff when it looks like one: a heading
-per commit and per file, hunks as code, additions and removals in your theme's own colours.
+per commit and per file, hunks as code, additions and removals in your theme's own colors.
 Changed words and punctuation stand out within replacement lines, so prose edits are
 easy to spot; under `NO_COLOR`, they remain underlined.
 Because files become *sections*, everything carrel already does to sections works on a
@@ -348,18 +349,18 @@ UTF-8, or cannot be read, carrel saves no setting rather than rewrite what it co
 
 | Key | Default | What it does |
 |---|---|---|
-| `max_width` | `90` | The line length: prose wraps at this many columns and centres on the page. Tables, code blocks, images and diagrams ignore it and use the full width. Set `0` to turn it off and let prose fill the terminal. |
+| `max_width` | `90` | The line length: prose wraps at this many columns and centers on the page. Tables, code blocks, images and diagrams ignore it and use the full width. Set `0` to turn it off and let prose fill the terminal. |
 | `hyphenate` | `true` | Divide a long word to fill a row where the text column is under 70 cells — in the language the frontmatter's `lang:` names (ten have rules), or English prose when it names none; the hyphen is never in the text you search or copy. See [Small terminals](#small-terminals). |
 | `sort` | `newest` | The order of the file list: `newest`, `name` (which keeps a folder's documents together) or `read` (what you were reading most recently). `s` steps through them. |
 | `preview` | `true` | Show the head of the highlighted document beside the file list on a window at least 100 columns wide. |
-| `theme` | `terminal`, or `omarchy` where there is one | Palette name — one of the seventeen listed under the example. `terminal` inherits your terminal's own colours; `omarchy` follows the desktop (see below). `T` steps to the next one in the app and saves your choice. |
+| `theme` | `terminal`, or `omarchy` where there is one | Palette name — one of the seventeen listed under the example. `terminal` inherits your terminal's own colors; `omarchy` follows the desktop (see below). `T` steps to the next one in the app and saves your choice. |
 | `hints` | `true` | The hint row along the bottom. `H` toggles it. |
 | `titles` | `false` | Show each document's own title — `title:` from frontmatter, else its first heading — instead of its file name. Falls back to the name for a file that has neither. |
 | `outline_margin` | `false` | The section tree pinned in the left margin, current section lit, on terminals wide enough to spare the columns. Click a heading to jump. Off by default because it moves the text column. |
 | `breadcrumb` | `true` | The heading bar: the section path pinned atop the page while you scroll — `The Book ▸ Chapter ▸ Detail` — with a rule under it. `B` toggles it. Documents with no headings never show one. |
 | `mouse` | `true` | Capture the mouse, so clicks reach carrel rather than the terminal. Set `false` — or pass `--no-mouse` for one run — to hand the pointer back, and your terminal's own selection, scrollback and context menu work as they do anywhere else. Every action stays reachable from the keyboard either way. |
 | `root` | — | The folder the home screen lists. `d` picks one in the app. |
-| `place` | — | A favourite root, starred in the folder browser `d` opens. This key repeats, newest first, capped at eight; choosing a root with `d` records it. |
+| `place` | — | A favorite root, starred in the folder browser `d` opens. This key repeats, newest first, capped at eight; choosing a root with `d` records it. |
 
 ```ini
 # ~/.config/carrel/config
@@ -426,7 +427,7 @@ workspace version. Two things to know:
 - **The debug build is not the shipping build.** It is larger and starts noticeably slower on
   a large library; syntax highlighting and the initial walk are where you will feel it.
   Point the link at `target/release/carrel` and use `./scripts/build.sh --release` if you are
-  judging performance rather than behaviour.
+  judging performance rather than behavior.
 
 The helper runs `cargo clean` before building if this checkout's `target/` exceeds 4 GiB,
 including old test and release artifacts. Set `CARREL_BUILD_CACHE_MIB` to change that threshold,
@@ -496,7 +497,7 @@ The module map, the decisions already made, and the pinned dependencies are in
 - [x] The TUI: view state, resize path, paint loop, vim motions, incremental search
 - [x] File-discovery home screen with a cached index
 - [x] OSC 8 hyperlinks, relative-link traversal with a history stack
-- [x] Syntax highlighting (syntect, semantic scopes not colours)
+- [x] Syntax highlighting (syntect, semantic scopes not colors)
 - [x] Images (kitty protocol first, half-block fallback everywhere)
 - [x] Themes: 17 palettes, switched live, persisted — plus the desktop's own on Omarchy
 - [x] Help overlay, reading-position resume, `[[wikilinks]]`
@@ -504,7 +505,7 @@ The module map, the decisions already made, and the pinned dependencies are in
 - [x] Outline navigation, live reload, search inside every file
 - [x] Mermaid diagrams as Unicode box art
 - [x] Frontmatter cards, definition lists, LaTeX math as box art, a conformance suite
-- [x] The reading desk begins: a 90-column measure with centred prose, a time-remaining
+- [x] The reading desk begins: a 90-column measure with centered prose, a time-remaining
       estimate, and a home screen you can click
 - [x] stdin/pager mode — pipe in, read as it arrives, keep your place
 - [x] A heading bar: the enclosing sections, pinned while you scroll
@@ -523,7 +524,7 @@ The module map, the decisions already made, and the pinned dependencies are in
       and never in the document; anchored on byte offsets, so they survive a resize by
       construction, re-finding themselves after an edit by the quoted text; walked like
       bookmarks, reviewed from an overlay, exported as quote-and-note markdown
-- [x] Focus dimming (`S`) — everything outside the paragraph at the centre of the view
+- [x] Focus dimming (`S`) — everything outside the paragraph at the center of the view
       falls into shadow; the quiet place, made literal
 - [x] `<details>`/`<summary>` collapses natively — the summary becomes a collapse point,
       reusing section collapsing wholesale
@@ -535,7 +536,7 @@ The module map, the decisions already made, and the pinned dependencies are in
       `[`/`]` walks the images, using the available terminal protocol or colored blocks
 - [x] Fuzzy matching for the home filter and the outline picker — best alignment wins,
       ranked; substring no longer
-- [x] Word-level colour inside changed diff lines, so a prose review reads as prose
+- [x] Word-level color inside changed diff lines, so a prose review reads as prose
 - [x] Task-list awareness without editing — task-jumping in the reader (`X`), a
       `--tasks` report, the count on the info card; ticking a box is editor creep.
       Home-screen progress glyphs stay out: counting honestly means reading whole files.
@@ -552,11 +553,11 @@ The module map, the decisions already made, and the pinned dependencies are in
       or the table’s `[←]` / `[→]` buttons pan across the full row; search reveals its column
 - [x] Footnote jump-and-return — `%`, to the footnote text and back
 - [x] `carrel --render` — styled ANSI output even when piped: weight, slant, strike and
-      OSC 8 hyperlinks, never a colour, `NO_COLOR` reduces it to `--plain`; still never
+      OSC 8 hyperlinks, never a color, `NO_COLOR` reduces it to `--plain`; still never
       fetching anything itself
 - [x] Document info card (`I`; `g` belongs to the gg prefix) — words, minutes, structure,
       links, when it last changed (UTC)
-- [x] Favourites — roots remembered by the folder browser, newest first, capped at eight;
+- [x] Favorites — roots remembered by the folder browser, newest first, capped at eight;
       choosing a folder records it, and the browser always lists them, starred
 - [x] A home list that keeps up — the tree is walked again while the list is on screen, so
       a file written elsewhere appears without a restart; and `d` browses from the folder

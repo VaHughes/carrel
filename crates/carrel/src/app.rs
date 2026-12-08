@@ -1874,11 +1874,17 @@ impl App {
     /// reload watches it. Its links resolve against `root` through
     /// [`Self::results_root`], never against the working directory. It is
     /// kept as a [`Desk`], so `Back` from a hit returns to the results.
-    pub fn open_results(&mut self, root: &Path, query: &str, hits: &[crate::grep::Hit]) {
+    pub fn open_results(
+        &mut self,
+        root: &Path,
+        query: &str,
+        hits: &[crate::grep::Hit],
+        capped: bool,
+    ) {
         self.open_desk(Desk {
             root: root.to_path_buf(),
             label: format!("search: {query}"),
-            src: crate::grep::render_results(root, query, hits),
+            src: crate::grep::render_results(root, query, hits, capped),
             ..Desk::default()
         });
     }
@@ -4366,26 +4372,22 @@ fn non_markdown_note(path: &Path) -> Option<String> {
     Some(format!("reading this .{ext} file as markdown"))
 }
 
-/// Why a document would not open, said the way a person would say it.
-///
-/// `std`'s own wording reaches the screen as
-/// `No such file or directory (os error 2)` and
-/// `stream did not contain valid UTF-8` — accurate, and noise to someone
-/// whose way into a terminal was an AI agent handing them a file. The errno
-/// tail in particular tells a reader nothing they can act on.
+// Shared with the desktop reader, which says the same thing in a window.
+pub use carrel_state::text::open_failure_reason;
+
+/// The file list's note for a row it could not open: the path as the list
+/// shows it (relative to the root), then the reason as a clause of its own.
+/// An absolute path filled the row before the file's name was reached, and a
+/// narrow row drops the reason first, never the name.
 #[must_use]
-pub fn open_failure_reason(e: &std::io::Error) -> String {
-    use std::io::ErrorKind as K;
-    match e.kind() {
-        K::NotFound => "there is no such file".to_string(),
-        K::PermissionDenied => "you do not have permission to read it".to_string(),
-        // `read_to_string` on a binary. Carrel reads text; saying which is
-        // the whole of what the reader needs to know.
-        K::InvalidData => {
-            "this is not text — carrel reads markdown and other text files".to_string()
-        }
-        _ => e.to_string(),
-    }
+pub fn cannot_open_note(root: &Path, path: &Path, e: &std::io::Error) -> String {
+    let shown = path.strip_prefix(root).unwrap_or(path);
+    format!(
+        "cannot open {}{}{}",
+        crate::plain::shown(shown),
+        crate::status::SEP,
+        open_failure_reason(e)
+    )
 }
 
 /// The same reason, as the line the binary prints before exiting 1.
@@ -5698,11 +5700,7 @@ fn home_action(app: &mut App, action: Action) -> Outcome {
                     }
                     Err(e) => {
                         if let Some(h) = app.home_mut() {
-                            h.note = Some(format!(
-                                "cannot open {}: {}",
-                                path.display(),
-                                open_failure_reason(&e)
-                            ));
+                            h.note = Some(cannot_open_note(&h.root, &path, &e));
                         }
                         Outcome::Redraw
                     }
@@ -5720,11 +5718,7 @@ fn home_action(app: &mut App, action: Action) -> Outcome {
                 // user into an empty reader wondering what happened.
                 Err(e) => {
                     if let Some(h) = app.home_mut() {
-                        h.note = Some(format!(
-                            "cannot open {}: {}",
-                            path.display(),
-                            open_failure_reason(&e)
-                        ));
+                        h.note = Some(cannot_open_note(&h.root, &path, &e));
                     }
                     Outcome::Redraw
                 }
@@ -5747,7 +5741,8 @@ fn home_action(app: &mut App, action: Action) -> Outcome {
                 }
                 return Outcome::Redraw;
             }
-            app.open_results(&root, &query, &hits);
+            let capped = app.home().is_some_and(|h| h.grep_capped);
+            app.open_results(&root, &query, &hits, capped);
             return Outcome::Redraw;
         }
 
@@ -5848,11 +5843,7 @@ fn home_action(app: &mut App, action: Action) -> Outcome {
                 Ok(()) => Outcome::Redraw,
                 Err(e) => {
                     if let Some(h) = app.home_mut() {
-                        h.note = Some(format!(
-                            "cannot open {}: {}",
-                            path.display(),
-                            open_failure_reason(&e)
-                        ));
+                        h.note = Some(cannot_open_note(&h.root, &path, &e));
                     }
                     Outcome::Redraw
                 }
@@ -5922,6 +5913,7 @@ fn home_action(app: &mut App, action: Action) -> Outcome {
             h.hits.clear();
             h.hit_selected = 0;
             h.grep_done = false;
+            h.grep_capped = false;
             Outcome::Redraw
         }
         // A click. `Home::select` clamps and routes by mode, so an index from
@@ -5941,18 +5933,25 @@ fn home_action(app: &mut App, action: Action) -> Outcome {
             Outcome::Redraw
         }
         Action::HomeKey(k) if h.mode == HomeMode::Search => {
+            // As in the filter: the next edit is the reader moving on from a
+            // note, and the query's echo comes back.
+            if !matches!(k, SearchKey::Accept | SearchKey::Recall(_)) {
+                h.note = None;
+            }
             match k {
                 SearchKey::Char(c) => {
                     h.query.push(c);
                     h.hits.clear();
                     h.hit_selected = 0;
                     h.grep_done = false;
+                    h.grep_capped = false;
                 }
                 SearchKey::Backspace | SearchKey::DeleteWord | SearchKey::Clear => {
                     erase_input(&mut h.query, k, false);
                     h.hits.clear();
                     h.hit_selected = 0;
                     h.grep_done = false;
+                    h.grep_capped = false;
                 }
                 SearchKey::Accept | SearchKey::Recall(_) => return Outcome::Idle,
                 // Two-stage escape, same as the filter.
@@ -6071,6 +6070,11 @@ fn home_action(app: &mut App, action: Action) -> Outcome {
             Outcome::Redraw
         }
         Action::HomeKey(k) => {
+            // An edit is the reader moving on: a note the filter row was
+            // showing in its place (`cannot open …`) gives the row back.
+            if !matches!(k, SearchKey::Accept | SearchKey::Recall(_)) {
+                h.note = None;
+            }
             match k {
                 SearchKey::Char(c) => {
                     h.filter.push(c);

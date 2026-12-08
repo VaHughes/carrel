@@ -75,6 +75,12 @@ pub fn score(haystack: &str, needle: &str) -> Option<i32> {
     // sits exactly on haystack index i. `FLOOR` means impossible there.
     let mut prev = vec![FLOOR; m];
     let mut cur = vec![FLOOR; m];
+    // `prev_lead[i]`: the bonus the run ending at i OPENED with. A character
+    // that extends a run earns the larger of its own bonus and that one —
+    // fzf's rule. Without it `e_x_a_c_t.md` (a boundary on every letter)
+    // outranked `exact.md` (one boundary, then four adjacencies) for `exact`.
+    let mut prev_lead = vec![0; m];
+    let mut cur_lead = vec![0; m];
     for (j, nc) in ned.iter().enumerate() {
         // Running max over k <= i-1 of `prev[k] + GAP*k`, so the inner-gap
         // cost `GAP*(i-1-k)` collapses into one lookup — the trick that
@@ -84,6 +90,7 @@ pub fn score(haystack: &str, needle: &str) -> Option<i32> {
             cur[i] = FLOOR;
             if low[i] == *nc {
                 let base = bonus_at(&hay, i);
+                cur_lead[i] = base;
                 if j == 0 {
                     cur[i] = base;
                 } else if i > 0 {
@@ -96,14 +103,17 @@ pub fn score(haystack: &str, needle: &str) -> Option<i32> {
                         FLOOR
                     };
                     // …or extend a run: needle[j-1] matched exactly at i-1.
+                    let lead = base.max(prev_lead[i - 1]);
                     let adjacent = if prev[i - 1] > FLOOR {
-                        prev[i - 1].checked_add(CONSECUTIVE).unwrap_or(FLOOR)
+                        prev[i - 1].checked_add(CONSECUTIVE + lead).unwrap_or(FLOOR)
                     } else {
                         FLOOR
                     };
-                    let via = spread.max(adjacent);
-                    cur[i] = if via > FLOOR {
-                        base.saturating_add(via)
+                    cur[i] = if adjacent > FLOOR && adjacent >= spread.saturating_add(base) {
+                        cur_lead[i] = lead;
+                        adjacent
+                    } else if spread > FLOOR {
+                        base.saturating_add(spread)
                     } else {
                         FLOOR
                     };
@@ -114,6 +124,7 @@ pub fn score(haystack: &str, needle: &str) -> Option<i32> {
             run = run.max(r);
         }
         std::mem::swap(&mut prev, &mut cur);
+        std::mem::swap(&mut prev_lead, &mut cur_lead);
     }
     prev.into_iter().max().filter(|&v| v > FLOOR)
 }
@@ -169,5 +180,15 @@ mod tests {
         // adjacency is the whole of an interior run — there is no per-char
         // base, so `Some(8)` IS the adjacent pair and nothing else.
         assert_eq!(score("xaabbx", "ab"), Some(8));
+    }
+
+    #[test]
+    fn a_whole_word_beats_the_same_letters_each_at_a_boundary() {
+        let word = score("exact.md", "exact").expect("match");
+        let spread = score("e_x_a_c_t.md", "exact").expect("match");
+        assert!(word > spread, "{word} vs {spread}");
+        let word = score("notes/exact.md", "exact").expect("match");
+        let spread = score("e/x/a/c/t.md", "exact").expect("match");
+        assert!(word > spread, "{word} vs {spread}");
     }
 }

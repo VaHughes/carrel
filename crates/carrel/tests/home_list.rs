@@ -624,3 +624,90 @@ fn an_empty_search_prompt_does_not_claim_to_be_searching() {
     update(&mut app, Action::HomeKey(SearchKey::Backspace));
     assert!(!status(&app).contains("searching"), "{}", status(&app));
 }
+
+// --- a file that cannot be opened says so, by name ---
+
+fn status_row(app: &App, cols: u16, rows: u16) -> String {
+    let (buf, _) = frame(app, cols, rows);
+    let mut all = rows_of(&buf, cols, rows);
+    all.pop();
+    all.pop().unwrap()
+}
+
+#[test]
+fn enter_in_the_filter_on_a_vanished_file_says_it_cannot_open_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = listed(dir.path(), 80, 12);
+    update(&mut app, Action::HomeFilterMode);
+    update(&mut app, Action::HomeKey(SearchKey::Char('a')));
+    update(&mut app, Action::HomeKey(SearchKey::Char('.')));
+    assert_eq!(names(&app)[0], "a.md");
+    std::fs::remove_file(dir.path().join("a.md")).unwrap();
+    update(&mut app, Action::HomeOpen);
+    assert!(app.home().is_some(), "still on the file list");
+    let row = status_row(&app, 80, 12);
+    assert!(row.contains("cannot open a.md"), "{row:?}");
+    // The next edit of the filter is the reader moving on: the filter shows again.
+    update(&mut app, Action::HomeKey(SearchKey::Backspace));
+    let row = status_row(&app, 80, 12);
+    assert!(row.contains("filter: a"), "{row:?}");
+}
+
+#[test]
+fn the_cannot_open_note_keeps_the_name_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = dir
+        .path()
+        .join("a-folder-with-a-long-name/and-another-long-one/and-a-third");
+    std::fs::create_dir_all(&deep).unwrap();
+    let mut app = listed(&deep, 60, 12);
+    std::fs::remove_file(deep.join("sub/c.md")).unwrap();
+    // Newest first: c.md is the selected row.
+    update(&mut app, Action::HomeOpen);
+    let row = status_row(&app, 60, 12);
+    assert!(row.contains("cannot open sub/c.md"), "{row:?}");
+}
+
+#[test]
+fn enter_on_a_search_hit_that_vanished_says_it_cannot_open_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = listed(dir.path(), 80, 12);
+    update(&mut app, Action::HomeSearchMode);
+    update(&mut app, Action::HomeKey(SearchKey::Char('x')));
+    let h = app.home_mut().unwrap();
+    h.grep_done = true;
+    h.hits.push(carrel_state::grep::Hit {
+        path: dir.path().join("a.md"),
+        count: 1,
+        first_line: "x".into(),
+        matches: Vec::new(),
+    });
+    std::fs::remove_file(dir.path().join("a.md")).unwrap();
+    update(&mut app, Action::HomeOpen);
+    let row = status_row(&app, 80, 12);
+    assert!(row.contains("cannot open a.md"), "{row:?}");
+    update(&mut app, Action::HomeKey(SearchKey::Backspace));
+    let row = status_row(&app, 80, 12);
+    assert!(
+        row.contains("search:"),
+        "the next edit shows the query again: {row:?}"
+    );
+}
+
+#[test]
+fn a_search_that_stopped_at_its_cap_says_first_matching_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = listed(dir.path(), 80, 12);
+    update(&mut app, Action::HomeSearchMode);
+    update(&mut app, Action::HomeKey(SearchKey::Char('l')));
+    let h = app.home_mut().unwrap();
+    h.grep_done = true;
+    h.grep_capped = false;
+    assert!(status_row(&app, 80, 12).contains("0 files"));
+    app.home_mut().unwrap().grep_capped = true;
+    let row = status_row(&app, 80, 12);
+    assert!(row.contains("first 0 matching files"), "{row:?}");
+    // Narrow: the compact count keeps the claim.
+    let row = status_row(&app, 16, 12);
+    assert!(row.contains("0+"), "{row:?}");
+}

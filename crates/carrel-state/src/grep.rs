@@ -42,8 +42,9 @@ use crate::scan::Entry;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Stop after this many matching files; the picker is for finding a
-/// document, not enumerating a corpus.
-const MAX_HITS: usize = 500;
+/// document, not enumerating a corpus. A search that stops here says so
+/// ([`Msg::Done`]'s flag), as the tags page and `L` do when they stop.
+pub const MAX_HITS: usize = 500;
 
 /// How many matching lines travel with a hit. The count stays total, but a
 /// results document that quoted ten thousand lines would be a second copy of
@@ -75,7 +76,9 @@ pub struct Hit {
 #[derive(Debug)]
 pub enum Msg {
     Hit(Hit, u64),
-    Done(u64),
+    /// The search finished: its generation, and whether it stopped at
+    /// [`MAX_HITS`] with files left unread.
+    Done(u64, bool),
 }
 
 /// At most this many workers per query. The filter's loose pass scans every
@@ -94,12 +97,14 @@ pub fn spawn(entries: Vec<Entry>, needle: String, generation: u64) -> Search {
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancelled = std::sync::Arc::clone(&cancel);
     std::thread::spawn(move || {
+        let mut capped = false;
         if let Some(q) = Query::new(&needle) {
             let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(WORKERS));
-            let gone = grep_all(&q, &entries, workers, &cancelled, |hit| {
+            let ended = grep_all(&q, &entries, workers, &cancelled, |hit| {
                 tx.send(Msg::Hit(hit, generation)).is_ok()
             });
-            if gone {
+            capped = ended == Ended::Capped;
+            if ended == Ended::Gone {
                 return; // receiver gone: a newer query took over
             }
             // Finished, not cancelled: `entries` is the tree as it stands,
@@ -116,7 +121,7 @@ pub fn spawn(entries: Vec<Entry>, needle: String, generation: u64) -> Search {
                 &keep,
             );
         }
-        let _ = tx.send(Msg::Done(generation));
+        let _ = tx.send(Msg::Done(generation, capped));
     });
     Search { rx, cancel }
 }
@@ -151,16 +156,16 @@ impl Drop for Search {
 
 /// [`grep_file`] over `entries` on `workers` threads, each taking the next
 /// file as it finishes one. Hits are handed to `deliver` in `entries` order
-/// — a hit waits for every file before it — up to [`MAX_HITS`]. Returns
-/// `true` when `deliver` refused one (nobody is listening) or `cancel` was
-/// set, either of which stops every worker at its next file.
+/// — a hit waits for every file before it — up to [`MAX_HITS`]. Says
+/// [`Ended::Gone`] when `deliver` refused one (nobody is listening) or
+/// `cancel` was set, either of which stops every worker at its next file.
 fn grep_all(
     q: &Query,
     entries: &[Entry],
     workers: usize,
     cancel: &std::sync::atomic::AtomicBool,
     mut deliver: impl FnMut(Hit) -> bool,
-) -> bool {
+) -> Ended {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
@@ -185,6 +190,7 @@ fn grep_all(
         let mut emit = 0usize;
         let mut sent = 0usize;
         let mut gone = false;
+        let mut capped = false;
         for (i, answer) in wrx {
             slots[i] = Some(answer);
             while let Some(answer) = slots.get_mut(emit).and_then(Option::take) {
@@ -193,14 +199,34 @@ fn grep_all(
                 if sent < MAX_HITS && !gone {
                     gone = !deliver(hit);
                     sent += 1;
+                } else if !gone {
+                    // A hit past the cap: there was more to show.
+                    capped = true;
                 }
                 if sent >= MAX_HITS || gone {
                     stop.store(true, Ordering::Relaxed);
                 }
             }
         }
-        gone || cancel.load(Ordering::Relaxed)
+        if gone || cancel.load(Ordering::Relaxed) {
+            Ended::Gone
+        } else if capped || (sent >= MAX_HITS && emit < entries.len()) {
+            Ended::Capped
+        } else {
+            Ended::Finished
+        }
     })
+}
+
+/// How [`grep_all`] stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    /// Every file was read.
+    Finished,
+    /// [`MAX_HITS`] files matched and some were left unread or unshown.
+    Capped,
+    /// Nobody is listening any more, or the search was cancelled.
+    Gone,
 }
 
 /// A needle, and the source filter for it.
@@ -345,7 +371,7 @@ fn source_line(text: &str, lineno: u32) -> String {
 /// to `root`, targets included, so the links resolve wherever the document
 /// is opened from — the opener points link resolution at the same root.
 #[must_use]
-pub fn render_results(root: &std::path::Path, query: &str, hits: &[Hit]) -> String {
+pub fn render_results(root: &std::path::Path, query: &str, hits: &[Hit], capped: bool) -> String {
     use std::fmt::Write as _;
     fn plural(n: usize, one: &str, many: &str) -> String {
         if n == 1 {
@@ -368,6 +394,13 @@ pub fn render_results(root: &std::path::Path, query: &str, hits: &[Hit]) -> Stri
         plural(total, "match", "matches"),
         plural(hits.len(), "file", "files"),
     );
+    if capped {
+        let _ = writeln!(
+            out,
+            "_The search stopped at the first {MAX_HITS} matching files; more may match. \
+             A longer query narrows it._\n"
+        );
+    }
     for h in hits {
         let rel = h
             .path
@@ -430,7 +463,7 @@ mod tests {
         while let Ok(msg) = rx.recv() {
             match msg {
                 Msg::Hit(h, _) => hits.push(h),
-                Msg::Done(_) => {
+                Msg::Done(..) => {
                     done = true;
                     break;
                 }
@@ -781,9 +814,23 @@ mod tests {
                 entry(&p)
             })
             .collect();
-        let (hits, done) = collect(&spawn(entries, "needle".into(), 0));
+        let (hits, done) = collect(&spawn(entries.clone(), "needle".into(), 0));
         assert!(done);
         assert_eq!(hits.len(), MAX_HITS);
+        assert_eq!(ended(&entries), Ended::Capped, "and says it stopped");
+        // Control: exactly the cap, every file read, is a finished search.
+        assert_eq!(ended(&entries[..MAX_HITS]), Ended::Finished);
+        let page = render_results(d.path(), "needle", &hits, true);
+        assert!(
+            page.contains("stopped at the first 500 matching files"),
+            "{page}"
+        );
+    }
+
+    fn ended(entries: &[Entry]) -> Ended {
+        let q = Query::new("needle").unwrap();
+        let live = std::sync::atomic::AtomicBool::new(false);
+        grep_all(&q, entries, 2, &live, |_| true)
     }
 
     proptest::proptest! {
@@ -883,7 +930,7 @@ mod tests {
                 }],
             },
         ];
-        let doc = render_results(root, "needle", &hits);
+        let doc = render_results(root, "needle", &hits, false);
         assert!(doc.contains("# 2 files match \"needle\""), "{doc}");
         assert!(doc.contains("## notes/arch.md — 3 matches"), "{doc}");
         assert!(
@@ -929,12 +976,12 @@ mod tests {
         assert_eq!(delivered, 50, "control: uncancelled, every file is a hit");
         let mut delivered = 0;
         let cancelled = std::sync::atomic::AtomicBool::new(true);
-        let gone = grep_all(&q, &entries, 2, &cancelled, |_| {
+        let ended = grep_all(&q, &entries, 2, &cancelled, |_| {
             delivered += 1;
             true
         });
         assert_eq!(delivered, 0);
-        assert!(gone, "reported as stopped");
+        assert_eq!(ended, Ended::Gone, "reported as stopped");
     }
 
     /// Dropping the handle — what replacing it with a newer query does — is
@@ -955,7 +1002,7 @@ mod tests {
         std::fs::write(&a, "needle\n").unwrap();
         let rx = spawn(vec![entry(&a)], "needle".into(), 42);
         let generation = match rx.recv().unwrap() {
-            Msg::Hit(_, generation) | Msg::Done(generation) => generation,
+            Msg::Hit(_, generation) | Msg::Done(generation, _) => generation,
         };
         assert_eq!(generation, 42);
     }

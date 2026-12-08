@@ -1,6 +1,6 @@
 # Architecture
 
-Carrel is a markdown **reader** (not an editor) with two shared crates, a terminal frontend and a GTK4 desktop preview.
+Carrel is a markdown **reader** (not an editor) with two shared crates, a terminal frontend and a GTK4 desktop reader.
 
 ```
 crates/carrel-core/   document model · search · layout primitives.  NO UI DEPENDENCIES, EVER.
@@ -8,7 +8,7 @@ crates/carrel-state/  what every frontend shares above the model: the intents a 
                       ask for, persistence, file discovery.  No UI dependencies, no terminal
                       geometry in its API.
 crates/carrel/        the released terminal frontend (ratatui).
-frontends/carrel-gtk/ the GTK4 + WebKitGTK local-file preview, built separately.
+frontends/carrel-gtk/ the GTK4 + WebKitGTK desktop reader, built separately, not yet packaged.
 ```
 
 The three crates under `crates/` link in-process and release in lockstep from one tag, each pinning the others
@@ -264,7 +264,7 @@ Key facts that are easy to get wrong:
 | `main.rs` | Entry, `USAGE`, `key_action` (the ONE key dispatcher, called by both loops), the event loop (`run_loop`, shared by the file, piped and `--tutorial` entries), `paint` (every frame inside a DEC 2026 synchronized update plus the OSC 8 post-draw pass), mtime `Reloader`, rescan timer, signal handling, `init_terminal` and the hang-up watch. **Anything a loop must do every pass is a struct both loops tick** (`Clocks`, `BacklinkScan`, `TagScan`, `Siblings`, `Images`, `Diagrams`): the file list's loop (`run_home`) has twice lacked what the reader's had, auto-read's clock and the backlinks query. |
 | `app.rs` | The state machine — `App`, `update()`, folding, bookmarks, links, `reveal_byte`, `adapt` (the single funnel every parse goes through for diff detection), `text_size`/`text_x`/`text_y`, the settings rows (`settings_rows`, derived per call, never stored), and `WELCOME` (`welcome.md`, embedded with `include_str!` and opened as a retained `Desk`). |
 | `action.rs` | The terminal's `Action` (every `Intent` plus its chrome, with the exhaustive conversions) and the per-frame click-target registry (`Targets`). |
-| `keys.rs` | The key-event dispatcher: vim motion set with a count register, plus the beginner bindings — which by rule only ever claim keys that were **already unbound**, so the vim set is never diminished. Its tests are the drift guards that hold `keymap.rs` to it. The one module of the state machine's neighbours that names crossterm. An unbound Ctrl or Alt chord does nothing: each map names the letters it binds with Ctrl (`stray_chord`), Alt is never bound, and a test walks every map against every chord. |
+| `keys.rs` | The key-event dispatcher: vim motion set with a count register, plus the beginner bindings — which by rule only ever claim keys that were **already unbound**, so the vim set is never diminished. Its tests are the drift guards that hold `keymap.rs` to it. The one module of the state machine's neighbours that names crossterm. An unbound Ctrl chord does nothing: each map names the letters it binds with Ctrl (`stray_chord`). Alt is never bound; Alt-letter is read as Esc in the maps that type nothing (`esc_alias`, because a slow link delivers Esc-then-letter as one Alt chord) and does nothing in the maps that take text. A test walks every map against every chord. |
 | `keymap.rs` | What the keys are called, as data: the help tables (key, description, and the action a click on the row runs), the footer hint tables, `accel` for menu rows, `upward`, and `MENU_KEYS`. Read by `app`, `footer` and `menu` without a dispatcher. |
 | `view.rs`, `layout.rs` | Viewport (a `DocByte` anchor) and the frontend-side layout (`Layout::with_hidden`, `block_width(kind)` — exhaustive match over `NodeKind`). A block past `CHUNK_BYTES` keeps per-chunk row counts from the height pass, so paint and hit-testing wrap only the chunks on screen (`Layout::rows_window`). |
 | `render.rs` | Paints rows into the `Buffer`; never uses `Paragraph`/`Wrap`. Highlights by `Buffer::set_style` over a rect, never by splitting spans. `declare_wide_cells` works around ratatui#2651. |
@@ -522,6 +522,28 @@ Key facts:
 - **Selection is a doc-byte range**; `cluster_at_col` in core is the pointer-hit inverse of
   `cols_for_doc_range`. Copy goes out via OSC 52.
 
+## carrel-gtk (the desktop reader)
+
+`main.rs` is the window and its wiring; `reading.rs` is pure (page HTML, link policy,
+byte↔UTF-16 conversion, status wording) and holds the tests; `controller.js` runs in an
+isolated world named `carrel` and is the only script; `reader.css` styles the core's HTML.
+
+- **The segment table is the contract.** `carrel-core::html::page` emits one DOM text node
+  per doc-byte range; the controller checks the page against it on `ready()` and refuses
+  find, outline and links if they differ. `ready()` calls `document.body.normalize()` first:
+  WebKit splits a very long text node into several, and without it a 200,000-character
+  paragraph fails the check (break-checked).
+- **Only the app's own load is allowed.** `decide_policy` lets through one navigation of
+  type Other, with no gesture, to the URI in `State.expect`, taken once; every other
+  navigation is refused, and `#carrel-link-N` fragments become link actions.
+- **The window holds the `Rc<Reader>`** through its close handler. With only weak references
+  the reader dropped while the page loaded and no callback fired: a blank window.
+- **Position reports are ignored until the page has passed its check**, or a report from the
+  half-built page reads as "the top" and deletes the saved place.
+- **Dark mode is a class, not a media query**: `is_dark` reads the widget's foreground
+  luminance and the page gets `<html class="dark">`, because WebKit's
+  `prefers-color-scheme` does not follow the GTK theme.
+
 ## Pinned dependencies — bump with care
 
 | Crate | Pin | Why |
@@ -540,4 +562,6 @@ Binary is ~10.5 MiB release; merman's ascii tier is +6.8 MiB of that (an accepte
 A markdown file is untrusted input. Carrel fetches nothing, spawns nothing, follows no
 symlinks during the walk, reads no ignore file above the root, canonicalizes link targets and
 asks for a second Enter before opening one outside the library, strips control characters
-from URLs before OSC 8, and honors `NO_COLOR`. The index cache holds paths and mtimes only.
+from URLs before OSC 8, and honors `NO_COLOR`. The desktop reader runs no document
+script (JavaScript markup is off and the CSP is `default-src 'none'`), loads images only
+from inside the folder being read, and copies URLs rather than opening them. The index cache holds paths and mtimes only.

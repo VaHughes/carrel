@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 (desktop preview and packaging verification)
+Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner calls)
 
 ## Current state
 
@@ -53,6 +53,16 @@ Last updated: 2026-12-03 (desktop preview and packaging verification)
   and the GUI.
 
 ## Recently completed
+
+- **Unreleased (2026-12-08).** The desktop reader v1: the core's HTML emitter
+  (`carrel-core/src/html.rs`) writes a segment table, one text node per doc-byte range,
+  checked by a test that parses the HTML back; the desktop maps search hits and the
+  reading position through it. Links open or copy, an outline, find painted with the CSS
+  Custom Highlight API, resume shared with the terminal's positions file, live reload,
+  light and dark. In the terminal: the file list names a file it cannot open and says
+  why, any key clears that note, a search stopped at its 500-file cap says `first 500
+  files`, and the fuzzy filter ranks a whole word above the same letters scattered.
+  `open_failure_reason` moved to `carrel-state::text` so both frontends say it alike.
 
 - **Unreleased (2026-12-03).** The GTK4 + WebKitGTK preview opens a local file from
   the command line or file chooser. The terminal reader keeps the exact visible cell
@@ -635,24 +645,11 @@ braced before parsing (`math::brace_root_indexes`).
 Upstream: delete `render::declare_wide_cells` when ratatui#2721 (fix for #2651) ships in a
 release — it merged 2026-08-24, but ratatui's latest release is still 0.30.2.
 
-For the owner (2026-11-21, not changed):
-- *Esc then a key on a slow link.* With unbound chords inert, Esc-then-`j` arriving in one
-  read is Alt-j and both keys are lost (before, the `j` acted and the Esc was lost). One
-  way out that keeps the decision: read Alt-letter as Esc alone in the maps that type
-  nothing. Not done, because "does nothing" was the decision.
-- *British spellings in user-facing text* that predate this work: `--help` (`colours`,
-  `honoured`), the man page (11), the README (15), the fish and zsh completions. Not
-  swept, by the standing rule against sweeping spellings nobody asked to change.
-- *Exported notes are the note's text as typed*, so read back as markdown a `<tag>` in a
-  note vanishes and its lines join. Escaping them would change what `C` copies.
+For the owner (2026-11-21), still open:
 - A mouse report with a zero coordinate panics inside crossterm 0.29 in a debug build
   (an overflow check; release wraps). No conforming terminal sends one.
 
-Known defects, low, from the last pass over the file list (2026-11-21): in filter mode
-Enter on a file that cannot be opened does nothing and says nothing, and outside it the
-`cannot open` note is cut before the file's name; the filter ranks `e_x_a_c_t.md` above
-`exact.md` for `exact`; the file list's search stops at 1,000 files without saying so
-(the tags page and `L` say when they stop). Otherwise none open. Two observations from the last black-box pass of 2026-11-21,
+The three low file-list defects of 2026-11-21 are fixed (2026-12-08). Two observations from the last black-box pass of 2026-11-21,
 left as they are: an idle reader writes an empty synchronized frame about ten times a
 second (the loop paints every pass; each frame re-enables bracketed paste; about 500
 bytes a second — the hyperlink pass, which made it tens of kilobytes on a page of
@@ -671,13 +668,45 @@ autolink with `--` or `$` in its local part (`<a--b@c.d>`) shows as text, not a 
 Everything else the 2026-11-14 hunt reproduced has a fix and a break-checked regression
 test, apart from the limits listed above; see Recently completed.
 
-The Q29/Q33 architecture follow-ups are done (see Recently completed). What a GTK frontend
-would still find: the TUI's `App` is sized in cells and stays in `carrel`, deliberately — a
-GUI shares `carrel-core`, `carrel-state` and the `Intent` vocabulary, and writes its own
-state machine over them, dispatching on `Intent` with one explicit arm for what it does not
-implement. The GTK4 preview now opens local files. Build instructions are in the [desktop README](../frontends/carrel-gtk/README.md).
+The Q29/Q33 architecture follow-ups are done (see Recently completed). The desktop reader
+shares `carrel-core` and `carrel-state` and keeps its own small state in
+`frontends/carrel-gtk/src/main.rs`; what it does is in its
+[README](../frontends/carrel-gtk/README.md). Desktop, still open:
+
+- Not packaged or released: it builds from source only.
+- Verified in a headless sway session by keyboard only (sway's headless backend has no
+  pointer). Drag and drop, mouse clicks on links and outline rows, and a live switch of
+  the GTK theme while a page is open are wired but were not exercised.
+- Once, on 2026-12-08, a relaunch opened at the top instead of the saved place, and its
+  save at the top removed the entry. It did not recur in nine attempts. The likely cause
+  is fixed: a position report that arrived before the page was indexed read as "the
+  top" and was saved; reports are now ignored until the page has passed its check.
+  Watch for it all the same.
+- Right-click is trimmed to Copy and Select All in code, but not exercised (no pointer
+  in the test session).
+- The desktop repeats three pieces of the terminal reader's link policy instead of
+  sharing them: `has_scheme`, the 200-words-a-minute figure, and the image root check
+  (`reading.rs` against `app.rs` and `images.rs`). They already differ in two places: the
+  desktop copies URLs of any length (the terminal caps them at 2,048 bytes), and
+  resolves wikilinks without the file list's index, so it finds only notes beside the
+  document. Moving them into `carrel-state` is the fix.
+- Not in the desktop v1, by the owner's scope: bookmarks, notes, the file list, tags,
+  backlinks, diagrams drawn as pictures, math typeset beyond the terminal's text.
 
 ## Recent decisions
+
+- 2026-12-08: **Alt-letter is Esc in every keymap that types nothing** (owner), so
+  Esc-then-`j` arriving in one read on a slow link closes what Esc would; the `j` is still
+  lost. Maps that take typed text keep Alt-letter inert.
+- 2026-12-08: **user-facing text is in US spelling** (owner): `--help`, the man page, the
+  README and the shell completions were swept.
+- 2026-12-08: **an exported note reads back as the text that was typed** (owner): markdown
+  characters are escaped and line breaks kept, so a `<tag>` in a note no longer vanishes.
+- 2026-12-08: **the desktop reader runs no document script**; one fixed app script
+  (`controller.js`) runs in an isolated world, because WebKit's page API is only reachable
+  from JavaScript. Light or dark is decided by the window from its GTK theme, not asked of
+  the page, so the two halves of a window cannot disagree. Its outline navigates on Enter
+  or a click only, so tabbing past it does not move the page.
 
 - 2026-11-21: **an unbound Ctrl or Alt chord does nothing** (owner). Each keymap names the
   letters it binds with Ctrl (`keys::stray_chord`); Alt is never bound. Ctrl-J/K/N/P and
