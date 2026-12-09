@@ -2,8 +2,8 @@
 # .src.rpm and so needs rpmbuild locally. The exact command is in ../packaging/README.md.
 # rust2rpm-shaped but hand-trimmed: carrel vendors nothing and needs no C toolchain.
 Name:           carrel
-Version:        2026.11.24
-Release:        3%{?dist}
+Version:        2026.12.9
+Release:        1%{?dist}
 Summary:        A quiet place to read your markdown — a terminal markdown reader
 # Carrel's code, plus the hyphenation data carrel-core embeds: THIRD-PARTY-NOTICES.
 License:        (MIT OR Apache-2.0) AND MIT AND BSD-3-Clause AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN
@@ -13,12 +13,6 @@ BuildRequires:  cargo
 BuildRequires:  rust >= 1.95
 # The live-resize pty test run by the check section is driven by a Python script.
 BuildRequires:  python3
-# Two test fixes the v2026.11.24 tag's %%check needs here and nowhere else: a pty
-# test ran `script`(1) without checking for it (COPR's build root has no
-# util-linux-script), and the Python pty drivers asserted on the terminal's last
-# bytes before reading them (lost on the slow aarch64 builder). Both fixed on
-# main — DROP THIS PATCH at the next release.
-Patch0:         carrel-2026.11.24-pty-tests.patch
 
 %description
 Carrel is a free and open-source terminal markdown reader: search that
@@ -67,6 +61,11 @@ cargo test --locked --workspace
 %doc README.md CHANGELOG.md
 
 %changelog
+* Wed Dec 09 2026 Joshua Hughes <hughes238@gmail.com> - 2026.12.9-1
+- One rule for links and images in both readers; an image whose
+  address carries a query or an escaped space now shows in the terminal
+- The GTK desktop reader ships in the source tree, built separately
+
 * Tue Nov 24 2026 Joshua Hughes <hughes238@gmail.com> - 2026.11.24-3
 - Also carry the pty drivers' fix: read the terminal's last bytes after
   the reader exits, before asserting on them

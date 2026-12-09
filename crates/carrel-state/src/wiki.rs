@@ -79,6 +79,31 @@ impl Bounds {
     }
 }
 
+/// Where a wikilink's name leads when that is OUTSIDE the folder a reader
+/// reads within, found without touching the disk: the path a follow asks
+/// about before opening. `None` for a name that stays inside, whose file a
+/// [`Resolver`] looks for instead.
+///
+/// `dir` is the document's folder (empty means the working directory) and
+/// `root` the folder being read, when there is one.
+#[must_use]
+pub fn outside_target(dir: &Path, root: Option<&Path>, bare: &str) -> Option<PathBuf> {
+    let bounds = Bounds::new(dir, root);
+    let name = Path::new(bare);
+    if bounds.admit(name).is_some() {
+        return None;
+    }
+    let here = Some(dir)
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let here = here.canonicalize().unwrap_or_else(|_| here.to_path_buf());
+    let mut target = fold_lexically(&here.join(name));
+    if target.extension().is_none() {
+        target.as_mut_os_string().push(".md");
+    }
+    Some(target)
+}
+
 /// Resolve a wikilink target to a markdown file, or `None` — never an error.
 ///
 /// One target. A caller with a document's worth of them keeps a

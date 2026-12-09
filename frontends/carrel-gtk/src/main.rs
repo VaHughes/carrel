@@ -31,8 +31,6 @@ const CONTROLLER: &str = include_str!("controller.js");
 /// one: one letter in a large document is hundreds of thousands of ranges,
 /// and every one goes to the page in a single script.
 const MAX_PAINTED: usize = 20_000;
-/// Reading speed for the time-left estimate: the terminal reader's figure.
-const READING_WPM: u32 = 200;
 
 struct Widgets {
     window: gtk::ApplicationWindow,
@@ -105,17 +103,9 @@ impl Reader {
             self.w.status.set_label("");
             return;
         };
-        let left = f64::from(o.words) * (1.0 - f64::from(s.permille) / 1000.0);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let minutes = (left / f64::from(READING_WPM)).ceil() as u32;
-        let left = match minutes {
-            0 => "the end".to_string(),
-            1 => "1 min left".to_string(),
-            n => format!("{n} min left"),
-        };
         self.w
             .status
-            .set_label(&format!("{}% · {left}", s.permille / 10));
+            .set_label(&reading::progress(o.words, s.permille));
     }
 
     /// Load a page this reader built. Its address is remembered so that the
@@ -215,24 +205,18 @@ impl Reader {
         at: Option<u32>,
     ) {
         self.save_position();
+        let heading = fragment
+            .as_deref()
+            .and_then(|f| carrel_state::links::fragment_target(&opened.doc, f));
         let land = at
-            .or_else(|| {
-                fragment
-                    .as_deref()
-                    .and_then(|f| opened.doc.fragment_target(f))
-            })
+            .or(heading)
             .or_else(|| {
                 let dir = carrel_state::state::state_dir()?;
                 let place = carrel_state::state::load_position_in(&dir, &opened.path)?;
                 Some(place.resolve(&opened.doc).0)
             })
             .unwrap_or(0);
-        if fragment.is_some()
-            && opened
-                .doc
-                .fragment_target(fragment.as_deref().unwrap_or(""))
-                .is_none()
-        {
+        if fragment.is_some() && heading.is_none() {
             self.note(&format!(
                 "No heading #{} in this document.",
                 fragment.unwrap_or_default()

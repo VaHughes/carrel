@@ -10,6 +10,7 @@ use std::{
 };
 
 use carrel_core::{Document, LinkId, NodeKind, html};
+use carrel_state::links;
 
 /// The largest document the desktop reader opens.
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -121,34 +122,14 @@ fn shell(body: &str, dark: bool) -> String {
     )
 }
 
-/// The `src` an image may load from, or `None`: a URL with a scheme is
-/// never fetched, and a path must name a regular file inside `root`.
+/// The `src` an image may load from, or `None`: the terminal reader's rule
+/// ([`links::local_image`], [`links::escapes_root`]), and a path must name
+/// a regular file. A root that no longer exists (renamed while open) lets
+/// nothing in, where `escapes_root` alone would let everything.
 fn image_source(dir: &Path, root: &Path, url: &str) -> Option<String> {
-    if has_scheme(url) || url.starts_with("//") {
-        return None;
-    }
-    let bare = url.split(['?', '#']).next().unwrap_or(url);
-    if bare.is_empty() {
-        return None;
-    }
-    let path = carrel_state::links::resolve_local(dir, bare)
-        .canonicalize()
-        .ok()?;
-    let root = root.canonicalize().ok()?;
-    (path.starts_with(&root) && path.is_file()).then(|| file_uri(&path))
-}
-
-/// `scheme:` at the start of a destination — `https:`, `mailto:` — and not
-/// a Windows-looking `C:` or a relative path holding a colon later on.
-fn has_scheme(dest: &str) -> bool {
-    let Some((scheme, _)) = dest.split_once(':') else {
-        return false;
-    };
-    scheme.len() > 1
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    root.canonicalize().ok()?;
+    let path = links::local_image(Some(dir), url)?.canonicalize().ok()?;
+    (!links::escapes_root(root, &path) && path.is_file()).then(|| file_uri(&path))
 }
 
 /// A `file://` URI for an absolute path, every byte outside the unreserved
@@ -261,8 +242,11 @@ pub fn link_action(opened: &Opened, root: &Path, id: u32) -> LinkAction {
         return LinkAction::Nowhere("That link is no longer in the document.".into());
     };
     let dest: &str = dest;
-    if has_scheme(dest) {
-        return LinkAction::Copy(dest.to_string());
+    if links::has_scheme(dest) {
+        return match links::copyable_url(dest) {
+            Some(url) => LinkAction::Copy(url),
+            None => LinkAction::Nowhere("That link is too long to copy.".into()),
+        };
     }
     let dir = opened.path.parent().unwrap_or(Path::new("."));
     let (bare, fragment) = match dest.split_once('#') {
@@ -273,7 +257,7 @@ pub fn link_action(opened: &Opened, root: &Path, id: u32) -> LinkAction {
         let Some(frag) = fragment else {
             return LinkAction::Nowhere("That link points nowhere.".into());
         };
-        return match opened.doc.fragment_target(&frag) {
+        return match links::fragment_target(&opened.doc, &frag) {
             Some(at) => LinkAction::Jump(at),
             None => LinkAction::Nowhere(format!(
                 "No heading #{} in this document.",
@@ -282,17 +266,31 @@ pub fn link_action(opened: &Opened, root: &Path, id: u32) -> LinkAction {
         };
     }
     let path = if opened.doc.is_wikilink(LinkId(id)) {
-        match carrel_state::wiki::resolve(bare, dir, &[]) {
+        // The terminal reader's rule: a note is looked for beside this
+        // document, or at the path its name spells when that stays inside
+        // the folder being read; a name that leads out of it is asked about
+        // before anything there is looked at.
+        let found = carrel_state::wiki::Resolver::new(dir, &[])
+            .within(Some(root))
+            .resolve(bare);
+        match found {
             Some(path) => path,
             None => {
-                return LinkAction::Nowhere(format!(
-                    "No note named {} next to this one.",
-                    carrel_state::clip::line(bare)
-                ));
+                return match carrel_state::wiki::outside_target(dir, Some(root), bare) {
+                    Some(path) => LinkAction::Open {
+                        path,
+                        fragment,
+                        outside: true,
+                    },
+                    None => LinkAction::Nowhere(format!(
+                        "No note named {} beside this document.",
+                        carrel_state::clip::line(bare)
+                    )),
+                };
             }
         }
     } else {
-        carrel_state::links::resolve_local(dir, bare)
+        links::resolve_local(dir, bare)
     };
     if path.is_dir() {
         return LinkAction::Nowhere(format!("{} is a folder; Carrel opens files.", shown(&path)));
@@ -308,7 +306,7 @@ pub fn link_action(opened: &Opened, root: &Path, id: u32) -> LinkAction {
     if opened.path.canonicalize().is_ok_and(|me| me == path) {
         return match fragment
             .as_deref()
-            .map(|f| (f, opened.doc.fragment_target(f)))
+            .map(|f| (f, links::fragment_target(&opened.doc, f)))
         {
             None => LinkAction::Jump(0),
             Some((_, Some(at))) => LinkAction::Jump(at),
@@ -345,7 +343,7 @@ pub fn copied_note(url: &str) -> String {
 pub fn link_destination(opened: &Opened, id: u32) -> Option<String> {
     let dest: &str = opened.doc.links.get(id as usize)?;
     let shown = carrel_state::clip::line(dest);
-    Some(if has_scheme(dest) {
+    Some(if links::has_scheme(dest) {
         format!("{shown} — click to copy")
     } else {
         shown
@@ -405,6 +403,21 @@ pub fn outline(doc: &Document) -> Vec<Heading> {
 #[must_use]
 pub fn section_row(headings: &[Heading], at: u32) -> Option<usize> {
     headings.partition_point(|h| h.at <= at).checked_sub(1)
+}
+
+/// The idle status line: how far, and how long is left, by the terminal
+/// reader's estimate ([`carrel_state::text::minutes_left`]). Under half a
+/// minute it says nothing more, as the terminal does, until the bottom.
+#[must_use]
+pub fn progress(words: u32, permille: u16) -> String {
+    let words = usize::try_from(words).unwrap_or(usize::MAX);
+    let left = match carrel_state::text::minutes_left(words, f64::from(permille) / 1000.0) {
+        Some(1) => " · 1 min left".to_string(),
+        Some(n) => format!(" · {n} min left"),
+        None if permille >= 1000 => " · the end".to_string(),
+        None => String::new(),
+    };
+    format!("{}%{left}", permille / 10)
 }
 
 /// The reading position after the page reports where its top is. A report
@@ -642,6 +655,76 @@ mod tests {
             assert!(matches!(act(7), LinkAction::Open { outside: true, .. }));
         }
         assert!(matches!(act(99), LinkAction::Nowhere(_)));
+    }
+
+    #[test]
+    fn links_follow_the_terminal_readers_rules() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("Shared.md"), "# s").unwrap();
+        let long = format!("https://e.org/{}", "x".repeat(carrel_state::links::MAX_URL));
+        let src = format!(
+            "# Café\n\n[[../b/Shared]] [[../../far]] [[nobody]] [c](#caf%C3%A9) \
+             [esc](https://e.org/&#27;[2Jx) [long]({long})"
+        );
+        let here = a.join("doc.md");
+        std::fs::write(&here, &src).unwrap();
+        let o = open(&here, &src, &root);
+        let act = |i| link_action(&o, &root, i);
+        // A note elsewhere in the folder being read, not only beside this one.
+        assert!(
+            matches!(act(0), LinkAction::Open { ref path, outside: false, .. } if path.ends_with("b/Shared.md")),
+            "{:?}",
+            act(0)
+        );
+        // A name leading out of the folder is asked about, never looked for:
+        // nothing exists there, and the question comes all the same.
+        assert_eq!(
+            act(1),
+            LinkAction::Open {
+                path: base.path().canonicalize().unwrap().join("far.md"),
+                fragment: None,
+                outside: true,
+            }
+        );
+        assert!(matches!(act(2), LinkAction::Nowhere(m) if m.contains("nobody")));
+        assert_eq!(act(3), LinkAction::Jump(0));
+        // What reaches the clipboard is what the terminal would copy.
+        assert_eq!(act(4), LinkAction::Copy("https://e.org/[2Jx".into()));
+        assert!(matches!(act(5), LinkAction::Nowhere(m) if m.contains("too long")));
+    }
+
+    #[test]
+    fn an_image_with_a_query_loads_as_it_does_on_github() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pic.png"), "png").unwrap();
+        let src = "![p](pic.png?raw=true)";
+        let o = open(&dir.path().join("doc.md"), src, dir.path());
+        let uri = file_uri(&dir.path().canonicalize().unwrap().join("pic.png"));
+        assert!(document_html(&o, false).contains(&format!("<img src=\"{uri}\"")));
+    }
+
+    #[test]
+    fn progress_rounds_as_the_terminal_does() {
+        assert_eq!(progress(4000, 0), "0% · 20 min left");
+        assert_eq!(progress(4000, 360), "36% · 13 min left");
+        assert_eq!(progress(300, 500), "50% · 1 min left");
+        // Twelve seconds left, which rounding up called "1 min left".
+        assert_eq!(progress(4000, 990), "99%");
+        assert_eq!(progress(4000, 1000), "100% · the end");
+        assert_eq!(progress(0, 0), "0%");
+    }
+
+    #[test]
+    fn a_root_that_has_gone_lets_no_image_in() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::write(base.path().join("pic.png"), "png").unwrap();
+        let gone = base.path().join("renamed-away");
+        assert_eq!(image_source(base.path(), &gone, "pic.png"), None);
+        assert!(image_source(base.path(), base.path(), "pic.png").is_some());
     }
 
     #[test]

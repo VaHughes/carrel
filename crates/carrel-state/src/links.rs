@@ -124,6 +124,103 @@ pub fn resolve_local(dir: &Path, bare: &str) -> PathBuf {
         .unwrap_or_else(|| dir.join(names.get(1).unwrap_or(&names[0])))
 }
 
+// What a document's links and images may make a reader do. Both readers
+// call these, so a rule cannot drift between them: the desktop kept its own
+// copies for a while, and they had already come to differ.
+
+/// Does this destination carry a URI scheme at all?
+///
+/// RFC 3986: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )` before the colon.
+/// Two characters minimum, so a Windows-shaped `C:\path` stays a path.
+#[must_use]
+pub fn has_scheme(dest: &str) -> bool {
+    let Some((scheme, _)) = dest.split_once(':') else {
+        return false;
+    };
+    scheme.len() >= 2
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// The longest URL either reader puts on the clipboard or in a hyperlink. A
+/// document that wants more than this is not describing a link a person
+/// meant to follow.
+pub const MAX_URL: usize = 2048;
+
+/// A link's address as it may go on the clipboard: one line, no control
+/// characters (it is pasted into a shell as often as into a browser), or
+/// `None` when nothing is left or it is longer than [`MAX_URL`].
+#[must_use]
+pub fn copyable_url(dest: &str) -> Option<String> {
+    let url = crate::clip::line(dest);
+    (!url.is_empty() && url.len() <= MAX_URL).then_some(url)
+}
+
+/// Does `target` resolve outside `root`? The one containment rule, shared by
+/// links and images, so a document cannot reach a file through `![](…)`
+/// that `[](…)` would have to ask about first.
+///
+/// Both paths are canonicalized, so a symlink pointing out of the tree is
+/// caught too. A target that cannot be canonicalized does not exist, and
+/// whatever opens it next reports that itself.
+#[must_use]
+pub fn escapes_root(root: &Path, target: &Path) -> bool {
+    let (Ok(root), Ok(target)) = (root.canonicalize(), target.canonicalize()) else {
+        return false;
+    };
+    !target.starts_with(&root)
+}
+
+/// The file an image's address names, beside a document in `dir`, or `None`
+/// when it names no local file.
+///
+/// An address with a scheme (`https:`, `data:`, `file:`) or a host
+/// (`//cdn…`) is never fetched: the reader sends nothing anywhere. A
+/// `#fragment` is dropped, and the rest is read as a link destination is
+/// ([`resolve_local`]), so `pic.png?raw=true` and `my%20pic.png` load as
+/// they do on GitHub, unless a file is really called that. An absolute path is taken as written; a relative one
+/// needs `dir`. Whether the file may be read is [`escapes_root`]'s question,
+/// asked by the caller of the path this returns.
+#[must_use]
+pub fn local_image(dir: Option<&Path>, url: &str) -> Option<PathBuf> {
+    let bare = url.split('#').next().unwrap_or(url);
+    // The path as a file system would read it: no query, no escapes. Judged
+    // in that form too, so `%2F%2Fhost` is a host and `?x` is nothing.
+    let path = bare.split('?').next().unwrap_or(bare);
+    let path = percent_decoded(path).unwrap_or_else(|| path.to_string());
+    if path.is_empty()
+        || [url, path.as_str()]
+            .iter()
+            .any(|p| has_scheme(p) || p.starts_with("//"))
+    {
+        return None;
+    }
+    let within = if Path::new(&path).is_absolute() {
+        Path::new("")
+    } else {
+        dir?
+    };
+    // The name as written wins, `#` and all: a file may be `issue#12.png`.
+    if bare != url {
+        let whole = resolve_local(within, url);
+        if whole.exists() {
+            return Some(whole);
+        }
+    }
+    Some(resolve_local(within, bare))
+}
+
+/// Where `#frag` lands in `doc`: a heading's slug as written, else
+/// percent-decoded, since a link to a heading with an accent in it is
+/// written `#caf%C3%A9` by every tool that writes links.
+#[must_use]
+pub fn fragment_target(doc: &carrel_core::Document, frag: &str) -> Option<u32> {
+    doc.fragment_target(frag)
+        .or_else(|| percent_decoded(frag).and_then(|f| doc.fragment_target(&f)))
+}
+
 /// Skip anything larger, exactly as the content grep does.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -626,5 +723,107 @@ mod tests {
             let rx = spawn(entries, target, 3);
             assert_eq!(drain(&rx), (MAX_HITS, capped), "{linkers} linkers, listed");
         }
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn a_scheme_is_two_or_more_letters_before_a_colon() {
+        for yes in [
+            "https://x",
+            "mailto:a@b",
+            "javascript:alert(1)",
+            "x-y.z+w:1",
+        ] {
+            assert!(has_scheme(yes), "{yes}");
+        }
+        for no in [
+            "C:\\x",
+            "notes.md",
+            "a/b:c",
+            "1x:y",
+            ":x",
+            "",
+            "dir/http://x",
+        ] {
+            assert!(!has_scheme(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_url_is_copied_clean_and_only_up_to_the_cap() {
+        assert_eq!(
+            copyable_url("https://x/\u{1b}[31m?a").as_deref(),
+            Some("https://x/[31m?a")
+        );
+        let at_cap = format!("https://x/{}", "a".repeat(MAX_URL - 10));
+        assert_eq!(copyable_url(&at_cap).map(|u| u.len()), Some(MAX_URL));
+        assert_eq!(copyable_url(&format!("{at_cap}a")), None);
+        assert_eq!(copyable_url("\x07"), None);
+    }
+
+    #[test]
+    fn an_image_address_names_a_local_file_or_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        std::fs::write(dir.join("pic.png"), b"").unwrap();
+        std::fs::write(dir.join("my pic.png"), b"").unwrap();
+        let at = |url: &str| local_image(Some(dir), url);
+        assert_eq!(at("pic.png"), Some(dir.join("pic.png")));
+        assert_eq!(at("pic.png?raw=true"), Some(dir.join("pic.png")));
+        assert_eq!(at("pic.png#frame"), Some(dir.join("pic.png")));
+        assert_eq!(at("my%20pic.png"), Some(dir.join("my pic.png")));
+        // A missing file is still named, so the reader can say it is missing.
+        assert_eq!(at("gone.png"), Some(dir.join("gone.png")));
+        assert_eq!(at("../up.png"), Some(dir.join("../up.png")));
+        assert_eq!(at("/abs/x.png"), Some(PathBuf::from("/abs/x.png")));
+        for remote in [
+            "https://x/a.png",
+            "data:image/png;base64,AA",
+            "file:///etc/x.png",
+            "//cdn.example/a.png",
+            "#only",
+            "",
+        ] {
+            assert_eq!(at(remote), None, "{remote}");
+        }
+        std::fs::write(dir.join("issue#12.png"), b"").unwrap();
+        assert_eq!(at("issue#12.png"), Some(dir.join("issue#12.png")));
+        for nothing in ["%2F%2Fcdn.example/a.png", "?x", "#x", "%68ttps://x/a.png"] {
+            assert_eq!(at(nothing), None, "{nothing}");
+        }
+        // No folder (a pipe): relative addresses name nothing.
+        assert_eq!(local_image(None, "pic.png"), None);
+        assert_eq!(
+            local_image(None, "/abs/x.png"),
+            Some(PathBuf::from("/abs/x.png"))
+        );
+    }
+
+    #[test]
+    fn a_target_through_a_symlink_out_of_the_root_escapes_it() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(t.path().join("out.png"), b"").unwrap();
+        std::fs::write(root.join("in.png"), b"").unwrap();
+        std::os::unix::fs::symlink(t.path().join("out.png"), root.join("link.png")).unwrap();
+        assert!(!escapes_root(&root, &root.join("in.png")));
+        assert!(escapes_root(&root, &root.join("link.png")));
+        assert!(escapes_root(&root, &root.join("../out.png")));
+        // Missing: not judged here; opening it says so.
+        assert!(!escapes_root(&root, &root.join("../gone.png")));
+    }
+
+    #[test]
+    fn a_fragment_matches_as_written_or_percent_decoded() {
+        let doc = carrel_core::Document::parse("# Intro\n\ntext\n\n# Café\n");
+        let cafe = doc.fragment_target("café").unwrap();
+        assert_eq!(fragment_target(&doc, "intro"), Some(0));
+        assert_eq!(fragment_target(&doc, "caf%C3%A9"), Some(cafe));
+        assert_eq!(fragment_target(&doc, "nope"), None);
     }
 }

@@ -29,21 +29,8 @@ pub enum Outcome {
     Quit,
 }
 
-/// Does `target` resolve outside `root`? The one containment rule, shared by
-/// links ([`App::escapes_library`]) and images (`images::contain`), so a
-/// document cannot reach a file through `![](…)` that `[](…)` would have to
-/// ask about first.
-///
-/// Both paths are canonicalized, so a symlink pointing out of the tree is
-/// caught too. A target that cannot be canonicalized does not exist, and
-/// whatever opens it next reports that itself.
-#[must_use]
-pub fn escapes_root(root: &Path, target: &Path) -> bool {
-    let (Ok(root), Ok(target)) = (root.canonicalize(), target.canonicalize()) else {
-        return false;
-    };
-    !target.starts_with(&root)
-}
+/// The one containment rule, shared with the desktop reader.
+pub use carrel_state::links::escapes_root;
 
 /// The root a file opened directly is read within: the folder you are
 /// standing in when the file lies inside it, else the file's own folder.
@@ -856,7 +843,7 @@ pub const PAD_BOTTOM: u16 = 1;
 /// not a measurement, and a config key would imply a precision it does not
 /// have. Code blocks and tables read slower than prose, so a code-heavy
 /// document will over-estimate; that is accepted.
-pub const READING_WPM: usize = 200;
+pub const READING_WPM: usize = carrel_state::text::READING_WPM as usize;
 
 /// How often auto-read (`A`) asks for the next row. The event loop owns the
 /// clock; this only documents the pace. 300 ms is two hundred rows a minute
@@ -2981,21 +2968,7 @@ impl App {
     /// follow asks about before opening. `None` for a name that stays
     /// inside, whose file the resolver has already looked for.
     fn wiki_outside(&self, bare: &str) -> Option<PathBuf> {
-        let dir = self.doc_dir();
-        let bounds = crate::wiki::Bounds::new(&dir, self.library_root());
-        let name = Path::new(bare);
-        if bounds.admit(name).is_some() {
-            return None;
-        }
-        let here = Some(dir)
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let here = here.canonicalize().unwrap_or(here);
-        let mut target = crate::wiki::fold_lexically(&here.join(name));
-        if target.extension().is_none() {
-            target.as_mut_os_string().push(".md");
-        }
-        Some(target)
+        crate::wiki::outside_target(&self.doc_dir(), self.library_root(), bare)
     }
 
     /// Which links lead nowhere, so the painter can say so before a click
@@ -3366,9 +3339,7 @@ impl App {
             return None;
         }
         let read = f64::from(self.view.scroll_row.min(max)) / f64::from(max);
-        #[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)]
-        let left = ((self.words as f64) * (1.0 - read) / (READING_WPM as f64)).round() as usize;
-        (left >= 1).then_some(left)
+        carrel_state::text::minutes_left(self.words, read).map(|m| m as usize)
     }
 
     /// The prose column's left edge for this app's geometry.
@@ -7475,27 +7446,7 @@ fn link_step(app: &mut App, n: i32, h: u16) -> Outcome {
     Outcome::Redraw
 }
 
-/// The longest URL carrel will put on the clipboard.
-///
-/// The same cap the OSC 8 pass uses, for the same reason: a document that
-/// wants more than this is not describing a link a person meant to follow.
-const MAX_URL: usize = 2048;
-
-/// Does this destination carry a URI scheme at all?
-///
-/// RFC 3986: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )` before the colon.
-/// Two characters minimum, so a Windows-shaped `C:\path` stays a path.
-#[must_use]
-pub(crate) fn has_scheme(dest: &str) -> bool {
-    let Some((scheme, _)) = dest.split_once(':') else {
-        return false;
-    };
-    scheme.len() >= 2
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-}
+pub(crate) use carrel_state::links::has_scheme;
 
 /// Fold or unfold whatever `byte` is inside, if it is inside anything
 /// foldable. `true` when something changed.
@@ -7546,12 +7497,11 @@ fn fold_at(app: &mut App, byte: u32) -> bool {
 /// pass strips them, because the clipboard is pasted into a shell as often as
 /// into a browser and a URL never legitimately contains one.
 fn copy_link(app: &mut App, dest: &str) -> Outcome {
-    let url = Clip::line(dest);
-    if url.is_empty() || url.len() > MAX_URL {
+    let Some(url) = carrel_state::links::copyable_url(dest) else {
         app.note = Some("that link is too long to copy".to_string());
         return Outcome::Redraw;
-    }
-    app.clipboard = Some(url);
+    };
+    app.clipboard = Some(Clip::line(&url));
     app.note = Some("copied the link".to_string());
     Outcome::Redraw
 }
@@ -8037,11 +7987,7 @@ fn jump_to_line(app: &mut App, line: u32) {
 fn jump_to_fragment(app: &mut App, frag: &str) -> bool {
     // As written, then percent-decoded: a link to a heading with an accent
     // in it is written `#caf%C3%A9` by every tool that writes links.
-    let target = app
-        .doc
-        .fragment_target(frag)
-        .or_else(|| crate::links::percent_decoded(frag).and_then(|f| app.doc.fragment_target(&f)));
-    let Some(at) = target else {
+    let Some(at) = crate::links::fragment_target(&app.doc, frag) else {
         app.note = Some(format!("no such section: #{frag}"));
         return false;
     };
@@ -10853,7 +10799,7 @@ mod tests {
     #[test]
     fn an_absurd_url_is_refused_rather_than_copied() {
         let mut a = App::new("f.md".into(), Document::parse("x\n"), 40, 10);
-        let long = format!("https://example.com/{}", "a".repeat(MAX_URL));
+        let long = format!("https://example.com/{}", "a".repeat(crate::links::MAX_URL));
         copy_link(&mut a, &long);
         assert!(a.clipboard.is_none());
         assert_eq!(a.note.as_deref(), Some("that link is too long to copy"));

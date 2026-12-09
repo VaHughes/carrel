@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner calls)
+Last updated: 2026-12-09 (one link policy for both readers; 2026.12.9 prepared)
 
 ## Current state
 
@@ -54,7 +54,20 @@ Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner 
 
 ## Recently completed
 
-- **Unreleased (2026-12-08).** The desktop reader v1: the core's HTML emitter
+- **2026.12.9 (2026-12-09): one link policy for both readers.** `carrel-state` now holds
+  `links::{has_scheme, copyable_url, MAX_URL, escapes_root, local_image,
+  fragment_target}`, `wiki::outside_target` and `text::{READING_WPM, minutes_left}`;
+  the terminal and the desktop call them and keep no copies. Behavior changes: terminal
+  images load through `?query` and `%20` (a name as written, `#` included, still wins),
+  and `//host`, `file:` and encoded hosts are refused; the image viewer says why an image
+  has no file; desktop wikilinks resolve within the folder being read and ask before
+  leaving it; desktop heading fragments try the percent-decoded form; desktop copies are
+  cleaned of control characters (raw ESC reached the clipboard before) and capped at
+  2,048 bytes; desktop time left rounds as the terminal does; a desktop root that no
+  longer exists lets no image in. Every new test was break-checked against HEAD; a
+  fresh-context review found six defects in the first cut, all fixed. The 2026.11.24
+  backports were retired from every recipe.
+- **2026.12.9 (2026-12-08 work).** The desktop reader v1: the core's HTML emitter
   (`carrel-core/src/html.rs`) writes a segment table, one text node per doc-byte range,
   checked by a test that parses the HTML back; the desktop maps search hits and the
   reading position through it. Links open or copy, an outline, find painted with the CSS
@@ -64,7 +77,7 @@ Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner 
   files`, and the fuzzy filter ranks a whole word above the same letters scattered.
   `open_failure_reason` moved to `carrel-state::text` so both frontends say it alike.
 
-- **Unreleased (2026-12-03).** The GTK4 + WebKitGTK preview opens a local file from
+- **2026.12.9 (2026-12-03 work).** The GTK4 + WebKitGTK preview opens a local file from
   the command line or file chooser. The terminal reader keeps the exact visible cell
   or rule when resizing an empty single-column table in card view. The folder picker
   keeps its “here” label beside long names when space permits.
@@ -76,7 +89,7 @@ Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner 
   source AUR and Nix recipes each passed 1,873 tests on the patched 2026.11.24 tag,
   and both packaged binaries rendered Markdown.
 
-- Unreleased (2026-11-21) — **a second adversarial hunt: eight hunters, five fixers, then
+- Released in 2026.11.24 (2026-11-21) — **a second adversarial hunt: eight hunters, five fixers, then
   six rounds of cold review of the fixes.** Hunters: cargo-fuzz over core with invariant
   oracles, a random-sequence fuzzer over the real key and mouse dispatchers, a black-box pty
   tester, a security hunter, a performance hunter, a documentation-versus-behavior checker
@@ -138,7 +151,7 @@ Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner 
     scripts piped into `grep -q` under `pipefail` and failed at random; they read to the
     end now.
 
-- Unreleased (2026-11-14, afternoon) — **the open items cleared, each through its own
+- Released in 2026.11.24 (2026-11-14, afternoon) — **the open items cleared, each through its own
   cold review.** Built on the owner's two decisions (outside images: click to show, per
   image; Ctrl-W/Ctrl-U in every text input):
   - *Outside images:* a click opens the lightbox, which names the file (relative path,
@@ -162,7 +175,7 @@ Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner 
   Gates: **1,677 tests**, zero-warning clippy on 1.97, fmt, discipline, packaging,
   `cargo doc -D warnings`, MSRV 1.95; parse 1.6 ms/MB, height pass 5.5 ms/MB.
 
-- Unreleased (2026-11-14) — **an adversarial bug hunt: seven hunters, then cold reviews
+- Released in 2026.11.24 (2026-11-14) — **an adversarial bug hunt: seven hunters, then cold reviews
   of the fixes.** Two fuzzers (cargo-fuzz over core, a random-sequence harness over the
   TUI state machine), a black-box pty tester, a terminal-escape and security hunter, a
   hostile-filesystem hunter and two cold code reviewers found about forty reproduced
@@ -232,7 +245,7 @@ Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner 
     pushes passed locally and failed CI on `duration_suboptimal_units`. Run clippy as
     `cargo +1.97 clippy` (DEVELOPMENT.md).
 
-- Unreleased (2026-11-11) — **small reading improvements, with no new dependencies or
+- Released in 2026.11.24 (2026-11-11) — **small reading improvements, with no new dependencies or
   settings.** All five local gates passed: **1,472 tests passed, zero failed, two
   intentionally ignored**, zero-warning Clippy on Rust 1.97.1 and 1.99.1, formatting,
   discipline and packaging. All targets also check on Rust 1.95.0 (MSRV) and 1.97.1.
@@ -273,7 +286,7 @@ Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner 
     A mutation-checked property also covers search and bookmark validity during partial rewrites.
 
 
-- Unreleased (2026-11-02) — **every known defect fixed**, each test-first and each test
+- Released in 2026.11.24 (2026-11-02) — **every known defect fixed**, each test-first and each test
   break-checked against the old behavior, then cold-reviewed by an agent that found two
   regressions (both fixed, below). Left as is: a bare URL in image alt text becomes a
   link, as a `www.` one always has.
@@ -320,7 +333,7 @@ Last updated: 2026-12-08 (desktop reader v1, the file-list defects, three owner 
     load (reproduced 4 in 120). `TerminalGuard::drop` ends that path as the hang-up it is
     (129), never during a panic. The test now keeps carrel's stderr.
 
-- Unreleased (2026-10-31) — **ready for a second frontend, and three limits cleared.**
+- Released in 2026.11.24 (2026-10-31) — **ready for a second frontend, and three limits cleared.**
   - *A third crate, `carrel-state`*, for what every frontend shares above the model:
     `Intent` (109 document-addressed intents; the terminal's 24 chrome actions stay in its
     `Action`, converted by exhaustive matches both ways), and persistence and file
@@ -584,11 +597,9 @@ decision — do not propose them):
    Terminal Trove: still PNG and reproducible capture are now ready (`assets/screenshot.png`).
    awesome-tuis: not before 2027-02-12
    (six-month minimum age). awesome-cli-apps: archived, skip.
-4. **Before the next release:** retire both 2026.11.24 backports from the source AUR and Nix recipes,
-   regenerate `SRCINFO-carrel`, remove the two patch files, drop COPR’s `Patch0`
-   and reset its `Release:` to 1. Repository secrets
-   (`CARGO_REGISTRY_TOKEN`, `HOMEBREW_TAP_DEPLOY_KEY`, `COPR_CONFIG`) all worked at
-   2026.11.24; the COPR token expires 2027-02-12.
+4. **Repository secrets** (`CARGO_REGISTRY_TOKEN`, `HOMEBREW_TAP_DEPLOY_KEY`,
+   `COPR_CONFIG`) all worked at 2026.11.24; the COPR token expires 2027-02-12. The
+   2026.11.24 backports were retired from every recipe for 2026.12.9.
 
 Known terminal reader limits:
 
@@ -684,17 +695,26 @@ shares `carrel-core` and `carrel-state` and keeps its own small state in
   Watch for it all the same.
 - Right-click is trimmed to Copy and Select All in code, but not exercised (no pointer
   in the test session).
-- The desktop repeats three pieces of the terminal reader's link policy instead of
-  sharing them: `has_scheme`, the 200-words-a-minute figure, and the image root check
-  (`reading.rs` against `app.rs` and `images.rs`). They already differ in two places: the
-  desktop copies URLs of any length (the terminal caps them at 2,048 bytes), and
-  resolves wikilinks without the file list's index, so it finds only notes beside the
-  document. Moving them into `carrel-state` is the fix.
+- The link policy is shared (`carrel-state`'s `links` and `wiki`, 2026-12-09). Two
+  link behaviors are still the terminal's alone: a `#L12` fragment (a line of the file),
+  and a wikilink fragment written as heading text (`[[Note#Some Heading]]`), which the
+  desktop matches only as a slug. The desktop has no file list, so its wikilinks have no
+  index: a bare `[[Name]]` finds a note beside the document, and a path
+  (`[[../b/Name]]`) one elsewhere in the folder being read.
+- A loose file in the home folder is its own root on the desktop, so every link from
+  it, wikilinks included, asks before opening a sibling.
+- The headless sway session takes no pointer input (`seat … cursor` clicks do not
+  arrive), and on 2026-12-09 it stopped repainting after the first keyboard change, so
+  following a link in a real window has not been driven end to end.
 - Not in the desktop v1, by the owner's scope: bookmarks, notes, the file list, tags,
   backlinks, diagrams drawn as pictures, math typeset beyond the terminal's text.
 
 ## Recent decisions
 
+- 2026-12-09: **one link policy** (owner): both readers round time left (quiet under half
+  a minute; the desktop says "the end" only at 100%); both load `pic.png?raw=true` and
+  `my%20pic.png`; desktop wikilinks follow the terminal's folder rule and ask before
+  leaving the folder.
 - 2026-12-08: **Alt-letter is Esc in every keymap that types nothing** (owner), so
   Esc-then-`j` arriving in one read on a slow link closes what Esc would; the `j` is still
   lost. Maps that take typed text keep Alt-letter inert.

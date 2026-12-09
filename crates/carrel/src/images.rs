@@ -311,12 +311,13 @@ pub enum ImageMsg {
 }
 
 /// The image blocks worth decoding: local paths only, resolved against the
-/// document's own directory.
+/// document's own directory by the rule the desktop reader shares
+/// ([`carrel_state::links::local_image`]).
 ///
 /// Remote URLs are **never fetched** — the reader sends nothing anywhere, and
-/// their blocks simply render alt text. `data:` URIs are skipped for the same
-/// reason `file://` is not special-cased: markdown images in documents worth
-/// reading are relative paths.
+/// their blocks simply render alt text. `data:` and `file:` addresses are
+/// skipped with them: markdown images in documents worth reading are
+/// relative paths.
 #[must_use]
 pub fn local_image_requests(doc: &Document, base: Option<&Path>) -> Vec<(BlockIdx, PathBuf)> {
     let mut out = Vec::new();
@@ -325,17 +326,8 @@ pub fn local_image_requests(doc: &Document, base: Option<&Path>) -> Vec<(BlockId
         let NodeKind::Image { url } = &doc.node_for_block(block).kind else {
             continue;
         };
-        if url.contains("://") || url.starts_with("mailto:") || url.starts_with("data:") {
+        let Some(resolved) = carrel_state::links::local_image(base, url) else {
             continue;
-        }
-        let path = Path::new(&**url);
-        let resolved = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            match base {
-                Some(dir) => dir.join(path),
-                None => continue,
-            }
         };
         out.push((block, resolved));
     }
@@ -525,6 +517,24 @@ mod tests {
         let reqs = local_image_requests(&doc, Some(Path::new("/docs")));
         assert_eq!(reqs.len(), 1, "{reqs:?}");
         assert_eq!(reqs[0].1, Path::new("/docs/pic.png"));
+    }
+
+    #[test]
+    fn a_query_or_an_encoded_space_still_names_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pic.png"), b"").unwrap();
+        std::fs::write(dir.path().join("my pic.png"), b"").unwrap();
+        let doc = Document::parse(
+            "![a](pic.png?raw=true)\n\n![b](my%20pic.png)\n\n![c](//cdn.example/x.png)\n\n![d](file:///etc/x.png)\n",
+        );
+        let reqs: Vec<_> = local_image_requests(&doc, Some(dir.path()))
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(
+            reqs,
+            [dir.path().join("pic.png"), dir.path().join("my pic.png")]
+        );
     }
 
     #[test]

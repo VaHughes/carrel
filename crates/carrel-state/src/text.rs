@@ -137,6 +137,28 @@ pub fn open_failure_reason(e: &std::io::Error) -> String {
     }
 }
 
+/// Reading speed for every time estimate, in words a minute. Deliberately
+/// not configurable: it is a hint, and one figure keeps both readers and the
+/// file list's "continue reading" row saying the same thing.
+pub const READING_WPM: u32 = 200;
+
+/// Minutes left to read `words` words with the fraction `read` (0 to 1)
+/// already read, to the nearest minute; `None` under half a minute, where
+/// "0 min left" would tell a reader nothing.
+#[must_use]
+pub fn minutes_left(words: usize, read: f64) -> Option<u32> {
+    let read = if read.is_nan() {
+        0.0
+    } else {
+        read.clamp(0.0, 1.0)
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let left = words as f64 * (1.0 - read) / f64::from(READING_WPM);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let minutes = left.round().min(f64::from(u32::MAX)) as u32;
+    (minutes >= 1).then_some(minutes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +214,19 @@ mod tests {
             decode_document(b"plain\n".to_vec()).unwrap(),
             ("plain\n".to_string(), 0)
         );
+    }
+
+    #[test]
+    fn minutes_left_rounds_and_goes_quiet_under_half_a_minute() {
+        use super::minutes_left;
+        assert_eq!(minutes_left(4000, 0.36), Some(13));
+        assert_eq!(minutes_left(300, 0.0), Some(2)); // 1.5 rounds up
+        assert_eq!(minutes_left(290, 0.0), Some(1));
+        assert_eq!(minutes_left(99, 0.0), None);
+        assert_eq!(minutes_left(4000, 1.0), None);
+        assert_eq!(minutes_left(0, 0.0), None);
+        assert_eq!(minutes_left(4000, 2.0), None);
+        assert_eq!(minutes_left(4000, -1.0), Some(20));
+        assert_eq!(minutes_left(4000, f64::NAN), Some(20));
     }
 }

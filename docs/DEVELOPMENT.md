@@ -234,7 +234,8 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
   Tests inject scratch state directories. Piped notes stay in memory and export via
   the terminal clipboard; notes never write the document itself.
 - Cache: `$XDG_CACHE_HOME/carrel` — the home-screen index (paths and mtimes only).
-- `READING_WPM` (200) is deliberately not configurable. The home list rescans no sooner
+- `READING_WPM` (200, `carrel_state::text`, shared by both readers) is deliberately not
+  configurable. The home list rescans no sooner
   than `RESCAN_EVERY` (2 s) after a walk ends, and otherwise waits `RESCAN_DUTY` (50) times
   what the last walk cost (the walker's clock plus the main thread's folding), capped at
   `RESCAN_MAX` (5 min) — `main.rs::rescan_pause`. A small tree keeps 2 s freshness; a

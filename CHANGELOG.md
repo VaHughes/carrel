@@ -2,8 +2,16 @@
 
 Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
-## Unreleased
+## 2026.12.9
 
+- **Both readers follow one set of rules for links and images.** An image written
+  `pic.png?raw=true` or `my%20pic.png`, as GitHub READMEs do, now shows in the terminal
+  instead of its alt text. In the desktop reader, a `[[wikilink]]` can reach a note
+  elsewhere in the folder you are reading (`[[../notes/Plan]]`) and asks before leaving
+  it, a link to a heading with an accent in it (`#caf%C3%A9`) lands, a copied web
+  address never carries control characters, and time left is rounded as the terminal
+  rounds it. The image viewer says why an image has no file: remote, piped in, or
+  naming nothing.
 - **The desktop reader can be read in.** Links to Markdown files open (Back returns),
   web links are copied, an outline marks where you are, find paints every match in the
   page, live reload keeps your place, light and dark follow your GTK theme, and your
@@ -21,8 +29,6 @@ Versions are calendar dates, `YYYY.M.D` (Eastern time).
 - Resizing a single-column table in card view keeps the same empty cell or divider
   at the top. The folder picker keeps its current-folder label beside long names
   when there is room.
-- The AUR and Nix source recipes carry the fixes needed to test the 2026.11.24
-  tarball. Both prebuilt AUR packages preserve the released executable byte for byte.
 
 - **The Fedora package builds again.** One test in 2026.11.24 ran `script`(1) without
   checking that it was installed, and Fedora's build machines do not have it, so the COPR

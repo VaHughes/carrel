@@ -23,7 +23,9 @@ Markdown file on the window. It reads local text files up to 16 MiB.
   footnotes and front matter. A `.diff` or `.patch` reads as a document with one section
   per file.
 - **Links**: a link to another Markdown file opens it, landing on its heading when the
-  link names one; **Back** returns to where you were. A web address is copied to the
+  link names one. A `[[wikilink]]` opens the note of that name beside the document, or
+  a path to one elsewhere in the folder you are reading (`[[../notes/Plan]]`); **Back**
+  returns to where you were. A web address is copied to the
   clipboard, never opened: paste it into your browser. A link that leads out of the
   folder you are reading asks first.
 - **Outline**: the sidebar lists the headings and marks the section you are in. Click a

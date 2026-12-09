@@ -503,6 +503,24 @@ fn paint_lightbox(
     }
 }
 
+/// Why an image's address names no file to load, or `None` when it does.
+fn no_image_file(app: &App, url: &str) -> Option<&'static str> {
+    let dir = app.file.as_deref().and_then(std::path::Path::parent);
+    if carrel_state::links::local_image(dir, url).is_some() {
+        return None;
+    }
+    let remote = carrel_state::links::has_scheme(url) || url.starts_with("//");
+    Some(if remote {
+        "remote images are never fetched."
+    } else if dir.is_none()
+        && carrel_state::links::local_image(Some(std::path::Path::new(".")), url).is_some()
+    {
+        "a relative path needs a document file, and this one was piped in."
+    } else {
+        "this image names no file."
+    })
+}
+
 /// What the lightbox says where no picture is, in rows of `body`'s width:
 /// the question over a refused image, else why there is no picture.
 fn lightbox_lines(app: &App, block: BlockIdx, url: &str, body: Rect) -> Vec<String> {
@@ -512,15 +530,8 @@ fn lightbox_lines(app: &App, block: BlockIdx, url: &str, body: Rect) -> Vec<Stri
     }
     let message = if let Some(error) = app.image_errors.get(&block) {
         format!("Cannot display image: {error}")
-    } else if !crate::images::local_image_requests(
-        &app.doc,
-        app.file.as_deref().and_then(std::path::Path::parent),
-    )
-    .iter()
-    .any(|(b, _)| *b == block)
-    {
-        "Image unavailable: remote images are never fetched; relative paths need a document file."
-            .into()
+    } else if let Some(why) = no_image_file(app, url) {
+        format!("Image unavailable: {why}")
     } else {
         "Loading image…".into()
     };
@@ -2473,7 +2484,7 @@ fn paint_row(
                 };
                 // Skip absurd URLs outright — the OSC pass re-emits every
                 // frame, and terminals cap near 2 KiB anyway.
-                if url.is_empty() || url.len() > 2048 {
+                if url.is_empty() || url.len() > crate::links::MAX_URL {
                     continue;
                 }
                 links.push(OscLink {
@@ -5048,6 +5059,25 @@ mod tests {
         let mut t = Terminal::new(TestBackend::new(cols, rows)).unwrap();
         t.draw(|f| draw(f, app)).unwrap();
         t.backend().buffer().clone()
+    }
+
+    #[test]
+    fn the_viewer_says_why_an_image_has_no_file() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("pic.png"), b"").unwrap();
+        let mut app = App::new("d.md".into(), Document::parse("x"), 40, 10);
+        app.file = Some(t.path().join("d.md"));
+        assert_eq!(no_image_file(&app, "pic.png?raw=true"), None);
+        assert_eq!(
+            no_image_file(&app, "https://x/a.png"),
+            Some("remote images are never fetched.")
+        );
+        assert_eq!(no_image_file(&app, "#x"), Some("this image names no file."));
+        app.file = None;
+        assert_eq!(
+            no_image_file(&app, "pic.png"),
+            Some("a relative path needs a document file, and this one was piped in.")
+        );
     }
 
     #[test]

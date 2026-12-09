@@ -1,6 +1,6 @@
 pkgbase = carrel
 	pkgdesc = A quiet place to read your markdown — a terminal markdown reader
-	pkgver = 2026.11.24
+	pkgver = 2026.12.9
 	pkgrel = 1
 	url = https://github.com/VaHughes/carrel
 	arch = x86_64
@@ -8,11 +8,7 @@ pkgbase = carrel
 	license = (MIT OR Apache-2.0) AND MIT AND BSD-3-Clause AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN
 	makedepends = cargo
 	depends = gcc-libs
-	source = carrel-2026.11.24.tar.gz::https://github.com/VaHughes/carrel/archive/v2026.11.24.tar.gz
-	source = carrel-2026.11.24-pty-tests.patch
-	source = carrel-2026.11.24-reader-fixes.patch
+	source = carrel-2026.12.9.tar.gz::https://github.com/VaHughes/carrel/archive/v2026.12.9.tar.gz
 	sha256sums = be0d0fd10bfa5d8de6310e33cc70c6795ab14ea92aa926893fa07ebec60db481
-	sha256sums = 96de9dd2a92e19ac2a33b3e368ceb42ef2b5db395495d277a4b86f55732a4833
-	sha256sums = 6077ea964d01eefb75be3d0f94cc2b798e43aa39c15600b16c479288590bea51
 
 pkgname = carrel

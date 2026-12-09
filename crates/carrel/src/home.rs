@@ -206,14 +206,14 @@ pub fn resume_from(path: PathBuf, permille: Option<u16>, words: Option<u32>) -> 
     if !(10..=990).contains(&permille) {
         return None;
     }
-    let left = f64::from(words.unwrap_or(0)) * (1.0 - f64::from(permille) / 1000.0)
-        / f64::from(u32::try_from(crate::app::READING_WPM).unwrap_or(200));
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let minutes = left.round() as usize;
     Some(Resume {
         path,
         percent: permille / 10,
-        minutes_left: (minutes >= 1).then_some(minutes),
+        minutes_left: carrel_state::text::minutes_left(
+            usize::try_from(words.unwrap_or(0)).unwrap_or(usize::MAX),
+            f64::from(permille) / 1000.0,
+        )
+        .map(|m| m as usize),
     })
 }
 
