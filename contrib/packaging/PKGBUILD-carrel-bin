@@ -16,8 +16,8 @@ provides=('carrel')
 conflicts=('carrel')
 source_x86_64=("$url/releases/download/v$pkgver/carrel-x86_64-unknown-linux-musl.tar.xz")
 source_aarch64=("$url/releases/download/v$pkgver/carrel-aarch64-unknown-linux-musl.tar.xz")
-sha256sums_x86_64=('60e3e83bfb0cc96b7e0ef930f1b48a4117c6b3e6fe7ea6c70d622dd204ff3916')
-sha256sums_aarch64=('47e8785a61ff9c0fb5e30c0b3da4249f77dc59c1444b81a08c9b7d057f1321ac')
+sha256sums_x86_64=('eb8ff062f00ae3718e757ac085dd92899c4bab8e34521087df894ddcb9365ecd')
+sha256sums_aarch64=('24c79d605be8ed03e01309fe8efc68904e0779aa091a38d1b553272b2231afe5')
 
 # dist FLATTENS every `include` entry to the archive root: `contrib/carrel.1`
 # arrives as `carrel.1`. The flat paths below were verified against the real

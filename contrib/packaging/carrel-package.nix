@@ -27,10 +27,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
     owner = "VaHughes";
     repo = "carrel";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-aunt7hllkV2HrwRzqAf7KGGVZNCRlhzdPGc6o85t7AM=";
+    hash = "sha256-5RwCN8yxSj3tkLnVTgmIPPzF3ByHk/8B+HVOCn2HK1A=";
   };
 
-  cargoHash = "sha256-FrcYkL6kR3GzzrxAfkUyS0wsh4ImvvQNxM6JgUGze4I=";
+  cargoHash = "sha256-EDfN8yZoBANn3ExzBYWa+UwAGE2TEU58vWePPB2jj3o=";
 
   # Keep debug assertions during checks. The tagged release uses thin LTO,
   # which otherwise runs again for each of the integration test binaries.

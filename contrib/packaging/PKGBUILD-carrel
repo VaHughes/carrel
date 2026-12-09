@@ -10,7 +10,7 @@ license=('(MIT OR Apache-2.0) AND MIT AND BSD-3-Clause AND FSFAP-no-warranty-dis
 depends=('gcc-libs')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-sha256sums=('be0d0fd10bfa5d8de6310e33cc70c6795ab14ea92aa926893fa07ebec60db481')
+sha256sums=('bd43c59566bbe1cf869afb392dc4315bc237378be5b7ccfbf0ebf8354265bfc6')
 
 prepare() {
   cd "$pkgname-$pkgver"

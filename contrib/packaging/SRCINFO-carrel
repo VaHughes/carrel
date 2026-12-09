@@ -9,6 +9,6 @@ pkgbase = carrel
 	makedepends = cargo
 	depends = gcc-libs
 	source = carrel-2026.12.9.tar.gz::https://github.com/VaHughes/carrel/archive/v2026.12.9.tar.gz
-	sha256sums = be0d0fd10bfa5d8de6310e33cc70c6795ab14ea92aa926893fa07ebec60db481
+	sha256sums = bd43c59566bbe1cf869afb392dc4315bc237378be5b7ccfbf0ebf8354265bfc6
 
 pkgname = carrel
