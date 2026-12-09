@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-09 (one link policy for both readers; 2026.12.9 prepared)
+Last updated: 2026-12-09 (2026.12.9 released; catalog listings submitted)
 
 ## Current state
 
@@ -9,7 +9,15 @@ Last updated: 2026-12-09 (one link policy for both readers; 2026.12.9 prepared)
   checkout's `target/` before building when it exceeds 4 GiB (`CARREL_BUILD_CACHE_MIB`
   overrides). Plain Cargo commands do not run cleanup.
 
-- **Latest release: v2026.11.24** (2026-11-24): the GUI preparation (`carrel-state`, the
+- **Latest release: v2026.12.9** (2026-12-09): one link policy for both readers, the
+  desktop reader v1 in the source tree (not packaged), and the 2026.11.24 backports
+  retired. CI, Release (six targets), deb and publish all green on `db08cf2`: crates.io
+  (three crates; all 13 crate-page links resolve), Homebrew, Nix, the checksum stamp
+  (`7c1cfcc`), and COPR 2026.12.9-1 present in the published metadata on all four
+  chroots. Verified by hand: the real musl archive against `check-packaging.sh` and its
+  checksum, and the installer under a scratch `HOME` (real dotfiles unchanged).
+
+- Previous release: v2026.11.24 (2026-11-24): the GUI preparation (`carrel-state`, the
   third crate, on crates.io for the first time), three known limits cleared, and the
   2026-11-14 and 2026-11-21 adversarial hunts. Published by `publish.yml` to crates.io
   (all three crates), the Homebrew tap and the checksum stamp (`57365bd`); `deb.yml`
@@ -593,10 +601,13 @@ decision — do not propose them):
    On 2026-11-24 the page was still behind its bot challenge, and other projects' issues
    (latest 2026-11-21) report sign-ups "temporarily closed"; no Arch announcement of a
    reopening was found.
-3. **Catalog listings** — drafts in the private notes. awesome-ratatui: ready to submit.
-   Terminal Trove: still PNG and reproducible capture are now ready (`assets/screenshot.png`).
-   awesome-tuis: not before 2027-02-12
-   (six-month minimum age). awesome-cli-apps: archived, skip.
+3. **Catalog listings** — submitted 2026-12-09: awesome-ratatui
+   [PR #617](https://github.com/ratatui/awesome-ratatui/pull/617) (Files, Data, and
+   Documents; list checks green) and the Terminal Trove form (no author email given, so
+   curators cannot reply; watch `terminaltrove.com/carrel/`). awesome-tuis: not before
+   2027-02-12 (six-month minimum age; its bot closes earlier PRs). awesome-cli-apps:
+   archived, skip. Usage as of 2026-12-09: 0 stars, no issues from anyone else, and
+   crates.io downloads flat at 15–20 per version (mirrors and our own release checks).
 4. **Repository secrets** (`CARGO_REGISTRY_TOKEN`, `HOMEBREW_TAP_DEPLOY_KEY`,
    `COPR_CONFIG`) all worked at 2026.11.24; the COPR token expires 2027-02-12. The
    2026.11.24 backports were retired from every recipe for 2026.12.9.
