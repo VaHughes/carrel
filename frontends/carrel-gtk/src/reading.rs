@@ -20,7 +20,9 @@ const STYLE: &str = include_str!("reader.css");
 /// One opened document: its model, its page and the page's text-node map.
 pub struct Opened {
     pub path: PathBuf,
-    pub doc: Document,
+    pub doc: std::sync::Arc<Document>,
+    // UTF-16 offsets at character boundaries around each 256-byte interval.
+    offsets: Vec<(usize, usize)>,
     pub page: html::Page,
     /// Each segment's length in UTF-16 units — what the page's text nodes
     /// report, so the controller can check the map before trusting it.
@@ -79,9 +81,18 @@ pub fn open(path: &Path, src: &str, root: &Path) -> Opened {
         })
         .collect();
     let words = u32::try_from(doc.text.split_whitespace().count()).unwrap_or(u32::MAX);
+    let mut offsets = vec![(0, 0)];
+    let mut units = 0;
+    for (byte, ch) in doc.text.char_indices() {
+        if byte - offsets.last().unwrap().0 >= 256 {
+            offsets.push((byte, units));
+        }
+        units += ch.len_utf16();
+    }
     Opened {
+        offsets,
         path: path.to_path_buf(),
-        doc,
+        doc: std::sync::Arc::new(doc),
         page,
         utf16,
         words,
@@ -166,10 +177,7 @@ pub fn point_of(opened: &Opened, at: u32) -> Option<Point> {
     let i = segs.partition_point(|r| r.end <= at);
     let seg = segs.get(i)?;
     let at = at.max(seg.start);
-    Some((
-        u32::try_from(i).ok()?,
-        utf16_between(&opened.doc.text, seg.start, at),
-    ))
+    Some((u32::try_from(i).ok()?, utf16_between(opened, seg.start, at)))
 }
 
 /// A page position back to its doc byte. A position past a node's end, or
@@ -177,12 +185,18 @@ pub fn point_of(opened: &Opened, at: u32) -> Option<Point> {
 #[must_use]
 pub fn byte_of(opened: &Opened, (seg, off): Point) -> Option<u32> {
     let r = opened.page.segments.get(seg as usize)?;
-    let text = &opened.doc.text[r.start as usize..r.end as usize];
-    let mut units = 0u32;
+    let target =
+        absolute_utf16(opened, r.start) + off.min(*opened.utf16.get(seg as usize)?) as usize;
+    let i = opened
+        .offsets
+        .partition_point(|&(_, units)| units <= target)
+        - 1;
+    let (start, mut units) = opened.offsets[i];
+    let text = &opened.doc.text[start..r.end as usize];
     for (at, ch) in text.char_indices() {
-        let next = units + u32::try_from(ch.len_utf16()).unwrap_or(2);
-        if next > off {
-            return Some(r.start + u32::try_from(at).ok()?);
+        let next = units + ch.len_utf16();
+        if next > target {
+            return u32::try_from(start + at).ok();
         }
         units = next;
     }
@@ -205,22 +219,22 @@ pub fn range_of(opened: &Opened, hit: &Range<u32>) -> Option<[u32; 4]> {
     let end = hit.end.min(z.end);
     Some([
         u32::try_from(first).ok()?,
-        utf16_between(&opened.doc.text, a.start, start),
+        utf16_between(opened, a.start, start),
         u32::try_from(last).ok()?,
-        utf16_between(&opened.doc.text, z.start, end),
+        utf16_between(opened, z.start, end),
     ])
 }
 
-fn utf16_between(text: &str, from: u32, to: u32) -> u32 {
-    // A byte from Back's history or a saved place can fall inside a
-    // character once the file has changed: count to that character's start.
-    let mut to = (to as usize).min(text.len());
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    let from = (from as usize).min(to);
-    let n = text[from..to].encode_utf16().count();
-    u32::try_from(n).unwrap_or(u32::MAX)
+fn utf16_between(opened: &Opened, from: u32, to: u32) -> u32 {
+    (absolute_utf16(opened, to) - absolute_utf16(opened, from)) as u32
+}
+
+fn absolute_utf16(opened: &Opened, at: u32) -> usize {
+    let text = &opened.doc.text;
+    let byte = text.floor_char_boundary((at as usize).min(text.len()));
+    let i = opened.offsets.partition_point(|&(b, _)| b <= byte) - 1;
+    let (start, units) = opened.offsets[i];
+    units + text[start..byte].encode_utf16().count()
 }
 
 /// What a click on a link does. A reader does not spawn programs: a web
@@ -594,6 +608,25 @@ mod tests {
         let crab = o.doc.text.find('🦀').unwrap() as u32;
         let (seg, off) = point_of(&o, crab).unwrap();
         assert_eq!(byte_of(&o, (seg, off + 1)), Some(crab));
+    }
+
+    #[test]
+    fn long_unicode_runs_round_trip_across_index_boundaries() {
+        let o = opened(&format!("Prefix *{}* suffix", "é😀猫".repeat(900)));
+        for (i, segment) in o.page.segments.iter().enumerate() {
+            let mut units = 0;
+            for (byte, ch) in
+                o.doc.text[segment.start as usize..segment.end as usize].char_indices()
+            {
+                let at = segment.start + byte as u32;
+                assert_eq!(point_of(&o, at), Some((i as u32, units)));
+                for inside in 0..ch.len_utf16() as u32 {
+                    assert_eq!(byte_of(&o, (i as u32, units + inside)), Some(at));
+                }
+                units += ch.len_utf16() as u32;
+            }
+            assert_eq!(byte_of(&o, (i as u32, u32::MAX)), Some(segment.end));
+        }
     }
 
     #[test]
