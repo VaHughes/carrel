@@ -249,18 +249,22 @@ impl Query {
 /// match-free. Decoded by the reader's rule, so a file with a stray Latin-1
 /// byte is searched, as it opens.
 fn grep_file(q: &Query, path: &std::path::Path) -> Option<Hit> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > MAX_BYTES {
+    use std::io::Read as _;
+    let (file, size) = crate::state::open_regular(path).ok()?;
+    if size > MAX_BYTES {
         return None;
     }
-    let text = crate::text::decode_document(std::fs::read(path).ok()?)
-        .ok()?
-        .0;
+    let stamp = (file.metadata().ok()?.modified().ok(), size);
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let text = crate::text::decode_document(bytes).ok()?.0;
     // The source is the cheap filter: almost every file fails it, at
     // regex speed, and it never fails one the reader would match. One that
     // passes is parsed and counted by the reader's own search, over the
     // display text — which is also what drops the filter's false positives.
-    let stamp = (meta.modified().ok(), meta.len());
     if !q
         .filter
         .may_match_with(&text, || math_view(path, stamp, &text))

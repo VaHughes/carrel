@@ -401,10 +401,7 @@ fn read_head(
     unfenced: bool,
 ) -> Option<(String, Option<carrel_core::Frontmatter>, bool)> {
     use std::io::Read as _;
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-        return None;
-    }
-    let mut f = std::fs::File::open(path).ok()?;
+    let (mut f, _) = crate::state::open_regular(path).ok()?;
     // One read: a short file costs one syscall, where `read_to_end` would
     // spend a second finding its end. The extra byte is how a file that
     // ends exactly at `first` is told from one that goes on.
@@ -452,13 +449,9 @@ pub const FRONTMATTER_MAX: u64 = 64 * 1024;
 #[must_use]
 pub fn head_of(path: &Path) -> Option<String> {
     use std::io::Read as _;
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-        return None;
-    }
+    let (file, _) = crate::state::open_regular(path).ok()?;
     let mut buf = Vec::with_capacity(HEAD_BYTES);
-    std::fs::File::open(path)
-        .ok()?
-        .take(HEAD_BYTES as u64 + 1)
+    file.take(HEAD_BYTES as u64 + 1)
         .read_to_end(&mut buf)
         .ok()?;
     let truncated = buf.len() > HEAD_BYTES;

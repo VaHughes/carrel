@@ -45,7 +45,14 @@ pub fn read(path: &Path) -> io::Result<String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(too_large());
     }
-    let (src, _) = carrel_state::text::decode_document(bytes)?;
+    let (src, _) =
+        carrel_state::text::decode_document_bounded(bytes, MAX_BYTES as usize).map_err(|e| {
+            if e.kind() == io::ErrorKind::FileTooLarge {
+                too_large()
+            } else {
+                e
+            }
+        })?;
     Ok(src)
 }
 

@@ -4202,30 +4202,30 @@ fn block_census(doc: &Document) -> HashMap<u64, u32> {
 /// beats corrupting quietly — and a 4 GiB "markdown file" is not a document,
 /// it is a mistake.
 pub fn check_document_size(path: &Path) -> std::io::Result<()> {
-    let meta = std::fs::metadata(path)?;
-    // A FIFO, /dev/zero and most of /proc all report length zero, so the
-    // size guard passed and the unbounded read behind it ran anyway. Reading
-    // a FIFO blocked FOREVER with the terminal already in raw mode, the
-    // alternate screen up and the event loop stalled — no keystroke could
-    // reach it, and killing it from another terminal used to leave the
-    // terminal wrecked as well. `/dev/zero` read until the OOM killer came.
-    // A markdown link is untrusted input, so `[x](./pipe.md)` was enough.
-    // A folder is the commonest of these, and "a pipe or device would
-    // block" was the wrong thing to tell someone who typed `carrel . TODO`.
-    if meta.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::IsADirectory,
-            "this is a folder, not a document — `carrel FOLDER` lists the \
-             markdown in it",
-        ));
-    }
-    if !meta.is_file() {
-        return Err(std::io::Error::other(
-            "not a regular file — carrel reads documents, and a pipe or \
-             device would block the reader with no way out",
-        ));
-    }
-    let len = meta.len();
+    open_document_file(path).map(drop)
+}
+
+fn open_document_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let (file, len) = crate::state::open_regular(path).map_err(|error| {
+        // Windows can deny the open before we can examine the handle.
+        if error.kind() == std::io::ErrorKind::IsADirectory
+            || (cfg!(windows)
+                && error.kind() == std::io::ErrorKind::PermissionDenied
+                && path.is_dir())
+        {
+            std::io::Error::new(
+                std::io::ErrorKind::IsADirectory,
+                "this is a folder, not a document — `carrel FOLDER` lists the markdown in it",
+            )
+        } else {
+            error
+        }
+    })?;
+    check_byte_length(len)?;
+    Ok(file)
+}
+
+fn check_byte_length(len: u64) -> std::io::Result<()> {
     if len >= u64::from(u32::MAX) {
         return Err(std::io::Error::other(format!(
             "file is {len} bytes; carrel documents are limited to 4 GiB \
@@ -4235,14 +4235,6 @@ pub fn check_document_size(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Read a document, enforcing the cap with the READ rather than with a stat
-/// taken before it.
-///
-/// `check_document_size` measures and then something else reads, which leaves
-/// a window: a file that grows past 4 GiB in between, or one whose length was
-/// never meaningful in the first place. `take` closes both — the same shape
-/// `read_stdin_capped` in the binary already uses, whose comment claimed it
-/// did "exactly as `check_document_size` does for files" before that was true.
 /// One row of the settings pane: what it is called, what it says now, and
 /// which config key it writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4386,12 +4378,11 @@ pub fn read_document(path: &Path) -> std::io::Result<String> {
 /// and only what looks binary is "not text".
 pub fn read_document_counting(path: &Path) -> std::io::Result<(String, usize)> {
     use std::io::Read as _;
-    check_document_size(path)?;
+    let file = open_document_file(path)?;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(u64::from(u32::MAX))
-        .read_to_end(&mut bytes)?;
-    crate::text::decode_document(bytes)
+    file.take(u64::from(u32::MAX)).read_to_end(&mut bytes)?;
+    check_byte_length(bytes.len() as u64)?;
+    crate::text::decode_document_bounded(bytes, u32::MAX as usize - 1)
 }
 
 /// What the status bar says when a document's bytes were not all UTF-8.

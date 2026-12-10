@@ -297,10 +297,7 @@ fn read_all(
 #[must_use]
 pub fn tags_of(path: &Path) -> Vec<String> {
     use std::io::Read as _;
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-        return Vec::new(); // a FIFO named `notes.md` blocks its reader
-    }
-    let Ok(f) = std::fs::File::open(path) else {
+    let Ok((f, _)) = crate::state::open_regular(path) else {
         return Vec::new();
     };
     let mut buf = Vec::with_capacity(HEAD_BYTES);

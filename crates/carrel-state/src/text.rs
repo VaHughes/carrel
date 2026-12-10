@@ -88,6 +88,27 @@ impl Utf8Carry {
 ///
 /// `InvalidData` when the bytes are not UTF-8 and look binary.
 pub fn decode_document(bytes: Vec<u8>) -> std::io::Result<(String, usize)> {
+    decode_document_bounded(bytes, usize::MAX)
+}
+
+/// Decode a whole document whose UTF-8 representation must fit `max_bytes`.
+///
+/// # Errors
+///
+/// As [`decode_document`], or `FileTooLarge` when decoding would exceed the limit.
+pub fn decode_document_bounded(
+    bytes: Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<(String, usize)> {
+    let too_large = || {
+        std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("document exceeds {max_bytes} bytes as UTF-8"),
+        )
+    };
+    if bytes.len() > max_bytes {
+        return Err(too_large());
+    }
     let not_text = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -101,16 +122,30 @@ pub fn decode_document(bytes: Vec<u8>) -> std::io::Result<(String, usize)> {
         Ok(text) => return Ok((text, 0)),
         Err(e) => e.into_bytes(),
     };
-    let mut carry = Utf8Carry::default();
-    let mut text = carry.push(&bytes);
-    let mut replaced = carry.replaced();
-    let tail = carry.finish();
-    if !tail.is_empty() {
-        replaced += 1;
-        text.push_str(&tail);
+    // Count before allocating. One invalid byte occupies three bytes as U+FFFD.
+    let mut decoded_len = bytes.len();
+    let mut replaced = 0usize;
+    let mut chars = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        chars += chunk.valid().chars().count();
+        if !chunk.invalid().is_empty() {
+            decoded_len = decoded_len
+                .checked_add(char::REPLACEMENT_CHARACTER.len_utf8() - chunk.invalid().len())
+                .filter(|&len| len <= max_bytes)
+                .ok_or_else(too_large)?;
+            chars += 1;
+            replaced += 1;
+        }
     }
-    if replaced.saturating_mul(4) > text.chars().count() {
+    if replaced > chars / 4 {
         return Err(not_text());
+    }
+    let mut text = String::with_capacity(decoded_len);
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push(char::REPLACEMENT_CHARACTER);
+        }
     }
     Ok((text, replaced))
 }
@@ -162,6 +197,19 @@ pub fn minutes_left(words: usize, read: f64) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoded_size_counts_replacements_before_allocating_the_result() {
+        let raw = b"valid\xff".to_vec();
+        assert_eq!(
+            decode_document_bounded(raw.clone(), 7).unwrap_err().kind(),
+            std::io::ErrorKind::FileTooLarge
+        );
+        assert_eq!(
+            decode_document_bounded(raw, 8).unwrap(),
+            ("valid�".to_string(), 1)
+        );
+    }
 
     #[test]
     fn utf8_is_taken_whole_and_nothing_is_replaced() {
