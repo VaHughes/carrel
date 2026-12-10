@@ -27,7 +27,7 @@
 //! Inline math is the filter's costliest step: the file is tokenized to
 //! find its spans. That answer does not depend on the needle, so it is kept
 //! per file (`MATH_VIEWS`) until the file's mtime or length changes, and
-//! for as long as the file is in the list a finished search was given.
+//! while the file remains listed and its view fits the shared cache budget.
 //!
 //! NO RATATUI — `scripts/check-discipline.sh` rule 6.
 
@@ -299,7 +299,34 @@ fn grep_file(q: &Query, path: &std::path::Path) -> Option<Hit> {
 type Stamp = (Option<std::time::SystemTime>, u64);
 
 /// A file's math view, and the stamp it was built under.
-type MathViews = std::collections::HashMap<PathBuf, (Stamp, Option<std::sync::Arc<str>>)>;
+type CachedView = (Stamp, Option<std::sync::Arc<str>>);
+#[derive(Default)]
+struct MathViews {
+    entries: std::collections::HashMap<PathBuf, CachedView>,
+    bytes: usize,
+}
+
+impl MathViews {
+    // A settled library is revisited on each query. Clear on overflow as the
+    // title cache does, keeping accounting independent of library size.
+    fn insert(&mut self, path: PathBuf, entry: CachedView) {
+        const BUDGET: usize = 32 << 20;
+        const MAX_ENTRY: usize = 1 << 20;
+        let size = entry.1.as_ref().map_or(0, |s| s.len());
+        if let Some((_, Some(old))) = self.entries.remove(&path) {
+            self.bytes -= old.len();
+        }
+        if size > MAX_ENTRY {
+            return;
+        }
+        if self.bytes + size > BUDGET || self.entries.len() >= 16_384 {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        self.bytes += size;
+        self.entries.insert(path, entry);
+    }
+}
 
 /// Math views kept across queries, by file. Building one tokenizes the file,
 /// the costliest step of the filter, and its answer does not depend on the
@@ -313,7 +340,13 @@ static MATH_VIEWS: std::sync::LazyLock<std::sync::Mutex<MathViews>> =
 /// every file under the root as it stands, so a view of anything else is
 /// of a file deleted since, or under a root the list has left.
 fn prune(views: &mut MathViews, keep: &Listed<'_>) {
-    views.retain(|p, _| keep.contains(p.as_path()));
+    views.entries.retain(|p, _| keep.contains(p.as_path()));
+    views.bytes = views
+        .entries
+        .values()
+        .filter_map(|(_, v)| v.as_ref())
+        .map(|v| v.len())
+        .sum();
 }
 
 /// The paths of a file list, to look them up.
@@ -330,7 +363,7 @@ fn math_view(path: &std::path::Path, stamp: Stamp, text: &str) -> Option<std::sy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    if let Some((s, view)) = lock().get(path)
+    if let Some((s, view)) = lock().entries.get(path)
         && *s == stamp
     {
         return view.clone();
@@ -754,18 +787,42 @@ mod tests {
     fn a_kept_math_view_goes_with_its_file() {
         let d = tempfile::tempdir().unwrap();
         let (a, b) = (d.path().join("a.md"), d.path().join("b.md"));
-        let mut views = MathViews::new();
+        let mut views = MathViews::default();
         for p in [&a, &b] {
             views.insert(p.clone(), ((None, 0), None));
         }
         prune(&mut views, &listed(&[entry(&a)]));
-        assert!(views.contains_key(&a), "still listed, still kept");
+        assert!(views.entries.contains_key(&a), "still listed, still kept");
         assert!(
-            !views.contains_key(&b),
+            !views.entries.contains_key(&b),
             "gone from the list, gone from the cache"
         );
         prune(&mut views, &listed(&[]));
-        assert!(views.is_empty());
+        assert!(views.entries.is_empty());
+    }
+
+    #[test]
+    fn math_cache_bounds_retained_bytes_across_versions_and_files() {
+        use std::sync::Arc;
+        let mut views = MathViews::default();
+        let megabyte: Arc<str> = "x".repeat(1 << 20).into();
+        for i in 0..64 {
+            views.insert(
+                PathBuf::from(i.to_string()),
+                ((None, 0), Some(Arc::clone(&megabyte))),
+            );
+            assert!(views.bytes <= 32 << 20);
+        }
+        let file = PathBuf::from("63");
+        views.insert(file.clone(), ((None, 1), Some("short".into())));
+        assert_eq!(views.entries[&file].1.as_deref(), Some("short"));
+        views.insert(
+            file.clone(),
+            ((None, 2), Some("x".repeat((1 << 20) + 1).into())),
+        );
+        assert!(!views.entries.contains_key(&file));
+        prune(&mut views, &listed(&[]));
+        assert_eq!(views.bytes, 0);
     }
 
     /// A search that runs to its end prunes the shared cache to its list.
@@ -781,7 +838,7 @@ mod tests {
             .insert(gone.clone(), ((None, 0), None));
         let (_, done) = collect(&spawn(vec![entry(&here)], "needle".into(), 0));
         assert!(done);
-        assert!(!MATH_VIEWS.lock().unwrap().contains_key(&gone));
+        assert!(!MATH_VIEWS.lock().unwrap().entries.contains_key(&gone));
     }
 
     /// Workers finish files in any order; the list fills in `entries`
