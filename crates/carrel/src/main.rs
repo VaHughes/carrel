@@ -6626,7 +6626,7 @@ mod lightbox_pipeline_tests {
     use super::*;
 
     #[test]
-    fn pathless_documents_start_decoding_absolute_images() {
+    fn pathless_documents_decode_absolute_images_only_with_a_resolved_root() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image.png");
         image::DynamicImage::new_rgb8(2, 2).save(&path).unwrap();
@@ -6639,6 +6639,14 @@ mod lightbox_pipeline_tests {
         );
         assert!(app.file.is_none());
         let mut pipeline = Images::detect();
+        pipeline.sync(&mut app);
+        assert!(pipeline.rx.is_none());
+        assert!(
+            app.image_errors
+                .values()
+                .any(|message| message.contains("document folder"))
+        );
+        app.library_root = Some(dir.path().to_path_buf());
         pipeline.sync(&mut app);
         assert!(
             pipeline.rx.is_some(),

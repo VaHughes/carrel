@@ -20,7 +20,7 @@
 //! spends from one budget for the whole document ([`DecodeCaps`]).
 //!
 //! An image outside the folder carrel was pointed at is not opened
-//! ([`contain`]) — the same rule, through the same function, that makes a
+//! (see the containment check in `plan`) — the same rule that makes a
 //! link out of the folder ask first — until the reader, shown its path in the
 //! lightbox, answers; that consents to that one file for the session
 //! (`App::image_consent`).
@@ -131,7 +131,11 @@ pub fn plan(app: &mut crate::app::App) -> Vec<(BlockIdx, PathBuf)> {
     // The links' containment rule, through the links' root: an image
     // outside the folder is never opened, and keeps its alt text — unless
     // the reader chose to see that very file (`App::image_consent`).
-    let (mut reqs, outside) = contain(reqs, app.library_root());
+    let ImagePlan {
+        inside: mut reqs,
+        outside,
+        errors,
+    } = classify(reqs, app.library_root());
     let mut refused = 0;
     for (block, canonical) in outside {
         if app.image_consent.contains(&canonical) {
@@ -146,9 +150,14 @@ pub fn plan(app: &mut crate::app::App) -> Vec<(BlockIdx, PathBuf)> {
     }
     // Document order, so the image budget is spent the way it always was.
     reqs.sort_by_key(|(block, _)| *block);
-    if refused > 0 && app.note.is_none() {
-        app.note = Some(outside_note(refused));
+    if app.note.is_none() {
+        if refused > 0 {
+            app.note = Some(outside_note(refused));
+        } else if let Some((_, error)) = errors.first() {
+            app.note = Some(error.clone());
+        }
     }
+    app.image_errors.extend(errors);
     reqs
 }
 
@@ -334,40 +343,41 @@ pub fn local_image_requests(doc: &Document, base: Option<&Path>) -> Vec<(BlockId
     out
 }
 
-/// Split requests into those inside `root` and the blocks that leave it.
-///
-/// `local_image_requests` takes an absolute path or a `..` as readily as a
-/// sibling, so `![x](../../.ssh/id.png)` in a downloaded README was opened and
-/// decoded with no question asked, while the README promised carrel reads
-/// only the folder you point it at. A link out of the folder waits for a
-/// second Enter; an image is not opened and keeps its alt text, which is a
-/// button opening the lightbox that asks (`App::image_consent`). `root` is
-/// `App::library_root`, so the rule is the links' rule in every case: a
-/// file opened directly is rooted at the folder you stand in or its own, a
-/// pipe at the working directory, the home list at its root.
-///
-/// A refused block comes back with its CANONICAL path, which is what a
-/// reader's consent names: a symlink and its target are one file, and a
-/// symlink later pointed elsewhere is another.
+/// Split resolvable image paths into automatic loads and candidates for
+/// explicit consent. Unresolved paths cannot enter either queue.
 #[must_use]
-pub fn contain(
-    reqs: Vec<(BlockIdx, PathBuf)>,
-    root: Option<&Path>,
-) -> (Vec<Request>, Vec<Request>) {
-    let Some(root) = root else {
-        return (reqs, Vec::new());
-    };
-    let (outside, inside): (Vec<_>, Vec<_>) = reqs
-        .into_iter()
-        .partition(|(_, path)| crate::app::escapes_root(root, path));
-    let outside = outside
-        .into_iter()
-        // `escapes_root` is false for a path that will not canonicalize, so
-        // every one here did a moment ago; one that vanished since keeps
-        // its spelling and fails to open like any missing file.
-        .map(|(b, p)| (b, p.canonicalize().unwrap_or(p)))
-        .collect();
-    (inside, outside)
+pub fn contain(reqs: Vec<Request>, root: Option<&Path>) -> (Vec<Request>, Vec<Request>) {
+    let plan = classify(reqs, root);
+    (plan.inside, plan.outside)
+}
+
+#[derive(Default)]
+struct ImagePlan {
+    inside: Vec<Request>,
+    outside: Vec<Request>,
+    errors: Vec<(BlockIdx, String)>,
+}
+
+fn classify(reqs: Vec<Request>, root: Option<&Path>) -> ImagePlan {
+    let root = root.and_then(|p| p.canonicalize().ok());
+    let mut plan = ImagePlan::default();
+    for (block, path) in reqs {
+        let Some(root) = &root else {
+            plan.errors.push((
+                block,
+                "the document folder could not be resolved".to_string(),
+            ));
+            continue;
+        };
+        match path.canonicalize() {
+            Ok(target) if target.starts_with(root) => plan.inside.push((block, target)),
+            Ok(target) => plan.outside.push((block, target)),
+            Err(e) => plan
+                .errors
+                .push((block, format!("{}: {e}", crate::plain::shown(&path)))),
+        }
+    }
+    plan
 }
 
 /// An image block and the file it names.
@@ -382,21 +392,9 @@ pub fn image_blocks(doc: &Document) -> Vec<BlockIdx> {
         .collect()
 }
 
-/// Open `path` for decoding only if it is a regular file.
-///
-/// A FIFO reports length zero, so the size cap passed it, and open(2) on a
-/// FIFO with no writer blocks forever: `![pipe](p.png)` stalled the worker,
-/// every image after it never arrived, and each live reload stranded one
-/// more thread in open(2) — thirteen after twelve reloads. The same trap
-/// `app::check_document_size` closes for documents, closed by the one
-/// helper config and state files are read through.
-fn open_regular(path: &Path) -> Result<(std::fs::File, u64), String> {
-    carrel_state::state::open_regular(path).map_err(|e| e.to_string())
-}
-
 /// Decode one file within the caps. Blocking — worker-thread only.
 fn decode_one(path: &Path) -> Result<image::DynamicImage, String> {
-    let (file, len) = open_regular(path)?;
+    let (file, len) = carrel_state::links::open_canonical_image(path).map_err(|e| e.to_string())?;
     if len > MAX_IMAGE_FILE_BYTES {
         return Err(format!(
             "{len} bytes is past the {MAX_IMAGE_FILE_BYTES}-byte cap"
@@ -453,9 +451,8 @@ fn decode_all(
     let mut decoded: HashMap<PathBuf, Result<image::DynamicImage, String>> = HashMap::new();
     let mut spent: u64 = 0;
     for (block, path) in reqs {
-        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
         let result = decoded
-            .entry(key)
+            .entry(path.clone())
             .or_insert_with(|| decode(&path).map(|img| fit_width(img, caps.max_width_px)));
         let msg = match result {
             Ok(img) => {
@@ -465,7 +462,7 @@ fn decode_all(
                         block,
                         format!(
                             "{}: past the {}-byte image budget for one document",
-                            path.display(),
+                            crate::plain::shown(&path),
                             caps.budget_bytes
                         ),
                     )
@@ -474,7 +471,7 @@ fn decode_all(
                     ImageMsg::Decoded(block, img.clone())
                 }
             }
-            Err(e) => ImageMsg::Failed(block, format!("{}: {e}", path.display())),
+            Err(e) => ImageMsg::Failed(block, format!("{}: {e}", crate::plain::shown(&path))),
         };
         if !send(msg) {
             return;
@@ -503,7 +500,7 @@ mod tests {
     use carrel_core::Document;
 
     fn write_png(dir: &Path, name: &str, w: u32, h: u32) -> PathBuf {
-        let p = dir.join(name);
+        let p = dir.canonicalize().unwrap().join(name);
         let img = image::RgbImage::from_pixel(w, h, image::Rgb([200u8, 40, 40]));
         img.save(&p).unwrap();
         p
@@ -623,7 +620,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let pic = write_png(d.path(), "pic.png", 10, 10);
         // A second spelling of the same file shares the decode too.
-        let other = d.path().join(".").join("pic.png");
+        let other = d.path().canonicalize().unwrap().join(".").join("pic.png");
         let reqs = (0..5)
             .map(|b| {
                 let path = if b % 2 == 0 {
@@ -696,15 +693,45 @@ mod tests {
         assert_eq!(kept[0].1, inside);
         let refused: Vec<_> = refused.into_iter().map(|(b, _)| b).collect();
         assert_eq!(refused, [BlockIdx(1), BlockIdx(2), BlockIdx(3)]);
-        // No root at all (an App built by hand) refuses nothing.
-        let (kept, refused) = contain(local_image_requests(&doc, Some(&lib)), None);
-        assert_eq!((kept.len(), refused.len()), (4, 0));
+        for root in [None, Some(out.join("missing"))] {
+            let plan = classify(local_image_requests(&doc, Some(&lib)), root.as_deref());
+            assert!(plan.inside.is_empty() && plan.outside.is_empty());
+            assert_eq!(plan.errors.len(), 4);
+        }
+    }
+
+    #[test]
+    fn unavailable_images_are_errors_and_never_offered_for_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = classify(
+            vec![(BlockIdx(0), dir.path().join("gone.png"))],
+            Some(dir.path()),
+        );
+        assert!(plan.inside.is_empty() && plan.outside.is_empty());
+        assert_eq!(plan.errors.len(), 1);
+        assert!(plan.errors[0].1.contains("gone.png"));
+    }
+
+    #[test]
+    fn worker_requires_the_approved_canonical_path_to_remain_symlink_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("figures");
+        std::fs::create_dir(&folder).unwrap();
+        let file = write_png(&folder, "figure.png", 2, 2);
+        let plan = classify(vec![(BlockIdx(0), file)], Some(dir.path()));
+        let moved = dir.path().join("renamed");
+        std::fs::rename(&folder, &moved).unwrap();
+        std::os::unix::fs::symlink(moved, &folder).unwrap();
+        let msg = spawn_decoder(plan.inside, DecodeCaps::default())
+            .recv()
+            .unwrap();
+        assert!(matches!(msg, ImageMsg::Failed(BlockIdx(0), _)));
     }
 
     #[test]
     fn a_fifo_is_refused_without_blocking_and_the_next_image_still_arrives() {
         let d = tempfile::tempdir().unwrap();
-        let fifo = d.path().join("p.png");
+        let fifo = d.path().canonicalize().unwrap().join("p.png");
         let made = std::process::Command::new("mkfifo").arg(&fifo).status();
         if !made.is_ok_and(|s| s.success()) {
             return; // no mkfifo here; nothing to prove

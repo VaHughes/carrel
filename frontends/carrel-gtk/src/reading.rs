@@ -127,9 +127,9 @@ fn shell(body: &str, dark: bool) -> String {
 /// a regular file. A root that no longer exists (renamed while open) lets
 /// nothing in, where `escapes_root` alone would let everything.
 fn image_source(dir: &Path, root: &Path, url: &str) -> Option<String> {
-    root.canonicalize().ok()?;
+    let root = root.canonicalize().ok()?;
     let path = links::local_image(Some(dir), url)?.canonicalize().ok()?;
-    (!links::escapes_root(root, &path) && path.is_file()).then(|| file_uri(&path))
+    (path.starts_with(root) && path.is_file()).then(|| file_uri(&path))
 }
 
 /// A `file://` URI for an absolute path, every byte outside the unreserved

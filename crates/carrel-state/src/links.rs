@@ -158,19 +158,74 @@ pub fn copyable_url(dest: &str) -> Option<String> {
     (!url.is_empty() && url.len() <= MAX_URL).then_some(url)
 }
 
-/// Does `target` resolve outside `root`? The one containment rule, shared by
-/// links and images, so a document cannot reach a file through `![](…)`
-/// that `[](…)` would have to ask about first.
-///
-/// Both paths are canonicalized, so a symlink pointing out of the tree is
-/// caught too. A target that cannot be canonicalized does not exist, and
-/// whatever opens it next reports that itself.
+/// Whether following a link needs confirmation for leaving the document folder.
+/// An unresolved root requires confirmation. An unresolved target is left to
+/// the link opener to report. Automatic image loads require both to resolve.
 #[must_use]
 pub fn escapes_root(root: &Path, target: &Path) -> bool {
-    let (Ok(root), Ok(target)) = (root.canonicalize(), target.canonicalize()) else {
+    let Ok(root) = root.canonicalize() else {
+        return true;
+    };
+    let Ok(target) = target.canonicalize() else {
         return false;
     };
     !target.starts_with(&root)
+}
+
+/// Open the canonical absolute pathname authorized for an image. The decoder
+/// uses this handle, so a symlink installed after planning cannot redirect it.
+///
+/// # Errors
+///
+/// Returns an error if the path cannot be opened without following links or
+/// the file is no longer regular.
+pub fn open_canonical_image(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
+    use std::io::{Error, ErrorKind};
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "expected a canonical image path",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW;
+        #[cfg(target_os = "macos")]
+        let fd = open(path, flags | OFlags::NOFOLLOW_ANY, Mode::empty())?;
+        #[cfg(not(target_os = "macos"))]
+        let fd = {
+            use rustix::fs::openat;
+            let parent = path
+                .parent()
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "expected an image file"))?;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let access = OFlags::PATH;
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let access = OFlags::RDONLY;
+            let dirs = access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mut dir = open("/", dirs, Mode::empty())?;
+            for component in parent.components() {
+                if let std::path::Component::Normal(name) = component {
+                    dir = openat(&dir, name, dirs, Mode::empty())?;
+                }
+            }
+            let name = path
+                .file_name()
+                .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "expected an image file"))?;
+            openat(dir, name, flags, Mode::empty())?
+        };
+        crate::state::checked_regular(fd.into())
+    }
+    #[cfg(not(unix))]
+    Err(Error::new(
+        ErrorKind::Unsupported,
+        "cannot securely open local images on this platform",
+    ))
 }
 
 /// The file an image's address names, beside a document in `dir`, or `None`
@@ -181,8 +236,8 @@ pub fn escapes_root(root: &Path, target: &Path) -> bool {
 /// `#fragment` is dropped, and the rest is read as a link destination is
 /// ([`resolve_local`]), so `pic.png?raw=true` and `my%20pic.png` load as
 /// they do on GitHub, unless a file is really called that. An absolute path is taken as written; a relative one
-/// needs `dir`. Whether the file may be read is [`escapes_root`]'s question,
-/// asked by the caller of the path this returns.
+/// needs `dir`. The caller must resolve this path and the document root before
+/// authorizing a local image read.
 #[must_use]
 pub fn local_image(dir: Option<&Path>, url: &str) -> Option<PathBuf> {
     let bare = url.split('#').next().unwrap_or(url);
@@ -811,6 +866,10 @@ mod policy_tests {
         std::fs::write(t.path().join("out.png"), b"").unwrap();
         std::fs::write(root.join("in.png"), b"").unwrap();
         std::os::unix::fs::symlink(t.path().join("out.png"), root.join("link.png")).unwrap();
+        assert!(escapes_root(
+            &root.join("former-root"),
+            &root.join("in.png")
+        ));
         assert!(!escapes_root(&root, &root.join("in.png")));
         assert!(escapes_root(&root, &root.join("link.png")));
         assert!(escapes_root(&root, &root.join("../out.png")));

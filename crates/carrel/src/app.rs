@@ -51,9 +51,7 @@ pub fn direct_open_root(file: &Path, cwd: Option<&Path>) -> PathBuf {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    // Both must resolve: `escapes_root` answers "inside" when either cannot,
-    // which is right for a target about to fail its own open and wrong for
-    // choosing how wide a root to grant.
+    // Grant the wider working directory only after resolving both paths.
     let inside = cwd.is_some_and(|cwd| match (cwd.canonicalize(), file.canonicalize()) {
         (Ok(cwd), Ok(file)) => file.starts_with(cwd),
         _ => false,
