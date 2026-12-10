@@ -13,10 +13,6 @@ CLAUDE.local.md
 perf.data*
 flamegraph.svg
 
-# The project instructions are private — canonical copy versioned in carrel-notes,
-# working copy stays here on disk for tool sessions.
-CLAUDE.md
-
 # Brainstorming-session scratch (visual companion server state)
 .superpowers/
 
