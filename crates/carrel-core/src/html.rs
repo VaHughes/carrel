@@ -110,7 +110,11 @@ impl Emitter<'_> {
             (Style::SUBSCRIPT, "<sub>", "</sub>"),
         ];
         let mut pos = range.start;
-        for run in inlines {
+        let first = inlines.partition_point(|run| run.doc.end <= range.start);
+        for run in &inlines[first..] {
+            if run.doc.start >= range.end {
+                break;
+            }
             let start = run.doc.start.max(range.start);
             let end = run.doc.end.min(range.end);
             if start >= end {
@@ -236,8 +240,9 @@ impl Emitter<'_> {
             NodeKind::Heading { level } => {
                 let h = level.clamp(&1, &6);
                 let id = slugs
-                    .iter()
-                    .find(|(id, _)| *id == node.id)
+                    .binary_search_by_key(&node.id.0, |(id, _)| id.0)
+                    .ok()
+                    .map(|i| &slugs[i])
                     .map(|(_, slug)| format!(" id=\"{}\"", attr(slug)))
                     .unwrap_or_default();
                 self.tag(&format!("<h{h}{id}{attrs}>"));
@@ -461,6 +466,24 @@ mod tests {
         assert_mapped("x^2^ and H~2~O, ~~gone~~, [[wiki|label]]");
         assert_mapped("a\u{0}b and a carriage\rreturn");
         assert_mapped("hard  \nbreak\\\nand soft\nbreak");
+    }
+
+    #[test]
+    fn each_heading_and_styled_cell_keeps_its_own_markup() {
+        let src =
+            "# Heading\n\n|a|b|\n|---|---|\n|*one*|**two**|\n|**three**|*four*|\n\n# Heading\n";
+        let html = page(&Document::parse(src)).html;
+        assert!(html.contains("<h1 id=\"heading\""));
+        assert!(html.contains("<h1 id=\"heading-1\""));
+        for cell in [
+            "<em>one</em>",
+            "<strong>two</strong>",
+            "<strong>three</strong>",
+            "<em>four</em>",
+        ] {
+            assert!(html.contains(&format!("<td>{cell}</td>")), "{html}");
+        }
+        assert_mapped(src);
     }
 
     #[test]

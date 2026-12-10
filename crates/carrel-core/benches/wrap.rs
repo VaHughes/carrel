@@ -204,11 +204,31 @@ fn bench_parse(c: &mut Criterion) {
     g.finish();
 }
 
+/// Increasing the heading and table sizes exposes repeated scans of their
+/// slug and inline-run lists. Parsing happens outside the timed loop.
+fn bench_html(c: &mut Criterion) {
+    let mut group = c.benchmark_group("html");
+    for (name, header, row) in [
+        ("headings", "", "# Heading\n"),
+        ("styled_table", "|a|b|\n|---|---|\n", "|*a*|**b**|\n"),
+    ] {
+        for rows in [4096, 16384] {
+            let doc = Document::parse(&format!("{header}{}", row.repeat(rows)));
+            group.throughput(Throughput::Elements(rows as u64));
+            group.bench_function(format!("{name}/{rows}"), |b| {
+                b.iter(|| carrel_core::html::page(&doc));
+            });
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_wrap,
     bench_search,
     bench_highlight,
+    bench_html,
     bench_parse
 );
 criterion_main!(benches);
