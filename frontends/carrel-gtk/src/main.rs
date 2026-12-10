@@ -6,6 +6,7 @@
 //! (`controller.js`, in an isolated world) only paints highlights, scrolls,
 //! and reports what is at the top of the view.
 
+mod positions;
 mod reading;
 
 use std::{
@@ -50,7 +51,15 @@ struct State {
     root: PathBuf,
     headings: Vec<Heading>,
     /// Documents left by following a link: where, and the byte at the top.
-    history: Vec<(PathBuf, u32)>,
+    history: Vec<(PathBuf, u32, PathBuf)>,
+    request: u32,
+    page_id: u32,
+    opening: bool,
+    changed_during_read: bool,
+    cancel: gio::Cancellable,
+    page_uri: Option<String>,
+    closed: bool,
+    theme_handler: Option<(gtk::Settings, glib::SignalHandlerId)>,
     /// The doc byte at the top of the view, as the page last reported it.
     top: u32,
     permille: u16,
@@ -70,7 +79,15 @@ struct State {
     expect: Option<String>,
 }
 
+enum Navigation {
+    Choose,
+    Follow(Option<String>),
+    Back { at: u32, root: PathBuf },
+    Reload { asked: bool },
+}
+
 struct Reader {
+    writer: Rc<RefCell<positions::Writer>>,
     w: Widgets,
     s: RefCell<State>,
 }
@@ -78,6 +95,9 @@ struct Reader {
 impl Reader {
     /// Show `text` on the status line for a few seconds.
     fn note(self: &Rc<Self>, text: &str) {
+        if self.s.borrow().closed {
+            return;
+        }
         self.w.status.set_label(text);
         if let Some(id) = self.s.borrow_mut().note.take() {
             id.remove();
@@ -96,7 +116,7 @@ impl Reader {
     /// long is left.
     fn idle_status(&self) {
         let s = self.s.borrow();
-        if s.note.is_some() {
+        if s.note.is_some() || s.opening {
             return;
         }
         let Some(o) = s.opened.as_ref() else {
@@ -116,9 +136,23 @@ impl Reader {
     }
 
     fn js(&self, script: &str) {
+        let s = self.s.borrow();
+        if s.closed {
+            return;
+        }
+        // A call queued for an old WebKit page can reach its successor.
+        let guarded = if s.page_uri.is_some() {
+            format!(
+                "if (location.search === '?carrel-page={}') {{ {script} }}",
+                s.page_id
+            )
+        } else {
+            script.to_owned()
+        };
+        drop(s);
         self.w
             .web
-            .evaluate_javascript(script, Some(WORLD), None, gio::Cancellable::NONE, |_| ());
+            .evaluate_javascript(&guarded, Some(WORLD), None, gio::Cancellable::NONE, |_| ());
     }
 
     /// Put doc byte `at` `frac` of the way down the view — now if the page
@@ -137,97 +171,160 @@ impl Reader {
         }
     }
 
-    fn save_position(&self) {
-        let s = self.s.borrow();
-        let (Some(o), Some(dir)) = (s.opened.as_ref(), carrel_state::state::state_dir()) else {
-            return;
-        };
-        debug(&format!("save top={} permille={}", s.top, s.permille));
-        let place = (s.top > 0).then(|| carrel_state::state::Place::kept(&o.doc, DocByte(s.top)));
-        let _ = carrel_state::state::save_position_in(&dir, &o.path, place, s.permille, o.words);
+    fn jump(self: &Rc<Self>, at: u32) {
+        if self.s.borrow().opening {
+            let (id, _) = self.begin_request();
+            self.finish_request(id);
+            self.idle_status();
+        }
+        self.scroll_to(at, 0.0);
     }
 
-    /// Open `path`. `history` pushes the document being left onto Back;
-    /// `at` is where to land (else the saved place, else the top). `root` is
-    /// the folder to read it in when it was chosen afresh (Open…, a drop);
-    /// it takes effect only if the file opens, so a failed open leaves the
-    /// document on screen with the folder it had.
-    fn open(
-        self: &Rc<Self>,
-        path: PathBuf,
-        fragment: Option<String>,
-        history: bool,
-        at: Option<u32>,
-        root: Option<PathBuf>,
-    ) {
-        // Absolute, so the page's base URI is a real address and the state
-        // file keys it the way every other opener does.
+    fn queue_position(self: &Rc<Self>) {
+        let s = self.s.borrow();
+        let Some(o) = s.opened.as_ref() else { return };
+        let snapshot = positions::Snapshot {
+            path: o.path.clone(),
+            doc: o.doc.clone(),
+            top: s.top,
+            permille: s.permille,
+            words: o.words,
+        };
+        drop(s);
+        positions::Writer::enqueue(self, snapshot);
+    }
+
+    /// Invalidate older reads, dialogs and queued monitor reloads together.
+    fn begin_request(&self) -> (u32, gio::Cancellable) {
+        let mut s = self.s.borrow_mut();
+        s.request = s.request.wrapping_add(1);
+        s.opening = true;
+        if let Some(id) = s.reload.take() {
+            id.remove();
+        }
+        let old = std::mem::take(&mut s.cancel);
+        let result = (s.request, s.cancel.clone());
+        drop(s);
+        old.cancel();
+        result
+    }
+
+    fn finish_request(self: &Rc<Self>, id: u32) -> bool {
+        let mut s = self.s.borrow_mut();
+        if s.closed || s.request != id {
+            return false;
+        }
+        s.opening = false;
+        let changed = std::mem::take(&mut s.changed_during_read);
+        drop(s);
+        if changed {
+            self.schedule_reload();
+        }
+        true
+    }
+
+    fn open(self: &Rc<Self>, path: PathBuf, intent: Navigation) {
+        if self.s.borrow().closed {
+            return;
+        }
         let path = std::path::absolute(&path).unwrap_or(path);
-        let root = root.unwrap_or_else(|| {
+        let (request, cancel) = self.begin_request();
+        let recent = self.writer.borrow().latest(&path);
+        let (prior_root, previous) = {
             let s = self.s.borrow();
-            if s.opened.is_some() && !s.root.as_os_str().is_empty() {
-                s.root.clone()
-            } else {
-                folder_of(&path)
+            (
+                s.root.clone(),
+                s.opened.as_ref().map(|o| (o.doc.clone(), s.top)),
+            )
+        };
+        if let Some(id) = self.s.borrow_mut().note.take() {
+            id.remove();
+        }
+        if !matches!(intent, Navigation::Reload { .. }) {
+            self.w
+                .status
+                .set_label(&format!("Opening {}…", reading::shown(&path)));
+        }
+        let me = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let file = path.clone();
+            let read = gio::spawn_blocking(move || {
+                let root = match &intent {
+                    Navigation::Choose => folder_of(&file),
+                    Navigation::Back { root, .. } => root.clone(),
+                    _ => prior_root,
+                };
+                if cancel.is_cancelled() {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                let src = reading::read(&file)?;
+                if cancel.is_cancelled() {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                let opened = reading::open(&file, &src, &root);
+                if cancel.is_cancelled() {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                let land = match &intent {
+                    Navigation::Back { at, .. } => *at,
+                    Navigation::Reload { .. } => previous
+                        .map(|(doc, top)| {
+                            carrel_state::state::Place::kept(&doc, DocByte(top))
+                                .resolve(&opened.doc)
+                                .0
+                        })
+                        .unwrap_or(0),
+                    _ if recent.is_some() => recent
+                        .and_then(|s| s.place())
+                        .map_or(0, |p| p.resolve(&opened.doc).0),
+                    _ => carrel_state::state::state_dir()
+                        .and_then(|dir| carrel_state::state::load_position_in(&dir, &file))
+                        .map_or(0, |p| p.resolve(&opened.doc).0),
+                };
+                Ok::<_, std::io::Error>((opened, root, land, intent))
+            })
+            .await;
+            let Some(me) = me.upgrade().filter(|me| me.finish_request(request)) else {
+                return;
+            };
+            match read {
+                Ok(Ok((opened, root, land, intent))) => me.show(opened, root, land, intent),
+                Ok(Err(e)) => me.failed(&reading::cannot_open(&path, &e)),
+                Err(_) => me.failed("Opening the document failed."),
             }
         });
-        let me = Rc::clone(self);
-        glib::spawn_future_local(async move {
-            let read = {
-                let path = path.clone();
-                let root = root.clone();
-                gio::spawn_blocking(move || {
-                    reading::read(&path).map(|src| reading::open(&path, &src, &root))
-                })
-                .await
-            };
-            let opened = match read {
-                Ok(Ok(opened)) => opened,
-                Ok(Err(e)) => {
-                    me.failed(&reading::cannot_open(&path, &e));
-                    return;
-                }
-                Err(_) => {
-                    me.failed("Opening the document failed.");
-                    return;
-                }
-            };
-            me.show(opened, root, fragment, history, at);
-        });
     }
 
-    fn show(
-        self: &Rc<Self>,
-        opened: Opened,
-        root: PathBuf,
-        fragment: Option<String>,
-        history: bool,
-        at: Option<u32>,
-    ) {
-        self.save_position();
-        let heading = fragment
-            .as_deref()
-            .and_then(|f| carrel_state::links::fragment_target(&opened.doc, f));
-        let land = at
-            .or(heading)
-            .or_else(|| {
-                let dir = carrel_state::state::state_dir()?;
-                let place = carrel_state::state::load_position_in(&dir, &opened.path)?;
-                Some(place.resolve(&opened.doc).0)
-            })
-            .unwrap_or(0);
-        if fragment.is_some() && heading.is_none() {
-            self.note(&format!(
-                "No heading #{} in this document.",
-                fragment.unwrap_or_default()
-            ));
+    fn show(self: &Rc<Self>, opened: Opened, root: PathBuf, mut land: u32, intent: Navigation) {
+        positions::Writer::flush(&self.writer, &self.w.window);
+        if let Navigation::Follow(Some(fragment)) = &intent {
+            if let Some(at) = carrel_state::links::fragment_target(&opened.doc, fragment) {
+                land = at;
+            } else {
+                self.note(&format!(
+                    "No heading #{} in this document.",
+                    carrel_state::clip::line(fragment)
+                ));
+            }
         }
         {
             let mut s = self.s.borrow_mut();
-            if history && let Some(old) = s.opened.as_ref() {
-                let entry = (old.path.clone(), s.top);
+            if matches!(intent, Navigation::Back { .. }) {
+                s.history.pop();
+            }
+            if !matches!(intent, Navigation::Reload { .. }) {
+                if let Some(id) = s.reload.take() {
+                    id.remove();
+                }
+                s.matches = None;
+            }
+            if matches!(intent, Navigation::Choose | Navigation::Follow(_))
+                && let Some(old) = s.opened.as_ref()
+            {
+                let entry = (old.path.clone(), s.top, s.root.clone());
                 s.history.push(entry);
             }
+            s.page_id = s.page_id.wrapping_add(1);
             s.root = root;
             s.headings = reading::outline(&opened.doc);
             s.top = land;
@@ -246,16 +343,25 @@ impl Reader {
         );
         self.w.window.set_title(Some(&format!("{name} — Carrel")));
         self.sync_back(!s.history.is_empty());
-        let base = reading::file_uri(&o.path);
+        let base = format!("{}?carrel-page={}", reading::file_uri(&o.path), s.page_id);
         let html = reading::document_html(o, is_dark(&self.w.web));
         drop(s);
+        self.s.borrow_mut().page_uri = Some(base.clone());
         self.load(&html, Some(&base));
+        if let Navigation::Reload { asked } = intent {
+            self.note(if asked {
+                "Reloaded."
+            } else {
+                "Reloaded — the file changed on disk."
+            });
+        }
         self.w.web.grab_focus();
     }
 
     /// A document would not open. Say why; and when nothing was open
     /// before, show the welcome page rather than an empty gray window.
     fn failed(self: &Rc<Self>, why: &str) {
+        debug(why);
         self.note(why);
         if self.s.borrow().opened.is_none() {
             self.load(&reading::welcome_html(is_dark(&self.w.web)), None);
@@ -278,18 +384,19 @@ impl Reader {
     /// The page finished loading: check the map, land, repaint any search.
     fn page_ready(self: &Rc<Self>) {
         debug("page_ready");
-        let lengths = {
+        let (lengths, id) = {
             let s = self.s.borrow();
             let Some(o) = s.opened.as_ref() else { return };
-            json_list(o.utf16.iter())
+            (json_list(o.utf16.iter()), s.page_id)
         };
-        let me = Rc::clone(self);
+        let me = Rc::downgrade(self);
         self.w.web.evaluate_javascript(
-            &format!("carrel.ready({lengths})"),
+            &format!("carrel.ready({lengths},{id})"),
             Some(WORLD),
             None,
             gio::Cancellable::NONE,
             move |result| {
+                let Some(me) = me.upgrade().filter(|me| !me.s.borrow().closed && me.s.borrow().page_id == id) else { return };
                 debug(&format!("ready: {:?}", result.as_ref().map(|v| v.to_str().to_string())));
                 let ok = result.is_ok_and(|v| v.to_boolean());
                 me.s.borrow_mut().mapped = ok;
@@ -316,8 +423,36 @@ impl Reader {
         );
     }
 
+    fn receive_position(self: &Rc<Self>, value: &webkit6::javascriptcore::Value) {
+        if value
+            .object_get_property("kind")
+            .map(|k| k.to_str().to_string())
+            .as_deref()
+            != Some("top")
+        {
+            return;
+        }
+        if value.object_get_property("pageId").map(|v| v.to_double())
+            != Some(f64::from(self.s.borrow().page_id))
+        {
+            return;
+        }
+        let at = value
+            .object_get_property("at")
+            .filter(|a| a.is_array())
+            .and_then(|a| {
+                let seg = a.object_get_property_at_index(0)?.to_int32();
+                let off = a.object_get_property_at_index(1)?.to_int32();
+                Some((u32::try_from(seg).ok()?, u32::try_from(off).ok()?))
+            });
+        let permille = value.object_get_property("permille").map_or(0, |p| {
+            u16::try_from(p.to_int32().clamp(0, 1000)).unwrap_or(0)
+        });
+        self.page_moved(at, permille);
+    }
+
     /// The page says what is at the top of the view.
-    fn page_moved(&self, at: Option<(u32, u32)>, permille: u16) {
+    fn page_moved(self: &Rc<Self>, at: Option<(u32, u32)>, permille: u16) {
         let row = {
             let mut s = self.s.borrow_mut();
             // Before the page is checked against its map — or when it failed
@@ -332,7 +467,10 @@ impl Reader {
             s.permille = permille.min(1000);
             reading::section_row(&s.headings, top)
         };
-        self.save_position();
+        self.queue_position();
+        if self.s.borrow().closed {
+            return;
+        }
         self.idle_status();
         match row.and_then(|i| self.w.outline.row_at_index(i32::try_from(i).ok()?)) {
             Some(r) => self.w.outline.select_row(Some(&r)),
@@ -431,7 +569,19 @@ impl Reader {
                 (Some(o), Some(m)) if !m.is_empty() => {
                     m.step(forward);
                     let count = m.position().map(|(i, n)| format!("{i} of {n}"));
-                    (count, Some(mark_script(o, m, *mapped)))
+                    let script = if *mapped {
+                        Some(
+                            m.current
+                                .and_then(|i| reading::range_of(o, &m.ranges[i]))
+                                .map_or_else(
+                                    || "carrel.current(null)".into(),
+                                    |[a, b, c, d]| format!("carrel.current([{a},{b},{c},{d}])"),
+                                ),
+                        )
+                    } else {
+                        None
+                    };
+                    (count, script)
                 }
                 _ => (None, None),
             }
@@ -455,13 +605,13 @@ impl Reader {
                 self.w.window.clipboard().set_text(&url);
                 self.note(&reading::copied_note(&url));
             }
-            LinkAction::Jump(at) => self.scroll_to(at, 0.0),
+            LinkAction::Jump(at) => self.jump(at),
             LinkAction::Nowhere(why) => self.note(&why),
             LinkAction::Open {
                 path,
                 fragment,
                 outside: false,
-            } => self.open(path, fragment, true, None, None),
+            } => self.open(path, Navigation::Follow(fragment)),
             LinkAction::Open {
                 path,
                 fragment,
@@ -478,25 +628,25 @@ impl Reader {
                     .cancel_button(0)
                     .default_button(0)
                     .build();
-                let me = Rc::clone(self);
-                dialog.choose(
-                    Some(&self.w.window),
-                    gio::Cancellable::NONE,
-                    move |answer| {
-                        if answer == Ok(1) {
-                            me.open(path, fragment, true, None, None);
-                        }
-                    },
-                );
+                let (id, cancel) = self.begin_request();
+                let me = Rc::downgrade(self);
+                dialog.choose(Some(&self.w.window), Some(&cancel), move |answer| {
+                    let Some(me) = me.upgrade().filter(|me| me.finish_request(id)) else {
+                        return;
+                    };
+                    me.idle_status();
+                    if answer == Ok(1) {
+                        me.open(path, Navigation::Follow(fragment));
+                    }
+                });
             }
         }
     }
 
     fn back(self: &Rc<Self>) {
-        let entry = self.s.borrow_mut().history.pop();
-        self.sync_back(!self.s.borrow().history.is_empty());
-        if let Some((path, at)) = entry {
-            self.open(path, None, false, Some(at), None);
+        let entry = self.s.borrow().history.last().cloned();
+        if let Some((path, at, root)) = entry {
+            self.open(path, Navigation::Back { at, root });
         }
     }
 
@@ -505,7 +655,9 @@ impl Reader {
     fn watch(self: &Rc<Self>) {
         let path = {
             let mut s = self.s.borrow_mut();
-            s.monitor = None;
+            if let Some(monitor) = s.monitor.take() {
+                monitor.cancel();
+            }
             match s.opened.as_ref() {
                 Some(o) => o.path.clone(),
                 None => return,
@@ -517,8 +669,16 @@ impl Reader {
             return;
         };
         let me = Rc::downgrade(self);
+        let page_id = self.s.borrow().page_id;
         monitor.connect_changed(move |_, _, _, event| {
             let Some(me) = me.upgrade() else { return };
+            if me.s.borrow().closed || me.s.borrow().page_id != page_id {
+                return;
+            }
+            if me.s.borrow().opening {
+                me.s.borrow_mut().changed_during_read = true;
+                return;
+            }
             if matches!(
                 event,
                 gio::FileMonitorEvent::Deleted | gio::FileMonitorEvent::MovedOut
@@ -528,53 +688,35 @@ impl Reader {
                 me.note("The file was deleted or moved. This is the last version read.");
                 return;
             }
-            if let Some(id) = me.s.borrow_mut().reload.take() {
-                id.remove();
-            }
-            let later = Rc::downgrade(&me);
-            let id = glib::timeout_add_local_once(Duration::from_millis(250), move || {
-                if let Some(me) = later.upgrade() {
-                    me.s.borrow_mut().reload = None;
-                    me.reload(false);
-                }
-            });
-            me.s.borrow_mut().reload = Some(id);
+            me.schedule_reload();
         });
         self.s.borrow_mut().monitor = Some(monitor);
+    }
+
+    fn schedule_reload(self: &Rc<Self>) {
+        if let Some(id) = self.s.borrow_mut().reload.take() {
+            id.remove();
+        }
+        let later = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            if let Some(me) = later.upgrade() {
+                me.s.borrow_mut().reload = None;
+                me.reload(false);
+            }
+        });
+        self.s.borrow_mut().reload = Some(id);
     }
 
     /// Read the file again and show it in place. `asked` is Ctrl+R: say
     /// what happened even when nothing changed or the file is unreadable.
     fn reload(self: &Rc<Self>, asked: bool) {
-        let (path, root, place) = {
-            let s = self.s.borrow();
-            let Some(o) = s.opened.as_ref() else { return };
-            let place = carrel_state::state::Place::kept(&o.doc, DocByte(s.top));
-            (o.path.clone(), s.root.clone(), place)
-        };
-        let me = Rc::clone(self);
-        glib::spawn_future_local(async move {
-            let read = {
-                let (path, root) = (path.clone(), root.clone());
-                gio::spawn_blocking(move || {
-                    reading::read(&path).map(|src| reading::open(&path, &src, &root))
-                })
-                .await
-            };
-            let opened = match read {
-                Ok(Ok(opened)) => opened,
-                // Mid-write, or gone for a moment: the next event tries again.
-                Ok(Err(e)) if asked => return me.note(&reading::cannot_open(&path, &e)),
-                _ => return,
-            };
-            let at = place.resolve(&opened.doc).0;
-            me.show(opened, root, None, false, Some(at));
-            me.note(if asked {
-                "Reloaded."
-            } else {
-                "Reloaded — the file changed on disk."
-            });
-        });
+        if self.s.borrow().opening && !asked {
+            return;
+        }
+        let path = self.s.borrow().opened.as_ref().map(|o| o.path.clone());
+        if let Some(path) = path {
+            self.open(path, Navigation::Reload { asked });
+        }
     }
 }
 
@@ -589,7 +731,9 @@ fn folder_of(path: &Path) -> PathBuf {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     let dir = dir.canonicalize().unwrap_or(dir);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.canonicalize().unwrap_or(h));
     for up in dir.ancestors() {
         if Some(up) == home.as_deref() {
             break;
@@ -598,7 +742,6 @@ fn folder_of(path: &Path) -> PathBuf {
             return up.to_path_buf();
         }
     }
-    let home = home.map(|h| h.canonicalize().unwrap_or(h));
     if Some(&dir) == home.as_ref() {
         return dir.join(path.file_name().unwrap_or_default());
     }
@@ -653,7 +796,11 @@ fn mark_script(o: &Opened, m: &Matches, mapped: bool) -> String {
     format!("carrel.mark([{}], {current})", all.join(","))
 }
 
-fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
+fn build(
+    app: &gtk::Application,
+    welcome: bool,
+    writer: Rc<RefCell<positions::Writer>>,
+) -> Rc<Reader> {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Carrel")
@@ -751,6 +898,7 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
     window.set_child(Some(&paned));
 
     let reader = Rc::new(Reader {
+        writer,
         w: Widgets {
             window: window.clone(),
             web: web.clone(),
@@ -797,7 +945,10 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
                 && base == page
             {
                 decision.ignore();
-                if let Some(me) = me.upgrade() {
+                if let Some(me) = me.upgrade()
+                    && !me.s.borrow().closed
+                    && me.s.borrow().page_uri.as_deref() == Some(base.as_str())
+                {
                     me.link(id);
                 }
                 return true;
@@ -824,7 +975,8 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
         if event == webkit6::LoadEvent::Finished
             && document
             && let Some(me) = me.upgrade()
-            && me.s.borrow().opened.is_some()
+            && !me.s.borrow().closed
+            && me.s.borrow().page_uri.as_deref() == web.uri().as_deref()
         {
             me.page_ready();
         }
@@ -833,26 +985,9 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
     let me = Rc::downgrade(&reader);
     manager.connect_script_message_received(Some("carrel"), move |_, value| {
         let Some(me) = me.upgrade() else { return };
-        if value
-            .object_get_property("kind")
-            .map(|k| k.to_str().to_string())
-            .as_deref()
-            != Some("top")
-        {
-            return;
+        if !me.s.borrow().closed {
+            me.receive_position(value);
         }
-        let at = value
-            .object_get_property("at")
-            .filter(|a| a.is_array())
-            .and_then(|a| {
-                let seg = a.object_get_property_at_index(0)?.to_int32();
-                let off = a.object_get_property_at_index(1)?.to_int32();
-                Some((u32::try_from(seg).ok()?, u32::try_from(off).ok()?))
-            });
-        let permille = value.object_get_property("permille").map_or(0, |p| {
-            u16::try_from(p.to_int32().clamp(0, 1000)).unwrap_or(0)
-        });
-        me.page_moved(at, permille);
     });
 
     // The theme can change while a page is open: follow it without a
@@ -861,16 +996,20 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
     // style reach the widget before its color is read.
     if let Some(settings) = gtk::Settings::default() {
         let me = Rc::downgrade(&reader);
-        settings.connect_notify_local(None, move |_, _| {
+        let handler = settings.connect_notify_local(None, move |_, _| {
             let me = me.clone();
             glib::idle_add_local_once(move || {
                 let Some(me) = me.upgrade() else { return };
+                if me.s.borrow().closed {
+                    return;
+                }
                 let dark = is_dark(&me.w.web);
                 me.js(&format!(
                     "document.documentElement.classList.toggle('dark', {dark})"
                 ));
             });
         });
+        reader.s.borrow_mut().theme_handler = Some((settings, handler));
     }
 
     // The right-click menu keeps what works on this page: copying a
@@ -918,7 +1057,7 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
             .ok()
             .and_then(|i| me.s.borrow().headings.get(i).map(|h| h.at));
         if let Some(at) = at {
-            me.scroll_to(at, 0.0);
+            me.jump(at);
             me.w.web.grab_focus();
         }
     });
@@ -995,20 +1134,19 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
     });
 
     // Drop a file on the window to read it.
-    let drop = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
+    let drop_target = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
     let me = Rc::downgrade(&reader);
-    drop.connect_drop(move |_, value, _, _| {
+    drop_target.connect_drop(move |_, value, _, _| {
         let (Some(me), Ok(file)) = (me.upgrade(), value.get::<gio::File>()) else {
             return false;
         };
         let Some(path) = file.path() else {
             return false;
         };
-        let root = folder_of(&path);
-        me.open(path, None, true, None, Some(root));
+        me.open(path, Navigation::Choose);
         true
     });
-    window.add_controller(drop);
+    window.add_controller(drop_target);
 
     // Actions and their keys.
     let actions: [(&str, &[&str]); 7] = [
@@ -1050,14 +1188,17 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
     // could not be typed there.
     let slash = gtk::EventControllerKey::new();
     slash.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let win = window.clone();
+    let win = window.downgrade();
     slash.connect_key_pressed(move |_, key, _, mods| {
         let plain = !mods.intersects(
             gdk::ModifierType::CONTROL_MASK
                 | gdk::ModifierType::ALT_MASK
                 | gdk::ModifierType::SUPER_MASK,
         );
-        if key == gdk::Key::slash && plain {
+        if key == gdk::Key::slash
+            && plain
+            && let Some(win) = win.upgrade()
+        {
             let _ = WidgetExt::activate_action(&win, "win.find", None);
             return glib::Propagation::Stop;
         }
@@ -1072,9 +1213,67 @@ fn build(app: &gtk::Application, welcome: bool) -> Rc<Reader> {
     // The window owns its reader: this handler holds the one strong
     // reference, and every other handler a weak one, so the reader lives
     // exactly as long as the window does.
-    let keep = Rc::clone(&reader);
+    let keep = Rc::new(RefCell::new(Some(Rc::clone(&reader))));
     window.connect_close_request(move |_| {
-        keep.save_position();
+        let closing = keep.borrow().clone();
+        if let Some(reader) = closing {
+            if reader.s.borrow().closed {
+                return glib::Propagation::Stop;
+            }
+            let mut s = reader.s.borrow_mut();
+            s.closed = true;
+            let cancel = s.cancel.clone();
+            if let Some(monitor) = s.monitor.take() {
+                monitor.cancel();
+            }
+            if let Some(id) = s.reload.take() {
+                id.remove();
+            }
+            if let Some(id) = s.note.take() {
+                id.remove();
+            }
+            if let Some((settings, id)) = s.theme_handler.take() {
+                settings.disconnect(id);
+            }
+            drop(s);
+            cancel.cancel();
+            reader.w.web.stop_loading();
+            if reader.s.borrow().mapped {
+                // Capture a scroll whose debounced page report has yet to fire.
+                // A stalled web process must still allow the window to close.
+                reader.w.window.set_sensitive(false);
+                let sample = gio::Cancellable::new();
+                let timeout = sample.clone();
+                let deadline =
+                    glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                        timeout.cancel()
+                    });
+                let web = reader.w.web.clone();
+                let request = sample.clone();
+                let keep = keep.clone();
+                web.evaluate_javascript(
+                    "carrel.position()",
+                    Some(WORLD),
+                    None,
+                    Some(&sample),
+                    move |result| {
+                        if !request.is_cancelled() {
+                            deadline.remove();
+                        }
+                        match result {
+                            Ok(value) => reader.receive_position(&value),
+                            Err(e) => debug(&format!("Final viewport unavailable: {e}")),
+                        }
+                        positions::Writer::flush(&reader.writer, &reader.w.window);
+                        keep.borrow_mut().take();
+                        reader.w.window.close();
+                    },
+                );
+                return glib::Propagation::Stop;
+            }
+            positions::Writer::flush(&reader.writer, &reader.w.window);
+            keep.borrow_mut().take();
+        }
         glib::Propagation::Proceed
     });
     window.present();
@@ -1102,23 +1301,26 @@ fn choose_file(reader: &Rc<Reader>) {
     all.set_name(Some("All files"));
     all.add_pattern("*");
     filters.append(&all);
-    let me = Rc::clone(reader);
+    let (id, cancel) = reader.begin_request();
+    let me = Rc::downgrade(reader);
     gtk::FileDialog::builder()
         .title("Open a Markdown file")
         .filters(&filters)
         .default_filter(&filter)
         .build()
-        .open(Some(&reader.w.window), gio::Cancellable::NONE, move |result| match result {
+        .open(Some(&reader.w.window), Some(&cancel), move |result| {
+            let Some(me) = me.upgrade().filter(|me| me.finish_request(id)) else { return };
+            me.idle_status();
+            match result {
             Ok(file) => match file.path() {
                 Some(path) => {
-                    let root = folder_of(&path);
-                    me.open(path, None, true, None, Some(root));
+                    me.open(path, Navigation::Choose);
                 }
                 None => me.note("Choose a file on this computer."),
             },
             Err(e) if e.matches(gtk::DialogError::Dismissed) || e.matches(gtk::DialogError::Cancelled) => {}
             Err(e) => me.note(&format!("Could not show the file chooser ({e}). Open a file from the command line instead.")),
-        });
+        }});
 }
 
 fn main() -> glib::ExitCode {
@@ -1126,14 +1328,16 @@ fn main() -> glib::ExitCode {
         .application_id("org.carrel.Reader")
         .flags(gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(|app| {
-        build(app, true);
+    let writer = Rc::new(RefCell::new(positions::Writer::default()));
+    let shared = Rc::clone(&writer);
+    app.connect_activate(move |app| {
+        build(app, true, Rc::clone(&shared));
     });
-    app.connect_open(|app, files, _| {
+    app.connect_open(move |app, files, _| {
         for file in files {
-            let reader = build(app, false);
+            let reader = build(app, false, Rc::clone(&writer));
             match file.path() {
-                Some(path) => reader.open(path, None, false, None, None),
+                Some(path) => reader.open(path, Navigation::Choose),
                 None => reader.note("Carrel reads files on this computer only."),
             }
         }

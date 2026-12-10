@@ -12,6 +12,7 @@
   let target = null;
   let moved = false;
   let timer = 0;
+  let pageId = 0;
 
   const post = (message) => window.webkit.messageHandlers.carrel.postMessage(message);
 
@@ -62,11 +63,13 @@
     return nodes.length ? [nodes.length - 1, nodes[nodes.length - 1].length] : null;
   };
 
-  const report = () => {
+  const position = () => {
     const room = document.documentElement.scrollHeight - innerHeight;
     const permille = room > 0 ? Math.round((1000 * scrollY) / room) : 1000;
-    post({ kind: "top", at: top(), permille });
+    return { kind: "top", pageId, at: top(), permille };
   };
+
+  const report = () => post(position());
 
   const scrollToTarget = () => {
     if (!target) return;
@@ -90,7 +93,9 @@
 
   window.carrel = {
     // Index the page and check it against the segment lengths Rust holds.
-    ready(lengths) {
+    ready(lengths, id) {
+      if (location.search !== "?carrel-page=" + id) return false;
+      pageId = id;
       // WebKit's parser splits a text run past 65,536 units into adjacent
       // nodes; the emitter wrote one. Join them back before counting.
       document.body.normalize();
@@ -99,6 +104,7 @@
     },
     // Say where the view is now.
     report,
+    position,
     // Scroll so text position (seg, off) sits `frac` of the way down the view.
     to(seg, off, frac) {
       if (seg >= nodes.length) return;
@@ -110,6 +116,10 @@
     mark(all, current) {
       CSS.highlights.clear();
       if (all.length) CSS.highlights.set("carrel-match", new Highlight(...all.map(rangeOf)));
+      window.carrel.current(current);
+    },
+    current(current) {
+      CSS.highlights.delete("carrel-current");
       if (!current) return;
       const r = rangeOf(current);
       CSS.highlights.set("carrel-current", new Highlight(r));
