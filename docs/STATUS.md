@@ -1,8 +1,23 @@
 # Status
 
-Last updated: 2026-12-09 (2026.12.9 released; catalog listings submitted)
+Last updated: 2026-12-10 (reader audit fixes verified locally)
 
 ## Current state
+
+- **Unreleased audit fixes (2026-12-10).** Both readers enforce size limits on decoded
+  documents. The terminal checks image paths against the resolved library folder, bounds
+  the math search cache, preserves partial stdin on a read error and prints plain text on
+  dumb terminals. HTML tables and duplicate headings avoid repeated scans.
+- Settings and state saves now require the directory lock. Contention times out after
+  two seconds. On filesystems without advisory locking the reader reports the failed
+  save and retains the note draft. The desktop queues reading positions off the UI
+  thread, saves on close and keeps Back available when the destination cannot be read.
+  Search maps Unicode matches through indexed byte and UTF-16 offsets.
+- Local verification passed with 1,907 workspace tests and 26 GTK tests. The window
+  test covers Back recovery, closing a window and live reload in a surviving window.
+  Both lockfiles pass vulnerability checks. The transitive bincode maintenance warning
+  remains open, as does recovery of already displayed stdin after a terminal output
+  failure during a session.
 
 - **Local build-cache changes retained (2026-11-11):** dev/test builds retain line tables
   without full symbols or incremental caches; `./scripts/build.sh [--release]` cleans this
@@ -657,8 +672,8 @@ wikilink (`[[x|]] abc` read `]] abc abc`); `document::body_events` reads such a 
 if escaped (`mask_empty_labels` masks its brackets with same-length `%`, parses that, and
 re-borrows every string from the real source). 0.13.6 fixes it upstream and is what the
 lockfile holds since 2026-11-21 (one of 37,545 markdown files on this machine parses
-differently under it, a list's end, and more correctly); the mask stays while the
-declared floor is 0.13.4, and reads `[[x|]]` the same under both.
+differently under it, a list's end, and more correctly). The declared minimum is now
+0.13.6. The mask preserves Carrel’s literal display of empty-label wikilinks.
 
 Upstream: pulldown-latex 0.8.0 emits a root's index after its radicand with nothing
 around it (`\sqrt[n+1]{x}` is the radicand group, then `n`, `+`, `1`), so the index is

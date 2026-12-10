@@ -245,16 +245,34 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
 
 ## Releasing
 
-The ordered runbook is `RELEASING.md` in the private notes repo. Its shape: documentation
-sweep (step 0 — grep for version strings, moved keys, counts, roadmap entries) → local gate →
-version bump **and recipe version stamps in the release commit, before the tag** →
-tag `v{version}` → watch CI by SHA. Everything after the tag is CI: `release.yml` builds
-the GitHub Release, `deb.yml` attaches the `.deb`s, and `publish.yml` publishes all three
-crates in dependency order (core, state, carrel), pushes the Homebrew formula, computes the nix hashes, commits the
-checksum stamp to `main` and runs the COPR build. Its secrets are `CARGO_REGISTRY_TOKEN`,
-`HOMEBREW_TAP_DEPLOY_KEY` (a write deploy key on the tap) and `COPR_CONFIG` (the COPR
-token expires 2027-02-12). Pull after a release: the stamp commit lands on `main` from CI. Packaging details, the COPR command that actually works, `.SRCINFO`
-regeneration and the `release.yml` hand-edit rules are in `contrib/packaging/README.md`.
+1. Review the changelog, README, man page, completions, crate documentation and
+   packaging recipes against the changes since the previous tag. Move the release
+   notes out of Unreleased and update the workspace version, exact internal
+   dependency pins, lockfiles, man-page date and recipe versions together.
+2. Run the commands in **Commands** above, the MSRV check and the separate
+   desktop build and tests. Audit both Cargo lockfiles. Both trees pull in
+   unmaintained bincode 1.x through syntect's bundled syntax data. Recheck
+   that dependency when updating syntect.
+3. Commit the release changes, verify the release commit SHA and tag that commit
+   with `v{version}`. Push the commit and tag. Follow the Release workflow for
+   that SHA through its gate, six builds and publication.
+4. Download the musl archive and checksum, verify the checksum, and run
+   `./scripts/check-packaging.sh <archive>`. Verify that the deb workflow
+   attached both Debian packages. Check that publish completed all three crate
+   publications in dependency order, Homebrew, Nix, the checksum stamp and COPR.
+5. For a failed build, inspect the failed job for that SHA before retrying.
+   For downstream packaging failures after publication, rerun the failed job
+   or dispatch the deb or publish workflow with the existing release tag.
+   Check the registry and release assets before retrying a partially completed
+   publication. Pull the checksum stamp from main and verify the published
+   version in each destination. Test an unlocked `cargo install carrel` and
+   exercise the release installer with `HOME` set to a temporary directory.
+   Check that the rendered crates.io README links and images resolve.
+
+Publication uses `CARGO_REGISTRY_TOKEN`, the tap write key `HOMEBREW_TAP_DEPLOY_KEY`
+and `COPR_CONFIG` (the current COPR token expires 2027-02-12).
+See `contrib/packaging/README.md` for the COPR command, .SRCINFO generation,
+archive checks and release workflow maintenance.
 
 Gotchas:
 

@@ -2,6 +2,18 @@
 
 Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
+## Unreleased
+
+- Concurrent readers preserve each other's settings. When the save directory is busy
+  or lacks file locking, Carrel reports the failed save and keeps the note draft.
+- The desktop reader keeps the most recent document open when loads overlap. Back can
+  be retried after a file is restored, and closing a window saves its reading position.
+  Finding matches in long Unicode text and displaying large tables are faster.
+- The terminal reader uses plain output on dumb terminals and keeps the text already
+  received when stdin fails. It counts CR, LF and CRLF line endings consistently.
+- Document size checks include decoded text. The terminal skips automatic image loads
+  when it cannot resolve the document folder and limits memory used by library searches.
+
 ## 2026.12.9
 
 - **Both readers follow one set of rules for links and images.** An image written
