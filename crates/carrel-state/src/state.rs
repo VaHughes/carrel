@@ -109,21 +109,31 @@ fn write_with(path: &Path, text: &[u8], new_mode: Option<u32>) -> std::io::Resul
         _ => path,
     };
     // The mode to give the temp file: the target's, when there is one.
+    let mut probe = std::fs::OpenOptions::new();
+    probe.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        probe.custom_flags(libc::O_NONBLOCK);
+    }
     let mode = match std::fs::metadata(path) {
-        // Only a regular file is rewritten: the probe below would block on
-        // a FIFO with no reader, freezing the reader on a theme change.
-        Ok(m) if !m.is_file() => {
+        Ok(meta) if !meta.is_file() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "not a regular file",
             ));
         }
-        Ok(m) => {
-            // Opening for writing without truncating changes nothing, and
-            // asks the kernel the real question — root, ACLs and all —
-            // rather than guessing from the mode bits.
-            std::fs::OpenOptions::new().write(true).open(path)?;
-            mode_of(&m)
+        Ok(_) => {
+            // Ask the kernel about writability without truncating. Check the
+            // opened handle too, since the name could have changed since stat.
+            let meta = probe.open(path)?.metadata()?;
+            if !meta.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "not a regular file",
+                ));
+            }
+            mode_of(&meta)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => new_mode,
         Err(e) => return Err(e),
@@ -133,22 +143,14 @@ fn write_with(path: &Path, text: &[u8], new_mode: Option<u32>) -> std::io::Resul
     // The pid keeps two carrels from writing the same temp file and renaming
     // each other's half-written bytes into place; the counter does the same
     // for two threads of one (the scan's cache writer is one).
-    let n = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
-    let write = |tmp: &Path| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(tmp)?;
-        // Set after creating rather than passed to `open`, because the
-        // umask applies to the latter and would turn a 0640 back into 0600
-        // or worse; and before the data, so the bytes are never readable
-        // under a looser mode than the file will have.
-        // Best effort: a filesystem without Unix modes (vfat, some network
-        // mounts) refuses the chmod, and refusing the SAVE for it lost every
-        // new positions and bookmarks file there.
-        let _ = set_mode(&f, mode);
-        f.write_all(text)?;
-        f.sync_all()
+    let (tmp, mut file) = create_sibling(dir, &name, mode, &NEXT_TMP)?;
+    let mut write = || -> std::io::Result<()> {
+        // Restore the original mode if umask narrowed it at creation.
+        let _ = set_mode(&file, mode);
+        file.write_all(text)?;
+        file.sync_all()
     };
-    if let Err(e) = write(&tmp) {
+    if let Err(e) = write() {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -159,66 +161,89 @@ fn write_with(path: &Path, text: &[u8], new_mode: Option<u32>) -> std::io::Resul
     Ok(())
 }
 
-/// How long a save waits for another carrel's save to finish before going
-/// ahead without the lock. A save holds it for one small file's read and
-/// write, so a wait this long means the holder is stopped, not busy — and
-/// a reader's keypress must not hang for good on a stopped process.
+fn create_sibling(
+    dir: &Path,
+    name: &str,
+    mode: Option<u32>,
+    next: &std::sync::atomic::AtomicU64,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    loop {
+        let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(mode);
+        }
+        match options.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Bound the wait for another reader, which may be suspended with the lock.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Run `f` — one read-modify-write of a file under `dir` — while holding
-/// the state directory's advisory lock, so two carrels saving at the same
-/// instant take turns instead of each rewriting the file from a read the
-/// other has already made stale.
-///
-/// The lock is `flock` on `<dir>/.lock`, a file of its own because every
-/// save REPLACES its target (`rename`), and a lock on the replaced inode
-/// would guard nothing. The kernel drops it when the holder exits, however
-/// it exits, so there is no stale lock to have a policy about.
-///
-/// **Best effort, never a refusal.** Where the lock file cannot be made (a
-/// read-only directory — the save itself will say so), where the
-/// filesystem has no locks, or where the holder does not let go within
-/// [`LOCK_WAIT`], `f` runs anyway: the re-read inside it still merges
-/// everything but a save landing in the same few milliseconds.
-///
-/// Not reentrant: `f` must not call another locked save.
-pub(crate) fn locked<R>(dir: &Path, f: impl FnOnce() -> R) -> R {
+/// Serialize each read-modify-write across readers, including the rename.
+/// The lock lives on a separate inode because each save replaces its target.
+pub(crate) fn locked<R>(dir: &Path, f: impl FnOnce() -> std::io::Result<R>) -> std::io::Result<R> {
     locked_within(dir, LOCK_WAIT, f)
 }
 
-fn locked_within<R>(dir: &Path, wait: std::time::Duration, f: impl FnOnce() -> R) -> R {
+fn locked_within<R>(
+    dir: &Path,
+    wait: std::time::Duration,
+    f: impl FnOnce() -> std::io::Result<R>,
+) -> std::io::Result<R> {
+    use std::io::{Error, ErrorKind};
     let mut open = std::fs::OpenOptions::new();
     open.create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        open.mode(0o600);
+        open.mode(0o600)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    // Non-blocking, and only a regular file: a FIFO left where the lock
-    // file goes would otherwise hold this open — and so every save —
-    // until something read from it. See `open_regular`.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        open.custom_flags(libc::O_NONBLOCK);
+    let path = dir.join(".lock");
+    let file = open.open(&path).map_err(|e| {
+        Error::new(
+            e.kind(),
+            format!("could not open the save lock (.lock): {e}"),
+        )
+    })?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "the save lock must be a regular file",
+        ));
     }
-    let lock = open
-        .open(dir.join(".lock"))
-        .ok()
-        .filter(|f| f.metadata().is_ok_and(|m| m.is_file()));
-    if let Some(file) = &lock {
-        let until = std::time::Instant::now() + wait;
-        while let Err(std::fs::TryLockError::WouldBlock) = file.try_lock() {
-            if std::time::Instant::now() >= until {
-                break;
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return f(),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(Error::new(
+                    ErrorKind::WouldBlock,
+                    "another reader is saving; try again",
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(Error::new(
+                    e.kind(),
+                    format!(
+                        "could not lock the save directory: {e}. Choose a writable directory that supports file locking"
+                    ),
+                ));
+            }
         }
     }
-    let out = f();
-    // Closing the file releases the lock.
-    drop(lock);
-    out
 }
 
 /// Merge a list this session edited with what is on disk now, given what
@@ -421,16 +446,15 @@ fn unescape_path(s: &str) -> PathBuf {
 /// open(2) on a FIFO with no writer blocks forever, and it reports length
 /// zero, so no size check stops it: a FIFO at the config path, or where
 /// `positions` should be, froze startup on a blank screen that no key could
-/// leave. Everything carrel reads that it did not choose to read as a
-/// document — config, state, the index cache, an image — comes through
+/// leave. Documents, config, state and the index cache all pass through
 /// here. The open is non-blocking and the check is on the OPENED handle, so
 /// a regular file swapped for a FIFO between a stat and the open cannot
 /// block either; a regular file ignores `O_NONBLOCK`.
 ///
 /// # Errors
 ///
-/// Whatever opening it returns, and `InvalidInput` for anything that is not
-/// a regular file.
+/// Whatever opening it returns, `IsADirectory` for folders, and `InvalidInput`
+/// for any other non-regular file.
 pub fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -439,11 +463,18 @@ pub fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.custom_flags(libc::O_NONBLOCK);
     }
-    let file = opts.open(path)?;
+    checked_regular(opts.open(path)?)
+}
+
+pub(crate) fn checked_regular(file: std::fs::File) -> std::io::Result<(std::fs::File, u64)> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
+            if meta.is_dir() {
+                std::io::ErrorKind::IsADirectory
+            } else {
+                std::io::ErrorKind::InvalidInput
+            },
             "not a regular file, so it was not read",
         ));
     }
@@ -1338,6 +1369,29 @@ fn folds_into(dir: &Path, file: &Path, keys: &[String]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn abandoned_temporary_files_are_preserved() {
+        use std::sync::atomic::AtomicU64;
+        let dir = tempfile::tempdir().unwrap();
+        let name = "positions";
+        let old = dir
+            .path()
+            .join(format!(".{name}.{}.0.tmp", std::process::id()));
+        std::fs::write(&old, "saved elsewhere").unwrap();
+        let (fresh, _file) =
+            create_sibling(dir.path(), name, Some(0o600), &AtomicU64::new(0)).unwrap();
+        assert_ne!(fresh, old);
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "saved elsewhere");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(fresh).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+    }
+
     #[test]
     fn a_kept_place_counts_repeated_paragraphs_and_reads_their_neighbours() {
         use carrel_core::{DocByte, Document};
@@ -2340,7 +2394,7 @@ mod tests {
         assert_eq!(read_regular(&file).unwrap(), b"text");
         assert_eq!(open_regular(&file).unwrap().1, 4);
         let kind = |p: &Path| read_regular(p).map_err(|e| e.kind());
-        assert_eq!(kind(dir.path()), Err(std::io::ErrorKind::InvalidInput));
+        assert_eq!(kind(dir.path()), Err(std::io::ErrorKind::IsADirectory));
         assert_eq!(
             kind(Path::new("/dev/zero")),
             Err(std::io::ErrorKind::InvalidInput)
@@ -2510,18 +2564,17 @@ mod tests {
         }
     }
 
-    /// A holder that never lets go — a stopped process — delays a save and
-    /// does not prevent it.
+    /// A suspended writer must not allow a second writer to overwrite its work.
     #[test]
-    fn a_lock_held_too_long_is_waited_for_and_then_passed() {
+    fn a_busy_lock_refuses_the_save_after_waiting() {
         let dir = tempfile::tempdir().unwrap();
         let held = std::fs::File::create(dir.path().join(".lock")).unwrap();
         held.lock().unwrap();
         let wait = std::time::Duration::from_millis(60);
         let started = std::time::Instant::now();
-        let ran = locked_within(dir.path(), wait, || true);
+        let result = locked_within(dir.path(), wait, || Ok(()));
         assert!(started.elapsed() >= wait, "it waited its turn first");
-        assert!(ran);
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         // And one that does let go is waited for, not passed.
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
@@ -2532,12 +2585,13 @@ mod tests {
             });
             locked(dir.path(), || {
                 assert!(done.load(std::sync::atomic::Ordering::SeqCst));
-            });
+                Ok(())
+            })
+            .unwrap();
         });
     }
 
-    /// A FIFO where the lock file goes: the save goes ahead unlocked
-    /// rather than waiting in open(2) for a reader that never comes.
+    /// An invalid lock file must promptly refuse the save.
     #[cfg(unix)]
     #[test]
     fn a_fifo_where_the_lock_file_should_be_does_not_block_a_save() {
@@ -2548,17 +2602,15 @@ mod tests {
         let doc = Path::new("/tmp/x.md");
         let d = dir.path().to_path_buf();
         let saved = bounded(&fifo, move || {
-            save_position_in(&d, doc, Some(P(7)), 500, 100).unwrap();
-            save_folds_in(&d, doc, &["a".to_string()]).unwrap();
-            sync_marks_in(&d, doc, |disk| merge3(&[], &[P(3)], &disk)).unwrap();
             let note = crate::marginalia::Annotation::new("word", 0..4, "n".into()).unwrap();
-            crate::marginalia::sync_in(&d, doc, "word", &[], &[note]).unwrap();
-            (
-                load_marks_in(&d, doc),
-                crate::marginalia::load_in(&d, doc, "word").unwrap().len(),
-            )
+            sync_marks_in(&d, doc, |disk| merge3(&[], &[P(3)], &disk)).is_err()
+                && crate::marginalia::sync_in(&d, doc, "word", &[], &[note]).is_err()
         });
-        assert_eq!(saved, Some((vec![P(3)], 1)), "a save blocked on the lock");
+        assert_eq!(
+            saved,
+            Some(true),
+            "saves should promptly report a lock error"
+        );
         assert!(
             std::fs::symlink_metadata(&fifo)
                 .unwrap()

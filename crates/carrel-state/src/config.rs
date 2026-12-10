@@ -326,29 +326,31 @@ fn upsert_key_in(dir: &Path, key: &str, value: &str) -> std::io::Result<()> {
     // two that carry a folder name today.
     let value = one_line(value)?;
     std::fs::create_dir_all(dir)?;
-    let path = dir.join("config");
-    let existing = existing_text(&path)?;
-    let mut out = String::new();
-    let mut written = false;
-    for line in existing.lines() {
-        let is_this_key = line
-            .trim()
-            .split_once('=')
-            .is_some_and(|(k, _)| k.trim() == key);
-        if is_this_key {
-            if !written {
-                let _ = writeln!(out, "{key} = {value}");
-                written = true;
+    crate::state::locked(dir, || {
+        let path = dir.join("config");
+        let existing = existing_text(&path)?;
+        let mut out = String::new();
+        let mut written = false;
+        for line in existing.lines() {
+            let is_this_key = line
+                .trim()
+                .split_once('=')
+                .is_some_and(|(k, _)| k.trim() == key);
+            if is_this_key {
+                if !written {
+                    let _ = writeln!(out, "{key} = {value}");
+                    written = true;
+                }
+            } else if !line.trim().is_empty() {
+                out.push_str(line);
+                out.push('\n');
             }
-        } else if !line.trim().is_empty() {
-            out.push_str(line);
-            out.push('\n');
         }
-    }
-    if !written {
-        let _ = writeln!(out, "{key} = {value}");
-    }
-    write_atomic(&path, &out)
+        if !written {
+            let _ = writeln!(out, "{key} = {value}");
+        }
+        write_atomic(&path, &out)
+    })
 }
 
 /// Saved favourite roots, newest first. The one key that legitimately
@@ -372,34 +374,36 @@ fn place_value(line: &str) -> Option<&str> {
 pub fn add_place_in(dir: &Path, root: &Path) -> std::io::Result<()> {
     let me = one_line(path_value(root)?)?;
     std::fs::create_dir_all(dir)?;
-    let path = dir.join("config");
-    let existing = existing_text(&path)?;
-    let mut kept_places = 0usize;
-    let mut lines: Vec<String> = existing
-        .lines()
-        .filter(|l| match place_value(l) {
-            // Dedupe: the newcomer replaces its elder.
-            Some(v) if v == me => false,
-            Some(_) => {
-                kept_places += 1;
-                // Drop the OLDEST once the menu would outgrow itself. The
-                // newcomer inserted below needs the last slot.
-                kept_places < PLACE_CAP
-            }
-            None => true,
-        })
-        .map(String::from)
-        .collect();
-    // Newest first: ahead of every elder place line, or at the end when the
-    // file has none yet.
-    let first_place = lines.iter().position(|l| place_value(l).is_some());
-    match first_place {
-        Some(i) => lines.insert(i, format!("place = {me}")),
-        None => lines.push(format!("place = {me}")),
-    }
-    let mut out = lines.join("\n");
-    out.push('\n');
-    write_atomic(&path, &out)
+    crate::state::locked(dir, || {
+        let path = dir.join("config");
+        let existing = existing_text(&path)?;
+        let mut kept_places = 0usize;
+        let mut lines: Vec<String> = existing
+            .lines()
+            .filter(|l| match place_value(l) {
+                // Dedupe: the newcomer replaces its elder.
+                Some(v) if v == me => false,
+                Some(_) => {
+                    kept_places += 1;
+                    // Drop the OLDEST once the menu would outgrow itself. The
+                    // newcomer inserted below needs the last slot.
+                    kept_places < PLACE_CAP
+                }
+                None => true,
+            })
+            .map(String::from)
+            .collect();
+        // Newest first: ahead of every elder place line, or at the end when the
+        // file has none yet.
+        let first_place = lines.iter().position(|l| place_value(l).is_some());
+        match first_place {
+            Some(i) => lines.insert(i, format!("place = {me}")),
+            None => lines.push(format!("place = {me}")),
+        }
+        let mut out = lines.join("\n");
+        out.push('\n');
+        write_atomic(&path, &out)
+    })
 }
 
 /// The saved theme name, if any.
@@ -545,6 +549,37 @@ mod tests {
 
     /// A config saved by an editor that writes a byte-order mark: the mark
     /// was read as part of the first key, and that setting silently lost.
+    #[test]
+    fn config_writers_wait_for_the_same_directory_lock() {
+        use std::{sync::mpsc, time::Duration};
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let held = std::fs::File::create(dir.join(".lock")).unwrap();
+        held.lock().unwrap();
+        std::thread::scope(|scope| {
+            let (done, rx) = mpsc::channel();
+            let theme_done = done.clone();
+            scope.spawn(move || {
+                save_theme_in(dir, "paper").unwrap();
+                theme_done.send(()).unwrap();
+            });
+            scope.spawn(move || {
+                add_place_in(dir, Path::new("/notes")).unwrap();
+                done.send(()).unwrap();
+            });
+            assert_eq!(
+                rx.recv_timeout(Duration::from_millis(50)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            drop(held);
+            rx.recv().unwrap();
+            rx.recv().unwrap();
+        });
+        let cfg = load_all_in(dir);
+        assert_eq!(cfg.theme.as_deref(), Some("paper"));
+        assert_eq!(cfg.places, [Path::new("/notes")]);
+    }
+
     #[test]
     fn a_byte_order_mark_costs_no_setting() {
         let c = parse_all("\u{feff}max_width = 50\ntheme = nord\n");
