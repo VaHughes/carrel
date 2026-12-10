@@ -29,7 +29,7 @@ readme = "README.md"
 [workspace.dependencies]
 # --- carrel-core ---
 # `default-features = false` drops getopts + the HTML renderer; we need neither.
-pulldown-cmark       = { version = "0.13.4", default-features = false }
+pulldown-cmark       = { version = "0.13.6", default-features = false }
 # Unicode 17.0 extended grapheme clusters. The unit all width and layout math uses.
 unicode-segmentation = "1.13"
 # PINNED EXACTLY. 0.2.x is correct for ZWJ/VS16/CJK, but a version bump silently
