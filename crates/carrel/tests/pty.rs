@@ -147,6 +147,35 @@ fn pty_run_cmd(cmd_in_pty: &str, keys: &str, delay: &str, dir: &Path) -> String 
 }
 
 #[test]
+fn dumb_terminals_read_without_control_sequences() {
+    if !script_available() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("sample.md"), "# Sample heading").unwrap();
+    let bin = env!("CARGO_BIN_EXE_carrel");
+    for (args, expected) in [
+        ("sample.md", "Sample heading"),
+        ("- < sample.md", "Sample heading"),
+        ("--render sample.md", "Sample heading"),
+        (".", "sample.md"),
+        ("--tutorial", "Carrel"),
+    ] {
+        let raw = pty_run_cmd(
+            &format!("NO_COLOR= TERM=dumb {bin} {args}"),
+            "q",
+            "0.2",
+            d.path(),
+        );
+        assert!(
+            raw.to_lowercase().contains(&expected.to_lowercase()),
+            "{raw}"
+        );
+        assert!(!raw.contains('\x1b'), "{raw}");
+    }
+}
+
+#[test]
 fn a_piped_document_enters_the_tui_and_leaves_it() {
     if !script_available() {
         eprintln!("skipping: script(1) not available");

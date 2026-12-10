@@ -296,7 +296,7 @@ fn main() -> ExitCode {
         // reading session; piped, it prints as plain text, which is what a
         // beginner running `carrel --tutorial | less` should get.
         [a] if a == "--tutorial" => {
-            if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+            if interactive_output() && std::io::stdin().is_terminal() {
                 match run_welcome() {
                     Ok(None) => ExitCode::SUCCESS,
                     Ok(Some(home)) => open_home_after_reader(home),
@@ -490,6 +490,9 @@ fn print_ansi(path: Option<&Path>, width: u16) -> ExitCode {
             // mailed. So the file is named only to a terminal, and
             // redirected output links nothing but the document's own
             // addresses, as a piped document does.
+            if std::io::stdout().is_terminal() && !interactive_output() {
+                return emit_stdin(&carrel::plain::render(&doc, width), stopped);
+            }
             let beside = path.filter(|_| std::io::stdout().is_terminal());
             emit_stdin(&carrel::ansi::render_file(&doc, width, beside), stopped)
         }
@@ -567,6 +570,11 @@ fn emit_stdin(text: &str, stopped: Option<carrel::stream::Stop>) -> ExitCode {
     code
 }
 
+fn interactive_output() -> bool {
+    std::io::stdout().is_terminal()
+        && std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"))
+}
+
 /// A document arriving on a pipe. `forced` is `carrel -`.
 fn open_stdin(pattern: Option<&str>, forced: bool) -> ExitCode {
     if std::io::stdin().is_terminal() {
@@ -593,7 +601,7 @@ fn open_stdin(pattern: Option<&str>, forced: bool) -> ExitCode {
             }
         };
     }
-    if !std::io::stdout().is_terminal() {
+    if !interactive_output() {
         // Both ends piped: the Q17 rule — a pipe wants the document.
         return print_plain_stdin(80);
     }
@@ -1048,7 +1056,7 @@ fn open_home(explicit: Option<&Path>) -> ExitCode {
     use std::fmt::Write as _;
     let (root, note) = home_root(explicit);
 
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !std::io::stdin().is_terminal() || !interactive_output() {
         let (entries, _) = scan::walk_blocking(&root);
         let mut out = format!(
             "{} markdown file(s) under {}\n",
@@ -1126,7 +1134,7 @@ fn open_at(path: &Path, start: Option<&carrel::cli::Start>, pattern: Option<&str
     // reader spins at 100% CPU redrawing frames nobody can see. Found by
     // running the binary under a pty with piped input — no unit test reaches
     // this, because `TestBackend` never touches a real stdin.
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !std::io::stdin().is_terminal() || !interactive_output() {
         // Piping implies plain (Q17): a pipe wants the document, not a
         // summary — and linear text is also what a screen reader can use.
         let doc = carrel::app::adapt(&src, diff_ok_for(path));
