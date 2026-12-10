@@ -543,7 +543,9 @@ fn print_tasks(path: &Path) -> ExitCode {
 /// by design never refuses.
 fn read_stdin_capped() -> std::io::Result<(String, Option<carrel::stream::Stop>)> {
     let (bytes, stopped) =
-        carrel::stream::read_capped(std::io::stdin().lock(), carrel::stream::LIMITS)?;
+        carrel::stream::read_capped(std::io::stdin().lock(), carrel::stream::LIMITS).map_err(
+            |e| std::io::Error::new(e.kind(), format!("could not read stdin ({})", e.kind())),
+        )?;
     let (src, _) = carrel::text::decode_document(bytes)?;
     Ok((src, stopped))
 }
@@ -558,6 +560,9 @@ fn emit_stdin(text: &str, stopped: Option<carrel::stream::Stop>) -> ExitCode {
     let code = emit(text);
     if let Some(stop) = stopped {
         say!("{}", stopped_on_stderr(stop));
+        if matches!(stop, carrel::stream::Stop::ReadError(_)) {
+            return ExitCode::FAILURE;
+        }
     }
     code
 }
@@ -632,6 +637,11 @@ fn collect_stream(rx: &Receiver<carrel::stream::Chunk>) -> (String, Option<carre
 
 /// The fallback's line about a cut pipe. Fixed text and digits only.
 fn stopped_on_stderr(stop: carrel::stream::Stop) -> String {
+    if let carrel::stream::Stop::ReadError(kind) = stop {
+        return format!(
+            "carrel: reading stdin failed ({kind}); rerun the command to read the complete document"
+        );
+    }
     format!(
         "carrel: stopped reading at {} — the rest of stdin was not read",
         stop.amount()
@@ -6834,6 +6844,21 @@ mod stopped_pipe_tests {
         tx.send(Chunk::Text("whole\n".into())).unwrap();
         drop(tx);
         assert_eq!(collect_stream(&rx), ("whole\n".into(), None));
+    }
+
+    #[test]
+    fn failed_read_marks_the_retained_pipe_incomplete() {
+        let mut app = piped_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Chunk::Text("last complete line\n".into())).unwrap();
+        tx.send(Chunk::Stopped(Stop::ReadError(
+            std::io::ErrorKind::BrokenPipe,
+        )))
+        .unwrap();
+        poll(&rx, &mut app, &mut StreamPace::default());
+        assert_eq!(app.path, "(stdin — incomplete)");
+        assert_eq!(app.doc.text, "last complete line\n");
+        assert!(app.note.as_deref().unwrap().contains("rerun the command"));
     }
 
     #[test]

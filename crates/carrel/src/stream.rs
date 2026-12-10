@@ -33,6 +33,8 @@ pub enum Stop {
     Bytes(usize),
     /// [`Limits::lines`] lines.
     Lines(usize),
+    /// The producer failed after sending part of the document.
+    ReadError(std::io::ErrorKind),
 }
 
 impl Stop {
@@ -40,6 +42,7 @@ impl Stop {
     #[must_use]
     pub fn amount(self) -> String {
         match self {
+            Self::ReadError(kind) => kind.to_string(),
             Self::Bytes(n) => format!("{} MB", n >> 20),
             Self::Lines(n) => {
                 let digits = n.to_string();
@@ -89,59 +92,79 @@ pub fn pump(mut reader: impl Read, limits: Limits, mut send: impl FnMut(Chunk) -
     let mut carry = Utf8Carry::default();
     let mut buf = vec![0u8; CHUNK];
     let mut bytes = 0usize;
-    let mut lines = 0usize;
+    let mut lines = LineCount::default();
     loop {
-        let s = match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => carry.push(&buf[..n]),
+        let read = reader.read(&mut buf);
+        let s = match &read {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(0) | Err(_) => std::mem::take(&mut carry).finish(),
+            Ok(n) => carry.push(&buf[..*n]),
         };
-        if s.is_empty() {
-            continue;
-        }
-        if let Some((cut, stop)) = cut_at(&s, bytes, lines, limits) {
+        if let Some((cut, stop)) = cut_at(s.as_bytes(), bytes, &mut lines, limits) {
             let head = &s[..cut];
             if !head.is_empty() && !send(Chunk::Text(head.to_owned())) {
                 return;
             }
+            let stop = read.err().map_or(stop, |e| Stop::ReadError(e.kind()));
             send(Chunk::Stopped(stop));
             return;
         }
         bytes += s.len();
-        lines += s.bytes().filter(|&b| b == b'\n').count();
-        if !send(Chunk::Text(s)) {
+        if !s.is_empty() && !send(Chunk::Text(s)) {
             return; // receiver gone: the app quit
         }
-    }
-    let tail = carry.finish();
-    if !tail.is_empty() {
-        let _ = send(Chunk::Text(tail));
+        match read {
+            Err(e) => {
+                send(Chunk::Stopped(Stop::ReadError(e.kind())));
+                return;
+            }
+            Ok(0) => return,
+            Ok(_) => {}
+        }
     }
 }
 
-/// Where `s` must be cut, if taking all of it would pass a limit, given
-/// `bytes` and `lines` already taken.
-fn cut_at(s: &str, bytes: usize, lines: usize, limits: Limits) -> Option<(usize, Stop)> {
-    let room = limits.lines.saturating_sub(lines);
-    // Just after the newline that ends the last line allowed. Exactly at
-    // the limit is still under it: the stop comes with the next byte.
-    let by_lines = if room == 0 {
-        Some(0)
-    } else {
-        s.match_indices('\n')
-            .nth(room - 1)
-            .map(|(i, _)| i + 1)
-            .filter(|&cut| cut < s.len())
-    };
+/// Count CR, LF, and CRLF, even when a read splits the CRLF pair.
+#[derive(Default)]
+struct LineCount {
+    ended: usize,
+    after_cr: bool,
+}
+
+impl LineCount {
+    fn cut(&mut self, data: &[u8], limit: usize) -> Option<usize> {
+        for (i, &byte) in data.iter().enumerate() {
+            if self.after_cr && byte == b'\n' {
+                self.after_cr = false;
+                continue;
+            }
+            if self.ended == limit {
+                return Some(i);
+            }
+            self.after_cr = byte == b'\r';
+            self.ended += usize::from(self.after_cr || byte == b'\n');
+        }
+        None
+    }
+}
+
+fn cut_at(
+    read: &[u8],
+    bytes: usize,
+    lines: &mut LineCount,
+    limits: Limits,
+) -> Option<(usize, Stop)> {
+    let by_lines = lines.cut(read, limits.lines);
     let left = limits.bytes.saturating_sub(bytes);
-    let by_bytes = (s.len() > left).then(|| {
+    let by_bytes = (read.len() > left).then(|| {
         let mut at = left;
-        while !s.is_char_boundary(at) {
+        while at > 0 && read[at] & 0xC0 == 0x80 {
             at -= 1;
         }
-        // A line straddling the limit with no line end before it in this
-        // read: up to the limit itself. The text already sent ends inside
-        // that line, so stopping short of it would cut it no cleaner.
-        s[..at].rfind('\n').map_or(at, |i| i + 1)
+        read[..at]
+            .iter()
+            .rposition(|&b| b == b'\n' || b == b'\r')
+            .map_or(at, |i| i + 1)
     });
     match (by_lines, by_bytes) {
         (Some(l), Some(b)) if l <= b => Some((l, Stop::Lines(limits.lines))),
@@ -165,60 +188,40 @@ fn cut_at(s: &str, bytes: usize, lines: usize, limits: Limits) -> Option<(usize,
 ///
 /// # Errors
 ///
-/// Whatever reading `reader` returns.
+/// An error before the first byte. After a partial read, the caller receives
+/// the bytes and [`Stop::ReadError`] together.
 pub fn read_capped(
     mut reader: impl Read,
     limits: Limits,
 ) -> std::io::Result<(Vec<u8>, Option<Stop>)> {
     let mut out: Vec<u8> = Vec::new();
     let mut buf = vec![0u8; CHUNK];
-    let mut lines = 0usize;
+    let mut lines = LineCount::default();
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) => return Ok((out, None)),
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+            Err(e) if out.is_empty() => return Err(e),
+            Err(e) => return Ok((out, Some(Stop::ReadError(e.kind())))),
         };
         let read = &buf[..n];
-        // Just after the newline that ends the last line allowed, when
-        // more follows it: exactly at the limit is still under it.
-        let room = limits.lines.saturating_sub(lines);
-        let by_lines = if room == 0 {
-            Some(0)
-        } else {
-            read.iter()
-                .enumerate()
-                .filter(|&(_, &b)| b == b'\n')
-                .nth(room - 1)
-                .map(|(i, _)| i + 1)
-                .filter(|&cut| cut < n)
-        };
-        let left = limits.bytes.saturating_sub(out.len());
-        let by_bytes = (n > left).then(|| {
-            let mut at = left;
-            // A continuation byte right after the cut means the cut is
-            // inside a character: back out of it.
-            while at > 0 && read[at] & 0xC0 == 0x80 {
-                at -= 1;
+        if let Some((cut, stop)) = cut_at(read, out.len(), &mut lines, limits) {
+            out.extend_from_slice(&read[..cut]);
+            // A scalar can start in the previous read. Backing up to this
+            // read's beginning alone can leave its leading bytes in `out`.
+            if matches!(stop, Stop::Bytes(_)) && cut == 0 && read[0] & 0xC0 == 0x80 {
+                let tail = out.len().saturating_sub(3);
+                if let Some(i) = out[tail..].iter().rposition(|&b| b & 0xC0 != 0x80) {
+                    let start = tail + i;
+                    if std::str::from_utf8(&out[start..]).is_err_and(|e| e.error_len().is_none()) {
+                        out.truncate(start);
+                    }
+                }
             }
-            read[..at]
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(at, |i| i + 1)
-        });
-        let (cut, stop) = match (by_lines, by_bytes) {
-            (Some(l), Some(b)) if l <= b => (l, Stop::Lines(limits.lines)),
-            (_, Some(b)) => (b, Stop::Bytes(limits.bytes)),
-            (Some(l), None) => (l, Stop::Lines(limits.lines)),
-            (None, None) => {
-                lines += read.iter().map(|&b| usize::from(b == b'\n')).sum::<usize>();
-                out.extend_from_slice(read);
-                continue;
-            }
-        };
-        out.extend_from_slice(&read[..cut]);
-        return Ok((out, Some(stop)));
+            return Ok((out, Some(stop)));
+        }
+        out.extend_from_slice(read);
     }
 }
 
@@ -259,6 +262,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_pipe_paths_count_all_document_line_endings() {
+        let limits = Limits {
+            bytes: 100,
+            lines: 2,
+        };
+        for sep in ["\r", "\r\n", "\n"] {
+            let kept = format!("a{sep}b{sep}");
+            let input = format!("{kept}c");
+            assert_eq!(
+                pumped(input.as_bytes(), limits),
+                (kept.clone(), Some(Stop::Lines(2)))
+            );
+            assert_eq!(
+                read_capped(input.as_bytes(), limits).unwrap(),
+                (kept.into_bytes(), Some(Stop::Lines(2)))
+            );
+        }
+    }
+
     fn pumped(reader: impl Read, limits: Limits) -> (String, Option<Stop>) {
         let mut text = String::new();
         let mut stop = None;
@@ -271,6 +294,58 @@ mod tests {
             true
         });
         (text, stop)
+    }
+
+    #[test]
+    fn split_crlf_counts_once_and_exactly_at_the_cap_is_complete() {
+        let limits = Limits {
+            bytes: 100,
+            lines: 1,
+        };
+        for (rest, stop) in [(b"\n".as_slice(), None), (b"\nmore", Some(Stop::Lines(1)))] {
+            let reader = || b"first\r".as_slice().chain(rest);
+            assert_eq!(pumped(reader(), limits), ("first\r\n".into(), stop));
+            assert_eq!(
+                read_capped(reader(), limits).unwrap(),
+                (b"first\r\n".to_vec(), stop)
+            );
+        }
+    }
+
+    #[test]
+    fn a_byte_cap_inside_a_scalar_split_across_reads_leaves_valid_text() {
+        let reader = || b"first \xf0".as_slice().chain(b"\x9f\xa6\x80!".as_slice());
+        for bytes in 7..=9 {
+            let limits = Limits { bytes, lines: 5 };
+            let stop = Some(Stop::Bytes(bytes));
+            assert_eq!(pumped(reader(), limits), ("first ".into(), stop));
+            assert_eq!(
+                read_capped(reader(), limits).unwrap(),
+                (b"first ".to_vec(), stop)
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_reads_retry_and_failed_reads_keep_the_prefix() {
+        struct Errors(bool);
+        impl Read for Errors {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(if std::mem::take(&mut self.0) {
+                    std::io::ErrorKind::Interrupted
+                } else {
+                    std::io::ErrorKind::BrokenPipe
+                }
+                .into())
+            }
+        }
+        let reader = || b"prefix \xe2".as_slice().chain(Errors(true));
+        let stop = Some(Stop::ReadError(std::io::ErrorKind::BrokenPipe));
+        assert_eq!(pumped(reader(), LIMITS), ("prefix �".into(), stop));
+        assert_eq!(
+            read_capped(reader(), LIMITS).unwrap(),
+            (b"prefix \xe2".to_vec(), stop)
+        );
     }
 
     #[test]

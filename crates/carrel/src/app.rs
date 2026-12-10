@@ -2142,6 +2142,8 @@ impl App {
     pub fn pipe_label(&self) -> String {
         if self.streaming {
             "(stdin — streaming…)".into()
+        } else if let Some(crate::stream::Stop::ReadError(_)) = self.pipe_stop {
+            "(stdin — incomplete)".into()
         } else if let Some(stop) = self.pipe_stop {
             format!("(stdin — first {})", stop.amount())
         } else {
@@ -2154,6 +2156,12 @@ impl App {
     pub fn announce_pipe_stop(&mut self) {
         if let Some(stop) = self.pipe_stop.filter(|_| self.pipe_stop_unseen) {
             self.pipe_stop_unseen = false;
+            if let crate::stream::Stop::ReadError(kind) = stop {
+                self.set_note(format!(
+                    "reading stdin failed ({kind}) — rerun the command for the rest"
+                ));
+                return;
+            }
             self.set_note(format!(
                 "stopped reading at {} — the rest of the pipe was not read",
                 stop.amount()
