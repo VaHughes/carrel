@@ -73,6 +73,13 @@
 
   const report = () => post(position());
 
+  // Say when the page as it is now has been drawn: a frame callback runs
+  // before its frame is, so the second one follows the first frame.
+  const painted = () => {
+    const id = pageId;
+    requestAnimationFrame(() => requestAnimationFrame(() => post({ kind: "painted", pageId: id })));
+  };
+
   const scrollToTarget = () => {
     if (!target) return;
     const rect = rangeOf([target[0], target[1], target[0], target[1]]).getBoundingClientRect();
@@ -111,6 +118,7 @@
     },
     // Say where the view is now.
     report,
+    painted,
     position,
     // Scroll so text position (seg, off) sits `frac` of the way down the view.
     to(seg, off, frac) {

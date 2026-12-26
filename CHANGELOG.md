@@ -2,6 +2,15 @@
 
 Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
+## Unreleased
+
+- **The desktop reader has a home page and a folder drawer.** It opens on what you were
+  reading, what you read lately, the folder at a glance and what changed last. The drawer
+  lists every Markdown document in the folder and in the folders below it, indented, with a
+  filter; choosing a folder sets it for the terminal reader too. The window has its own
+  look, typefaces and motion, a lamp for light and dark (`Ctrl+L`), and a text size
+  (`Ctrl++`, `Ctrl+-`). Back from the first document goes home.
+
 ## 2026.12.26
 
 - Concurrent readers preserve each other's settings. When the save directory is busy

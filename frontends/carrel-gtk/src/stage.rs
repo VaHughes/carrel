@@ -335,6 +335,9 @@ impl Stage {
             return;
         };
         if !motion::wanted(page) {
+            // Still something to cover: WebKit paints blank frames while a
+            // page loads.
+            self.hold(page, Turn::Stay);
             return;
         }
         self.set(Act::Open {
@@ -378,7 +381,7 @@ impl Stage {
     /// Keep a picture of `page` up until the next page is ready, then let
     /// it go in the direction of `turn`.
     pub fn hold(&self, page: &impl IsA<gtk::Widget>, turn: Turn) {
-        let Some(area) = self.place_of(page).filter(|_| motion::wanted(page)) else {
+        let Some(area) = self.place_of(page).filter(|_| page.is_mapped()) else {
             return;
         };
         self.set(Act::Turn {

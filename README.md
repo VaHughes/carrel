@@ -15,8 +15,8 @@ Carrel is a free and open-source markdown **reader**. Not an editor, not a workb
 It opens showing you the documents around you, renders them properly, and has a search that actually works.
 
 The released Carrel application runs in the terminal. A GTK4 desktop preview, built from
-source, reads the same documents in a window: links, an outline, find, and your place shared
-with the terminal reader. [Build and run the preview](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md).
+source, reads the same documents in a window: a home page with what you were reading, a drawer
+with every document in a folder and below it, and your place shared with the terminal reader. [Build and run the preview](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md).
 
 <div align="center">
 
@@ -83,7 +83,7 @@ Carrel targets what terminal markdown readers mostly haven't shipped:
 | **Clickable links** | Click a link, wherever it is painted: a markdown file beside it opens in the reader, and a URL is copied to your clipboard to paste where you want it. In a terminal that supports it, a link is a real hyperlink too; elsewhere it is plain text. Carrel never fetches a URL and never launches a program to open one. |
 | **Correct emoji and wide characters** | Width is measured per visible character, not per code point, so emoji and CJK text line up instead of drifting. |
 | **Complete markdown** | CommonMark + GFM, footnotes, tables, definition lists, frontmatter, and LaTeX math as terminal box art. Every claim here is [a test](https://github.com/VaHughes/carrel/blob/main/crates/carrel/tests/conformance.rs). |
-| **Desktop preview** | Read in a GTK4 window: links, an outline, find painted in the page, live reload, light and dark, and the same saved place as the terminal. Build instructions are in the [desktop README](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md). |
+| **Desktop preview** | Read in a GTK4 window: a home page, a folder drawer, links, headings, find painted in the page, live reload, light and dark, and the same saved place as the terminal. Build instructions are in the [desktop README](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md). |
 
 ## Install
 

@@ -248,7 +248,7 @@ Key facts that are easy to get wrong:
 | Module | What it is |
 |---|---|
 | `intent.rs` | `Intent` and the small enums it needs (`Span`, `Where`, `Direction`, `SearchKey`, `NoteKey`, `Edge`). See discipline 4. |
-| `state.rs`, `config.rs` | XDG state (reading positions, bookmarks, collapsed sections) and XDG config. Both are injected as `Option` dirs (`None` in constructors) so tests can never reach the real files. Positions and bookmarks are saved as a `Place`: a source byte plus a signed correction (`s1024+16`), exact under the core that saved it (file unchanged) and still in the right run under another — except a diff, whose source is markdown carrel generates; a bare number is a display byte from 2026.10.21 or earlier (`Place::Legacy`). A line or mark this version cannot read is written back unchanged. Saved positions and bookmarks also keep their block by content (`Place::kept`, `s1024+16@<fnv64>.<nth><±off>`: a hand-written FNV-1a of the block's display text, which of the blocks with that text, and the offset in it), so a file edited while carrel was closed resolves them to the same text; the source place stands only when no block has that text. Resolution scans until the requested matching occurrence without allocating hash/match lists, falling back to the last surviving occurrence. A live reload carries bookmarks by block content the same way, in memory. Each state or config update takes the advisory lock on its own directory’s `.lock` before re-reading and rewriting the file. A busy lock times out after two seconds with a retryable error. A filesystem that cannot lock refuses the save. Each state update rewrites its own document’s line; bookmarks are merged three ways against what the session last saw on disk (`state::merge3`, `sync_marks_in`; `App::marks_loaded` is the baseline), so two readers on one document keep each other's — an addition on either side stays and a deletion on either side holds. A kept place another reader wrote is carried through a save as written, never re-made from this reader's parse (which may be an older text), and a reload places such a mark from the saved place rather than carrying its stand-in by content. Inside a place the neighbor hashes are joined by `^` (`…^<prev>^<next>`); a bookmarks line is comma-separated, and `mark_fields` mends lines written while the place itself held a comma. A reading position is one value and stays last-writer-wins. `config.rs` documents which keys are shared and which belong to one frontend. |
+| `state.rs`, `config.rs` | XDG state (reading positions, bookmarks, collapsed sections, the documents the desktop viewed) and XDG config. Both are injected as `Option` dirs (`None` in constructors) so tests can never reach the real files. Positions and bookmarks are saved as a `Place`: a source byte plus a signed correction (`s1024+16`), exact under the core that saved it (file unchanged) and still in the right run under another — except a diff, whose source is markdown carrel generates; a bare number is a display byte from 2026.10.21 or earlier (`Place::Legacy`). A line or mark this version cannot read is written back unchanged. Saved positions and bookmarks also keep their block by content (`Place::kept`, `s1024+16@<fnv64>.<nth><±off>`: a hand-written FNV-1a of the block's display text, which of the blocks with that text, and the offset in it), so a file edited while carrel was closed resolves them to the same text; the source place stands only when no block has that text. Resolution scans until the requested matching occurrence without allocating hash/match lists, falling back to the last surviving occurrence. A live reload carries bookmarks by block content the same way, in memory. Each state or config update takes the advisory lock on its own directory’s `.lock` before re-reading and rewriting the file. A busy lock times out after two seconds with a retryable error. A filesystem that cannot lock refuses the save. Each state update rewrites its own document’s line; bookmarks are merged three ways against what the session last saw on disk (`state::merge3`, `sync_marks_in`; `App::marks_loaded` is the baseline), so two readers on one document keep each other's — an addition on either side stays and a deletion on either side holds. A kept place another reader wrote is carried through a save as written, never re-made from this reader's parse (which may be an older text), and a reload places such a mark from the saved place rather than carrying its stand-in by content. Inside a place the neighbor hashes are joined by `^` (`…^<prev>^<next>`); a bookmarks line is comma-separated, and `mark_fields` mends lines written while the place itself held a comma. A reading position is one value and stays last-writer-wins. `config.rs` documents which keys are shared and which belong to one frontend. |
 | `scan.rs`, `grep.rs`, `fuzzy.rs` | The library walk (streamed, `.gitignore`-aware via the `ignore` crate with `require_git(false)`, cached index), multi-file content search (the source is only a prefilter, `carrel_core::SourceFilter`, which never passes over a file the reader matches; a file that passes is parsed and counted by the reader's own `search`, so the home count is what opening the file finds; four workers, hits sent in entry order; inline-math views kept per file by mtime and length), and the filter's fuzzy match. |
 | `tags.rs` | Tags across the folder, as a generated document (`grep::render_results`' idea again). A background thread reads every scanned entry (to 1 MiB), finds its frontmatter by the core's own rule (`carrel_core::frontmatter`) and its key lines by `meta_split` — never a YAML parse; flow lists, block lists and scalars in YAML and TOML — and its inline `#tags` by the core's own parse (`Document::tags`), run only when a byte scan cannot rule one out. `groups` nests `a/b` under `a` (a parent's count includes its children) and `render` writes a section per tag, nested tags as subsections, with a link per document, every tag and title backslash-escaped because they are untrusted text headed for a heading. |
 | `links.rs`, `wiki.rs` | Forward links and backlinks with no index; `[[wikilink]]` resolution. **The link policy both readers share**: `has_scheme`, `copyable_url` (`MAX_URL`), `escapes_root`, `local_image` (which addresses name a local file), `fragment_target`, and `wiki::outside_target`; the desktop has no copies of its own. A document's worth of targets goes through one `wiki::Resolver`, which lists the folder once for the pass; nothing resolves during paint (the info card's local-link count is taken when it opens). Backlinks (`L`) run on a worker that walks and searches in one pass, the document's own folder before the rest of the folder being read in (`links::spawn_under`); the `links::Query` it returns stops the worker when dropped, since a search that finds nothing sends nothing; only regular files are opened. |
@@ -524,11 +524,38 @@ Key facts:
 
 ## carrel-gtk (the desktop reader)
 
-`main.rs` is the window and its wiring; `reading.rs` is pure (page HTML, what a link
+`main.rs` is the window and its wiring: one `Reader` per window, which owns the page, the
+history and which of the two pages (home, reader) shows. `reading.rs` is pure (page HTML, what a link
 click does through `carrel-state`'s shared link policy, byte↔UTF-16 conversion, status
 wording) and holds the tests; `controller.js` runs in an
 isolated world named `carrel` and is the only script; `reader.css` styles the core's HTML.
 
+The rest of the window:
+
+| Module | What it holds |
+|---|---|
+| `library.rs` | Pure: a walked folder as a tree (`Library`, `Row`), the filter, the overview numbers, what was viewed, and the home page's wording. |
+| `room.rs` | The folder being read in: walks it on a worker, walks again while the window is active, and hands the result to `desk.rs` and `tree.rs`. |
+| `desk.rs`, `tree.rs` | The home page, and the drawer's folder list. |
+| `split.rs`, `fold.rs`, `stage.rs` | Widgets that move: the drawer beside the page, a row at part of its height, and the overlay that draws one page becoming another. |
+| `motion.rs` | The one spring they all use. Interruptible; no tick callback while nothing moves; jumps when the desktop wants no animations. |
+| `print.rs`, `look.rs`, `window.css` | The printed buttons, lamp, ribbon and book spines; the inks, day and night; the stylesheet. |
+| `appfonts/` | A crate of its own for the one `unsafe` call (fontconfig), so the reader keeps `unsafe_code = "forbid"`. |
+
+- **Transitions are pictures.** `stage.rs` snapshots a widget once and moves the picture, so
+  no page is laid out during a transition. A picture needs a ground of its own (`.floor` in
+  `window.css`), or what is behind it shows through. The stage covers the web view until
+  the page says it is drawn (`carrel.painted`), because WebKit paints blank frames while it
+  loads. This holds with animations off too. It gives up after
+  2.5 seconds.
+- **The drawer sizes the page once, then slides.** Laying text out at every frame is what
+  makes a sidebar stutter.
+- **GTK gives `:focus-visible` to every ancestor of the focused widget.** Ask for
+  `:focus:focus-visible`, or whole panels get a ring.
+- **A `FlowBox` with nothing focusable in it swallows Tab for good.** Set `can_focus` to
+  false on it.
+- **The build stays on the GTK 4.10 API.** A newer property is looked up by name and used
+  when it is there (`tab-behavior` in `tree.rs`).
 - **The segment table is the contract.** `carrel-core::html::page` emits one DOM text node
   per doc-byte range; the controller checks the page against it on `ready()` and refuses
   find, outline and links if they differ. `ready()` calls `document.body.normalize()` first:
@@ -541,9 +568,9 @@ isolated world named `carrel` and is the only script; `reader.css` styles the co
   the reader dropped while the page loaded and no callback fired: a blank window.
 - **Position reports are ignored until the page has passed its check**, or a report from the
   half-built page reads as "the top" and deletes the saved place.
-- **Dark mode is a class, not a media query**: `is_dark` reads the widget's foreground
-  luminance and the page gets `<html class="dark">`, because WebKit's
-  `prefers-color-scheme` does not follow the GTK theme.
+- **Dark mode is a class, not a media query**: `look::is_lit` is the one answer for the
+  windows and the page, which gets `<html class="dark">`. It starts from the desktop's
+  preference and is saved as `gtk.lamp` once the reader turns the lamp.
 
 ## Pinned dependencies — bump with care
 

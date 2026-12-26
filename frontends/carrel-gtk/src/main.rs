@@ -762,7 +762,6 @@ impl Reader {
                 let Some(me) = me.upgrade().filter(|me| !me.s.borrow().closed && me.s.borrow().page_id == id) else { return };
                 debug(&format!("ready: {:?}", result.as_ref().map(|v| v.to_str().to_string())));
                 let ok = result.is_ok_and(|v| v.to_boolean());
-                me.w.stage.page_ready();
                 me.s.borrow_mut().mapped = ok;
                 if !ok {
                     me.note("This page did not match its text, so find, the outline and links within it cannot move the view. Ctrl+R reloads it.");
@@ -771,6 +770,9 @@ impl Reader {
                 if let Some((at, frac)) = pending.filter(|&(at, _)| at > 0) {
                     me.scroll_to(at, frac);
                 }
+                // After the scroll, so that what is uncovered is the place
+                // the reader left, already drawn.
+                me.js("carrel.painted()");
                 // Say where the view is now: a page that fits the window
                 // never scrolls, and would otherwise never report at all.
                 if ok {
@@ -788,29 +790,33 @@ impl Reader {
     }
 
     fn receive_position(self: &Rc<Self>, value: &webkit6::javascriptcore::Value) {
-        if value
-            .object_get_property("kind")
-            .map(|k| k.to_str().to_string())
-            .as_deref()
-            != Some("top")
-        {
-            // How far, many times a second while the page scrolls: only the
-            // ribbon follows it. The place itself is the "top" report's.
-            if value.object_get_property("pageId").map(|v| v.to_double())
-                == Some(f64::from(self.s.borrow().page_id))
-                && let Some(p) = value.object_get_property("permille")
-                && self.s.borrow().mapped
-            {
-                self.w
-                    .ribbon
-                    .set(u16::try_from(p.to_int32().clamp(0, 1000)).unwrap_or(0));
-            }
-            return;
-        }
         if value.object_get_property("pageId").map(|v| v.to_double())
             != Some(f64::from(self.s.borrow().page_id))
         {
             return;
+        }
+        let kind = value
+            .object_get_property("kind")
+            .map(|k| k.to_str().to_string());
+        match kind.as_deref() {
+            Some("top") => {}
+            Some("painted") => {
+                self.w.stage.page_ready();
+                return;
+            }
+            // How far, many times a second while the page scrolls: only the
+            // ribbon follows it. The place itself is the "top" report's.
+            Some("far") => {
+                if let Some(p) = value.object_get_property("permille")
+                    && self.s.borrow().mapped
+                {
+                    self.w
+                        .ribbon
+                        .set(u16::try_from(p.to_int32().clamp(0, 1000)).unwrap_or(0));
+                }
+                return;
+            }
+            _ => return,
         }
         let at = value
             .object_get_property("at")
@@ -2007,6 +2013,7 @@ fn main() -> glib::ExitCode {
     let writer = Rc::new(RefCell::new(positions::Writer::default()));
     let shared = Rc::clone(&writer);
     app.connect_startup(|_| {
+        motion::follow_desktop();
         let saved = |name| {
             carrel_state::config::config_dir()
                 .and_then(|d| carrel_state::config::load_gtk_in(&d, name))

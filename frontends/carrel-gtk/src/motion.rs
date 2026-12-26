@@ -186,6 +186,31 @@ impl Motion {
     }
 }
 
+/// Follow the desktop's wish for less motion. Newer GTK (4.22) keeps it in a
+/// setting of its own and leaves its animations on; turning those off stops
+/// the stylesheet's as well as ours. Call once GTK has started.
+pub fn follow_desktop() {
+    const WISH: &str = "gtk-interface-reduced-motion";
+    let Some(settings) = gtk::Settings::default() else {
+        return;
+    };
+    // By name: this builds against GTK 4.10.
+    if settings.find_property(WISH).is_none() {
+        return;
+    }
+    let obey = |s: &gtk::Settings| {
+        let less = glib::EnumValue::from_value(&s.property_value(WISH))
+            .is_some_and(|(_, v)| v.nick() == "reduce");
+        if less {
+            s.set_gtk_enable_animations(false);
+        } else {
+            s.reset_property("gtk-enable-animations");
+        }
+    };
+    obey(&settings);
+    settings.connect_notify_local(Some(WISH), move |s, _| obey(s));
+}
+
 /// Whether a movement of `widget` would be seen, and is wanted.
 #[must_use]
 pub fn wanted(widget: &impl IsA<gtk::Widget>) -> bool {
@@ -251,5 +276,30 @@ mod tests {
         assert!(run(QUICK) <= 1.0 + 1e-9);
         assert!(run(PAGE) < 1.01);
         assert!(run(PLAY) > 1.1);
+    }
+
+    /// Needs a display and GTK 4.22, so it is run by hand:
+    /// `cargo test -- --ignored less_motion`.
+    #[test]
+    #[ignore = "needs a display"]
+    fn a_wish_for_less_motion_turns_gtks_animations_off_and_on_again() {
+        gtk::init().unwrap();
+        let s = gtk::Settings::default().unwrap();
+        follow_desktop();
+        assert!(s.is_gtk_enable_animations());
+        let wish = |nick| {
+            let t = s
+                .find_property("gtk-interface-reduced-motion")
+                .unwrap()
+                .value_type();
+            let v = glib::EnumClass::with_type(t)
+                .unwrap()
+                .to_value_by_nick(nick);
+            s.set_property_from_value("gtk-interface-reduced-motion", &v.unwrap());
+        };
+        wish("reduce");
+        assert!(!s.is_gtk_enable_animations());
+        wish("no-preference");
+        assert!(s.is_gtk_enable_animations());
     }
 }
