@@ -54,6 +54,12 @@ The desktop reader has a separate Cargo manifest. Its CI job builds and tests it
 with GTK4 and WebKitGTK installed. Local build instructions are in the
 [desktop README](../frontends/carrel-gtk/README.md).
 
+Checking the desktop reader's motion settings by hand: GTK takes them from the session's
+settings portal, so a scratch `XDG_CONFIG_HOME` alone changes nothing. Run it under
+`dbus-run-session` with `GSETTINGS_BACKEND=keyfile`. GTK's newer reduced-motion setting has
+an ignored test that needs a display:
+`cargo test --manifest-path frontends/carrel-gtk/Cargo.toml -- --ignored less_motion`.
+
 ## Running your own build
 
 Symlink, never copy — a copied binary goes stale on the next rebuild while still answering to
