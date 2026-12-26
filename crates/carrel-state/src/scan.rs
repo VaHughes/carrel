@@ -17,7 +17,10 @@
 use std::fmt::Write as _;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver},
+};
 use std::time::{Duration, SystemTime};
 
 /// One discovered markdown file.
@@ -111,8 +114,18 @@ pub fn walk_blocking(root: &Path) -> (Vec<Entry>, usize) {
 /// found, until `each` returns `false`. Returns whether the walk finished.
 ///
 /// For a worker thread — **never call this from the paint path.**
-pub fn walk_while(root: &Path, mut each: impl FnMut(Entry) -> bool) -> bool {
+pub fn walk_while(root: &Path, each: impl FnMut(Entry) -> bool) -> bool {
+    walk_until(root, &AtomicBool::new(false), each)
+}
+
+/// [`walk_while`] that also ends, unfinished, once `stop` is set. It is
+/// looked at for every entry, so a folder with no markdown in it can be
+/// left too.
+pub fn walk_until(root: &Path, stop: &AtomicBool, mut each: impl FnMut(Entry) -> bool) -> bool {
     for res in builder(root).build() {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
         if let Ok(e) = res
             && e.file_type().is_some_and(|t| t.is_file())
             && is_markdown(e.path())
@@ -595,6 +608,14 @@ mod title_tests {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_walk_can_be_stopped_where_there_is_no_markdown() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.txt"), "x").unwrap();
+        assert!(walk_until(d.path(), &AtomicBool::new(false), |_| true));
+        assert!(!walk_until(d.path(), &AtomicBool::new(true), |_| true));
+    }
 
     /// Two `.md` files, one `.txt`, one inside a gitignored directory, one nested.
     fn fixture() -> tempfile::TempDir {

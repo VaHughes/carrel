@@ -64,6 +64,8 @@ pub struct Tree {
     /// The first walk of the folder is taking a while.
     busy: Cell<bool>,
     library: RefCell<Option<Rc<Library>>>,
+    /// The folder last shown.
+    shown: RefCell<Option<PathBuf>>,
     open: RefCell<HashSet<PathBuf>>,
     current: RefCell<Option<PathBuf>>,
     read: RefCell<HashMap<PathBuf, u16>>,
@@ -144,6 +146,7 @@ impl Tree {
             folds: folds.clone(),
             busy: Cell::new(false),
             library: RefCell::default(),
+            shown: RefCell::default(),
             open: RefCell::default(),
             current: RefCell::default(),
             read: RefCell::default(),
@@ -690,11 +693,13 @@ impl Tree {
 
     /// Show `library`; `None` while there is none to show.
     pub fn set_library(&self, library: Option<Rc<Library>>) {
-        let same_place = match (&library, self.library.borrow().as_ref()) {
-            (Some(new), Some(old)) => new.root == old.root,
-            _ => false,
-        };
-        if let Some(new) = library.as_ref().filter(|_| !same_place) {
+        // Against the last folder shown, not the last library: a folder that
+        // is gone for a moment comes back as it was.
+        if let Some(new) = library
+            .as_ref()
+            .filter(|new| self.shown.borrow().as_ref() != Some(&new.root))
+        {
+            self.shown.replace(Some(new.root.clone()));
             self.open.replace(new.first_open());
             self.filter.set_text("");
         }

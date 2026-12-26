@@ -96,6 +96,12 @@ def home_page(binary, folder):
                      if (state / "viewed").exists() else False, "noting it as viewed")
             screen.keys("Alt_L", "Home")
             wait_for(lambda: screen.window("Carrel"), "going home")
+            # An agent goes on writing the file: that is no reason to leave home.
+            tour = library / "guides" / "deep" / "tour.md"
+            tour.write_text(tour.read_text() + "More.\n")
+            screen.keys("F5")
+            time.sleep(1)
+            assert screen.window("Carrel") and ready_count() == 1, "the file pulled us off home"
             screen.keys("Control_L", "l")
             wait_for(lambda: "gtk.lamp" in (config / "config").read_text(), "remembering the lamp")
             kept = (config / "config").read_text()

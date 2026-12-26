@@ -299,16 +299,19 @@ fn survey(root: Option<&Path>, glances: &Glances, stop: &AtomicBool) -> Option<S
         Some(root) => match std::fs::read_dir(root) {
             Err(e) => (Shelf::Gone(reason(&e)), None),
             Ok(_) => {
+                // Saved places are kept under real paths, so a folder reached
+                // through a link is walked by its real one.
+                let real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
                 let mut found = Vec::new();
-                let whole = scan::walk_while(root, |e| {
+                let whole = scan::walk_until(&real, stop, |e| {
                     let bytes = std::fs::metadata(&e.path).map_or(0, |m| m.len());
                     found.push((e.path, e.mtime, bytes));
-                    !stop.load(Ordering::Relaxed)
+                    true
                 });
                 if !whole {
                     return None;
                 }
-                (Shelf::Ready, Some(Library::new(root, found)))
+                (Shelf::Ready, Some(Library::new(&real, found)))
             }
         },
     };
@@ -355,6 +358,22 @@ fn reason(e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_folder_behind_a_link_lists_the_paths_places_are_saved_under() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("a.md"), "# A").unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let found = survey(Some(&link), &Glances::default(), &AtomicBool::new(false));
+        assert_eq!(
+            found.unwrap().library.unwrap().docs[0].path,
+            real.join("a.md")
+        );
+    }
 
     #[test]
     fn a_folder_that_is_gone_or_a_file_says_so() {

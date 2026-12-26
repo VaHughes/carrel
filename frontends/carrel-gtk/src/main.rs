@@ -338,7 +338,10 @@ impl Reader {
             };
             match read {
                 Ok(Ok((opened, root, land, intent))) => {
-                    me.remember(&opened.path);
+                    // A reload is the file's doing, not the reader's.
+                    if !matches!(intent, Navigation::Reload { .. }) {
+                        me.remember(&opened.path);
+                    }
                     me.show(opened, root, land, intent);
                 }
                 Ok(Err(e)) => me.failed(&reading::cannot_open(&path, &e)),
@@ -495,12 +498,24 @@ impl Reader {
             self.finish_request(id);
         }
         self.w.find_bar.set_search_mode(false);
-        self.queue_position();
+        // Until the page has loaded, how far it was read is not known here,
+        // and what was saved stands.
+        if self.s.borrow().mapped {
+            self.queue_position();
+        }
         positions::Writer::flush(&self.writer, &self.w.window);
         {
             let mut s = self.s.borrow_mut();
             s.home = true;
             s.peek = false;
+            // Nobody is reading the file now: opening it again reads it
+            // again, and until then its changes are not news.
+            if let Some(monitor) = s.monitor.take() {
+                monitor.cancel();
+            }
+            if let Some(id) = s.reload.take() {
+                id.remove();
+            }
         }
         self.w.pages.set_visible_child_name("home");
         self.w.window.set_title(Some("Carrel"));
@@ -595,11 +610,14 @@ impl Reader {
         // The folder last chosen, unless the document on screen is outside
         // it: then the folder that is read in.
         let saved = carrel_state::config::load_root();
+        let real = saved
+            .as_ref()
+            .map(|r| r.canonicalize().unwrap_or_else(|_| r.clone()));
         let s = self.s.borrow();
         let own = s
             .opened
             .as_ref()
-            .filter(|o| !saved.as_ref().is_some_and(|r| o.path.starts_with(r)))
+            .filter(|o| !real.as_ref().is_some_and(|r| o.path.starts_with(r)))
             .and_then(|o| {
                 if s.root.is_dir() {
                     Some(s.root.clone())
@@ -640,6 +658,13 @@ impl Reader {
             .as_ref()
             .is_some_and(|o| o.path == path);
         if already && !self.s.borrow().home {
+            if self.s.borrow().opening {
+                // Another was on its way in: this click takes that back.
+                let (id, _) = self.begin_request();
+                self.finish_request(id);
+                self.w.stage.cancel();
+                self.idle_status();
+            }
             self.w.web.grab_focus();
             return;
         }
@@ -1092,7 +1117,8 @@ impl Reader {
     /// Read the file again and show it in place. `asked` is Ctrl+R: say
     /// what happened even when nothing changed or the file is unreadable.
     fn reload(self: &Rc<Self>, asked: bool) {
-        if self.s.borrow().opening && !asked {
+        let idle = self.s.borrow().home || (self.s.borrow().opening && !asked);
+        if idle {
             return;
         }
         let path = self.s.borrow().opened.as_ref().map(|o| o.path.clone());
