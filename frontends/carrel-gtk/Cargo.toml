@@ -8,9 +8,11 @@ publish = false
 [workspace]
 
 [dependencies]
+carrel-appfonts = { path = "appfonts" }
 carrel-core = { path = "../../crates/carrel-core" }
 carrel-state = { path = "../../crates/carrel-state" }
 gtk4 = { version = "0.11", features = ["v4_10"] }
+pangocairo = "0.22"
 webkit6 = { version = "0.6", features = ["v2_44"] }
 
 [lints.rust]

@@ -120,23 +120,14 @@ pub fn document_html(opened: &Opened, dark: bool) -> String {
     shell(body, dark)
 }
 
-/// The page shown before any document is open.
-#[must_use]
-pub fn welcome_html(dark: bool) -> String {
-    shell(
-        "<div class=\"welcome\"><p class=\"title\">Carrel</p>\
-         <p>Choose <b>Open…</b> or drop a Markdown file on this window to start reading.</p></div>",
-        dark,
-    )
-}
-
 fn shell(body: &str, dark: bool) -> String {
     let class = if dark { " class=\"dark\"" } else { "" };
     format!(
         "<!doctype html><html{class}><head><meta charset=\"utf-8\">\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
-         img-src file:; style-src 'unsafe-inline'\">\
-         <style>{STYLE}</style></head><body>{body}</body></html>"
+         img-src file:; font-src file:; style-src 'unsafe-inline'\">\
+         <style>{}{STYLE}</style></head><body>{body}</body></html>",
+        crate::look::font_faces()
     )
 }
 
@@ -464,7 +455,6 @@ mod tests {
         let o = opened("# Title");
         assert!(document_html(&o, true).starts_with("<!doctype html><html class=\"dark\">"));
         assert!(document_html(&o, false).starts_with("<!doctype html><html><head>"));
-        assert!(welcome_html(true).contains("<html class=\"dark\">"));
         assert!(
             !STYLE.contains("prefers-color-scheme"),
             "the desktop is not asked twice"

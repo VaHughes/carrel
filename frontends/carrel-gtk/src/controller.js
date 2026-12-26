@@ -13,6 +13,7 @@
   let moved = false;
   let timer = 0;
   let pageId = 0;
+  let frame = 0;
 
   const post = (message) => window.webkit.messageHandlers.carrel.postMessage(message);
 
@@ -63,11 +64,12 @@
     return nodes.length ? [nodes.length - 1, nodes[nodes.length - 1].length] : null;
   };
 
-  const position = () => {
+  const far = () => {
     const room = document.documentElement.scrollHeight - innerHeight;
-    const permille = room > 0 ? Math.round((1000 * scrollY) / room) : 1000;
-    return { kind: "top", pageId, at: top(), permille };
+    return room > 0 ? Math.round((1000 * scrollY) / room) : 1000;
   };
+
+  const position = () => ({ kind: "top", pageId, at: top(), permille: far() });
 
   const report = () => post(position());
 
@@ -83,6 +85,11 @@
   addEventListener("scroll", () => {
     clearTimeout(timer);
     timer = setTimeout(report, 350);
+    // How far, once a frame at most: the ribbon in the window follows it.
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      post({ kind: "far", pageId, permille: far() });
+    });
   }, { passive: true });
   for (const kind of ["wheel", "keydown", "mousedown", "touchstart"]) {
     addEventListener(kind, () => { moved = true; }, { passive: true, capture: true });

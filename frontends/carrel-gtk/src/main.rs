@@ -6,19 +6,32 @@
 //! (`controller.js`, in an isolated world) only paints highlights, scrolls,
 //! and reports what is at the top of the view.
 
+mod desk;
+mod fold;
+mod library;
+mod look;
+mod motion;
 mod positions;
+mod print;
 mod reading;
+mod room;
+mod split;
+mod stage;
+mod tree;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
 
 use carrel_core::{DocByte, Matches, html};
-use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
+use gtk4::{self as gtk, gdk, gio, glib, graphene, prelude::*};
 use reading::{Heading, LinkAction, Opened};
+use room::Room;
+use split::Split;
+use stage::{Stage, Turn};
 use webkit6::{
     NavigationPolicyDecision, PolicyDecisionType, UserContentInjectedFrames, UserScript,
     UserScriptInjectionTime, WebView,
@@ -33,11 +46,34 @@ const CONTROLLER: &str = include_str!("controller.js");
 /// and every one goes to the page in a single script.
 const MAX_PAINTED: usize = 20_000;
 
+thread_local! {
+    /// The size of the page's text in percent, the same in every window.
+    static ZOOM: Cell<i32> = const { Cell::new(100) };
+}
+
 struct Widgets {
     window: gtk::ApplicationWindow,
     web: WebView,
     outline: gtk::ListBox,
-    outline_toggle: gtk::ToggleButton,
+    drawer_toggle: gtk::ToggleButton,
+    split: Split,
+    /// The drawer's two sides: the folder, and the document's headings.
+    sides: gtk::Stack,
+    folder_tab: gtk::ToggleButton,
+    headings_tab: gtk::ToggleButton,
+    /// The home page and the reader.
+    pages: gtk::Stack,
+    stage: Stage,
+    /// What the stage lies over, and takes its pictures of.
+    floor: gtk::Box,
+    where_name: gtk::Label,
+    where_inside: gtk::Label,
+    /// Buttons only a document has a use for.
+    reading_only: Vec<gtk::Widget>,
+    lamp: gtk::Button,
+    ribbon: print::Ribbon,
+    slip: gtk::Revealer,
+    slip_text: gtk::Label,
     find_bar: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
     find_count: gtk::Label,
@@ -59,7 +95,7 @@ struct State {
     cancel: gio::Cancellable,
     page_uri: Option<String>,
     closed: bool,
-    theme_handler: Option<(gtk::Settings, glib::SignalHandlerId)>,
+    lamp_listener: Option<u64>,
     /// The doc byte at the top of the view, as the page last reported it.
     top: u32,
     permille: u16,
@@ -72,8 +108,12 @@ struct State {
     monitor: Option<gio::FileMonitor>,
     reload: Option<glib::SourceId>,
     note: Option<glib::SourceId>,
-    /// The outline was shown or hidden by hand; stop choosing for the reader.
-    outline_chosen: bool,
+    /// The home page is showing, not a document.
+    home: bool,
+    /// Whether the drawer is out, on the home page and beside a document.
+    /// `None` until someone says: then the window chooses.
+    drawer_home: Option<bool>,
+    drawer_reading: Option<bool>,
     /// The address of the one page load this reader has started and WebKit
     /// has not yet asked about. Only that navigation is allowed through.
     expect: Option<String>,
@@ -89,16 +129,19 @@ enum Navigation {
 struct Reader {
     writer: Rc<RefCell<positions::Writer>>,
     w: Widgets,
+    room: Rc<Room>,
     s: RefCell<State>,
 }
 
 impl Reader {
-    /// Show `text` on the status line for a few seconds.
+    /// Say `text` on a slip of paper that comes up for a few seconds.
     fn note(self: &Rc<Self>, text: &str) {
         if self.s.borrow().closed {
             return;
         }
-        self.w.status.set_label(text);
+        self.w.slip_text.set_label(text);
+        self.w.slip.set_visible(true);
+        self.w.slip.set_reveal_child(true);
         if let Some(id) = self.s.borrow_mut().note.take() {
             id.remove();
         }
@@ -106,7 +149,7 @@ impl Reader {
         let id = glib::timeout_add_local_once(Duration::from_secs(5), move || {
             if let Some(me) = me.upgrade() {
                 me.s.borrow_mut().note = None;
-                me.idle_status();
+                me.w.slip.set_reveal_child(false);
             }
         });
         self.s.borrow_mut().note = Some(id);
@@ -116,7 +159,7 @@ impl Reader {
     /// long is left.
     fn idle_status(&self) {
         let s = self.s.borrow();
-        if s.note.is_some() || s.opening {
+        if s.opening {
             return;
         }
         let Some(o) = s.opened.as_ref() else {
@@ -126,6 +169,7 @@ impl Reader {
         self.w
             .status
             .set_label(&reading::progress(o.words, s.permille));
+        self.w.ribbon.set(s.permille);
     }
 
     /// Load a page this reader built. Its address is remembered so that the
@@ -237,8 +281,10 @@ impl Reader {
                 s.opened.as_ref().map(|o| (o.doc.clone(), s.top)),
             )
         };
-        if let Some(id) = self.s.borrow_mut().note.take() {
+        let said = self.s.borrow_mut().note.take();
+        if let Some(id) = said {
             id.remove();
+            self.w.slip.set_reveal_child(false);
         }
         if !matches!(intent, Navigation::Reload { .. }) {
             self.w
@@ -288,7 +334,10 @@ impl Reader {
                 return;
             };
             match read {
-                Ok(Ok((opened, root, land, intent))) => me.show(opened, root, land, intent),
+                Ok(Ok((opened, root, land, intent))) => {
+                    me.remember(&opened.path);
+                    me.show(opened, root, land, intent);
+                }
                 Ok(Err(e)) => me.failed(&reading::cannot_open(&path, &e)),
                 Err(_) => me.failed("Opening the document failed."),
             }
@@ -297,6 +346,18 @@ impl Reader {
 
     fn show(self: &Rc<Self>, opened: Opened, root: PathBuf, mut land: u32, intent: Navigation) {
         positions::Writer::flush(&self.writer, &self.w.window);
+        // Coming from the home page the card is already growing; between
+        // documents, the one leaving stays up until the next is painted.
+        if !self.s.borrow().home && self.s.borrow().opened.is_some() {
+            self.w.stage.hold(
+                &self.w.pages,
+                match intent {
+                    Navigation::Reload { .. } => Turn::Stay,
+                    Navigation::Back { .. } => Turn::Back,
+                    _ => Turn::Onward,
+                },
+            );
+        }
         if let Navigation::Follow(Some(fragment)) = &intent {
             if let Some(at) = carrel_state::links::fragment_target(&opened.doc, fragment) {
                 land = at;
@@ -318,7 +379,11 @@ impl Reader {
                 }
                 s.matches = None;
             }
-            if matches!(intent, Navigation::Choose | Navigation::Follow(_))
+            // A document opened from the home page is a fresh start: Back
+            // goes home from it, not to whatever was read before.
+            if s.home && matches!(intent, Navigation::Choose) {
+                s.history.clear();
+            } else if matches!(intent, Navigation::Choose | Navigation::Follow(_))
                 && let Some(old) = s.opened.as_ref()
             {
                 let entry = (old.path.clone(), s.top, s.root.clone());
@@ -334,6 +399,7 @@ impl Reader {
             s.opened = Some(opened);
         }
         self.fill_outline();
+        self.go_reading();
         self.watch();
         let s = self.s.borrow();
         let o = s.opened.as_ref().expect("just set");
@@ -342,9 +408,18 @@ impl Reader {
             |n| n.to_string_lossy().into_owned(),
         );
         self.w.window.set_title(Some(&format!("{name} — Carrel")));
-        self.sync_back(!s.history.is_empty());
+        self.w
+            .where_name
+            .set_label(&carrel_state::clip::line(&name));
+        self.w.where_inside.set_label(
+            &o.path
+                .parent()
+                .map_or_else(String::new, library::place_path),
+        );
+        self.w.where_inside.set_visible(true);
+        self.room.tree.set_current(Some(&o.path));
         let base = format!("{}?carrel-page={}", reading::file_uri(&o.path), s.page_id);
-        let html = reading::document_html(o, is_dark(&self.w.web));
+        let html = reading::document_html(o, look::is_lit());
         drop(s);
         self.s.borrow_mut().page_uri = Some(base.clone());
         self.load(&html, Some(&base));
@@ -359,13 +434,291 @@ impl Reader {
     }
 
     /// A document would not open. Say why; and when nothing was open
-    /// before, show the welcome page rather than an empty gray window.
+    /// before, go to the home page rather than leave an empty window.
     fn failed(self: &Rc<Self>, why: &str) {
         debug(why);
+        self.w.stage.cancel();
         self.note(why);
-        if self.s.borrow().opened.is_none() {
-            self.load(&reading::welcome_html(is_dark(&self.w.web)), None);
+        if self.s.borrow().opened.is_none() && !self.s.borrow().home {
+            self.go_home();
         }
+        self.idle_status();
+    }
+
+    /// Write down that `path` was opened, off the UI thread. A list of what
+    /// was viewed is not worth a word when it cannot be kept.
+    fn remember(&self, path: &Path) {
+        let path = path.to_path_buf();
+        let hold = self.w.window.application().map(|app| app.hold());
+        glib::spawn_future_local(async move {
+            let _hold = hold;
+            let done = gio::spawn_blocking(move || {
+                carrel_state::state::state_dir()
+                    .map_or(Ok(()), |d| carrel_state::state::note_viewed_in(&d, &path))
+            })
+            .await;
+            if let Ok(Err(e)) = done {
+                eprintln!("carrel-gtk: could not note the document as viewed: {e}");
+            }
+        });
+    }
+
+    /// Bring the reader up in place of the home page.
+    fn go_reading(&self) {
+        {
+            let mut s = self.s.borrow_mut();
+            if s.home && !self.w.split.is_narrow() {
+                // The drawer stays as it was, so the page opens beside it.
+                s.drawer_reading = Some(self.w.split.is_shown());
+            }
+            s.home = false;
+        }
+        self.w.pages.set_visible_child_name("reader");
+        self.sync_chrome();
+    }
+
+    /// Put the document away and go to the home page. It shrinks back into
+    /// the card it will be found on.
+    fn go_home(self: &Rc<Self>) {
+        if self.s.borrow().closed || self.s.borrow().home {
+            self.room.look();
+            return;
+        }
+        let had = self.s.borrow().opened.is_some();
+        let page = had.then(|| stage::picture(&self.w.pages));
+        if self.s.borrow().opening {
+            // Whatever was on its way in is not wanted any more.
+            let (id, _) = self.begin_request();
+            self.finish_request(id);
+        }
+        self.w.find_bar.set_search_mode(false);
+        self.queue_position();
+        positions::Writer::flush(&self.writer, &self.w.window);
+        self.s.borrow_mut().home = true;
+        self.w.pages.set_visible_child_name("home");
+        self.w.sides.set_visible_child_name("folder");
+        self.w.folder_tab.set_active(true);
+        self.w.window.set_title(Some("Carrel"));
+        self.w.where_name.set_label("Carrel");
+        self.w.where_inside.set_visible(false);
+        self.room.tree.set_current(None);
+        self.sync_chrome();
+        if self.room.is_open() {
+            self.room.look();
+        } else {
+            self.room.enter(self.first_root());
+        }
+        if let Some(page) = page {
+            self.w
+                .stage
+                .close_into(page, &self.w.pages, self.landing(), look::page_inks());
+        }
+        self.room
+            .desk
+            .root
+            .child_focus(gtk::DirectionType::TabForward);
+    }
+
+    /// Where on the stage a closing page goes: the big card, or, when that
+    /// is out of sight, the middle of the window.
+    fn landing(&self) -> graphene::Rect {
+        let (w, h) = (self.w.floor.width(), self.w.floor.height());
+        #[allow(clippy::cast_precision_loss)]
+        let (w, h) = (w as f32, h as f32);
+        self.room
+            .desk
+            .reading_card()
+            .and_then(|c| c.compute_bounds(&self.w.floor))
+            .filter(|r| r.width() > 40.0 && r.y() + r.height() > 0.0 && r.y() < h)
+            .unwrap_or_else(|| graphene::Rect::new(w * 0.3, h * 0.3, w * 0.4, h * 0.4))
+    }
+
+    /// The folder to read in when none was chosen in this window: the one
+    /// last chosen in either reader.
+    fn first_root(&self) -> Option<PathBuf> {
+        carrel_state::config::load_root()
+    }
+
+    /// Everything around the page that depends on which page it is.
+    fn sync_chrome(&self) {
+        let (home, drawer, headings) = {
+            let s = self.s.borrow();
+            let headings = s.headings.len() >= 2;
+            let drawer = if s.home {
+                s.drawer_home.unwrap_or(!self.w.split.is_narrow())
+            } else {
+                s.drawer_reading
+                    .unwrap_or(headings && !self.w.split.is_narrow())
+            };
+            (s.home, drawer, headings)
+        };
+        for w in &self.w.reading_only {
+            w.set_visible(!home);
+        }
+        self.w.headings_tab.set_visible(!home);
+        self.w.headings_tab.set_sensitive(headings);
+        self.sync_back(!home);
+        self.w.split.show_drawer(drawer);
+        self.w.drawer_toggle.set_active(drawer);
+    }
+
+    /// Show or hide the drawer because someone asked.
+    fn choose_drawer(self: &Rc<Self>, shown: bool) {
+        {
+            let mut s = self.s.borrow_mut();
+            if s.home {
+                s.drawer_home = Some(shown);
+            } else {
+                s.drawer_reading = Some(shown);
+            }
+        }
+        if shown && self.w.sides.visible_child_name().as_deref() == Some("folder") {
+            self.show_folder();
+        }
+        self.sync_chrome();
+    }
+
+    /// Turn the drawer to its folder side, walking the folder if this
+    /// window has not yet: a window opened on one file has no need to.
+    fn show_folder(self: &Rc<Self>) {
+        self.w.sides.set_visible_child_name("folder");
+        self.w.folder_tab.set_active(true);
+        if self.room.is_open() {
+            return;
+        }
+        // The folder last chosen, unless the document on screen is outside
+        // it: then the folder that is read in.
+        let saved = self.first_root();
+        let s = self.s.borrow();
+        let own = s
+            .opened
+            .as_ref()
+            .filter(|o| !saved.as_ref().is_some_and(|r| o.path.starts_with(r)))
+            .and_then(|o| {
+                if s.root.is_dir() {
+                    Some(s.root.clone())
+                } else {
+                    o.path.parent().map(Path::to_path_buf)
+                }
+            });
+        drop(s);
+        self.room.enter(own.or(saved));
+    }
+
+    /// Read in `root` from now on, here and in the terminal reader.
+    fn choose_root(self: &Rc<Self>, root: PathBuf) {
+        self.show_folder_side_only();
+        self.room.enter(Some(root.clone()));
+        let me = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let kept = gio::spawn_blocking(move || {
+                let dir = carrel_state::config::config_dir()
+                    .ok_or_else(|| std::io::Error::other("there is no config folder"))?;
+                carrel_state::config::save_root_in(&dir, &root)?;
+                carrel_state::config::add_place_in(&dir, &root)
+            })
+            .await;
+            if let (Ok(Err(e)), Some(me)) = (kept, me.upgrade()) {
+                me.note(&format!("This folder will not be remembered: {e}."));
+            }
+        });
+    }
+
+    fn show_folder_side_only(&self) {
+        self.w.sides.set_visible_child_name("folder");
+        self.w.folder_tab.set_active(true);
+    }
+
+    /// Open `path` from the home page or the drawer, out of the widget that
+    /// was pressed.
+    fn open_from(self: &Rc<Self>, path: PathBuf, from: &gtk::Widget) {
+        let already = self
+            .s
+            .borrow()
+            .opened
+            .as_ref()
+            .is_some_and(|o| o.path == path);
+        if already && !self.s.borrow().home {
+            self.w.web.grab_focus();
+            return;
+        }
+        if self.s.borrow().home {
+            self.w
+                .stage
+                .open_from(from, &self.w.pages, look::page_inks());
+        }
+        if self.w.split.covers() {
+            self.w.split.show_drawer(false);
+        }
+        self.open(path, Navigation::Choose);
+    }
+
+    /// Put the keyboard in the drawer's filter.
+    fn filter(self: &Rc<Self>) {
+        self.choose_drawer(true);
+        self.show_folder();
+        self.room.tree.filter.grab_focus();
+    }
+
+    /// Turn the lamp on or off: the new light spreads from where it was
+    /// pressed, over the window as it was.
+    fn turn_lamp(self: &Rc<Self>, from: &gtk::Widget) {
+        let lit = !look::is_lit();
+        // Ctrl+L comes from no button: the light then comes from the lamp
+        // in sight, on the desk if that is where we are.
+        let desk = &self.room.desk.lamp;
+        let (source, (x, y)): (gtk::Widget, _) = if desk.area.is_mapped() {
+            (desk.area.clone().upcast(), desk.bulb())
+        } else {
+            let middle = (
+                f64::from(from.width()) / 2.0,
+                f64::from(from.height()) / 2.0,
+            );
+            (from.clone(), middle)
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let at = source
+            .compute_point(&self.w.floor, &graphene::Point::new(x as f32, y as f32))
+            .unwrap_or_else(|| graphene::Point::new(0.0, 0.0));
+        let before = stage::picture(&self.w.floor);
+        look::set_lit(lit);
+        self.w.stage.light(before, at);
+        glib::spawn_future_local(async move {
+            let kept = gio::spawn_blocking(move || {
+                carrel_state::config::config_dir().map_or(Ok(()), |d| {
+                    carrel_state::config::save_gtk_in(&d, "lamp", if lit { "on" } else { "off" })
+                })
+            })
+            .await;
+            if let Ok(Err(e)) = kept {
+                eprintln!("carrel-gtk: could not remember the lamp: {e}");
+            }
+        });
+    }
+
+    /// Set the size of the page's text, in percent.
+    fn zoom(self: &Rc<Self>, step: i32) {
+        let now = ZOOM.get();
+        let to = if step == 0 {
+            100
+        } else {
+            (now + step * 10).clamp(60, 250)
+        };
+        ZOOM.set(to);
+        self.w.web.set_zoom_level(f64::from(to) / 100.0);
+        self.w.status.set_label(&format!("Text at {to}%"));
+        // Growing text pushes the page about: stay with what was at the top.
+        let top = self.s.borrow().top;
+        if top > 0 {
+            self.scroll_to(top, 0.0);
+        }
+        glib::spawn_future_local(async move {
+            let _ = gio::spawn_blocking(move || {
+                carrel_state::config::config_dir()
+                    .map(|d| carrel_state::config::save_gtk_in(&d, "zoom", &to.to_string()))
+            })
+            .await;
+        });
     }
 
     /// Back is offered exactly when there is somewhere to go. The button
@@ -399,6 +752,7 @@ impl Reader {
                 let Some(me) = me.upgrade().filter(|me| !me.s.borrow().closed && me.s.borrow().page_id == id) else { return };
                 debug(&format!("ready: {:?}", result.as_ref().map(|v| v.to_str().to_string())));
                 let ok = result.is_ok_and(|v| v.to_boolean());
+                me.w.stage.page_ready();
                 me.s.borrow_mut().mapped = ok;
                 if !ok {
                     me.note("This page did not match its text, so find, the outline and links within it cannot move the view. Ctrl+R reloads it.");
@@ -430,6 +784,17 @@ impl Reader {
             .as_deref()
             != Some("top")
         {
+            // How far, many times a second while the page scrolls: only the
+            // ribbon follows it. The place itself is the "top" report's.
+            if value.object_get_property("pageId").map(|v| v.to_double())
+                == Some(f64::from(self.s.borrow().page_id))
+                && let Some(p) = value.object_get_property("permille")
+                && self.s.borrow().mapped
+            {
+                self.w
+                    .ribbon
+                    .set(u16::try_from(p.to_int32().clamp(0, 1000)).unwrap_or(0));
+            }
             return;
         }
         if value.object_get_property("pageId").map(|v| v.to_double())
@@ -493,17 +858,22 @@ impl Reader {
             label.set_margin_bottom(4);
             label.set_tooltip_text(Some(&h.title));
             if h.level == 1 {
-                label.add_css_class("heading");
+                label.add_css_class("top");
             }
             self.w.outline.append(&label);
         }
-        if !s.outline_chosen {
-            let show = s.headings.len() >= 2;
-            drop(s);
-            self.w.outline_toggle.set_active(show);
-            // The toggle's handler marks every change as the reader's own
-            // choice; this one was not.
-            self.s.borrow_mut().outline_chosen = false;
+        // Coming from the folder, its side of the drawer stays: someone
+        // reading through a folder is in the middle of it.
+        let turn = s.headings.len() < 2 || (s.home && self.w.split.is_shown());
+        drop(s);
+        let side = if turn { "folder" } else { "headings" };
+        if turn
+            || self.w.sides.visible_child_name().as_deref() != Some("folder")
+            || !self.room.is_open()
+        {
+            self.w.sides.set_visible_child_name(side);
+            self.w.folder_tab.set_active(turn);
+            self.w.headings_tab.set_active(!turn);
         }
     }
 
@@ -645,8 +1015,9 @@ impl Reader {
 
     fn back(self: &Rc<Self>) {
         let entry = self.s.borrow().history.last().cloned();
-        if let Some((path, at, root)) = entry {
-            self.open(path, Navigation::Back { at, root });
+        match entry {
+            Some((path, at, root)) => self.open(path, Navigation::Back { at, root }),
+            None => self.go_home(),
         }
     }
 
@@ -748,14 +1119,6 @@ fn folder_of(path: &Path) -> PathBuf {
     dir
 }
 
-/// Whether the window is drawn dark: its own text color is light. This is
-/// the one answer every theme gives the same way, whether dark came from the
-/// theme's name, the dark-preference setting or the desktop's color scheme.
-fn is_dark(widget: &impl IsA<gtk::Widget>) -> bool {
-    let c = widget.as_ref().color();
-    0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue() > 0.5
-}
-
 /// A line on stderr when `CARREL_GTK_DEBUG` is set: what the page said.
 fn debug(line: &str) {
     if std::env::var_os("CARREL_GTK_DEBUG").is_some() {
@@ -804,24 +1167,51 @@ fn build(
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Carrel")
-        .default_width(980)
-        .default_height(760)
+        .default_width(1180)
+        .default_height(820)
         .build();
+    window.add_css_class("carrel");
 
-    let open_button = gtk::Button::with_mnemonic("_Open…");
-    open_button.set_tooltip_text(Some("Open a Markdown file (Ctrl+O)"));
-    let back = gtk::Button::with_mnemonic("_Back");
-    back.set_tooltip_text(Some("Back to the document you came from (Alt+Left)"));
-    let outline_toggle = gtk::ToggleButton::with_mnemonic("Out_line");
-    outline_toggle.set_tooltip_text(Some("Show the headings (F9)"));
-    let find_button = gtk::Button::with_mnemonic("_Find");
-    find_button.set_tooltip_text(Some("Find in this document (Ctrl+F)"));
+    let icon_button = |icon: &str, tip: &str| {
+        let b = gtk::Button::from_icon_name(icon);
+        b.set_tooltip_text(Some(tip));
+        b.update_property(&[gtk::accessible::Property::Label(tip)]);
+        b
+    };
+    let drawer_toggle = gtk::ToggleButton::builder()
+        .icon_name("carrel-drawer-symbolic")
+        .tooltip_text("Show or hide the drawer (F9)")
+        .build();
+    drawer_toggle.update_property(&[gtk::accessible::Property::Label("Drawer")]);
+    let desk_button = icon_button("carrel-desk-symbolic", "Back to your desk (Alt+Home)");
+    let back = icon_button(
+        "carrel-back-symbolic",
+        "Back to where you came from (Alt+Left)",
+    );
+    let find_button = icon_button("carrel-find-symbolic", "Find in this document (Ctrl+F)");
+    let lamp = icon_button("carrel-lamp-symbolic", "Turn the lamp on or off (Ctrl+L)");
+    let size = size_menu();
+    let where_name = gtk::Label::new(Some("Carrel"));
+    where_name.add_css_class("where");
+    where_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    let where_inside = gtk::Label::new(None);
+    where_inside.add_css_class("inside");
+    where_inside.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+    where_inside.set_visible(false);
+    let title = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    title.set_valign(gtk::Align::Center);
+    title.append(&where_name);
+    title.append(&where_inside);
     let header = gtk::HeaderBar::new();
-    header.pack_start(&open_button);
+    header.set_title_widget(Some(&title));
+    header.pack_start(&drawer_toggle);
+    header.pack_start(&desk_button);
     header.pack_start(&back);
+    header.pack_end(&lamp);
+    header.pack_end(&size);
     header.pack_end(&find_button);
-    header.pack_end(&outline_toggle);
     window.set_titlebar(Some(&header));
+    let room = Room::new();
 
     let manager = webkit6::UserContentManager::new();
     manager.add_script(&UserScript::for_world(
@@ -850,10 +1240,8 @@ fn build(
     let find_count = gtk::Label::new(None);
     find_count.add_css_class("dim-label");
     find_count.set_width_chars(12);
-    let previous = gtk::Button::with_label("Previous");
-    previous.set_tooltip_text(Some("Previous match (Shift+Enter)"));
-    let next = gtk::Button::with_label("Next");
-    next.set_tooltip_text(Some("Next match (Enter)"));
+    let previous = icon_button("carrel-up-symbolic", "Previous match (Shift+Enter)");
+    let next = icon_button("carrel-down-symbolic", "Next match (Enter)");
     let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     find_row.append(&find_entry);
     find_row.append(&find_count);
@@ -867,35 +1255,90 @@ fn build(
     let status = gtk::Label::new(None);
     status.set_xalign(0.0);
     status.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-    status.set_margin_start(12);
-    status.set_margin_end(12);
-    status.set_margin_top(4);
-    status.set_margin_bottom(4);
-    status.add_css_class("dim-label");
+    status.add_css_class("status");
 
     let outline = gtk::ListBox::new();
     outline.set_selection_mode(gtk::SelectionMode::Single);
-    outline.add_css_class("navigation-sidebar");
+    outline.add_css_class("outline");
+    outline.update_property(&[gtk::accessible::Property::Label("Headings")]);
     let outline_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&outline)
-        .width_request(200)
         .build();
-    outline_scroll.set_visible(false);
+
+    // The ribbon hangs over the page's right margin, and takes no clicks.
+    let ribbon = print::Ribbon::new(0, 20);
+    ribbon.area.set_halign(gtk::Align::End);
+    ribbon.area.set_margin_end(22);
+    let over_page = gtk::Overlay::new();
+    over_page.set_child(Some(&web));
+    over_page.add_overlay(&ribbon.area);
 
     let reading_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    reading_column.add_css_class("reader");
     reading_column.append(&find_bar);
-    reading_column.append(&web);
-    reading_column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    reading_column.append(&over_page);
     reading_column.append(&status);
 
-    let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
-    paned.set_start_child(Some(&outline_scroll));
-    paned.set_end_child(Some(&reading_column));
-    paned.set_resize_start_child(false);
-    paned.set_shrink_start_child(false);
-    paned.set_position(250);
-    window.set_child(Some(&paned));
+    let pages = gtk::Stack::new();
+    pages.set_transition_type(gtk::StackTransitionType::None);
+    pages.add_named(&reading_column, Some("reader"));
+    pages.add_named(&room.desk.root, Some("home"));
+
+    let folder_tab = gtk::ToggleButton::with_label("Folder");
+    folder_tab.set_tooltip_text(Some("The documents in this folder (Ctrl+P)"));
+    let headings_tab = gtk::ToggleButton::with_label("Headings");
+    headings_tab.set_tooltip_text(Some("The headings of this document"));
+    headings_tab.set_group(Some(&folder_tab));
+    let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    tabs.add_css_class("tabs");
+    tabs.append(&folder_tab);
+    tabs.append(&headings_tab);
+    let place = gtk::MenuButton::new();
+    place.add_css_class("shelf-name");
+    let folder_side = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    folder_side.append(&place);
+    folder_side.append(&room.tree.root);
+    let sides = gtk::Stack::new();
+    sides.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
+    sides.set_transition_duration(170);
+    sides.set_vexpand(true);
+    sides.add_named(&folder_side, Some("folder"));
+    sides.add_named(&outline_scroll, Some("headings"));
+    let drawer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    drawer.add_css_class("drawer");
+    drawer.append(&tabs);
+    drawer.append(&sides);
+
+    let split = Split::new(&drawer, &pages);
+    let floor = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    split.set_hexpand(true);
+    split.set_vexpand(true);
+    floor.append(&split);
+    let stage = Stage::default();
+    let slip_text = gtk::Label::new(None);
+    slip_text.set_wrap(true);
+    slip_text.set_max_width_chars(70);
+    slip_text.add_css_class("slip");
+    let slip = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideUp)
+        .transition_duration(190)
+        .child(&slip_text)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .can_target(false)
+        .visible(false)
+        .build();
+    slip.connect_child_revealed_notify(|r| {
+        if !r.is_child_revealed() && !r.reveals_child() {
+            r.set_visible(false);
+        }
+    });
+    let over = gtk::Overlay::new();
+    over.set_child(Some(&floor));
+    over.add_overlay(&stage);
+    over.add_overlay(&slip);
+    window.set_child(Some(&over));
 
     let reader = Rc::new(Reader {
         writer,
@@ -903,16 +1346,42 @@ fn build(
             window: window.clone(),
             web: web.clone(),
             outline: outline.clone(),
-            outline_toggle: outline_toggle.clone(),
+            drawer_toggle: drawer_toggle.clone(),
+            split,
+            sides: sides.clone(),
+            folder_tab: folder_tab.clone(),
+            headings_tab: headings_tab.clone(),
+            pages,
+            stage,
+            floor,
+            where_name,
+            where_inside,
+            reading_only: vec![
+                desk_button.clone().upcast(),
+                back.clone().upcast(),
+                find_button.clone().upcast(),
+                size.upcast(),
+            ],
+            lamp: lamp.clone(),
+            ribbon,
+            slip,
+            slip_text,
             find_bar: find_bar.clone(),
             find_entry: find_entry.clone(),
             find_count,
             status,
         },
+        room,
         s: RefCell::new(State::default()),
     });
+    web.set_zoom_level(f64::from(ZOOM.get()) / 100.0);
+    web.set_background_color(&look::ink("paper"));
+    wire_room(&reader, &place);
+    dress_lamp(&lamp);
     if welcome {
-        reader.load(&reading::welcome_html(is_dark(&web)), None);
+        reader.go_home();
+    } else {
+        reader.sync_chrome();
     }
 
     // Navigation: the page itself, and our own link fragments. Nothing else.
@@ -990,27 +1459,21 @@ fn build(
         }
     });
 
-    // The theme can change while a page is open: follow it without a
-    // reload. Any settings change re-asks, since which one carries the
-    // color scheme differs between GTK versions; an idle lets the new
-    // style reach the widget before its color is read.
-    if let Some(settings) = gtk::Settings::default() {
-        let me = Rc::downgrade(&reader);
-        let handler = settings.connect_notify_local(None, move |_, _| {
-            let me = me.clone();
-            glib::idle_add_local_once(move || {
-                let Some(me) = me.upgrade() else { return };
-                if me.s.borrow().closed {
-                    return;
-                }
-                let dark = is_dark(&me.w.web);
-                me.js(&format!(
-                    "document.documentElement.classList.toggle('dark', {dark})"
-                ));
-            });
-        });
-        reader.s.borrow_mut().theme_handler = Some((settings, handler));
-    }
+    // The lamp can be turned from any window: every page follows.
+    let me = Rc::downgrade(&reader);
+    let listener = look::listen(move |lit| {
+        let Some(me) = me.upgrade().filter(|me| !me.s.borrow().closed) else {
+            return;
+        };
+        me.w.web.set_background_color(&look::ink("paper"));
+        me.js(&format!(
+            "document.documentElement.classList.toggle('dark', {lit})"
+        ));
+        me.room.desk.lamp.turn(lit);
+        dress_lamp(&me.w.lamp);
+        me.w.window.queue_draw();
+    });
+    reader.s.borrow_mut().lamp_listener = Some(listener);
 
     // The right-click menu keeps what works on this page: copying a
     // selection, selecting all. WebKit's Back, Reload and link items would
@@ -1062,14 +1525,19 @@ fn build(
         }
     });
 
-    let scroll = outline_scroll.clone();
     let me = Rc::downgrade(&reader);
-    outline_toggle.connect_toggled(move |t| {
-        scroll.set_visible(t.is_active());
+    drawer_toggle.connect_clicked(move |t| {
         if let Some(me) = me.upgrade() {
-            me.s.borrow_mut().outline_chosen = true;
+            me.choose_drawer(t.is_active());
         }
     });
+    let me = Rc::downgrade(&reader);
+    folder_tab.connect_clicked(move |_| {
+        if let Some(me) = me.upgrade() {
+            me.show_folder();
+        }
+    });
+    headings_tab.connect_clicked(move |_| sides.set_visible_child_name("headings"));
 
     let me = Rc::downgrade(&reader);
     find_entry.connect_search_changed(move |e| {
@@ -1143,13 +1611,18 @@ fn build(
         let Some(path) = file.path() else {
             return false;
         };
-        me.open(path, Navigation::Choose);
+        if path.is_dir() {
+            me.choose_root(path);
+            me.go_home();
+        } else {
+            me.open(path, Navigation::Choose);
+        }
         true
     });
     window.add_controller(drop_target);
 
     // Actions and their keys.
-    let actions: [(&str, &[&str]); 7] = [
+    let actions: [(&str, &[&str]); 16] = [
         ("open", &["<Control>o"]),
         ("find", &["<Control>f"]),
         ("back", &["<Alt>Left"]),
@@ -1157,6 +1630,18 @@ fn build(
         ("reload", &["<Control>r", "F5"]),
         ("close", &["<Control>w", "<Control>q"]),
         ("find-next", &["F3"]),
+        ("desk", &["<Alt>Home"]),
+        ("folder", &["<Control><Shift>o"]),
+        ("filter", &["<Control>p"]),
+        ("lamp", &["<Control>l"]),
+        (
+            "larger",
+            &["<Control>plus", "<Control>equal", "<Control>KP_Add"],
+        ),
+        ("smaller", &["<Control>minus", "<Control>KP_Subtract"]),
+        ("usual-size", &["<Control>0"]),
+        ("drawer-closed", &[]),
+        ("drawer-open", &[]),
     ];
     for (name, accels) in actions {
         let action = gio::SimpleAction::new(name, None);
@@ -1165,16 +1650,23 @@ fn build(
             let Some(me) = me.upgrade() else { return };
             match name {
                 "open" => choose_file(&me),
+                "find" if me.s.borrow().home => me.filter(),
                 "find" => {
                     me.w.find_bar.set_search_mode(true);
                     me.w.find_entry.grab_focus();
                 }
                 "find-next" => me.step(true),
                 "back" => me.back(),
-                "outline" => {
-                    me.w.outline_toggle
-                        .set_active(!me.w.outline_toggle.is_active())
-                }
+                "outline" => me.choose_drawer(!me.w.split.is_shown()),
+                "drawer-closed" => me.choose_drawer(false),
+                "drawer-open" => me.choose_drawer(true),
+                "desk" => me.go_home(),
+                "folder" => choose_folder(&me),
+                "filter" => me.filter(),
+                "lamp" => me.turn_lamp(me.w.lamp.upcast_ref()),
+                "larger" => me.zoom(1),
+                "smaller" => me.zoom(-1),
+                "usual-size" => me.zoom(0),
                 "reload" => me.reload(true),
                 _ => me.w.window.close(),
             }
@@ -1182,7 +1674,7 @@ fn build(
         window.add_action(&action);
         app.set_accels_for_action(&format!("win.{name}"), accels);
     }
-    reader.sync_back(false);
+    reader.sync_back(!welcome);
     // `/` finds, as in the terminal reader — but only from the page. As a
     // window shortcut it took the key from the find box itself, so `a/b`
     // could not be typed there.
@@ -1206,7 +1698,8 @@ fn build(
     });
     web.add_controller(slash);
 
-    open_button.set_action_name(Some("win.open"));
+    desk_button.set_action_name(Some("win.desk"));
+    lamp.set_action_name(Some("win.lamp"));
     back.set_action_name(Some("win.back"));
     find_button.set_action_name(Some("win.find"));
 
@@ -1232,13 +1725,16 @@ fn build(
             if let Some(id) = s.note.take() {
                 id.remove();
             }
-            if let Some((settings, id)) = s.theme_handler.take() {
-                settings.disconnect(id);
+            if let Some(id) = s.lamp_listener.take() {
+                look::forget(id);
             }
             drop(s);
             cancel.cancel();
+            reader.room.close();
             reader.w.web.stop_loading();
-            if reader.s.borrow().mapped {
+            // At home the document was already saved, and its hidden page
+            // says nothing.
+            if reader.s.borrow().mapped && !reader.s.borrow().home {
                 // Capture a scroll whose debounced page report has yet to fire.
                 // A stalled web process must still allow the window to close.
                 reader.w.window.set_sensitive(false);
@@ -1278,6 +1774,165 @@ fn build(
     });
     window.present();
     reader
+}
+
+/// The text-size menu.
+fn size_menu() -> gtk::MenuButton {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    for (words, tip, action) in [
+        ("A−", "Smaller text (Ctrl+−)", "win.smaller"),
+        ("Usual size", "Usual text size (Ctrl+0)", "win.usual-size"),
+        ("A+", "Larger text (Ctrl++)", "win.larger"),
+    ] {
+        let b = gtk::Button::with_label(words);
+        b.set_tooltip_text(Some(tip));
+        b.set_action_name(Some(action));
+        row.append(&b);
+    }
+    let button = gtk::MenuButton::new();
+    button.set_label("Aa");
+    button.set_tooltip_text(Some("Text size"));
+    button.set_popover(Some(&gtk::Popover::builder().child(&row).build()));
+    button
+}
+
+fn dress_lamp(lamp: &gtk::Button) {
+    if look::is_lit() {
+        lamp.add_css_class("lit");
+    } else {
+        lamp.remove_css_class("lit");
+    }
+}
+
+/// Connect the home page, the tree and the folder's name to the window.
+fn wire_room(reader: &Rc<Reader>, place: &gtk::MenuButton) {
+    let me = Rc::downgrade(reader);
+    reader.room.tree.connect_open(move |path, from| {
+        if let Some(me) = me.upgrade() {
+            me.open_from(path.to_path_buf(), from);
+        }
+    });
+    let me = Rc::downgrade(reader);
+    reader.room.desk.connect_asked(move |ask| {
+        let Some(me) = me.upgrade() else { return };
+        match ask {
+            desk::Ask::Open(path, from) => me.open_from(path, &from),
+            desk::Ask::ChooseFolder => choose_folder(&me),
+            desk::Ask::ChooseFile => choose_file(&me),
+            desk::Ask::Folder(path) => me.choose_root(path),
+            desk::Ask::Reveal(folder) => {
+                me.choose_drawer(true);
+                me.show_folder_side_only();
+                me.room.tree.reveal(folder);
+            }
+            desk::Ask::Lamp => me.turn_lamp(me.w.lamp.upcast_ref()),
+        }
+    });
+
+    // The folder's name heads the drawer, and opens the list of others.
+    let name = gtk::Label::new(None);
+    name.add_css_class("name");
+    name.set_xalign(0.0);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    let path = gtk::Label::new(None);
+    path.add_css_class("small");
+    path.set_xalign(0.0);
+    path.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    words.set_hexpand(true);
+    words.append(&name);
+    words.append(&path);
+    let face = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    face.append(&words);
+    face.append(&gtk::Image::from_icon_name("carrel-down-symbolic"));
+    place.set_child(Some(&face));
+    place.set_tooltip_text(Some("Read in another folder"));
+    let menu = gtk::Popover::new();
+    menu.set_has_arrow(false);
+    place.set_popover(Some(&menu));
+    let me = Rc::downgrade(reader);
+    menu.connect_show(move |menu| {
+        let Some(me) = me.upgrade() else { return };
+        menu.set_child(Some(&place_menu(&me, menu)));
+    });
+    let said = move |root: Option<&Path>| {
+        name.set_label(&root.map_or_else(|| "No folder yet".into(), library::place_name));
+        path.set_label(&root.map_or_else(|| "Choose one to read in".into(), library::place_path));
+    };
+    said(None);
+    reader.room.connect_root(said);
+}
+
+/// The folders read in before, and the way to another.
+fn place_menu(reader: &Rc<Reader>, menu: &gtk::Popover) -> gtk::Box {
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let places = carrel_state::config::config_dir()
+        .map_or_else(Vec::new, |d| carrel_state::config::load_places_in(&d));
+    let here = reader.room.root();
+    for p in places.into_iter().filter(|p| Some(p) != here.as_ref()) {
+        let label = gtk::Label::new(Some(&library::place_path(&p)));
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+        label.set_max_width_chars(40);
+        let b = gtk::Button::builder().child(&label).build();
+        let (me, menu) = (Rc::downgrade(reader), menu.downgrade());
+        b.connect_clicked(move |_| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+            if let Some(me) = me.upgrade() {
+                me.choose_root(p.clone());
+            }
+        });
+        list.append(&b);
+    }
+    for (words, action) in [
+        ("Choose a folder…", "win.folder"),
+        ("Open one document…", "win.open"),
+    ] {
+        let label = gtk::Label::new(Some(words));
+        label.set_xalign(0.0);
+        let b = gtk::Button::builder().child(&label).build();
+        let menu = menu.downgrade();
+        b.connect_clicked(move |b| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+            let _ = b.activate_action(action, None);
+        });
+        list.append(&b);
+    }
+    list
+}
+
+fn choose_folder(reader: &Rc<Reader>) {
+    let dialog = gtk::FileDialog::builder()
+        .title("Choose a folder to read in")
+        .accept_label("Read in this folder")
+        .build();
+    if let Some(root) = reader.room.root().filter(|r| r.is_dir()) {
+        dialog.set_initial_folder(Some(&gio::File::for_path(root)));
+    }
+    let me = Rc::downgrade(reader);
+    dialog.select_folder(
+        Some(&reader.w.window),
+        gio::Cancellable::NONE,
+        move |result| {
+            let Some(me) = me.upgrade().filter(|me| !me.s.borrow().closed) else {
+                return;
+            };
+            match result.map(|f| f.path()) {
+                Ok(Some(path)) => me.choose_root(path),
+                Ok(None) => me.note("Choose a folder on this computer."),
+                Err(e)
+                    if e.matches(gtk::DialogError::Dismissed)
+                        || e.matches(gtk::DialogError::Cancelled) => {}
+                Err(e) => me.note(&format!(
+                    "Could not show the folder chooser ({e}). Drop a folder on the window instead."
+                )),
+            }
+        },
+    );
 }
 
 fn choose_file(reader: &Rc<Reader>) {
@@ -1324,12 +1979,27 @@ fn choose_file(reader: &Rc<Reader>) {
 }
 
 fn main() -> glib::ExitCode {
+    look::unpack();
     let app = gtk::Application::builder()
         .application_id("org.carrel.Reader")
         .flags(gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let writer = Rc::new(RefCell::new(positions::Writer::default()));
     let shared = Rc::clone(&writer);
+    app.connect_startup(|_| {
+        let saved = |name| {
+            carrel_state::config::config_dir()
+                .and_then(|d| carrel_state::config::load_gtk_in(&d, name))
+        };
+        look::start(match saved("lamp").as_deref() {
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            _ => None,
+        });
+        if let Some(size) = saved("zoom").and_then(|z| z.parse::<i32>().ok()) {
+            ZOOM.set(size.clamp(60, 250));
+        }
+    });
     app.connect_activate(move |app| {
         build(app, true, Rc::clone(&shared));
     });
@@ -1337,6 +2007,10 @@ fn main() -> glib::ExitCode {
         for file in files {
             let reader = build(app, false, Rc::clone(&writer));
             match file.path() {
+                Some(path) if path.is_dir() => {
+                    reader.room.enter(Some(path));
+                    reader.go_home();
+                }
                 Some(path) => reader.open(path, Navigation::Choose),
                 None => reader.note("Carrel reads files on this computer only."),
             }

@@ -49,6 +49,7 @@
 //! | `hints`, `breadcrumb`, `outline_margin` | terminal | chrome the terminal draws |
 //! | `mouse` | terminal | pointer capture is a terminal concept |
 //! | `max_width` | terminal | measured in CELLS, meaningless in a pixel layout |
+//! | `gtk.lamp`, `gtk.zoom` | desktop | the window's light or dark, and its text size |
 //!
 //! The rules for what comes next. **A key is never renamed or repurposed**:
 //! an old binary reads the same file, and the terminal keys keep their bare
@@ -353,6 +354,24 @@ fn upsert_key_in(dir: &Path, key: &str, value: &str) -> std::io::Result<()> {
     })
 }
 
+/// A setting that belongs to the desktop reader alone: the value of
+/// `gtk.<name>`, whatever it is. The terminal never reads these.
+#[must_use]
+pub fn load_gtk_in(dir: &Path, name: &str) -> Option<String> {
+    let text = existing_text(&dir.join("config")).ok()?;
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.trim().split_once('=')?;
+            (k.trim().strip_prefix("gtk.")? == name).then(|| v.trim().to_string())
+        })
+}
+
+/// Save `gtk.<name>`. See [`load_gtk_in`].
+pub fn save_gtk_in(dir: &Path, name: &str, value: &str) -> std::io::Result<()> {
+    upsert_key_in(dir, &format!("gtk.{name}"), value)
+}
+
 /// Saved favourite roots, newest first. The one key that legitimately
 /// repeats: each visit to a directory appends a `place = …` line ahead of
 /// its elders, duplicates collapse onto the newcomer, and the list caps at
@@ -546,6 +565,18 @@ pub fn save_max_width_in(dir: &Path, w: u16) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_setting_is_kept_beside_the_shared_ones() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("config"), "root = /n\nlamp = x\n").unwrap();
+        assert_eq!(load_gtk_in(d.path(), "lamp"), None, "only the prefixed key");
+        save_gtk_in(d.path(), "lamp", "off").unwrap();
+        save_gtk_in(d.path(), "lamp", "on").unwrap();
+        assert_eq!(load_gtk_in(d.path(), "lamp").as_deref(), Some("on"));
+        assert_eq!(load_root_in(d.path()), Some(PathBuf::from("/n")));
+        assert!(save_gtk_in(d.path(), "lamp", "on\nroot = /x").is_err());
+    }
 
     /// A config saved by an editor that writes a byte-order mark: the mark
     /// was read as part of the first key, and that setting silently lost.

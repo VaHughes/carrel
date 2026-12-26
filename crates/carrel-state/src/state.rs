@@ -1134,6 +1134,67 @@ fn position_into(
     write_private(&path, &out)
 }
 
+/// The most documents [`note_viewed_in`] remembers.
+const VIEWED_CAP: usize = 60;
+
+/// The documents opened, most recent first, with when (seconds since the
+/// epoch).
+///
+/// Not the same list as [`recent_in`]: a position is only kept for a
+/// document read past its start, so a one-screen note — opened, read, closed
+/// — is in no `positions` file at all. A home page that says what was viewed
+/// needs this one. Entries whose file has gone are the caller's to drop.
+#[must_use]
+pub fn viewed_in(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let Ok(bytes) = read_regular(&dir.join("viewed")) else {
+        return Vec::new();
+    };
+    let mut v: Vec<(PathBuf, u64)> = lines(&bytes).filter_map(viewed_line).collect();
+    v.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    v
+}
+
+fn viewed_line(line: &[u8]) -> Option<(PathBuf, u64)> {
+    let (at, path) = std::str::from_utf8(line).ok()?.split_once('\t')?;
+    // A raw tab in the path means a field this version does not know.
+    if path.is_empty() || path.contains('\t') {
+        return None;
+    }
+    Some((unescape_path(path), at.parse().ok()?))
+}
+
+/// Remember that `file` was opened now. One entry per document, the newest
+/// `VIEWED_CAP` kept; a line this version cannot read is written back.
+pub fn note_viewed_in(dir: &Path, file: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    locked(dir, || {
+        let path = dir.join("viewed");
+        let existing = read_state(&path)?;
+        let (k, now) = (key(file), now());
+        let mut kept = vec![(k.clone(), now)];
+        let mut unread: Vec<&[u8]> = Vec::new();
+        for line in lines(&existing) {
+            match viewed_line(line) {
+                Some((p, _)) if p == k => {}
+                // Nothing was opened in the future: see `position_into`.
+                Some((p, at)) => kept.push((p, at.min(now))),
+                None => unread.push(line),
+            }
+        }
+        kept[1..].sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        kept.truncate(VIEWED_CAP);
+        let mut out = Vec::new();
+        for (p, at) in &kept {
+            out.extend_from_slice(format!("{at}\t{}\n", escape_path(p)).as_bytes());
+        }
+        for line in unread.iter().take(VIEWED_CAP) {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+        write_private(&path, &out)
+    })
+}
+
 /// The bookmarks for `file`, in the order they were saved. Never an error.
 /// A field this version cannot read is skipped, not the whole list.
 ///
@@ -1436,6 +1497,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn viewed_documents_are_newest_first_once_each_and_capped() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(viewed_in(d.path()).is_empty());
+        std::fs::write(
+            d.path().join("viewed"),
+            "5\t/a.md\n99999999999\t/future.md\nnot a line\n7\t/b.md\n1\t2\t/newer-form.md\n",
+        )
+        .unwrap();
+        note_viewed_in(d.path(), Path::new("/a.md")).unwrap();
+        let names: Vec<_> = viewed_in(d.path()).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(
+            names[0],
+            Path::new("/a.md"),
+            "opened now outranks a bad clock"
+        );
+        assert_eq!(names.len(), 3);
+        assert_eq!(names[2], Path::new("/b.md"));
+        let text = std::fs::read_to_string(d.path().join("viewed")).unwrap();
+        assert!(text.contains("not a line") && text.contains("1\t2\t/newer-form.md"));
+        for i in 0..VIEWED_CAP + 5 {
+            note_viewed_in(d.path(), Path::new(&format!("/many/{i}.md"))).unwrap();
+        }
+        assert_eq!(viewed_in(d.path()).len(), VIEWED_CAP);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_viewed_path_that_is_not_text_comes_back_as_itself() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/n/\xff\tx\n.md"));
+        note_viewed_in(d.path(), odd).unwrap();
+        assert_eq!(viewed_in(d.path())[0].0, odd);
+    }
 
     /// A place in the old spelling, which every test below that is about
     /// the FILE rather than the coordinate uses.
