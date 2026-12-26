@@ -1,8 +1,15 @@
 # Status
 
-Last updated: 2026-12-26 (2026.12.26 released and verified; CI green on `3b972ae`)
+Last updated: 2026-12-26 (2026.12.26 released and verified; the desktop home page is on `main`, unreleased)
 
 ## Current state
+
+- **The desktop reader's home page and folder sidebar (2026-12-26), unreleased.** What it
+  does is in its [README](../frontends/carrel-gtk/README.md); how it is built is in
+  ARCHITECTURE. `carrel-state` gained the `viewed` state file and `gtk.` settings.
+  Measured on the maintainer's machine at 60 Hz: every transition runs at 16 to 17 ms a frame
+  (95th percentile), also with 50,000 documents in the folder; an idle window draws nothing.
+  `tests/window.py` now drives the home page too.
 
 - **Audit fixes (2026-12-10), released in 2026.12.26.** Both readers enforce size limits on decoded
   documents. The terminal checks image paths against the resolved library folder, bounds
@@ -723,32 +730,33 @@ shares `carrel-core` and `carrel-state` and keeps its own small state in
 [README](../frontends/carrel-gtk/README.md). Desktop, still open:
 
 - Not packaged or released: it builds from source only.
-- Verified in a headless sway session by keyboard only (sway's headless backend has no
-  pointer). Drag and drop, mouse clicks on links and outline rows, and a live switch of
-  the GTK theme while a page is open are wired but were not exercised.
+- Drag and drop, the two file choosers and a screen reader have not been exercised in a
+  real window. Mouse clicks, links, right-click, text size and the lamp have, in a headless
+  sway session with a virtual pointer.
+- Not run on GTK older than 4.24 or built on Ubuntu yet: the code keeps to the 4.10 API by
+  its feature flag, and the `desktop-preview` job will say.
 - Once, on 2026-12-08, a relaunch opened at the top instead of the saved place, and its
   save at the top removed the entry. It did not recur in nine attempts. The likely cause
   is fixed: a position report that arrived before the page was indexed read as "the
   top" and was saved; reports are now ignored until the page has passed its check.
   Watch for it all the same.
-- Right-click is trimmed to Copy and Select All in code, but not exercised (no pointer
-  in the test session).
 - The link policy is shared (`carrel-state`'s `links` and `wiki`, 2026-12-09). Two
   link behaviors are still the terminal's alone: a `#L12` fragment (a line of the file),
   and a wikilink fragment written as heading text (`[[Note#Some Heading]]`), which the
-  desktop matches only as a slug. The desktop has no file list, so its wikilinks have no
+  desktop matches only as a slug. Desktop wikilinks do not use the folder list yet, so they have no
   index: a bare `[[Name]]` finds a note beside the document, and a path
   (`[[../b/Name]]`) one elsewhere in the folder being read.
 - A loose file in the home folder is its own root on the desktop, so every link from
   it, wikilinks included, asks before opening a sibling.
-- The headless sway session takes no pointer input (`seat … cursor` clicks do not
-  arrive), and on 2026-12-09 it stopped repainting after the first keyboard change, so
-  following a link in a real window has not been driven end to end.
-- Not in the desktop v1, by the owner's scope: bookmarks, notes, the file list, tags,
+- Not in the desktop v1, by the owner's scope: bookmarks, notes, tags,
   backlinks, diagrams drawn as pictures, math typeset beyond the terminal's text.
 
 ## Recent decisions
 
+- 2026-12-26: **the desktop has a look of its own**, the logo's screen print, instead of the
+  GTK theme's. It begins light or dark as the desktop is, and the lamp overrides that.
+  Choosing a folder in the desktop reader changes the terminal reader's folder too, since
+  `root` and `place` are shared keys.
 - 2026-12-09: **one link policy** (owner): both readers round time left (quiet under half
   a minute; the desktop says "the end" only at 100%); both load `pic.png?raw=true` and
   `my%20pic.png`; desktop wikilinks follow the terminal's folder rule and ask before
