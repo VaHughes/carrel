@@ -116,6 +116,10 @@ jobs:
         run: cargo build --locked --manifest-path frontends/carrel-gtk/Cargo.toml
       - name: Desktop file handling
         run: cargo test --locked --manifest-path frontends/carrel-gtk/Cargo.toml
+      # WebKit's sandbox (bwrap) needs unprivileged user namespaces, which the
+      # hosted Ubuntu image restricts through AppArmor.
+      - name: Allow the WebKit sandbox on the runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Desktop window navigation and lifecycle
         run: GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- /usr/bin/python3 frontends/carrel-gtk/tests/window.py frontends/carrel-gtk/target/debug/carrel-gtk
       - name: Desktop formatting

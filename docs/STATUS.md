@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-26 (2026.12.26 tagged)
+Last updated: 2026-12-26 (2026.12.26 released and verified)
 
 ## Current state
 
@@ -24,7 +24,14 @@ Last updated: 2026-12-26 (2026.12.26 tagged)
   checkout's `target/` before building when it exceeds 4 GiB (`CARREL_BUILD_CACHE_MIB`
   overrides). Plain Cargo commands do not run cleanup.
 
-- **Latest release: v2026.12.26** (2026-12-26): the audit fixes above.
+- **Latest release: v2026.12.26** (2026-12-26): the audit fixes above. Release (six
+  targets), deb and publish all green on `14c8983`: crates.io, Homebrew, Nix, the
+  checksum stamp (`8706b05`) and COPR 2026.12.26-1 in the published metadata on all
+  four chroots. Verified by hand: the real musl archive against `check-packaging.sh`
+  and its checksum, and the installer under a scratch `HOME` (real dotfiles unchanged).
+  The `ci` run on the tag was red in `desktop-preview` only, as it had been since
+  `a0f75eb`: WebKit's sandbox could not start on the hosted runner. `ci.yml` now lifts
+  the runner's user-namespace restriction before the window test.
 - **Previous release: v2026.12.9** (2026-12-09): one link policy for both readers, the
   desktop reader v1 in the source tree (not packaged), and the 2026.11.24 backports
   retired. CI, Release (six targets), deb and publish all green on `db08cf2`: crates.io
