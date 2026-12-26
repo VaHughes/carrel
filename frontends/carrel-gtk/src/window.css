@@ -9,6 +9,7 @@ window.carrel {
   background: @room; color: @ink;
   font-family: "Figtree", "Cantarell", sans-serif; font-size: 15px;
 }
+window.carrel .floor { background: @room; }
 window.carrel button, window.carrel entry { transition: none; }
 
 /* ---- the bar across the top ---- */
@@ -31,8 +32,13 @@ window.carrel headerbar button:disabled { opacity: .4; }
 window.carrel headerbar button.lit image { color: @sun; }
 window.carrel headerbar menubutton > button { padding: 5px 10px; }
 
-/* Focus is always the same: a sun-colored ring with ink around it. */
-window.carrel *:focus-visible { outline: 3px solid @ochre; outline-offset: 2px; }
+/* Focus is always the same ring. GTK says :focus-visible of everything
+   around the focused widget too, so :focus has to be asked for as well. */
+window.carrel *:focus:focus-visible { outline: 3px solid @ochre; outline-offset: 2px; }
+window.carrel headerbar *:focus:focus-visible { outline-color: @sun; outline-offset: 0; }
+window.carrel row:focus:focus-visible { outline-offset: -3px; }
+/* A scrolling page takes the arrow keys, and needs no ring to say so. */
+window.carrel scrolledwindow:focus:focus-visible, window.carrel entry > text:focus:focus-visible { outline: none; }
 
 /* ---- printed buttons ---- */
 window.carrel button.print, window.carrel button.lamp, window.carrel button.entry-row,
@@ -201,6 +207,7 @@ window.carrel .slip {
 window.carrel popover > contents {
   background: @paper; color: @ink; border: 2px solid @line; border-radius: 12px; padding: 8px;
   box-shadow: 5px 5px 0 0 @ochre; margin: 0 6px 6px 0;
+  font-family: "Figtree", "Cantarell", sans-serif; font-size: 15px;
 }
 window.carrel popover > arrow { background: @paper; border: 2px solid @line; }
 window.carrel popover button {

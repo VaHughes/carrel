@@ -58,6 +58,8 @@ pub struct Tree {
     list: gtk::ListView,
     model: gio::ListStore,
     empty: gtk::Label,
+    /// The filter and the fold-all button.
+    bar: gtk::Box,
     folds: gtk::Button,
     library: RefCell<Option<Rc<Library>>>,
     open: RefCell<HashSet<PathBuf>>,
@@ -91,6 +93,7 @@ impl Tree {
         folds.add_css_class("quiet");
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bar.add_css_class("tree-bar");
+        bar.set_visible(false);
         bar.append(&filter);
         bar.append(&folds);
 
@@ -101,6 +104,15 @@ impl Tree {
         );
         list.set_single_click_activate(true);
         list.add_css_class("tree");
+        // Tab goes past the list, and the arrows move in it. By name, as it
+        // is GTK 4.12 and this builds against 4.10; without it, Tab stops at
+        // every row.
+        if let Some(p) = list.find_property("tab-behavior")
+            && let Some(item) =
+                glib::EnumClass::with_type(p.value_type()).and_then(|c| c.to_value_by_nick("item"))
+        {
+            list.set_property_from_value("tab-behavior", &item);
+        }
         list.update_property(&[gtk::accessible::Property::Label("Documents in this folder")]);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -124,6 +136,7 @@ impl Tree {
             list: list.clone(),
             model,
             empty,
+            bar: bar.clone(),
             folds: folds.clone(),
             library: RefCell::default(),
             open: RefCell::default(),
@@ -677,6 +690,9 @@ impl Tree {
             self.open.replace(new.first_open());
             self.filter.set_text("");
         }
+        // Nothing to filter: a folder with nothing in it, or none chosen.
+        self.bar
+            .set_visible(library.as_ref().is_some_and(|l| !l.is_empty()));
         self.library.replace(library);
         self.refill();
     }

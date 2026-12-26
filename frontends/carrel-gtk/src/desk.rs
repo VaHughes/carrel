@@ -336,14 +336,20 @@ impl Desk {
         self.lately.append(&heading("Read lately"));
         let flow = flow(4);
         for (v, g) in rest.iter().take(4) {
+            // A label asks for the width of all its words, and one card
+            // would then take the whole row.
+            let narrow = |l: gtk::Label| {
+                l.set_max_width_chars(20);
+                l
+            };
             let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
             words.set_hexpand(true);
-            words.append(&text(&g.title, "title", 3));
-            let excerpt = text(&g.excerpt, "excerpt", 4);
+            words.append(&narrow(text(&g.title, "title", 3)));
+            let excerpt = narrow(text(&g.excerpt, "excerpt", 4));
             excerpt.set_vexpand(true);
             excerpt.set_valign(gtk::Align::Start);
             words.append(&excerpt);
-            words.append(&text(&whereabouts(&v.path), "small", 1));
+            words.append(&narrow(text(&whereabouts(&v.path), "small", 1)));
             words.append(&text(&library::ago(v.at, view.now), "small", 1));
             let face = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             face.append(&words);
@@ -405,6 +411,9 @@ impl Desk {
             .map_or_else(String::new, library::place_name);
         self.glance.append(&heading(&format!("{name} at a glance")));
         let stats = flow(4);
+        // Numbers take no focus, but a flow box says it did: Tab would stop
+        // here for good.
+        stats.set_can_focus(false);
         stats.add_css_class("stats");
         for said in [
             library::count(o.docs, "document", "documents"),
@@ -498,9 +507,9 @@ impl Desk {
             .iter()
             .filter(|p| Some(*p) != view.root.as_ref())
             .collect();
-        // Without a folder the invitation above has the same button.
-        self.folders
-            .set_visible(view.shelf != Shelf::None || !others.is_empty());
+        // With no other folder to go to there is only "Choose a folder",
+        // which the drawer has, and the invitation above where one shows.
+        self.folders.set_visible(!others.is_empty());
         self.folders.append(&heading("Folders you’ve read in"));
         let flow = flow(5);
         flow.set_homogeneous(false);

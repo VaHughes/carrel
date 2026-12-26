@@ -30,6 +30,10 @@ mod imp {
         pub shown: Cell<bool>,
         pub width: Cell<i32>,
         pub motion: Rc<Motion>,
+        /// Whether it was narrow when last laid out, and who to tell when
+        /// that changes.
+        pub over: Cell<Option<bool>>,
+        pub on_narrow: OnceCell<Rc<dyn Fn()>>,
     }
 
     impl Default for Split {
@@ -41,6 +45,8 @@ mod imp {
                 shown: Cell::new(false),
                 width: Cell::new(300),
                 motion: Motion::new(0.0),
+                over: Cell::new(None),
+                on_narrow: OnceCell::new(),
             }
         }
     }
@@ -82,6 +88,12 @@ mod imp {
                 return;
             };
             let over = width < NARROW;
+            if self.over.replace(Some(over)) != Some(over)
+                && let Some(tell) = self.on_narrow.get().cloned()
+            {
+                // Not from here: a layout must not ask for another.
+                glib::idle_add_local_once(move || tell());
+            }
             let least = drawer.measure(gtk::Orientation::Horizontal, -1).0;
             let wide = self.wide(width).max(least);
             #[allow(clippy::cast_possible_truncation)]
@@ -191,6 +203,11 @@ impl Split {
         });
         me.add_controller(away);
         me
+    }
+
+    /// `f` is told when the window becomes narrow, and when it no longer is.
+    pub fn connect_narrow(&self, f: impl Fn() + 'static) {
+        let _ = self.imp().on_narrow.set(Rc::new(f));
     }
 
     #[must_use]

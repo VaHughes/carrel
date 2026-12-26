@@ -114,6 +114,9 @@ struct State {
     /// `None` until someone says: then the window chooses.
     drawer_home: Option<bool>,
     drawer_reading: Option<bool>,
+    /// The drawer was called out over the page of a narrow window. That is
+    /// a look, not a choice: it is put away with the next page.
+    peek: bool,
     /// The address of the one page load this reader has started and WebKit
     /// has not yet asked about. Only that navigation is allowed through.
     expect: Option<String>,
@@ -494,7 +497,11 @@ impl Reader {
         self.w.find_bar.set_search_mode(false);
         self.queue_position();
         positions::Writer::flush(&self.writer, &self.w.window);
-        self.s.borrow_mut().home = true;
+        {
+            let mut s = self.s.borrow_mut();
+            s.home = true;
+            s.peek = false;
+        }
         self.w.pages.set_visible_child_name("home");
         self.w.sides.set_visible_child_name("folder");
         self.w.folder_tab.set_active(true);
@@ -544,11 +551,12 @@ impl Reader {
         let (home, drawer, headings) = {
             let s = self.s.borrow();
             let headings = s.headings.len() >= 2;
-            let drawer = if s.home {
-                s.drawer_home.unwrap_or(!self.w.split.is_narrow())
+            let drawer = if self.w.split.is_narrow() {
+                s.peek
+            } else if s.home {
+                s.drawer_home.unwrap_or(true)
             } else {
-                s.drawer_reading
-                    .unwrap_or(headings && !self.w.split.is_narrow())
+                s.drawer_reading.unwrap_or(headings)
             };
             (s.home, drawer, headings)
         };
@@ -566,7 +574,9 @@ impl Reader {
     fn choose_drawer(self: &Rc<Self>, shown: bool) {
         {
             let mut s = self.s.borrow_mut();
-            if s.home {
+            if self.w.split.is_narrow() {
+                s.peek = shown;
+            } else if s.home {
                 s.drawer_home = Some(shown);
             } else {
                 s.drawer_reading = Some(shown);
@@ -648,7 +658,7 @@ impl Reader {
                 .open_from(from, &self.w.pages, look::page_inks());
         }
         if self.w.split.covers() {
-            self.w.split.show_drawer(false);
+            self.choose_drawer(false);
         }
         self.open(path, Navigation::Choose);
     }
@@ -1312,6 +1322,9 @@ fn build(
 
     let split = Split::new(&drawer, &pages);
     let floor = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    // It has its own ground, so that a picture of it is not see-through.
+    floor.add_css_class("floor");
+    pages.add_css_class("floor");
     split.set_hexpand(true);
     split.set_vexpand(true);
     floor.append(&split);
@@ -1377,6 +1390,13 @@ fn build(
     web.set_zoom_level(f64::from(ZOOM.get()) / 100.0);
     web.set_background_color(&look::ink("paper"));
     wire_room(&reader, &place);
+    let me = Rc::downgrade(&reader);
+    reader.w.split.connect_narrow(move || {
+        if let Some(me) = me.upgrade().filter(|me| !me.s.borrow().closed) {
+            me.s.borrow_mut().peek = false;
+            me.sync_chrome();
+        }
+    });
     dress_lamp(&lamp);
     if welcome {
         reader.go_home();
