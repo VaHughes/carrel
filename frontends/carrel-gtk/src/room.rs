@@ -38,9 +38,16 @@ struct Survey {
     library: Option<Library>,
     overview: Option<Overview>,
     read: HashMap<PathBuf, u16>,
-    cards: Vec<(Visit, Glance)>,
+    past: Past,
     fresh: Vec<(Doc, Glance)>,
     start: Option<(Doc, Glance)>,
+}
+
+/// What was read before, wherever it is.
+struct Past {
+    visits: Vec<Visit>,
+    /// The latest of them, with what their cards say.
+    cards: Vec<(Visit, Glance)>,
     places: Vec<PathBuf>,
 }
 
@@ -55,6 +62,8 @@ pub struct Room {
     busy: Cell<bool>,
     again: RefCell<Option<glib::SourceId>>,
     glances: Glances,
+    /// The folders read in before, those that are still there.
+    places: RefCell<Vec<PathBuf>>,
     on_root: RefCell<Option<Told>>,
     closed: Cell<bool>,
 }
@@ -72,6 +81,7 @@ impl Room {
             busy: Cell::new(false),
             again: RefCell::default(),
             glances: Glances::default(),
+            places: RefCell::default(),
             on_root: RefCell::default(),
             closed: Cell::new(false),
         })
@@ -85,6 +95,11 @@ impl Room {
     #[must_use]
     pub fn root(&self) -> Option<PathBuf> {
         self.root.borrow().clone()
+    }
+
+    #[must_use]
+    pub fn places(&self) -> Vec<PathBuf> {
+        self.places.borrow().clone()
     }
 
     /// Whether a folder was ever walked here, or is being.
@@ -105,27 +120,39 @@ impl Room {
         }
         self.busy.set(false);
         self.look();
-        // Said only if the walk is slow enough to be waited for.
+        // Said only if the walk is slow enough to be waited for. What was
+        // read does not depend on the folder, and does not wait for it.
         let me = Rc::downgrade(self);
         let walk = self.walk.get();
         glib::timeout_add_local_once(Duration::from_millis(120), move || {
-            if let Some(me) = me.upgrade()
-                && me.busy.get()
-                && me.walk.get() == walk
-                && let Some(root) = me.root()
-            {
-                me.desk.show(View {
-                    shelf: Shelf::Looking,
-                    root: Some(root),
-                    library: None,
-                    overview: None,
-                    visits: Vec::new(),
-                    fresh: Vec::new(),
-                    start: None,
-                    places: Vec::new(),
-                    now: library::epoch(SystemTime::now()),
-                });
-            }
+            let waiting = move |me: &Self| me.busy.get() && me.walk.get() == walk;
+            let Some(glances) = me
+                .upgrade()
+                .filter(|me| waiting(me) && me.root().is_some())
+                .map(|me| {
+                    me.tree.set_busy();
+                    me.glances.clone()
+                })
+            else {
+                return;
+            };
+            glib::spawn_future_local(async move {
+                let past = gio::spawn_blocking(move || past(&glances)).await;
+                if let (Ok(past), Some(me)) = (past, me.upgrade().filter(|me| waiting(me))) {
+                    me.places.replace(past.places.clone());
+                    me.desk.show(View {
+                        shelf: Shelf::Looking,
+                        root: me.root(),
+                        library: None,
+                        overview: None,
+                        visits: past.cards,
+                        fresh: Vec::new(),
+                        start: None,
+                        places: past.places,
+                        now: library::epoch(SystemTime::now()),
+                    });
+                }
+            });
         });
     }
 
@@ -168,15 +195,16 @@ impl Room {
             self.tree.set_library(library);
         }
         self.tree.set_read(found.read);
+        self.places.replace(found.past.places.clone());
         self.desk.show(View {
             shelf: found.shelf,
             root: self.root(),
             library: self.library.borrow().clone(),
             overview: found.overview,
-            visits: found.cards,
+            visits: found.past.cards,
             fresh: found.fresh,
             start: found.start,
-            places: found.places,
+            places: found.past.places,
             now: library::epoch(SystemTime::now()),
         });
     }
@@ -221,15 +249,51 @@ impl Room {
     }
 }
 
-/// Everything the home page and the tree need, gathered on a worker.
-/// `None` when told to stop.
-fn survey(root: Option<&Path>, glances: &Glances, stop: &AtomicBool) -> Option<Survey> {
+/// `path`'s title and first words, read again only when it has changed.
+fn glance_at(glances: &Glances, path: &Path, modified: SystemTime) -> Glance {
+    let known = glances.lock().ok().and_then(|g| g.get(path).cloned());
+    if let Some((at, g)) = known
+        && at == modified
+    {
+        return g;
+    }
+    let g = library::glance(path);
+    if let Ok(mut all) = glances.lock() {
+        if all.len() > 500 {
+            all.clear();
+        }
+        all.insert(path.to_path_buf(), (modified, g.clone()));
+    }
+    g
+}
+
+fn past(glances: &Glances) -> Past {
     let visits = state::state_dir().map_or_else(Vec::new, |d| library::visits(&d, MOST_VISITS));
+    let cards = visits
+        .iter()
+        .take(5)
+        .map(|v| {
+            let at = std::fs::metadata(&v.path)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            (v.clone(), glance_at(glances, &v.path, at))
+        })
+        .collect();
     let places = config::config_dir()
         .map_or_else(Vec::new, |d| config::load_places_in(&d))
         .into_iter()
         .filter(|p| p.is_dir())
         .collect();
+    Past {
+        visits,
+        cards,
+        places,
+    }
+}
+
+/// Everything the home page and the tree need, gathered on a worker.
+/// `None` when told to stop.
+fn survey(root: Option<&Path>, glances: &Glances, stop: &AtomicBool) -> Option<Survey> {
     let (shelf, library) = match root {
         None => (Shelf::None, None),
         Some(root) => match std::fs::read_dir(root) {
@@ -248,35 +312,11 @@ fn survey(root: Option<&Path>, glances: &Glances, stop: &AtomicBool) -> Option<S
             }
         },
     };
-    let glance = |path: &Path, modified: SystemTime| -> Glance {
-        let known = glances.lock().ok().and_then(|g| g.get(path).cloned());
-        if let Some((at, g)) = known
-            && at == modified
-        {
-            return g;
-        }
-        let g = library::glance(path);
-        if let Ok(mut all) = glances.lock() {
-            if all.len() > 500 {
-                all.clear();
-            }
-            all.insert(path.to_path_buf(), (modified, g.clone()));
-        }
-        g
-    };
-    let cards = visits
-        .iter()
-        .take(5)
-        .map(|v| {
-            let at = std::fs::metadata(&v.path)
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            (v.clone(), glance(&v.path, at))
-        })
-        .collect();
+    // Read after the walk, which may have been long.
+    let past = past(glances);
     let known = |lib: &Library, i: usize| {
         let d = lib.docs[i].clone();
-        let g = glance(&d.path, d.modified);
+        let g = glance_at(glances, &d.path, d.modified);
         (d, g)
     };
     let fresh = library.as_ref().map_or_else(Vec::new, |lib| {
@@ -285,20 +325,20 @@ fn survey(root: Option<&Path>, glances: &Glances, stop: &AtomicBool) -> Option<S
     // Only someone who has read nothing yet is told where to begin.
     let start = library
         .as_ref()
-        .filter(|_| visits.is_empty())
+        .filter(|_| past.visits.is_empty())
         .and_then(|lib| Some(known(lib, lib.start()?)));
     Some(Survey {
         overview: library.as_ref().map(|l| l.overview(SystemTime::now())),
-        read: visits
+        read: past
+            .visits
             .iter()
-            .map(|v| (v.path.clone(), v.permille))
+            .filter_map(|v| Some((v.path.clone(), v.permille?)))
             .collect(),
         start,
         shelf,
         library,
-        cards,
         fresh,
-        places,
+        past,
     })
 }
 

@@ -503,8 +503,6 @@ impl Reader {
             s.peek = false;
         }
         self.w.pages.set_visible_child_name("home");
-        self.w.sides.set_visible_child_name("folder");
-        self.w.folder_tab.set_active(true);
         self.w.window.set_title(Some("Carrel"));
         self.w.where_name.set_label("Carrel");
         self.w.where_inside.set_visible(false);
@@ -513,8 +511,9 @@ impl Reader {
         if self.room.is_open() {
             self.room.look();
         } else {
-            self.room.enter(self.first_root());
+            self.room.enter(carrel_state::config::load_root());
         }
+        self.side(true);
         if let Some(page) = page {
             self.w
                 .stage
@@ -538,12 +537,6 @@ impl Reader {
             .and_then(|c| c.compute_bounds(&self.w.floor))
             .filter(|r| r.width() > 40.0 && r.y() + r.height() > 0.0 && r.y() < h)
             .unwrap_or_else(|| graphene::Rect::new(w * 0.3, h * 0.3, w * 0.4, h * 0.4))
-    }
-
-    /// The folder to read in when none was chosen in this window: the one
-    /// last chosen in either reader.
-    fn first_root(&self) -> Option<PathBuf> {
-        carrel_state::config::load_root()
     }
 
     /// Everything around the page that depends on which page it is.
@@ -583,22 +576,25 @@ impl Reader {
             }
         }
         if shown && self.w.sides.visible_child_name().as_deref() == Some("folder") {
-            self.show_folder();
+            self.side(true);
         }
         self.sync_chrome();
     }
 
-    /// Turn the drawer to its folder side, walking the folder if this
-    /// window has not yet: a window opened on one file has no need to.
-    fn show_folder(self: &Rc<Self>) {
-        self.w.sides.set_visible_child_name("folder");
-        self.w.folder_tab.set_active(true);
-        if self.room.is_open() {
+    /// Turn the drawer to its folder side or its headings. This is the only
+    /// way to the folder side, because the folder may not have been walked
+    /// yet: a window opened on one file has no need to.
+    fn side(self: &Rc<Self>, folder: bool) {
+        let name = if folder { "folder" } else { "headings" };
+        self.w.sides.set_visible_child_name(name);
+        self.w.folder_tab.set_active(folder);
+        self.w.headings_tab.set_active(!folder);
+        if !folder || self.room.is_open() {
             return;
         }
         // The folder last chosen, unless the document on screen is outside
         // it: then the folder that is read in.
-        let saved = self.first_root();
+        let saved = carrel_state::config::load_root();
         let s = self.s.borrow();
         let own = s
             .opened
@@ -617,8 +613,8 @@ impl Reader {
 
     /// Read in `root` from now on, here and in the terminal reader.
     fn choose_root(self: &Rc<Self>, root: PathBuf) {
-        self.show_folder_side_only();
         self.room.enter(Some(root.clone()));
+        self.side(true);
         let me = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let kept = gio::spawn_blocking(move || {
@@ -632,11 +628,6 @@ impl Reader {
                 me.note(&format!("This folder will not be remembered: {e}."));
             }
         });
-    }
-
-    fn show_folder_side_only(&self) {
-        self.w.sides.set_visible_child_name("folder");
-        self.w.folder_tab.set_active(true);
     }
 
     /// Open `path` from the home page or the drawer, out of the widget that
@@ -666,7 +657,7 @@ impl Reader {
     /// Put the keyboard in the drawer's filter.
     fn filter(self: &Rc<Self>) {
         self.choose_drawer(true);
-        self.show_folder();
+        self.side(true);
         self.room.tree.filter.grab_focus();
     }
 
@@ -859,7 +850,7 @@ impl Reader {
         }
     }
 
-    fn fill_outline(&self) {
+    fn fill_outline(self: &Rc<Self>) {
         while let Some(child) = self.w.outline.first_child() {
             self.w.outline.remove(&child);
         }
@@ -882,14 +873,18 @@ impl Reader {
         // reading through a folder is in the middle of it.
         let turn = s.headings.len() < 2 || (s.home && self.w.split.is_shown());
         drop(s);
-        let side = if turn { "folder" } else { "headings" };
         if turn
             || self.w.sides.visible_child_name().as_deref() != Some("folder")
             || !self.room.is_open()
         {
-            self.w.sides.set_visible_child_name(side);
-            self.w.folder_tab.set_active(turn);
-            self.w.headings_tab.set_active(!turn);
+            // Behind a closed drawer there is nobody to walk a folder for;
+            // opening the drawer comes here again.
+            if turn && !self.w.split.is_shown() {
+                self.w.sides.set_visible_child_name("folder");
+                self.w.folder_tab.set_active(true);
+            } else {
+                self.side(turn);
+            }
         }
     }
 
@@ -1196,16 +1191,16 @@ fn build(
     };
     let drawer_toggle = gtk::ToggleButton::builder()
         .icon_name("carrel-drawer-symbolic")
-        .tooltip_text("Show or hide the drawer (F9)")
+        .tooltip_text("Show or hide the sidebar (F9)")
         .build();
-    drawer_toggle.update_property(&[gtk::accessible::Property::Label("Drawer")]);
-    let desk_button = icon_button("carrel-desk-symbolic", "Back to your desk (Alt+Home)");
+    drawer_toggle.update_property(&[gtk::accessible::Property::Label("Sidebar")]);
+    let desk_button = icon_button("carrel-desk-symbolic", "Home (Alt+Home)");
     let back = icon_button(
         "carrel-back-symbolic",
         "Back to where you came from (Alt+Left)",
     );
     let find_button = icon_button("carrel-find-symbolic", "Find in this document (Ctrl+F)");
-    let lamp = icon_button("carrel-lamp-symbolic", "Turn the lamp on or off (Ctrl+L)");
+    let lamp = gtk::Button::from_icon_name("carrel-lamp-symbolic");
     let size = size_menu();
     let where_name = gtk::Label::new(Some("Carrel"));
     where_name.add_css_class("where");
@@ -1223,6 +1218,7 @@ fn build(
     header.pack_start(&drawer_toggle);
     header.pack_start(&desk_button);
     header.pack_start(&back);
+    header.pack_start(&open_menu());
     header.pack_end(&lamp);
     header.pack_end(&size);
     header.pack_end(&find_button);
@@ -1465,7 +1461,7 @@ fn build(
     let me = Rc::downgrade(&reader);
     web.connect_load_changed(move |web, event| {
         debug(&format!("load: {event:?}"));
-        // Only a document's page: the welcome page has nothing to index.
+        // Only a document's page has anything to index.
         let document = web.uri().is_some_and(|u| u.starts_with("file:"));
         if event == webkit6::LoadEvent::Finished
             && document
@@ -1495,7 +1491,7 @@ fn build(
         me.js(&format!(
             "document.documentElement.classList.toggle('dark', {lit})"
         ));
-        me.room.desk.lamp.turn(lit);
+        me.room.desk.turn_lamp(lit);
         dress_lamp(&me.w.lamp);
         me.w.window.queue_draw();
     });
@@ -1560,7 +1556,7 @@ fn build(
     let me = Rc::downgrade(&reader);
     folder_tab.connect_clicked(move |_| {
         if let Some(me) = me.upgrade() {
-            me.show_folder();
+            me.side(true);
         }
     });
     headings_tab.connect_clicked(move |_| sides.set_visible_child_name("headings"));
@@ -1648,11 +1644,11 @@ fn build(
     window.add_controller(drop_target);
 
     // Actions and their keys.
-    let actions: [(&str, &[&str]); 16] = [
+    let actions: [(&str, &[&str]); 17] = [
         ("open", &["<Control>o"]),
         ("find", &["<Control>f"]),
         ("back", &["<Alt>Left"]),
-        ("outline", &["F9"]),
+        ("sidebar", &["F9"]),
         ("reload", &["<Control>r", "F5"]),
         ("close", &["<Control>w", "<Control>q"]),
         ("find-next", &["F3"]),
@@ -1666,8 +1662,9 @@ fn build(
         ),
         ("smaller", &["<Control>minus", "<Control>KP_Subtract"]),
         ("usual-size", &["<Control>0"]),
-        ("drawer-closed", &[]),
-        ("drawer-open", &[]),
+        ("sidebar-closed", &[]),
+        ("sidebar-open", &[]),
+        ("keys", &["F1", "<Control>question"]),
     ];
     for (name, accels) in actions {
         let action = gio::SimpleAction::new(name, None);
@@ -1683,9 +1680,10 @@ fn build(
                 }
                 "find-next" => me.step(true),
                 "back" => me.back(),
-                "outline" => me.choose_drawer(!me.w.split.is_shown()),
-                "drawer-closed" => me.choose_drawer(false),
-                "drawer-open" => me.choose_drawer(true),
+                "sidebar" => me.choose_drawer(!me.w.split.is_shown()),
+                "sidebar-closed" => me.choose_drawer(false),
+                "sidebar-open" => me.choose_drawer(true),
+                "keys" => show_keys(&me.w.window),
                 "desk" => me.go_home(),
                 "folder" => choose_folder(&me),
                 "filter" => me.filter(),
@@ -1828,6 +1826,7 @@ fn dress_lamp(lamp: &gtk::Button) {
     } else {
         lamp.remove_css_class("lit");
     }
+    print::name_lamp(lamp, look::is_lit());
 }
 
 /// Connect the home page, the tree and the folder's name to the window.
@@ -1848,7 +1847,7 @@ fn wire_room(reader: &Rc<Reader>, place: &gtk::MenuButton) {
             desk::Ask::Folder(path) => me.choose_root(path),
             desk::Ask::Reveal(folder) => {
                 me.choose_drawer(true);
-                me.show_folder_side_only();
+                me.side(true);
                 me.room.tree.reveal(folder);
             }
             desk::Ask::Lamp => me.turn_lamp(me.w.lamp.upcast_ref()),
@@ -1872,7 +1871,7 @@ fn wire_room(reader: &Rc<Reader>, place: &gtk::MenuButton) {
     face.append(&words);
     face.append(&gtk::Image::from_icon_name("carrel-down-symbolic"));
     place.set_child(Some(&face));
-    place.set_tooltip_text(Some("Read in another folder"));
+    place.set_tooltip_text(Some("Open another folder"));
     let menu = gtk::Popover::new();
     menu.set_has_arrow(false);
     place.set_popover(Some(&menu));
@@ -1883,7 +1882,10 @@ fn wire_room(reader: &Rc<Reader>, place: &gtk::MenuButton) {
     });
     let said = move |root: Option<&Path>| {
         name.set_label(&root.map_or_else(|| "No folder yet".into(), library::place_name));
-        path.set_label(&root.map_or_else(|| "Choose one to read in".into(), library::place_path));
+        path.set_label(&root.map_or_else(
+            || "Open one to see its documents".into(),
+            library::place_path,
+        ));
     };
     said(None);
     reader.room.connect_root(said);
@@ -1892,10 +1894,13 @@ fn wire_room(reader: &Rc<Reader>, place: &gtk::MenuButton) {
 /// The folders read in before, and the way to another.
 fn place_menu(reader: &Rc<Reader>, menu: &gtk::Popover) -> gtk::Box {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let places = carrel_state::config::config_dir()
-        .map_or_else(Vec::new, |d| carrel_state::config::load_places_in(&d));
     let here = reader.room.root();
-    for p in places.into_iter().filter(|p| Some(p) != here.as_ref()) {
+    for p in reader
+        .room
+        .places()
+        .into_iter()
+        .filter(|p| Some(p) != here.as_ref())
+    {
         let label = gtk::Label::new(Some(&library::place_path(&p)));
         label.set_xalign(0.0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::Start);
@@ -1912,10 +1917,15 @@ fn place_menu(reader: &Rc<Reader>, menu: &gtk::Popover) -> gtk::Box {
         });
         list.append(&b);
     }
-    for (words, action) in [
-        ("Choose a folder…", "win.folder"),
-        ("Open one document…", "win.open"),
-    ] {
+    for b in entries(menu, &[("Open a folder…", "win.folder")]) {
+        list.append(&b);
+    }
+    list
+}
+
+/// Lines of a menu: what each says, and the action it runs.
+fn entries(menu: &gtk::Popover, all: &[(&str, &'static str)]) -> Vec<gtk::Button> {
+    let entry = |&(words, action): &(&str, &'static str)| {
         let label = gtk::Label::new(Some(words));
         label.set_xalign(0.0);
         let b = gtk::Button::builder().child(&label).build();
@@ -1926,15 +1936,90 @@ fn place_menu(reader: &Rc<Reader>, menu: &gtk::Popover) -> gtk::Box {
             }
             let _ = b.activate_action(action, None);
         });
+        b
+    };
+    all.iter().map(entry).collect()
+}
+
+/// The button that opens things, and says which keys there are.
+fn open_menu() -> gtk::MenuButton {
+    let menu = gtk::Popover::new();
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    for b in entries(
+        &menu,
+        &[
+            ("A document…", "win.open"),
+            ("A folder…", "win.folder"),
+            ("Keyboard shortcuts", "win.keys"),
+        ],
+    ) {
         list.append(&b);
     }
-    list
+    menu.set_child(Some(&list));
+    let button = gtk::MenuButton::new();
+    button.set_label("Open");
+    button.set_tooltip_text(Some("Open a document or a folder"));
+    button.set_popover(Some(&menu));
+    button
+}
+
+/// The keys, and what they do. The README lists the same.
+const KEYS: &[(&str, &str)] = &[
+    ("Ctrl+P", "Find a document in the folder"),
+    ("Ctrl+F", "Find words in the document"),
+    ("Alt+Left", "Back"),
+    ("Alt+Home", "Home"),
+    ("F9", "Show or hide the sidebar"),
+    ("Ctrl+L", "Light or dark"),
+    ("Ctrl++   Ctrl+−   Ctrl+0", "Larger, smaller, usual text"),
+    ("Ctrl+O", "Open a document"),
+    ("Ctrl+Shift+O", "Open a folder"),
+    ("Ctrl+R", "Load the document again"),
+    ("Ctrl+W", "Close the window"),
+];
+
+fn show_keys(over: &gtk::ApplicationWindow) {
+    let grid = gtk::Grid::builder()
+        .column_spacing(28)
+        .row_spacing(9)
+        .build();
+    grid.add_css_class("keys");
+    for (i, (key, does)) in (0i32..).zip(KEYS) {
+        for (column, words) in [(0, key), (1, does)] {
+            let l = gtk::Label::new(Some(words));
+            l.set_xalign(0.0);
+            if column == 0 {
+                l.add_css_class("key");
+            }
+            grid.attach(&l, column, i, 1, 1);
+        }
+    }
+    let w = gtk::Window::builder()
+        .transient_for(over)
+        .modal(true)
+        .destroy_with_parent(true)
+        .resizable(false)
+        .title("Keyboard shortcuts")
+        .child(&grid)
+        .build();
+    w.add_css_class("carrel");
+    let esc = gtk::EventControllerKey::new();
+    let me = w.downgrade();
+    esc.connect_key_pressed(move |_, key, _, _| match me.upgrade() {
+        Some(w) if key == gdk::Key::Escape => {
+            w.close();
+            glib::Propagation::Stop
+        }
+        _ => glib::Propagation::Proceed,
+    });
+    w.add_controller(esc);
+    w.present();
 }
 
 fn choose_folder(reader: &Rc<Reader>) {
     let dialog = gtk::FileDialog::builder()
-        .title("Choose a folder to read in")
-        .accept_label("Read in this folder")
+        .title("Open a folder")
+        .accept_label("Open this folder")
         .build();
     if let Some(root) = reader.room.root().filter(|r| r.is_dir()) {
         dialog.set_initial_folder(Some(&gio::File::for_path(root)));

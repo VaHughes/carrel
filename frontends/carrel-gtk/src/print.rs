@@ -48,6 +48,19 @@ pub struct Lamp {
     swing: Rc<Motion>,
 }
 
+/// Say what pressing a lamp does. The drawing is a lamp, the words are not:
+/// a lamp that is on makes the window dark, which nobody should have to
+/// work out.
+pub fn name_lamp(b: &gtk::Button, lit: bool) {
+    let says = if lit {
+        "Switch to the light look"
+    } else {
+        "Switch to the dark look"
+    };
+    b.set_tooltip_text(Some(&format!("{says} (Ctrl+L)")));
+    b.update_property(&[gtk::accessible::Property::Label(says)]);
+}
+
 impl Lamp {
     #[must_use]
     pub fn new() -> Self {

@@ -4,8 +4,8 @@ Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
 ## Unreleased
 
-- **The desktop reader has a home page and a folder drawer.** It opens on what you were
-  reading, what you read lately, the folder at a glance and what changed last. The drawer
+- **The desktop reader has a home page and a folder sidebar.** It opens on what you were
+  reading, what you read lately, the folder at a glance and what changed last. The sidebar
   lists every Markdown document in the folder and in the folders below it, indented, with a
   filter; choosing a folder sets it for the terminal reader too. The window has its own
   look, typefaces and motion, a lamp for light and dark (`Ctrl+L`), and a text size

@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, path::Path, path::PathBuf, rc::Rc};
 
-use gtk4::{self as gtk, prelude::*};
+use gtk4::{self as gtk, glib, prelude::*};
 
 use crate::{
     fold::Column,
@@ -22,6 +22,9 @@ pub enum Shelf {
     /// It cannot be read; the reason, as the end of a sentence.
     Gone(String),
 }
+
+/// Read this far, in thousandths, a document was read.
+pub const READ: u16 = 980;
 
 /// Everything the home page shows.
 #[derive(Clone, Debug)]
@@ -57,6 +60,7 @@ type Asked = Rc<dyn Fn(Ask)>;
 pub struct Desk {
     pub root: gtk::ScrolledWindow,
     pub lamp: Lamp,
+    switch: gtk::Button,
     greeting: gtk::Label,
     line: gtk::Label,
     /// What there is to do when there is nothing to read.
@@ -92,8 +96,7 @@ impl Desk {
         let switch = gtk::Button::builder().child(&lamp.area).build();
         switch.add_css_class("lamp");
         switch.set_valign(gtk::Align::End);
-        switch.set_tooltip_text(Some("Turn the lamp on or off (Ctrl+L)"));
-        switch.update_property(&[gtk::accessible::Property::Label("Desk lamp")]);
+        print::name_lamp(&switch, crate::look::is_lit());
         let mast = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         mast.add_css_class("mast");
         mast.append(&words);
@@ -129,6 +132,7 @@ impl Desk {
         let me = Rc::new(Self {
             root,
             lamp,
+            switch: switch.clone(),
             greeting,
             line,
             call,
@@ -152,6 +156,12 @@ impl Desk {
 
     pub fn connect_asked(&self, f: impl Fn(Ask) + 'static) {
         self.asked.replace(Some(Rc::new(f)));
+    }
+
+    /// Follow the lamp, which any window may have turned.
+    pub fn turn_lamp(&self, lit: bool) {
+        self.lamp.turn(lit);
+        print::name_lamp(&self.switch, lit);
     }
 
     fn ask(&self, what: Ask) {
@@ -181,7 +191,7 @@ impl Desk {
 
     /// Show `view`, rebuilding only the parts it changes.
     pub fn show(self: &Rc<Self>, view: View) {
-        let hour = gtk::glib::DateTime::now_local().map_or(12, |t| t.hour());
+        let hour = glib::DateTime::now_local().map_or(12, |t| t.hour());
         self.greeting.set_label(match view.shelf {
             Shelf::None if view.visits.is_empty() => "Welcome to your carrel.",
             _ => library::greeting(hour),
@@ -193,8 +203,9 @@ impl Desk {
         if last.is_none_or(|l| l.shelf != view.shelf || moved) {
             self.fill_call(&view);
         }
-        // Times drift with the clock, so a minute's change is a change.
-        let ticked = last.is_none_or(|l| l.now / 60 != view.now / 60);
+        // Times drift with the clock: a card that would say another is new.
+        let ticked = last.is_none_or(|l| whens(l) != whens(&view));
+        let held = self.held();
         if ticked
             || last.is_none_or(|l| {
                 l.visits != view.visits || l.fresh != view.fresh || l.start != view.start
@@ -210,7 +221,26 @@ impl Desk {
         if last.is_none_or(|l| l.places != view.places) || moved {
             self.fill_folders(&view);
         }
+        if let Some((part, name)) = held {
+            take_up(&part, &name);
+        }
         self.last.replace(Some(view));
+    }
+
+    /// The part of the page the keyboard is in, and the name of what it is
+    /// on, so that it can be found again among new widgets.
+    fn held(&self) -> Option<(gtk::Box, glib::GString)> {
+        let focus = self.root.root()?.focus()?;
+        [
+            &self.reading,
+            &self.lately,
+            &self.fresh,
+            &self.glance,
+            &self.folders,
+        ]
+        .into_iter()
+        .find(|part| focus.is_ancestor(*part))
+        .map(|part| (part.clone(), focus.widget_name()))
     }
 
     fn fill_call(self: &Rc<Self>, view: &View) {
@@ -241,12 +271,9 @@ impl Desk {
         words.set_wrap(true);
         words.set_xalign(0.0);
         words.set_max_width_chars(60);
-        let folder = print::word_button(
-            Some("carrel-folder-symbolic"),
-            "Choose a _folder…",
-            "primary",
-        );
-        let file = print::word_button(Some("carrel-page-symbolic"), "Open one _document…", "");
+        let folder =
+            print::word_button(Some("carrel-folder-symbolic"), "Open a _folder…", "primary");
+        let file = print::word_button(Some("carrel-page-symbolic"), "Open a _document…", "");
         self.on_click(&folder, |_| Ask::ChooseFolder);
         self.on_click(&file, |_| Ask::ChooseFile);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
@@ -264,19 +291,25 @@ impl Desk {
             (Some((v, g)), _) => (
                 &v.path,
                 g,
-                Some(v.permille),
+                v.permille,
                 [
                     progress(v),
                     whereabouts(&v.path),
                     library::ago(v.at, view.now),
                 ]
                 .into_iter()
-                .flatten_text(),
-                "Pick up where you left off",
-                if v.permille >= 980 {
-                    "Read again"
-                } else {
-                    "Keep reading"
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
+                match v.permille {
+                    Some(READ..) => "You finished",
+                    Some(_) => "Pick up where you left off",
+                    None => "Last opened",
+                },
+                match v.permille {
+                    Some(READ..) => "Read again",
+                    Some(_) => "Keep reading",
+                    None => "Open again",
                 },
             ),
             (None, Some((d, g))) => (
@@ -319,6 +352,7 @@ impl Desk {
             foot.label()
         ))]);
         let path = path.clone();
+        card.set_widget_name(&path.to_string_lossy());
         self.on_click(&card, move |b| Ask::Open(path.clone(), face_of(b)));
         self.reading.append(&heading(head));
         self.reading.append(&card);
@@ -353,7 +387,9 @@ impl Desk {
             words.append(&text(&library::ago(v.at, view.now), "small", 1));
             let face = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             face.append(&words);
-            face.append(&Ribbon::new(v.permille, 14).area);
+            if let Some(p) = v.permille {
+                face.append(&Ribbon::new(p, 14).area);
+            }
             let card = print::button(&face, "leaf");
             card.set_tooltip_text(Some(&library::place_path(&v.path)));
             card.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -363,6 +399,7 @@ impl Desk {
                 library::ago(v.at, view.now)
             ))]);
             let path = v.path.clone();
+            card.set_widget_name(&path.to_string_lossy());
             self.on_click(&card, move |b| Ask::Open(path.clone(), face_of(b)));
             add(&flow, &card);
         }
@@ -375,7 +412,7 @@ impl Desk {
         if view.fresh.is_empty() {
             return;
         }
-        self.fresh.append(&heading("Just changed"));
+        self.fresh.append(&heading("Latest changes"));
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.add_css_class("ledger");
         for (d, g) in &view.fresh {
@@ -393,6 +430,7 @@ impl Desk {
             let b = gtk::Button::builder().child(&row).build();
             b.add_css_class("entry-row");
             let path = d.path.clone();
+            b.set_widget_name(&path.to_string_lossy());
             self.on_click(&b, move |b| Ask::Open(path.clone(), b.clone().upcast()));
             list.append(&b);
         }
@@ -415,24 +453,20 @@ impl Desk {
         // here for good.
         stats.set_can_focus(false);
         stats.add_css_class("stats");
-        for said in [
-            library::count(o.docs, "document", "documents"),
-            library::count(o.folders, "folder", "folders"),
-            library::count(o.changed, "changed this week", "changed this week"),
-            format!("{} of reading", library::reading_time(o.minutes)),
+        let documents = if o.docs == 1 { "document" } else { "documents" };
+        let folders = if o.folders == 1 { "folder" } else { "folders" };
+        for (figure, unit) in [
+            (library::figure(o.docs), documents),
+            (library::figure(o.folders), folders),
+            (library::figure(o.changed), "changed this week"),
+            library::reading_time(o.minutes),
         ] {
-            // The figure is what is set large; words like "under a minute"
-            // have none.
-            let (figure, rest) = match said.split_once(' ') {
-                Some((n, rest)) if n.starts_with(|c: char| c.is_ascii_digit()) => (n, rest),
-                _ => ("<1", "minute of reading"),
-            };
             let cell = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            let figure = gtk::Label::new(Some(figure));
+            let figure = gtk::Label::new(Some(&figure));
             figure.add_css_class("figure");
             figure.set_xalign(0.0);
             cell.append(&figure);
-            cell.append(&text(rest, "small", 1));
+            cell.append(&text(unit, "small", 1));
             add(&stats, &cell);
         }
         self.glance.append(&stats);
@@ -475,11 +509,12 @@ impl Desk {
             books.append(&book);
         }
         if o.hidden > 0 {
-            let more = gtk::Label::new(Some(&format!(
-                "and {} more",
-                library::count(o.hidden, "folder", "folders")
-            )));
-            more.add_css_class("small");
+            let more = gtk::Button::with_label(&format!(
+                "and {}",
+                library::count(o.hidden, "more folder", "more folders")
+            ));
+            more.add_css_class("quiet");
+            more.set_action_name(Some("win.sidebar-open"));
             more.set_valign(gtk::Align::End);
             more.set_margin_start(12);
             more.set_margin_bottom(8);
@@ -510,7 +545,7 @@ impl Desk {
         // With no other folder to go to there is only "Choose a folder",
         // which the drawer has, and the invitation above where one shows.
         self.folders.set_visible(!others.is_empty());
-        self.folders.append(&heading("Folders you’ve read in"));
+        self.folders.append(&heading("Your other folders"));
         let flow = flow(5);
         flow.set_homogeneous(false);
         flow.set_halign(gtk::Align::Start);
@@ -522,10 +557,45 @@ impl Desk {
             self.on_click(&b, move |_| Ask::Folder(p.clone()));
             add(&flow, &b);
         }
-        let b = print::word_button(None, "Choose a _folder…", "tab");
+        let b = print::word_button(None, "Open another _folder…", "tab");
         self.on_click(&b, |_| Ask::ChooseFolder);
         add(&flow, &b);
         self.folders.append(&flow);
+    }
+}
+
+/// Every time the page tells, as it tells it.
+fn whens(view: &View) -> Vec<String> {
+    let visits = view.visits.iter().map(|(v, _)| v.at);
+    let fresh = view.fresh.iter().map(|(d, _)| library::epoch(d.modified));
+    visits
+        .chain(fresh)
+        .map(|at| library::ago(at, view.now))
+        .collect()
+}
+
+/// Put the keyboard on what is called `name` in `part`, or on the first
+/// thing there that takes it.
+fn take_up(part: &gtk::Box, name: &str) {
+    fn find(w: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+        if w.widget_name() == name && w.is_focusable() {
+            return Some(w.clone());
+        }
+        std::iter::successors(w.first_child(), WidgetExt::next_sibling).find_map(|c| find(&c, name))
+    }
+    let lost = part
+        .root()
+        .and_then(|r| r.focus())
+        .is_none_or(|f| !f.is_ancestor(part));
+    if lost {
+        match find(part.upcast_ref(), name) {
+            Some(w) => {
+                w.grab_focus();
+            }
+            None => {
+                part.child_focus(gtk::DirectionType::TabForward);
+            }
+        }
     }
 }
 
@@ -534,19 +604,20 @@ fn standfirst(view: &View) -> String {
     let place = view.root.as_deref().map(library::place_path);
     match (&view.shelf, place, &view.overview) {
         (Shelf::Looking, Some(p), _) => format!("Looking through {p}…"),
-        (Shelf::Ready, Some(p), Some(o)) if o.docs > 0 => format!(
-            "{} in {p}, and a chair pulled up.",
-            library::count(o.docs, "document", "documents")
-        ),
+        (Shelf::Ready, Some(p), Some(o)) if o.docs > 0 => {
+            format!("{} in {p}", library::count(o.docs, "document", "documents"))
+        }
         _ => "A quiet place to read your Markdown.".into(),
     }
 }
 
 fn progress(v: &Visit) -> String {
+    let Some(p) = v.permille else {
+        return String::new();
+    };
     match v.words {
-        _ if v.permille == 0 => String::new(),
-        Some(w) => crate::reading::progress(w, v.permille),
-        None => format!("{}%", v.permille / 10),
+        Some(w) => crate::reading::progress(w, p),
+        None => format!("{}%", p / 10),
     }
 }
 
@@ -558,18 +629,6 @@ fn whereabouts(path: &Path) -> String {
     match path.parent() {
         Some(dir) => format!("{name} in {}", library::place_name(dir)),
         None => name,
-    }
-}
-
-trait FlattenText {
-    fn flatten_text(self) -> String;
-}
-
-impl<I: Iterator<Item = String>> FlattenText for I {
-    fn flatten_text(self) -> String {
-        self.filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
     }
 }
 

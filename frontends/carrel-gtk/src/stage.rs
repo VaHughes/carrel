@@ -285,8 +285,6 @@ impl Stage {
     /// Run the movement; `arrived` when it is over.
     fn go(&self, feel: Feel, arrived: impl Fn(&Self) + 'static) {
         let me = self.downgrade();
-        // The stage was made visible just now and may not be mapped until
-        // the next layout; its parent says whether movement is wanted.
         self.imp().go.to(self, 1.0, feel, move |_, done| {
             if let Some(me) = me.upgrade() {
                 me.queue_draw();

@@ -198,7 +198,7 @@ impl Split {
             {
                 g.set_state(gtk::EventSequenceState::Claimed);
                 me.show_drawer(false);
-                let _ = me.activate_action("win.drawer-closed", None);
+                let _ = me.activate_action("win.sidebar-closed", None);
             }
         });
         me.add_controller(away);

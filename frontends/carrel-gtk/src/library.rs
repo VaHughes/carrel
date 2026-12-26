@@ -168,14 +168,35 @@ impl Library {
     }
 
     /// Which folders to show open at first: all of them when that still
-    /// reads as a list, else none but the root.
+    /// reads as a list, else none. The root has no row, and is never named.
     #[must_use]
     pub fn first_open(&self) -> HashSet<PathBuf> {
         if self.docs.len() + self.folders.len() <= 80 {
-            self.folders.iter().map(|f| f.path.clone()).collect()
+            self.every_folder()
         } else {
             HashSet::new()
         }
+    }
+
+    /// Every folder that has a row.
+    #[must_use]
+    pub fn every_folder(&self) -> HashSet<PathBuf> {
+        self.folders
+            .iter()
+            .skip(1)
+            .map(|f| f.path.clone())
+            .collect()
+    }
+
+    /// The folders `folder` is inside, which must be open for it to show.
+    #[must_use]
+    pub fn above(&self, folder: usize) -> Vec<PathBuf> {
+        std::iter::successors(self.folders.get(folder).and_then(|f| f.parent), |&i| {
+            self.folders[i].parent
+        })
+        .filter(|&i| i != 0)
+        .map(|i| self.folders[i].path.clone())
+        .collect()
     }
 
     /// The folder at `path`, if any document is in or below it.
@@ -259,13 +280,6 @@ impl Library {
                 count: self.folders[i].total,
             })
             .collect();
-        if !self.folders[0].docs.is_empty() {
-            spines.push(Spine {
-                folder: 0,
-                name: "Loose pages".into(),
-                count: self.folders[0].docs.len(),
-            });
-        }
         // The fullest folders are the ones worth a place; the shelf itself
         // then reads in name order, like any shelf.
         spines.sort_by(|a, b| {
@@ -273,13 +287,19 @@ impl Library {
                 .cmp(&a.count)
                 .then_with(|| natural(&a.name, &b.name))
         });
-        let hidden = spines.len().saturating_sub(MAX_SPINES);
-        spines.truncate(MAX_SPINES);
-        spines.sort_by(|a, b| {
-            (a.folder == 0)
-                .cmp(&(b.folder == 0))
-                .then_with(|| natural(&a.name, &b.name))
-        });
+        // The documents in no subfolder always have theirs, at the end.
+        let loose = self.folders[0].docs.len();
+        let room = MAX_SPINES - usize::from(loose > 0);
+        let hidden = spines.len().saturating_sub(room);
+        spines.truncate(room);
+        spines.sort_by(|a, b| natural(&a.name, &b.name));
+        if loose > 0 {
+            spines.push(Spine {
+                folder: 0,
+                name: "No subfolder".into(),
+                count: loose,
+            });
+        }
         Overview {
             docs: self.docs.len(),
             folders: self.folders.len() - 1,
@@ -328,7 +348,10 @@ pub struct Visit {
     pub path: PathBuf,
     /// Seconds since the epoch.
     pub at: u64,
-    pub permille: u16,
+    /// How far it was read, when that is known: a document opened and left
+    /// at its top has no saved place, and one that fits the window never
+    /// has another.
+    pub permille: Option<u16>,
     pub words: Option<u32>,
 }
 
@@ -342,7 +365,7 @@ pub fn visits(state_dir: &Path, n: usize) -> Vec<Visit> {
         by_path.entry(e.path.clone()).or_insert(Visit {
             path: e.path,
             at: e.saved_at,
-            permille: e.permille.unwrap_or(0).min(1000),
+            permille: e.permille.map(|p| p.min(1000)),
             words: e.words,
         });
     }
@@ -353,7 +376,7 @@ pub fn visits(state_dir: &Path, n: usize) -> Vec<Visit> {
             .or_insert(Visit {
                 path,
                 at,
-                permille: 0,
+                permille: None,
                 words: None,
             });
     }
@@ -450,9 +473,15 @@ pub fn epoch(t: SystemTime) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// `n` of something, with its plural.
+/// `n` of something, with its plural: `12,345 documents`.
 #[must_use]
 pub fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", figure(n), if n == 1 { one } else { many })
+}
+
+/// A number with its thousands marked.
+#[must_use]
+pub fn figure(n: usize) -> String {
     let digits = n.to_string();
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -461,22 +490,35 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
         }
         grouped.push(c);
     }
-    format!("{grouped} {}", if n == 1 { one } else { many })
+    grouped
 }
 
-/// A long stretch of reading, roundly.
+/// A long stretch of reading, roundly: a figure and its unit.
 #[must_use]
-pub fn reading_time(minutes: u64) -> String {
+pub fn reading_time(minutes: u64) -> (String, &'static str) {
     match minutes {
-        0 => "under a minute".into(),
-        1 => "1 minute".into(),
-        2..=90 => format!("{minutes} minutes"),
-        _ => count(
-            usize::try_from(minutes.div_ceil(60)).unwrap_or(usize::MAX),
-            "hour",
-            "hours",
+        0 => ("<1".into(), "minute of reading"),
+        1 => ("1".into(), "minute of reading"),
+        2..=90 => (minutes.to_string(), "minutes of reading"),
+        _ => (
+            figure(usize::try_from(minutes.div_ceil(60)).unwrap_or(usize::MAX)),
+            "hours of reading",
         ),
     }
+}
+
+/// What to replace to turn `old` into `new`: how many at the start stay, how
+/// many after them go, and the stretch of `new` that takes their place.
+#[must_use]
+pub fn changed<'a, T: PartialEq>(old: &[T], new: &'a [T]) -> (usize, usize, &'a [T]) {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (head, old.len() - tail - head, &new[head..new.len() - tail])
 }
 
 /// A folder's own name; the home folder and `/` have theirs.
@@ -676,9 +718,15 @@ mod tests {
         let l = lib(&paths.iter().map(String::as_str).collect::<Vec<_>>());
         let o = l.overview(SystemTime::UNIX_EPOCH + Duration::from_secs(5000));
         assert_eq!(o.spines.len(), MAX_SPINES);
-        assert_eq!(o.hidden, 5);
-        assert_eq!(o.spines[0].name, "f4");
-        assert_eq!(o.spines.last().unwrap().name, "f19");
+        assert_eq!(o.hidden, 5, "folders, and only folders");
+        assert_eq!(o.spines[0].name, "f5");
+        assert_eq!(o.spines[14].name, "f19");
+        let last = o.spines.last().unwrap();
+        assert_eq!(
+            (last.folder, last.count),
+            (0, 1),
+            "one page keeps its place"
+        );
         assert_eq!((o.docs, o.folders, o.changed), (211, 20, 211));
         assert_eq!(o.minutes, 211);
         let later = l.overview(SystemTime::UNIX_EPOCH + Duration::from_secs(9_000_000));
@@ -706,8 +754,8 @@ mod tests {
         let v = visits(&state, 9);
         assert_eq!(v.len(), 2);
         let a = v.iter().find(|v| v.path == a).unwrap();
-        assert_eq!((a.permille, a.words), (400, Some(900)));
-        assert_eq!(v.iter().find(|v| v.path == b).unwrap().permille, 0);
+        assert_eq!((a.permille, a.words), (Some(400), Some(900)));
+        assert_eq!(v.iter().find(|v| v.path == b).unwrap().permille, None);
         assert_eq!(visits(&state, 1).len(), 1);
     }
 
@@ -723,6 +771,38 @@ mod tests {
         std::fs::write(&p, "").unwrap();
         assert_eq!(glance(&p).title, "n.md");
         assert_eq!(glance(&d.path().join("gone.md")).title, "gone.md");
+    }
+
+    #[test]
+    fn only_the_stretch_that_differs_is_replaced() {
+        for (old, new) in [
+            ("", ""),
+            ("abc", "abc"),
+            ("", "abc"),
+            ("abc", ""),
+            ("abc", "axxc"),
+            ("aa", "aaa"),
+            ("aaa", "aa"),
+            ("abcabc", "abc"),
+            ("xabc", "abcy"),
+        ] {
+            let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+            let (keep, gone, fresh) = changed(&o, &n);
+            let mut got = o.clone();
+            got.splice(keep..keep + gone, fresh.iter().copied());
+            assert_eq!(got, n, "{old} to {new}");
+        }
+        assert_eq!(changed(&[1, 2, 3], &[1, 9, 3]), (1, 1, &[9][..]));
+    }
+
+    #[test]
+    fn the_root_is_never_among_the_open_folders() {
+        let l = lib(&["a/b/c/d.md", "e.md"]);
+        assert_eq!(l.first_open().len(), 3);
+        assert!(!l.first_open().contains(Path::new("/r")));
+        let c = l.folder_at(Path::new("/r/a/b/c")).unwrap();
+        assert_eq!(l.above(c), [Path::new("/r/a/b"), Path::new("/r/a")]);
+        assert!(l.above(0).is_empty());
     }
 
     #[test]
@@ -743,9 +823,9 @@ mod tests {
         assert_eq!(ago(50, 10), "just now", "a clock that ran ahead");
         assert_eq!(count(1, "document", "documents"), "1 document");
         assert_eq!(count(12_345, "document", "documents"), "12,345 documents");
-        assert_eq!(reading_time(0), "under a minute");
-        assert_eq!(reading_time(45), "45 minutes");
-        assert_eq!(reading_time(121), "3 hours");
+        assert_eq!(reading_time(0), ("<1".into(), "minute of reading"));
+        assert_eq!(reading_time(45), ("45".into(), "minutes of reading"));
+        assert_eq!(reading_time(121), ("3".into(), "hours of reading"));
         assert_eq!(greeting(2), "Burning the late lamp.");
     }
 }

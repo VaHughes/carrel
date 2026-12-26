@@ -21,10 +21,10 @@ or drop either on the window. It reads local text files up to 16 MiB.
 - **A home page**: the document you were reading and how far you got, the others you read
   lately, the folder at a glance (how many documents, what changed this week, hours of
   reading, and a shelf with one book per subfolder), what changed last, and the folders
-  you read in before. Click a book to find its folder in the drawer.
-- **A drawer with the whole folder**: every Markdown document in it and in the folders
+  you read in before. Click a book to find its folder in the sidebar.
+- **A sidebar with the whole folder**: every Markdown document in it and in the folders
   below, indented. Click a folder to fold it, a document to read it, or type part of a
-  name or path to filter. New and deleted files show up by themselves. The folder is the
+  name or path to find it. New and deleted files show up by themselves. The folder is the
   one the terminal reader uses; choosing another changes it for both.
 - **Reads the document as it was written**: headings, nested lists and task lists,
   block quotes and alerts, real tables, code in color, inline and display math as text,
@@ -36,7 +36,7 @@ or drop either on the window. It reads local text files up to 16 MiB.
   returns to where you were. A web address is copied to the
   clipboard, never opened: paste it into your browser. A link that leads out of the
   folder you are reading asks first.
-- **Headings**: the drawer's other tab lists the headings and marks the section you are in. Click a
+- **Headings**: the sidebar's other tab lists the headings and marks the section you are in. Click a
   heading, or move to it with the arrow keys and press Enter. It opens on its own for a
   document with two or more headings.
 - **Find**: matches are painted in the page, with the current one picked out and a
@@ -48,7 +48,7 @@ or drop either on the window. It reads local text files up to 16 MiB.
 - **Live reload**: when the file changes on disk, the page updates in place and keeps
   your place. If the file is deleted, the last version read stays on screen, and the
   status line says so.
-- **A lamp** for light and dark. Until you turn it yourself it follows your desktop; after
+- **A lamp** for light and dark. Lit is dark. Until you turn it yourself it follows your desktop; after
   that it stays as you left it.
 - **Motion that stays out of the way**: a card grows into its page, a page shrinks back
   into its card, folders unroll. Every one can be interrupted, none runs while nothing
@@ -60,16 +60,17 @@ or drop either on the window. It reads local text files up to 16 MiB.
 |---|---|
 | `Alt+Home` | The home page |
 | `Ctrl+Shift+O` | Choose a folder to read in |
-| `Ctrl+P` | Filter the folder; `Enter` opens the best match, `Down` goes into the list |
+| `Ctrl+P` | Find a document in the folder; `Enter` opens the best match, `Down` goes into the list |
 | Arrow keys in the folder | Move; `Right` unfolds, `Left` folds or goes to the folder above, `Enter` opens |
 | `Ctrl+O` | Open a file |
 | `Ctrl+F`, or `/` in the page | Find; `Enter` and `Shift+Enter` step through matches, `F3` finds the next one, `Esc` closes |
 | `Alt+Left` | Back, and from the first document to the home page |
-| `F9` | Show or hide the drawer |
-| `Ctrl+L` | Turn the lamp on or off |
+| `F9` | Show or hide the sidebar |
+| `Ctrl+L` | Light or dark |
 | `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Larger, smaller, usual text |
 | `Ctrl+R` or `F5` | Reload the file |
 | `Ctrl+W` or `Ctrl+Q` | Close the window |
+| `F1` | The list of keys |
 | `Tab` | Move between links in the page; `Ctrl+Tab` leaves the page for the rest of the window |
 
 ## What a document can and cannot do

@@ -30,10 +30,15 @@ const INKS: &[(&str, &str, &str)] = &[
     ("rule", "#cfc09a", "#35493d"),
     ("deep", "#17452f", "#0c1912"),
     ("cream", "#f6edd6", "#f1e7cd"),
-    ("green", "#1d8a5c", "#3cb582"),
+    ("green", "#1a7f54", "#3cb582"),
+    ("ongreen", "#fffaf0", "#07100b"),
     ("ochre", "#dd9425", "#d08a22"),
     ("sun", "#ffcb3d", "#ffcb3d"),
     ("tomato", "#c8472a", "#e06a4a"),
+    ("ontomato", "#fffaf0", "#07100b"),
+    // Tomato as text, and ochre as a focus ring: more ink than the flats.
+    ("mark", "#a83a20", "#f2906f"),
+    ("focus", "#a05c05", "#e5a23a"),
 ];
 
 const FONTS: &[(&str, &[u8])] = &[
@@ -56,8 +61,7 @@ macro_rules! icons {
 }
 
 const ICONS: &[(&str, &[u8])] = icons!(
-    "back", "chevron", "find", "drawer", "folder", "page", "desk", "lamp", "close", "up", "down",
-    "folds"
+    "back", "chevron", "find", "drawer", "folder", "page", "desk", "lamp", "up", "down", "folds"
 );
 
 /// Where the fonts and icons were put, once they are on disk.
@@ -280,9 +284,16 @@ mod tests {
                 ("dim", "room"),
                 ("dim", "paper"),
                 ("cream", "deep"),
+                ("ongreen", "green"),
+                ("ontomato", "tomato"),
+                ("mark", "paper"),
             ] {
                 let c = contrast(of(text, lit), of(on, lit));
                 assert!(c >= 4.5, "{text} on {on}, lamp {lit}: {c:.2}");
+            }
+            for on in ["room", "paper"] {
+                let c = contrast(of("focus", lit), of(on, lit));
+                assert!(c >= 3.0, "the focus ring on {on}, lamp {lit}: {c:.2}");
             }
         }
     }

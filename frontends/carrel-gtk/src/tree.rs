@@ -61,6 +61,8 @@ pub struct Tree {
     /// The filter and the fold-all button.
     bar: gtk::Box,
     folds: gtk::Button,
+    /// The first walk of the folder is taking a while.
+    busy: Cell<bool>,
     library: RefCell<Option<Rc<Library>>>,
     open: RefCell<HashSet<PathBuf>>,
     current: RefCell<Option<PathBuf>>,
@@ -86,9 +88,11 @@ impl Tree {
     #[must_use]
     pub fn new() -> Rc<Self> {
         let filter = gtk::SearchEntry::new();
-        filter.set_placeholder_text(Some("Filter by name"));
+        filter.set_placeholder_text(Some("Find a document"));
         filter.set_hexpand(true);
-        filter.set_tooltip_text(Some("Filter the documents in this folder (Ctrl+P)"));
+        filter.set_tooltip_text(Some(
+            "Find a document in this folder by its name or path (Ctrl+P)",
+        ));
         let folds = gtk::Button::from_icon_name("carrel-folds-symbolic");
         folds.add_css_class("quiet");
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -138,6 +142,7 @@ impl Tree {
             empty,
             bar: bar.clone(),
             folds: folds.clone(),
+            busy: Cell::new(false),
             library: RefCell::default(),
             open: RefCell::default(),
             current: RefCell::default(),
@@ -304,7 +309,7 @@ impl Tree {
         let read = self.read.borrow().get(&line.path).copied();
         let far = match read {
             _ if line.folder => None,
-            Some(p) if p >= 980 => Some("read".to_string()),
+            Some(p) if p >= crate::desk::READ => Some("read".to_string()),
             Some(p) if p >= 10 => Some(format!("{}%", p / 10)),
             _ => None,
         };
@@ -522,21 +527,11 @@ impl Tree {
         let old: Vec<Line> = (0..self.model.n_items())
             .filter_map(|i| self.line_at(i))
             .collect();
-        let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-        let tail = old[head..]
-            .iter()
-            .rev()
-            .zip(new[head..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let fresh: Vec<_> = new[head..new.len() - tail]
-            .iter()
-            .map(|l| boxed(l.clone(), 1.0))
-            .collect();
-        let gone = old.len() - tail - head;
+        let (keep, gone, fresh) = library::changed(&old, &new);
         if gone > 0 || !fresh.is_empty() {
+            let fresh: Vec<_> = fresh.iter().map(|l| boxed(l.clone(), 1.0)).collect();
             let at = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-            self.model.splice(at(head), at(gone), &fresh);
+            self.model.splice(at(keep), at(gone), &fresh);
         }
         let filtering = self.filtering();
         let say = match self.library.borrow().as_ref() {
@@ -544,6 +539,7 @@ impl Tree {
                 "Nothing here is called “{}”. Esc clears the filter.",
                 self.filter.text().trim()
             )),
+            None if self.busy.get() => Some("Looking for documents…".into()),
             _ => None,
         };
         self.empty.set_visible(say.is_some());
@@ -554,19 +550,30 @@ impl Tree {
             .as_ref()
             .is_some_and(|l| l.folders.len() > 1);
         self.folds.set_visible(folders && !filtering);
+        self.name_folds();
+    }
+
+    /// Say what the fold button will do.
+    fn name_folds(&self) {
+        let says = if self.open.borrow().is_empty() {
+            "Open every folder"
+        } else {
+            "Close every folder"
+        };
+        self.folds.set_tooltip_text(Some(says));
         self.folds
-            .set_tooltip_text(Some(if self.open.borrow().is_empty() {
-                "Open every folder"
-            } else {
-                "Close every folder"
-            }));
+            .update_property(&[gtk::accessible::Property::Label(says)]);
+    }
+
+    /// Say that the folder is being read, until a library comes.
+    pub fn set_busy(&self) {
+        self.busy.set(self.library.borrow().is_none());
+        self.refill();
     }
 
     fn fold_all(&self) {
         let all: HashSet<PathBuf> = match self.library.borrow().as_ref() {
-            Some(lib) if self.open.borrow().is_empty() => {
-                lib.folders.iter().skip(1).map(|f| f.path.clone()).collect()
-            }
+            Some(lib) if self.open.borrow().is_empty() => lib.every_folder(),
             _ => HashSet::new(),
         };
         self.open.replace(all);
@@ -614,6 +621,7 @@ impl Tree {
         } else {
             self.open.borrow_mut().remove(&path);
         }
+        self.name_folds();
         if let Some(w) = item.widget.upgrade() {
             self.dress_row(&w, &item.line.borrow());
         }
@@ -694,6 +702,7 @@ impl Tree {
         self.bar
             .set_visible(library.as_ref().is_some_and(|l| !l.is_empty()));
         self.library.replace(library);
+        self.busy.set(false);
         self.refill();
     }
 
@@ -723,7 +732,7 @@ impl Tree {
             self.filter.set_text("");
         }
         let target = lib.folders.get(folder).map(|f| f.path.clone());
-        // The spine for loose pages is the root, whose documents come last.
+        // The spine for documents in no subfolder is the root, whose documents come last.
         let target = if folder == 0 {
             lib.folders[0]
                 .docs
@@ -733,11 +742,7 @@ impl Tree {
             target
         };
         let Some(target) = target else { return };
-        let mut up = lib.folders.get(folder).and_then(|f| f.parent);
-        while let Some(i) = up {
-            self.open.borrow_mut().insert(lib.folders[i].path.clone());
-            up = lib.folders[i].parent;
-        }
+        self.open.borrow_mut().extend(lib.above(folder));
         self.flash.replace(Some(target.clone()));
         self.refill();
         self.redress();
