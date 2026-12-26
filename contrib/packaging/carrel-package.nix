@@ -21,7 +21,7 @@
 
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "carrel";
-  version = "2026.12.9";
+  version = "2026.12.26";
 
   src = fetchFromGitHub {
     owner = "VaHughes";

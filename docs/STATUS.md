@@ -1,10 +1,10 @@
 # Status
 
-Last updated: 2026-12-10 (reader audit fixes verified locally)
+Last updated: 2026-12-26 (2026.12.26 tagged)
 
 ## Current state
 
-- **Unreleased audit fixes (2026-12-10).** Both readers enforce size limits on decoded
+- **Audit fixes (2026-12-10), released in 2026.12.26.** Both readers enforce size limits on decoded
   documents. The terminal checks image paths against the resolved library folder, bounds
   the math search cache, preserves partial stdin on a read error and prints plain text on
   dumb terminals. HTML tables and duplicate headings avoid repeated scans.
@@ -24,7 +24,8 @@ Last updated: 2026-12-10 (reader audit fixes verified locally)
   checkout's `target/` before building when it exceeds 4 GiB (`CARREL_BUILD_CACHE_MIB`
   overrides). Plain Cargo commands do not run cleanup.
 
-- **Latest release: v2026.12.9** (2026-12-09): one link policy for both readers, the
+- **Latest release: v2026.12.26** (2026-12-26): the audit fixes above.
+- **Previous release: v2026.12.9** (2026-12-09): one link policy for both readers, the
   desktop reader v1 in the source tree (not packaged), and the 2026.11.24 backports
   retired. CI, Release (six targets), deb and publish all green on `db08cf2`: crates.io
   (three crates; all 13 crate-page links resolve), Homebrew, Nix, the checksum stamp

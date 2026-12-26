@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "carrel-core"
-version = "2026.12.9"
+version = "2026.12.26"
 dependencies = [
  "pulldown-cmark",
  "pulldown-latex",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "carrel-state"
-version = "2026.12.9"
+version = "2026.12.26"
 dependencies = [
  "carrel-core",
  "ignore",

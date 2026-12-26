@@ -2,7 +2,7 @@
 # .src.rpm and so needs rpmbuild locally. The exact command is in ../packaging/README.md.
 # rust2rpm-shaped but hand-trimmed: carrel vendors nothing and needs no C toolchain.
 Name:           carrel
-Version:        2026.12.9
+Version:        2026.12.26
 Release:        1%{?dist}
 Summary:        A quiet place to read your markdown — a terminal markdown reader
 # Carrel's code, plus the hyphenation data carrel-core embeds: THIRD-PARTY-NOTICES.
@@ -61,6 +61,11 @@ cargo test --locked --workspace
 %doc README.md CHANGELOG.md
 
 %changelog
+* Sat Dec 26 2026 Joshua Hughes <hughes238@gmail.com> - 2026.12.26-1
+- Concurrent readers keep each other's settings; a failed save is reported
+- Plain output on dumb terminals; partial stdin is kept when a read fails
+- Size limits count decoded text; library search memory is bounded
+
 * Wed Dec 09 2026 Joshua Hughes <hughes238@gmail.com> - 2026.12.9-1
 - One rule for links and images in both readers; an image whose
   address carries a query or an escaped space now shows in the terminal

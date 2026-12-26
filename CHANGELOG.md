@@ -2,7 +2,7 @@
 
 Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
-## Unreleased
+## 2026.12.26
 
 - Concurrent readers preserve each other's settings. When the save directory is busy
   or lacks file locking, Carrel reports the failed save and keeps the note draft.
