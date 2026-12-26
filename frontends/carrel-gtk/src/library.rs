@@ -184,16 +184,22 @@ impl Library {
         self.folders.iter().position(|f| f.path == path)
     }
 
-    /// The documents matching `query`, best first, at most `cap`: the
-    /// terminal reader's fuzzy score over the path below the folder.
+    /// The documents matching every word of `query`, best first, at most
+    /// `cap`: the terminal reader's fuzzy score over the path below the
+    /// folder, summed over the words, which may come in any order.
     #[must_use]
     pub fn matching(&self, query: &str, cap: usize) -> Vec<usize> {
-        let query = query.trim();
         let mut hits: Vec<(i32, usize)> = self
             .docs
             .iter()
             .enumerate()
-            .filter_map(|(i, d)| Some((carrel_state::fuzzy::score(&d.rel, query)?, i)))
+            .filter_map(|(i, d)| {
+                let mut words = query.split_whitespace();
+                let sum = words.try_fold(0i32, |sum, w| {
+                    Some(sum.saturating_add(carrel_state::fuzzy::score(&d.rel, w)?))
+                })?;
+                Some((sum, i))
+            })
             .collect();
         hits.sort_by(|a, b| {
             b.0.cmp(&a.0)
@@ -653,6 +659,10 @@ mod tests {
         assert_eq!(hits, ["README.md", "docs/readme.md"]);
         assert_eq!(l.matching("m", 2).len(), 2);
         assert!(l.matching("zzz", 9).is_empty());
+        assert!(l.matching("readme zzz", 9).is_empty(), "every word counts");
+        for q in ["docs readme", "readme docs"] {
+            assert_eq!(l.matching(q, 9), l.matching("docs/readme", 9), "{q}");
+        }
     }
 
     #[test]
