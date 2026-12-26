@@ -2504,6 +2504,19 @@ mod tests {
         assert_eq!(merge3(&[1, 2], &[], &[]), [0; 0]);
     }
 
+    /// A save that gave up waiting for the lock is tried again, as a reader's
+    /// next save would be. Twelve savers queue behind one lock, and on a slow
+    /// disk the last can wait longer than `LOCK_WAIT`; these tests are about
+    /// what the savers write, not how long they wait.
+    fn patiently<T>(mut save: impl FnMut() -> std::io::Result<T>) -> T {
+        loop {
+            match save() {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                other => return other.unwrap(),
+            }
+        }
+    }
+
     /// Many savers at once, each adding its own bookmark the way a reader
     /// does: read, merge, write. Without the lock the reads interleave and
     /// a save built on a stale read erases the ones that landed since.
@@ -2518,7 +2531,7 @@ mod tests {
                 let (dir, file) = (dir.path(), file.as_path());
                 scope.spawn(move || {
                     let mine = [Place::Legacy(i)];
-                    sync_marks_in(dir, file, |disk| merge3(&[], &mine, &disk)).unwrap();
+                    patiently(|| sync_marks_in(dir, file, |disk| merge3(&[], &mine, &disk)));
                 });
             }
         });
@@ -2552,8 +2565,8 @@ mod tests {
                 let dir = dir.path();
                 scope.spawn(move || {
                     let file = dir.join(format!("doc{i}.md"));
-                    save_position_in(dir, &file, Some(Place::Legacy(i + 1)), 0, 0).unwrap();
-                    save_folds_in(dir, &file, &[format!("h{i}")]).unwrap();
+                    patiently(|| save_position_in(dir, &file, Some(Place::Legacy(i + 1)), 0, 0));
+                    patiently(|| save_folds_in(dir, &file, &[format!("h{i}")]));
                 });
             }
         });
