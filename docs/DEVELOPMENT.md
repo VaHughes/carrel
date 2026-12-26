@@ -253,6 +253,8 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
    desktop build and tests. Audit both Cargo lockfiles. Both trees pull in
    unmaintained bincode 1.x through syntect's bundled syntax data. Recheck
    that dependency when updating syntect.
+   Confirm the `ci` run on `main`'s head is green before tagging: the Release
+   gate does not run the desktop job.
 3. Commit the release changes, verify the release commit SHA and tag that commit
    with `v{version}`. Push the commit and tag. Follow the Release workflow for
    that SHA through its gate, six builds and publication.

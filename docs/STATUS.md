@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-26 (2026.12.26 released and verified)
+Last updated: 2026-12-26 (2026.12.26 released and verified; CI green on `3b972ae`)
 
 ## Current state
 
@@ -32,6 +32,10 @@ Last updated: 2026-12-26 (2026.12.26 released and verified)
   The `ci` run on the tag was red in `desktop-preview` only, as it had been since
   `a0f75eb`: WebKit's sandbox could not start on the hosted runner. `ci.yml` now lifts
   the runner's user-namespace restriction before the window test.
+  The next `ci` run then failed in `gates`: the two concurrent-save tests in
+  `carrel-state` timed out on the save lock on a slow runner. They now retry a
+  timed-out save (`state::tests::patiently`); `LOCK_WAIT` is unchanged. `ci` is green
+  on `3b972ae`.
 - **Previous release: v2026.12.9** (2026-12-09): one link policy for both readers, the
   desktop reader v1 in the source tree (not packaged), and the 2026.11.24 backports
   retired. CI, Release (six targets), deb and publish all green on `db08cf2`: crates.io
