@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-26 (2026.12.26 released and verified; the desktop home page is on `main`, unreleased)
+Last updated: 2026-12-26 (2026.12.26 released and verified; the desktop home page is on `main`, unreleased, CI green on `ce20efc`)
 
 ## Current state
 
@@ -733,8 +733,8 @@ shares `carrel-core` and `carrel-state` and keeps its own small state in
 - Drag and drop, the two file choosers and a screen reader have not been exercised in a
   real window. Mouse clicks, links, right-click, text size and the lamp have, in a headless
   sway session with a virtual pointer.
-- Not run on GTK older than 4.24 or built on Ubuntu yet: the code keeps to the 4.10 API by
-  its feature flag, and the `desktop-preview` job will say.
+- The home page is looked at by eye on GTK 4.24 only. On Ubuntu 24.04's older GTK, CI builds
+  it and passes the unit and window tests (`ce20efc`), but nobody has seen it there.
 - Once, on 2026-12-08, a relaunch opened at the top instead of the saved place, and its
   save at the top removed the entry. It did not recur in nine attempts. The likely cause
   is fixed: a position report that arrived before the page was indexed read as "the
