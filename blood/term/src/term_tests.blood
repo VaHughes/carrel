@@ -102,8 +102,12 @@ test "the clipboard gets RFC 4648 base64" {
     assert sent("f") == "\x1b]52;c;Zg==\x07"
     assert sent("fo") == "\x1b]52;c;Zm8=\x07"
     assert sent("foo") == "\x1b]52;c;Zm9v\x07"
+    assert sent("foob") == "\x1b]52;c;Zm9vYg==\x07"
+    assert sent("fooba") == "\x1b]52;c;Zm9vYmE=\x07"
     assert sent("foobar") == "\x1b]52;c;Zm9vYmFy\x07"
     assert sent("\u{FFEE}ø") == "\x1b]52;c;77+uw7g=\x07"
+    // No text has these bytes, but the encoder is the same.
+    assert std.enc.base64_str([0xFF, 0xEE], .Standard) == "/+4="
 }
 
 test "the Esc key is told from a sequence by what comes with it" {

@@ -1,0 +1,144 @@
+/// The pointer over a painted frame, as a person sees it. From the tests in
+/// main.rs that look at the frame.
+namespace carrel.pointer
+
+priv fn press(mut r: carrel.fixture.Rig, s: carrel.frames.Shot, mut ptr: Pointer, kind: term.MouseKind, at: (u16, u16)) -> Option<carrel.Action> {
+    action(Mouse.new(kind, at.0, at.1), r.app, mut r.words, s.painted.targets, mut ptr, 0)
+}
+
+/// Where a chip or a row that does this starts.
+priv fn corner(s: carrel.frames.Shot, wanted: (carrel.Action) -> bool) -> (u16, u16) {
+    for t in s.painted.targets.as_slice() { if wanted(t.action) { return (t.zone.x, t.zone.y) } }
+    assert "nothing painted" == "such a target"
+    (0, 0)
+}
+
+test "a release is a selection release only when the press began one" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("Some words here to select.\n\n```sh\ncargo build\n```\n\nafter\n", 60, 16)
+        r.app.breadcrumb = false
+        r.app.on_resize(mut r.words, 60, 16)
+        let s = carrel.frames.shot(mut r)
+        let chip = corner(s, { a => a is .Do(.YankBlockAt(_)) })
+        let ptr = Pointer.new()
+        // Words selected earlier and still on the screen.
+        r.app.selection = .Some(carrel_core.Span { start: 0, end: 4 })
+        assert press(mut r, s, mut ptr, .Down(.Left), chip) is .Some(.Do(.YankBlockAt(_)))
+        assert press(mut r, s, mut ptr, .Up(.Left), chip) is .None
+        // A press in the text does begin one, and its release ends it.
+        let text = (r.app.text_x_now() + 2, r.app.text_y())
+        assert press(mut r, s, mut ptr, .Down(.Left), text) is .Some(.Do(.SelectAnchor(_)))
+        assert press(mut r, s, mut ptr, .Up(.Left), text) == .Some(.Do(.SelectRelease))
+    }
+}
+
+test "small menu scroll controls reach the real mouse dispatcher" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("text", 24, 6)
+        let _ = r.act(.MenuOpen { at: (23, 5), byte: .None })
+        let s = carrel.frames.shot(mut r)
+        let down = corner(s, { a => a == carrel.Action.MenuMove(1) })
+        let shut = corner(s, { a => a == carrel.Action.MenuClose })
+        let _ = r.act(.MenuMove(1))
+        // Hovering a scroll button must not clear the cursor it scrolls from.
+        assert on_menu(Mouse.new(.Moved, down.0, down.1), r.app, mut r.words, s.painted.targets) is .None
+        assert on_menu(Mouse.new(.Down(.Left), down.0, down.1), r.app, mut r.words, s.painted.targets) == .Some(.MenuMove(1))
+        assert on_menu(Mouse.new(.Down(.Left), shut.0, shut.1), r.app, mut r.words, s.painted.targets) == .Some(.MenuClose)
+        assert on_menu(Mouse.new(.ScrollDown, 3, 3), r.app, mut r.words, s.painted.targets) == .Some(.MenuMove(1))
+        assert on_menu(Mouse.new(.ScrollUp, 3, 3), r.app, mut r.words, s.painted.targets) == .Some(.MenuMove(-1))
+    }
+}
+
+test "a right click inside a peek never reaches the text behind it" {
+    provide { carrel_state.RealDisk } {
+        let src = "Body[^n] and [a link](x.md).\n\nsee [hidden](x.md) under the box and more words here\n\nand [another](y.md) line of text under it too\n\n[^n]: one [inside](z.md) the box, and a mark[^m] too\n\n[^m]: m\n"
+        let r = carrel.fixture.reader(src, 60, 20)
+        let byte = r.byte_of("[^n]")
+        let _ = r.act(.FootnotePeek { at: (4, 0), byte })
+        let s = carrel.frames.shot(mut r)
+        let .Some(peek) = r.app.peek.clone() else {
+            assert "no box" == "a box"
+            return
+        }
+        let z = peek.zone(r.app, mut r.words, 60, r.app.peek_room())
+        let covered: u64 = 0
+        for row in z.y..z.y + z.h {
+            for col in z.x..z.x + z.w {
+                if r.app.doc_span_at(mut r.words, col, row) is .Some(_) { covered += 1 }
+                for kind in [term.MouseKind.Down(.Right), term.MouseKind.Drag(.Left)] {
+                    let ptr = Pointer.new()
+                    assert press(mut r, s, mut ptr, kind, (col, row)) is .None
+                }
+            }
+        }
+        // Else this proves nothing.
+        assert covered > 20
+        // Beside the box it is the page's own menu, for the text there.
+        for row in 0u16..20 {
+            for col in 0u16..60 {
+                if s.painted.targets.covered_at(col, row, carrel.render.Z_MENU) || r.app.doc_span_at(mut r.words, col, row) is .None { continue }
+                let ptr = Pointer.new()
+                assert press(mut r, s, mut ptr, .Down(.Right), (col, row)) is .Some(.MenuOpen { byte: .Some(_), .. })
+                return
+            }
+        }
+        assert "no text" == "text beside the box"
+    }
+}
+
+test "a pane's own footer chip still works" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# One\n", 80, 24)
+        let _ = r.go(.InfoToggle)
+        let s = carrel.frames.shot(mut r)
+        let ptr = Pointer.new()
+        let info = corner(s, { a => a == carrel.Action.Do(.InfoToggle) })
+        assert press(mut r, s, mut ptr, .Down(.Left), info) == .Some(.Do(.InfoToggle))
+
+        // The lamp folds the hints from any state and leaves the card up.
+        for hints in [true, false] {
+            let r = carrel.fixture.reader("# One\n", 80, 24)
+            r.app.hints = hints
+            let _ = r.go(.InfoToggle)
+            let s = carrel.frames.shot(mut r)
+            let ptr = Pointer.new()
+            let lamp = corner(s, { a => a == carrel.Action.HintsToggle })
+            assert press(mut r, s, mut ptr, .Down(.Left), lamp) == .Some(.HintsToggle)
+            let _ = r.act(.HintsToggle)
+            assert r.app.hints != hints && r.app.pane() == .Some(.Info)
+        }
+
+        // The prompt is the search's pane: a click on what is typed keeps it,
+        // and one on the page beside it is Esc.
+        let r = carrel.fixture.reader("alpha beta gamma\n", 80, 24)
+        let _ = r.go(.SearchOpen(.Forward))
+        r.type_in("b")
+        let s = carrel.frames.shot(mut r)
+        let ptr = Pointer.new()
+        let row = corner(s, { a => a is .MenuOpen { .. } }).1
+        assert press(mut r, s, mut ptr, .Down(.Left), (10, row)) is .None
+        assert r.app.searching()
+        let ptr = Pointer.new()
+        assert press(mut r, s, mut ptr, .Down(.Left), (2, 0)) == .Some(.PaneClose)
+        let _ = r.act(.PaneClose)
+        assert !r.app.searching()
+    }
+}
+
+/// The bytes that make the links of a frame, which paint from the frame's cells.
+test "the hyperlink pass writes what the frame shows and an ascii destination" {
+    provide { carrel_state.RealDisk } {
+        let src = "see [link a\u{202E}b\u{200B}c\u{2066}d\u{2069}e\u{61C}f\u{200F}g\u{E0041}h\u{FEFF}p 日本](<http://ex.com/\u{202E}gro.elgoog//:sptth&#27;]8;;x&#7;/ü é;id=1:2>) after\n"
+        let r = carrel.fixture.reader(src, 100, 20)
+        let s = carrel.frames.shot(mut r)
+        assert s.painted.links.len() == 1
+        let link = s.painted.links[0].clone()
+        assert s.span(link.y, link.x, link.x + link.w).starts_with("link abcdefghp ")
+        let o = std.bytes.Bytes.new()
+        term.push_links(mut o, s.painted.links)
+        let out = std.text.from_utf8_lossy(o.view_of())
+        assert out.contains("\u{1b}]8;;http://ex.com/gro.elgoog//:sptth]8;;x/%C3%BC%20%C3%A9;id=1:2\u{1b}\\")
+        assert out.contains("link abcdefghp 日本\u{1b}[0m\u{1b}]8;;\u{1b}\\")
+        for bad in ["\u{202E}", "\u{200B}", "\u{2066}", "\u{61C}", "\u{E0041}", "\u{7}"] { assert !out.contains(bad) }
+    }
+}
