@@ -1,0 +1,474 @@
+/// The text between commits and files, written as markdown that cannot
+/// escape its section: a commit message is someone else's text.
+namespace carrel_core.diff
+
+/// Leading columns of whitespace, a tab reaching the next multiple of four.
+priv fn indent_cols(l: str) -> u64 {
+    let col: u64 = 0
+    for i in 0..l.len() {
+        match l.byte(i) {
+            ' ' => { col += 1 },
+            '\t' => { col += 4 - col % 4 },
+            _ => break,
+        }
+    }
+    col
+}
+
+/// `Author: …`, `AuthorDate: …`, `Merge: …`, `Reflog message: …`: the
+/// unindented lines git writes between `commit` and the message.
+priv fn is_header_line(l: str) -> bool {
+    let .Some(colon) = find_at(l, ":") else { return false }
+    colon > 0 && colon <= 24 && std.text.is_ascii_alpha(l.byte(0)) && is_name(l[..colon], true)
+}
+
+/// `Signed-off-by: Name <mail>`, git's trailer shape: a token of letters,
+/// digits and hyphens, a colon, a space, a value.
+priv fn is_trailer_line(l: str) -> bool {
+    let .Some(colon) = find_at(l, ": ") else { return false }
+    !is_blank(l[colon + 2..]) && colon > 0 && std.text.is_ascii_alnum(l.byte(0)) && is_name(l[..colon], false)
+}
+
+/// Does `c` mean something inline? Markup, and the quotes smart punctuation
+/// curls.
+priv fn is_inline_special(c: u8) -> bool {
+    match c {
+        '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '!' | '|' | '~' | '^' | '&' | '$' | '\'' | '"' => true,
+        _ => false,
+    }
+}
+
+/// Backslash-escape every character that means something inline, so a file
+/// path reads exactly as git wrote it. No `--` or `...` in a name becomes a
+/// dash or an ellipsis, and a lone CR, which would end the heading line, is
+/// the space it looks like.
+priv fn escape_inline(s: str) -> str {
+    let out = std.text.with_capacity(s.len() + 4)
+    let last: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let doubled = (c == '-' || c == '.') && i + 1 < s.len() && s.byte(i + 1) == c
+        if c == '\r' {
+            out.push(s[last..i])
+            out.push(" ")
+            last = i + 1
+        } else if doubled || is_inline_special(c) {
+            out.push(s[last..i])
+            out.push("\\")
+            last = i
+        }
+    }
+    out.push(s[last..])
+    out
+}
+
+/// The byte length of a leading `-`, `*`, `+`, `1.` or `1)` marker and the
+/// space or tab after it; zero when there is none. A marker that ends the
+/// line is left to `neutralize`: a lone `-` is a setext underline.
+priv fn list_marker(l: str) -> u64 {
+    if l.len() == 0 { return 0 }
+    let c = l.byte(0)
+    if c == '-' || c == '*' || c == '+' { return if is_gap(l, 1) { 2 } else { 0 } }
+    let n = digits_of(l)
+    if n >= 1 && n <= 9 && is_delimiter(l, n) && is_gap(l, n + 1) { n + 2 } else { 0 }
+}
+priv fn is_gap(l: str, at: u64) -> bool { at < l.len() && (l.byte(at) == ' ' || l.byte(at) == '\t') }
+priv fn is_delimiter(l: str, at: u64) -> bool { at < l.len() && (l.byte(at) == '.' || l.byte(at) == ')') }
+
+/// A record line, shown exactly as written: every inline character escaped,
+/// and the few line starts that leaves able to open a block (a list marker,
+/// a setext underline, a definition) escaped too.
+priv fn record_safe(l: str, mut plan: Plan) {
+    let start = plan.base.len()
+    plan.base.push(l)
+    for i in 0..l.len() {
+        let c = l.byte(i)
+        // A dot before another: three unescaped in a row are an ellipsis.
+        if is_inline_special(c) || (c == '.' && i + 1 < l.len() && l.byte(i + 1) == '.') {
+            plan_set(mut plan, start + i, .Keep)
+        }
+    }
+    let n = digits_of(l)
+    if starts_with_any(l, ["-", "+", "=", ":"]) {
+        plan_set(mut plan, start, .Keep)
+    } else if n >= 1 && n <= 9 && is_delimiter(l, n) {
+        plan_set(mut plan, start + n, .Keep)
+    }
+}
+
+/// A message line with its block-level meaning removed, except its list
+/// markers: a list in a commit body should read as one. Every marker the
+/// line opens with is peeled, since `- - # x` is a heading in nested items,
+/// and written back with one space.
+priv fn block_safe(l: str, mut plan: Plan) {
+    let at: u64 = 0
+    loop {
+        let n = list_marker(l[at..])
+        if n == 0 { break }
+        plan.base.push(l[at..at + n - 1])
+        plan.base.push(" ")
+        at = skip_space(l, at + n)
+    }
+    neutralize(l[at..], mut plan)
+}
+
+/// Escape the first character of `line` when the line would open a block: a
+/// heading, quote, HTML block, fence, table row or definition, a link
+/// reference definition, or a run of `-`/`=`/`*`/`_`. Inline markup at the
+/// start is left alone, because it cannot leave its paragraph.
+priv fn neutralize(line: str, mut plan: Plan) {
+    // A marker with nothing after it is an empty list item, and the marker
+    // is gone from the screen: `+`, or `1.` with its delimiter.
+    let n = digits_of(line)
+    if n >= 1 && n <= 9 && line.len() == n + 1 && is_delimiter(line, n) {
+        plan_set(mut plan, plan.base.len() + n, .Keep)
+        plan.base.push(line)
+        return
+    }
+    if is_glyph_run(line) {
+        // Every glyph, not just the first: `\---` would still read `--` as
+        // an en dash.
+        for i in 0..line.len() {
+            let c = line.byte(i)
+            if c != ' ' && c != '\t' { escape_next(mut plan) }
+            plan.base.push(line[i..i + 1])
+        }
+        return
+    }
+    let opens_block = starts_with_any(line, ["#", ">", "<", "|", ":", "```", "~~~"])
+        // A reference definition, or the first line of one whose label runs
+        // onto the next line, which vanishes all the same.
+        || (line.starts_with("[") && (line.contains("]:") || !line.contains("]")))
+    if opens_block { escape_next(mut plan) }
+    plan.base.push(line)
+}
+
+/// Only the characters of a rule, a setext underline or a table's ruling.
+priv fn is_glyph_run(line: str) -> bool {
+    for i in 0..line.len() {
+        match line.byte(i) {
+            '-' | '+' | '=' | '*' | '_' | '|' | ':' | ' ' | '\t' => {},
+            _ => return false,
+        }
+    }
+    line.len() > 0
+}
+
+/// Escape hyphens so smart punctuation finds no pair to turn into a dash,
+/// and every `$`: in a commit message it is shell, and math would outrank a
+/// code span.
+///
+/// Planned everywhere, code spans included: `settle` takes out the ones a
+/// construct would show. An escaped hyphen ends a run, so only one followed
+/// by another unescaped one needs it; an escape the author wrote is already
+/// literal. A bare URL's are left, since an escape cuts the run of text it
+/// is found in; `settle` checks that the reader does link each.
+priv fn escape_dashes(mut plan: Plan) {
+    let urls = extended_autolinks(plan.base)
+    let url: u64 = 0
+    let add: Vec<u64> = []
+    let bare: Vec<u64> = []
+    let after_backslash = false
+    let n = plan.base.len()
+    for i in 0..n {
+        while url < urls.len() && urls[url].at.end <= i { url += 1 }
+        let in_url = url < urls.len() && urls[url].at.start <= i
+        let escaped = after_backslash || plan_has(plan, i)
+        after_backslash = false
+        if escaped { continue }
+        let c = plan.base.byte(i)
+        if c == '\\' { after_backslash = true }
+        let pair = c == '-' && i + 1 < n && plan.base.byte(i + 1) == '-' && !plan_has(plan, i + 1)
+        if c != '$' && !pair { continue }
+        if in_url { bare.push(i) } else { add.push(i) }
+    }
+    plan.bare = bare
+    for i in add { plan_set(mut plan, i, .Plain) }
+}
+
+/// The fence that can safely wrap `body`: longer than the longest run of
+/// backticks in it, since a diff of a markdown file contains fences.
+priv fn fence_for(body: str) -> str {
+    let longest: u64 = 0
+    let run: u64 = 0
+    for i in 0..body.len() {
+        run = if body.byte(i) == '`' { run + 1 } else { 0 }
+        longest = std.num.max(longest, run)
+    }
+    "`".repeat(std.num.max(longest, 2) + 1)
+}
+
+/// `block`, as written, in a fence of its own.
+priv fn push_fenced(mut out: str, block: str) {
+    let fence = fence_for(block)
+    out.push(fence)
+    out.push("\n")
+    out.push(block)
+    out.push("\n")
+    out.push(fence)
+    out.push("\n\n")
+}
+
+/// What a line of the block `git log --stat` and its relatives write under a
+/// message is, by its shape alone.
+@derive(Copy, Eq, Show)
+priv enum StatLine {
+    /// ` 2 files changed, 6 insertions(+), 5 deletions(-)`.
+    Summary,
+    /// A file's line: ` path | 2 +-`, `--numstat`'s `6\t5\tpath`,
+    /// `--name-status`'s `M\tpath`, `--raw`'s `:100644 …`, `--dirstat`'s
+    /// `  31.7% dir/`.
+    File,
+    /// `--summary`'s ` create mode 100644 path`, which only follows others.
+    Extra,
+    /// `--name-only`'s bare path: an unindented run with no space in it, or
+    /// one with spaces that still reads as a path.
+    Name,
+}
+
+/// `M`, `R100` and a merge's `MM`.
+priv fn is_status(s: str) -> bool {
+    let letters: u64 = 0
+    while letters < s.len() && !std.text.is_ascii_digit(s.byte(letters)) { letters += 1 }
+    if letters < 1 || letters > 3 || s.len() - letters > 3 { return false }
+    for i in 0..letters {
+        match s.byte(i) {
+            'A' | 'C' | 'D' | 'M' | 'R' | 'T' | 'U' | 'X' | 'B' => {},
+            _ => return false,
+        }
+    }
+    letters == s.len() || all_digits(s[letters..])
+}
+
+/// The first field of `--raw`'s line: `:100644 100644 ffb6e80 911aaa9 M`,
+/// with a colon per parent.
+priv fn is_raw_status(s: str) -> bool {
+    let from: u64 = 0
+    while from < s.len() && s.byte(from) == ':' { from += 1 }
+    if from == 0 { return false }
+    let rest: view str = s[from..]
+    let .Some(first) = find_at(rest, " ") else { return false }
+    let last = find_last(rest, " ") ?? first
+    first == 6 && all_digits(rest[..first]) && is_status(rest[last + 1..])
+}
+
+/// Does an unindented `l` read as a path? With a space in it, only when it
+/// has a separator, or a name that ends in an extension.
+priv fn is_pathlike(l: str) -> bool {
+    if l.len() == 0 { return false }
+    if !has_space(l) || l.contains("/") { return true }
+    let .Some(dot) = find_last(l, ".") else { return false }
+    let ext: view str = l[dot + 1..]
+    if dot == 0 || ext.len() < 1 || ext.len() > 8 { return false }
+    for i in 0..ext.len() {
+        if !std.text.is_ascii_alnum(ext.byte(i)) { return false }
+    }
+    true
+}
+
+/// `2 +-`, `12`, `Unmerged`, `Bin`, `Bin 0 -> 9 bytes`.
+priv fn is_stat_count(s: str) -> bool {
+    if s == "Unmerged" || s == "Bin" || s.starts_with("Bin ") { return true }
+    let n = find_at(s, " ") ?? s.len()
+    if !all_digits(s[..n]) { return false }
+    if n == s.len() { return true }
+    for i in n + 1..s.len() {
+        if s.byte(i) != '+' && s.byte(i) != '-' { return false }
+    }
+    n + 1 < s.len()
+}
+
+priv fn stat_line(l: str) -> Option<StatLine> {
+    if find_at(l, "\t") is .Some(tab) {
+        let status: view str = l[..tab]
+        let rest: view str = l[tab + 1..]
+        let next = find_at(rest, "\t")
+        let path: view str = rest[..next ?? rest.len()]
+        let numstat = next.is_some() && (status == "-" || all_digits(status)) && (path == "-" || all_digits(path))
+        let is = path.len() > 0 && (is_status(status) || is_raw_status(status) || numstat)
+        return if is { .Some(.File) } else { .None }
+    }
+    if !l.starts_with(" ") { return if is_pathlike(l) { .Some(.Name) } else { .None } }
+    let rest: view str = l[1..]
+    let share: view str = trimmed_start(rest)
+    if find_at(share, "% ") is .Some(cut) {
+        if find_at(share[..cut], ".") is .Some(dot) {
+            let is = all_digits(share[..dot]) && all_digits(share[dot + 1..cut]) && cut + 2 < share.len()
+            return if is { .Some(.File) } else { .None }
+        }
+    }
+    if rest.starts_with(" ") { return .None }
+    if find_at(rest, " file") is .Some(cut) {
+        if all_digits(rest[..cut]) {
+            let from = if rest[cut + 5..].starts_with("s") { cut + 6 } else { cut + 5 }
+            let tail: view str = rest[from..]
+            return if tail == " changed" || tail.starts_with(" changed, ") { .Some(.Summary) } else { .None }
+        }
+    }
+    if starts_with_any(rest, ["create mode ", "delete mode ", "mode change ", "rename ", "copy ", "rewrite "]) {
+        return .Some(.Extra)
+    }
+    let .Some(bar) = find_last(rest, " | ") else { return .None }
+    if is_stat_count(trimmed_start(rest[bar + 3..])) { .Some(.File) } else { .None }
+}
+
+/// A paragraph: the lines `from..to`.
+@derive(Copy)
+priv struct Para { from: u64, to: u64 }
+
+/// The diffstat closing a message, if git wrote one, as the lines it takes.
+///
+/// Conservative, so that no prose is fenced. The block is the whole last
+/// paragraph under the message, or what follows the `---` that `-p --stat`
+/// writes straight under it, and every line of it has a diffstat's shape. A
+/// message's own lines never have: git indents them four columns. Then one
+/// of: the `---`; the summary line; two file lines; or, under a commit's
+/// headers and an indented message, one file line, or bare paths.
+priv fn stat_block(lines: [str], paras: [Para], body: u64) -> Option<Para> {
+    if paras.len() <= body { return .None }
+    let last = paras[paras.len() - 1]
+    let at = last.from
+    while at < last.to && lines[at] != "---" { at += 1 }
+    let ruled = at < last.to
+    if !ruled { at = last.from }
+    let summaries: u64 = 0
+    let files: u64 = 0
+    let named: u64 = 0
+    let shapes: u64 = 0
+    let all_spaced = true
+    for i in (if ruled { at + 1 } else { at })..last.to {
+        let .Some(shape) = stat_line(lines[i]) else { return .None }
+        shapes += 1
+        match shape {
+            .Summary => { summaries += 1 },
+            .File => { files += 1 },
+            .Name => { named += 1 },
+            .Extra => {},
+        }
+        if !has_space(lines[i]) { all_spaced = false }
+    }
+    // Bare paths are not mixed into the other shapes. And a path with a
+    // space in it is one only beside a path with none.
+    if named > 0 && (named < shapes || all_spaced) { return .None }
+    let is = if ruled {
+        files + summaries > 0
+    } else {
+        let above = paras.len() - 1 > body
+        let under = body == 1 && above
+        for p in paras[body..paras.len() - 1] {
+            for i in p.from..p.to {
+                if indent_cols(lines[i]) < 4 { under = false }
+            }
+        }
+        summaries == 1 || files >= 2 || (under && files + named > 0)
+    }
+    if is { .Some(Para { from: at, to: last.to }) } else { .None }
+}
+
+/// Where the trailer run of `p` starts: its closing trailer-shaped lines.
+priv fn trailers_from(lines: [str], p: Para) -> u64 {
+    let from = p.to
+    while from > p.from && is_trailer_line(trimmed(lines[from - 1])) { from -= 1 }
+    from
+}
+
+/// Write `lines`, a commit's headers and message or any prose around a bare
+/// diff, as markdown.
+///
+/// Paragraphs reflow, because a commit body is prose hard-wrapped at 72
+/// columns. Two kinds are records instead, one per line, joined with hard
+/// breaks: the header block git writes unindented under `commit`, and the
+/// trailer run closing a message, when it is not in the subject's paragraph.
+/// Inside a paragraph an indented line (four columns or more deeper than the
+/// text it sits under) and a `#` comment line are records too. A record is
+/// shown exactly as written.
+///
+/// The few line starts that open a block are escaped; everything inline
+/// (`code`, *emphasis*, links) keeps working, and so do lists. Smart
+/// punctuation's dashes do not, nor raw HTML: `settle` sees to that.
+priv fn emit_message(
+    move lines: Vec<str>,
+    mut out: str,
+    events: str -> Vec<Seen>,
+    definitions: str -> Vec<u64>,
+) {
+    // A lone CR is a line ending to the markdown parser but not to a diff's
+    // lines, so the line start after one was never neutralized. It is shown
+    // as the space it looks like.
+    for i in 0..lines.len() {
+        if lines[i].contains("\r") { lines[i] = lines[i].replace("\r", " ") }
+    }
+    let paras: Vec<Para> = []
+    let from: u64 = 0
+    for i in 0..=lines.len() {
+        if i < lines.len() && !is_blank(lines[i]) { continue }
+        if from < i { paras.push(Para { from: from, to: i }) }
+        from = i + 1
+    }
+    let header = paras.len() > 0
+    if header {
+        for i in paras[0].from..paras[0].to {
+            if !is_header_line(lines[i]) { header = false }
+        }
+    }
+    let body: u64 = if header { 1 } else { 0 }
+    // What git wrote under the message is no part of it, and is taken off
+    // before the message is measured.
+    let stat = stat_block(lines, paras, body)
+    if stat is .Some(s) {
+        let last = paras[paras.len() - 1]
+        paras.truncate(paras.len() - 1)
+        if s.from > last.from { paras.push(Para { from: last.from, to: s.from }) }
+    }
+    // The message's own indent, from which a deeper line counts as indented.
+    let base = std.u64.MAX
+    for i in body..paras.len() {
+        for j in paras[i].from..paras[i].to { base = std.num.min(base, indent_cols(lines[j])) }
+    }
+    if base == std.u64.MAX { base = 0 }
+    for i in 0..paras.len() {
+        let p = paras[i]
+        let trailers = if i == 0 && header {
+            p.from
+        } else if i + 1 == paras.len() && i > body {
+            trailers_from(lines, p)
+        } else {
+            p.to
+        }
+        // An indented line is measured from the text it sits under: the
+        // message, or the list item it continues.
+        let item: Option<u64> = .None
+        let records: Vec<bool> = []
+        for j in p.from..p.to {
+            let cols = indent_cols(lines[j])
+            if item is .Some(text) && cols < text { item = .None }
+            let text: view str = trimmed_start(lines[j])
+            let is = j >= trailers || cols >= (item ?? base) + 4 || text.starts_with("#")
+            let marker = list_marker(text)
+            if !is && marker > 0 { item = .Some(cols + marker) }
+            records.push(is)
+        }
+        let plan = Plan {}
+        for j in 0..records.len() {
+            let line: view str = trimmed(lines[p.from + j])
+            if records[j] { record_safe(line, mut plan) } else { block_safe(line, mut plan) }
+            // A hard break around a record. Where the parser would not read
+            // it as one, `settle` takes it out again.
+            if j + 1 < records.len() && (records[j] || records[j + 1]) {
+                plan_set(mut plan, plan.base.len(), .Break)
+            }
+            plan.base.push("\n")
+        }
+        escape_dashes(mut plan)
+        out.push(settle(move plan, events, definitions))
+        out.push("\n")
+    }
+    if stat is .Some(s) {
+        let block = ""
+        for i in s.from..s.to {
+            if i > s.from { block.push("\n") }
+            block.push(lines[i])
+        }
+        push_fenced(mut out, block)
+    }
+}

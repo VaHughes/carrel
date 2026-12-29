@@ -1,0 +1,135 @@
+/// What the diff tests share: the recorded parser, and a reading of the
+/// markdown good enough to find the blocks `to_markdown` wrote.
+namespace carrel_core.diff
+
+/// Events as `diff_answers_tests.blood` spells them.
+priv struct Recorded { seen: str, shown: Vec<str> = [] }
+
+/// `12-34`, as a range.
+priv fn range_in(s: str) -> Run {
+    let dash = s.find("-") ?? 0
+    Run { start: (try s[..dash].parse_u64()).ok() ?? 0, end: (try s[dash + 1..].parse_u64()).ok() ?? 0 }
+}
+
+priv fn replayed(r: Recorded, text: str) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    let shown: u64 = 0
+    for word in r.seen.split(" ") {
+        if word.is_empty() { continue }
+        let at = range_in(word[1..].clone())
+        let mark: Mark = match word.byte(0) {
+            'T' | 't' => .Text,
+            'C' => .Code,
+            'H' => .Html,
+            'M' => .Math,
+            'S' => .SoftBreak,
+            'B' => .HardBreak,
+            'W' => .WikiLink,
+            'A' => .AutoLink,
+            'L' => .Link,
+            'E' => .Embed,
+            'I' => .Image,
+            'F' => .CodeBlock,
+            'O' => .Open,
+            'l' => .LinkEnd,
+            'i' => .ImageEnd,
+            'f' => .CodeBlockEnd,
+            'o' => .Close,
+            _ => .Other,
+        }
+        let says = ""
+        if word.byte(0) == 'T' { says = text[at.start..at.end].clone() }
+        if word.byte(0) == 't' {
+            says = r.shown[shown].clone()
+            shown += 1
+        }
+        out.push(Seen { mark: mark, at: at, text: says })
+    }
+    out
+}
+
+/// `to_markdown` with the Rust parser's recorded answers. A question nothing
+/// was recorded for fails the test: the port asks what the Rust build asks.
+priv fn markdown(src: str) -> str {
+    let unknown: Vec<str> = []
+    let unlisted: Vec<str> = []
+    let md = to_markdown(src, { text =>
+        match recorded_events(text) {
+            .Some(r) => replayed(r, text),
+            .None => {
+                unknown.push(text.clone())
+                []
+            }
+        }
+    }, { text =>
+        match recorded_definitions(text) {
+            .Some(d) => d,
+            .None => {
+                unlisted.push(text.clone())
+                []
+            }
+        }
+    })
+    let none: Vec<str> = []
+    assert unknown == none
+    assert unlisted == none
+    md
+}
+
+/// The fenced blocks of `md`, and its lines outside them. `to_markdown` starts
+/// its fences at the line's start and escapes every other line that could
+/// open one, so this needs no parser.
+priv struct Blocks { fences: Vec<str> = [], outside: Vec<str> = [] }
+
+priv fn blocks(md: str) -> Blocks {
+    let out = Blocks {}
+    let fence = ""
+    let body = ""
+    for line in std.text.lines(md) {
+        if !fence.is_empty() {
+            if line == fence {
+                out.fences.push(body.clone())
+                fence = ""
+                body = ""
+            } else { body.push("$line\n") }
+        } else if line.starts_with("```") {
+            let ticks: u64 = 0
+            while ticks < line.len() && line.byte(ticks) == '`' { ticks += 1 }
+            fence = "`".repeat(ticks)
+        } else { out.outside.push(line.clone()) }
+    }
+    // An open fence would take the rest of the document with it.
+    assert fence == ""
+    out
+}
+
+priv fn fences(src: str) -> Vec<str> { blocks(markdown(src)).fences }
+
+/// The headings of `md`, their marks and escapes taken off.
+priv fn headings_of(md: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in blocks(md).outside {
+        let level: u64 = 0
+        while level < line.len() && line.byte(level) == '#' { level += 1 }
+        if level == 0 || !line[level..].starts_with(" ") { continue }
+        let text = ""
+        let i = level + 1
+        while i < line.len() {
+            if line.byte(i) == '\\' && i + 1 < line.len() { i += 1 }
+            let n = std.text.decode_char(line, i).len
+            text.push(line[i..i + n])
+            i += n
+        }
+        out.push(text)
+    }
+    out
+}
+
+priv fn headings(src: str) -> Vec<str> { headings_of(markdown(src)) }
+
+/// One commit whose message is `msg`, indented as git indents it.
+priv fn commit_of(msg: str) -> str {
+    let s = "commit 0abcdef0123456789abcdef0123456789abcdef\nAuthor: A\n\n"
+    for l in msg.split("\n") { s.push("    $l\n") }
+    s
+}
