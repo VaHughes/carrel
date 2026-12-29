@@ -1,0 +1,310 @@
+/// A graph on the canvas: merman-ascii's `graph/draw.rs` and
+/// `graph/routing/cell.rs`. Copyright (c) 2026 merman contributors, MIT OR
+/// Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.graph
+
+/// The graph as text, at most `max_cells` cells of it.
+pub fn draw(g: Graph, max_cells: i64) -> str fails { diagram_art.Refused } {
+    if g.nodes.is_empty() { return "" }
+    let t = Topology.of(g)
+    let l = layout(g, t)
+    let .Some(found) = routes(g, t, l) else { fail .NotDrawable }
+    let w: i64 = 0
+    let h: i64 = 0
+    for b in l.boxes {
+        w = std.num.max(w, b.x + b.w)
+        h = std.num.max(h, b.y + b.h)
+    }
+    for f in l.frames {
+        w = std.num.max(w, f.x + f.w)
+        h = std.num.max(h, f.y + f.h)
+    }
+    for r in found {
+        let e = r.extent()
+        w = std.num.max(w, e.0)
+        h = std.num.max(h, e.1)
+    }
+    if h > 0 && w > max_cells / h { fail .TooLarge }
+
+    let v = diagram_art.Canvas.new(w, h)
+    for f in l.frames { draw_frame(mut v, f) }
+    for i in 0..l.boxes.len() { draw_box(mut v, l.boxes[i], l.labels[i]) }
+    let routed: Vec<bool> = Vec.filled((w * h).to_u64(), false)
+    for r in found { for s in r.steps { draw_step(mut v, mut routed, s) } }
+
+    let turn = match g.dir { .Left => Turn.Across, .Up => Turn.Over, _ => Turn.Not }
+    if turn != .Not { v = turned(v, turn) }
+    for i in 0..l.boxes.len() {
+        let shape = l.boxes[i].shape
+        if shape != .StateStart && shape != .StateEnd && shape != .Choice { relabel(mut v, l.boxes[i], l.labels[i], turn) }
+    }
+    for r in found { if r.note is .Some(n) { draw_note(mut v, n, turn) } }
+    for f in l.frames { if !f.divider { draw_title(mut v, f, turn) } }
+    v.finish(false)
+}
+
+/// How the drawing is turned over once it is done.
+@derive(Copy, Eq)
+priv enum Turn { Not, Across, Over }
+
+priv fn turned(v: diagram_art.Canvas, turn: Turn) -> diagram_art.Canvas {
+    let out = diagram_art.Canvas.new(v.width, v.height)
+    for y in 0..v.height {
+        for x in 0..v.width {
+            let .Some(c) = v.get(x, y) else { continue }
+            if turn == .Across {
+                out.set(diagram_art.less(v.width - x, diagram_art.char_cells(c)), y, mirrored(c))
+            } else {
+                out.set(x, v.height - 1 - y, flipped(c))
+            }
+        }
+    }
+    out
+}
+
+priv fn mirrored(c: u32) -> u32 {
+    match c {
+        '>' => '<', '<' => '>', '▷' => '◁', '◁' => '▷', '►' => '◄', '◄' => '►', '/' => '\\', '\\' => '/',
+        '┌' => '┐', '┐' => '┌', '└' => '┘', '┘' => '└', '├' => '┤', '┤' => '├',
+        '╭' => '╮', '╮' => '╭', '╰' => '╯', '╯' => '╰', '⌜' => '⌝', '⌝' => '⌜', '⌞' => '⌟', '⌟' => '⌞',
+        '(' => ')', ')' => '(',
+        _ => c,
+    }
+}
+
+priv fn flipped(c: u32) -> u32 {
+    match c {
+        '^' => 'v', 'v' => '^', '▲' => '▼', '▼' => '▲', '/' => '\\', '\\' => '/',
+        '┌' => '└', '└' => '┌', '┐' => '┘', '┘' => '┐', '┬' => '┴', '┴' => '┬',
+        '╭' => '╰', '╰' => '╭', '╮' => '╯', '╯' => '╮', '⌜' => '⌞', '⌞' => '⌜', '⌝' => '⌟', '⌟' => '⌝',
+        _ => c,
+    }
+}
+
+priv fn draw_frame(mut v: diagram_art.Canvas, f: Frame) {
+    if f.divider {
+        if f.rule is .Some(r) { v.hline(r.0, r.1 + 1, f.y, '┄') }
+        return
+    }
+    v.frame(f.x, f.y, f.right(), f.bottom(), ['┌', '┐', '└', '┘'], '─', '│')
+}
+
+const SQUARE: [u32; 4] = ['┌', '┐', '└', '┘']
+const ROUND: [u32; 4] = ['╭', '╮', '╰', '╯']
+
+priv fn draw_box(mut v: diagram_art.Canvas, b: Box, label: Label) {
+    let right = b.right()
+    let bottom = b.bottom()
+    match b.shape {
+        .Rect => boxed(mut v, b, label, SQUARE)
+        .Rounded => boxed(mut v, b, label, ROUND)
+        .Circle => boxed(mut v, b, label, ['◯', '◯', '◯', '◯'])
+        .DoubleCircle => boxed(mut v, b, label, ['◎', '◎', '◎', '◎'])
+        .Stadium => boxed(mut v, b, label, if b.h == 3 { ['(', ')', '(', ')'] } else { ROUND })
+        .Hexagon => boxed(mut v, b, label, ['⌜', '⌝', '⌞', '⌟'])
+        .Asymmetric => boxed(mut v, b, label, ['▷', '┐', '▷', '┘'])
+        .Trapezoid => boxed(mut v, b, label, ['/', '\\', '└', '┘'])
+        .TrapezoidAlt => boxed(mut v, b, label, ['┌', '┐', '\\', '/'])
+        .Diamond => {
+            v.paint(b.x, b.y, '╭')
+            v.paint(right, b.y, '╮')
+            v.paint(b.x, b.y + 1, '╭')
+            v.paint(right, b.y + 1, '╮')
+            v.paint(b.x, b.mid_y(), '<')
+            v.paint(right, b.mid_y(), '>')
+            v.paint(b.x, bottom - 1, '╰')
+            v.paint(right, bottom - 1, '╯')
+            v.paint(b.x, bottom, '╰')
+            v.paint(right, bottom, '╯')
+            v.hline(b.x + 1, right, b.y, '─')
+            v.hline(b.x + 1, right, bottom, '─')
+            write_label(mut v, b, label)
+        }
+        .Subroutine => {
+            boxed(mut v, b, label, SQUARE)
+            if b.w > 5 {
+                v.vline(b.x + 2, b.y + 1, bottom, '│')
+                v.vline(right - 2, b.y + 1, bottom, '│')
+                for x in b.x + 3..right - 2 { v.set(x, b.y + 2, ' ') }
+            }
+            write_label(mut v, b, label)
+        }
+        .Cylinder => {
+            boxed(mut v, b, label, ROUND)
+            if b.h > 3 { v.hline(b.x + 1, right, b.y + 1, '─') }
+            for x in b.x + 1..right { v.set(x, b.y + 2, ' ') }
+            write_label(mut v, b, label)
+        }
+        .LeanRight => lean(mut v, b, label, true)
+        .LeanLeft => lean(mut v, b, label, false)
+        .Datastore => {
+            boxed(mut v, b, label, SQUARE)
+            v.vline(b.x, b.y + 1, bottom, ' ')
+            v.vline(right, b.y + 1, bottom, ' ')
+        }
+        .Document => {
+            boxed(mut v, b, label, SQUARE)
+            for x in b.x..right + 1 { v.paint(x, bottom, if x >= right - 2 { '/' } else { '~' }) }
+        }
+        .StateStart | .StateEnd => {
+            boxed(mut v, b, label, ROUND)
+            v.paint(b.mid_x(), b.mid_y(), if b.shape == .StateStart { '●' } else { '◎' })
+        }
+        .ForkJoinAcross | .ForkJoinDown => {
+            v.frame(b.x, b.y, right, bottom, SQUARE, '━', '┃')
+            write_label(mut v, b, label)
+        }
+        .Choice => {
+            let x = b.mid_x()
+            v.paint(x - 1, b.y, '/')
+            v.paint(x + 1, b.y, '\\')
+            v.paint(b.x, b.mid_y(), '<')
+            v.paint(right, b.mid_y(), '>')
+            v.paint(x - 1, bottom, '\\')
+            v.paint(x + 1, bottom, '/')
+        }
+    }
+}
+
+priv fn boxed(mut v: diagram_art.Canvas, b: Box, label: Label, corners: [u32; 4]) {
+    v.frame(b.x, b.y, b.right(), b.bottom(), corners, '─', '│')
+    write_label(mut v, b, label)
+}
+
+priv fn lean(mut v: diagram_art.Canvas, b: Box, label: Label, rightward: bool) {
+    let bottom = b.bottom()
+    let slant = std.num.min(b.h - 1, diagram_art.less(b.w, 2))
+    let up: u32 = if rightward { '/' } else { '\\' }
+    let back: u32 = if rightward { '\\' } else { '/' }
+    let left = if rightward { b.x } else { b.x + slant }
+    let right = if rightward { diagram_art.less(b.right(), slant) } else { b.right() }
+    let low_left = if rightward { b.x + slant } else { b.x }
+    let low_right = if rightward { b.right() } else { diagram_art.less(b.right(), slant) }
+    v.paint(left, b.y, up)
+    v.paint(right, b.y, back)
+    v.paint(low_left, bottom, back)
+    v.paint(low_right, bottom, up)
+    v.hline(left + 1, right, b.y, '─')
+    v.hline(low_left + 1, low_right, bottom, '─')
+    for y in b.y + 1..bottom {
+        let shift = (y - b.y) * slant / std.num.max(bottom - b.y, 1)
+        let from = if rightward { left + shift } else { diagram_art.less(left, shift) }
+        let to = if rightward { right + shift } else { diagram_art.less(right, shift) }
+        v.paint(from, y, up)
+        v.paint(to, y, back)
+        for x in from + 1..to { v.set(x, y, ' ') }
+    }
+    write_label(mut v, b, label)
+}
+
+/// The cell a label line starts at, and the row of the first line.
+priv fn label_x(b: Box, line: view str) -> i64 { b.x + diagram_art.less((b.w - 1) / 2 + 1, (diagram_art.cells(line) + 1) / 2) }
+priv fn label_y(b: Box, label: Label) -> i64 { b.y + 1 + diagram_art.less(b.h - 2, label.height()) / 2 }
+
+priv fn write_label(mut v: diagram_art.Canvas, b: Box, label: Label) {
+    let y = label_y(b, label)
+    for line in label.lines {
+        v.write(label_x(b, line), y, line)
+        y += 2
+    }
+}
+
+/// Where a line of text starts once the drawing is turned over.
+priv fn turned_x(v: diagram_art.Canvas, turn: Turn, x: i64, line: view str) -> i64 {
+    if turn == .Across { diagram_art.less(diagram_art.less(v.width, x), diagram_art.cells(line)) } else { x }
+}
+
+/// Writes a label again over the lines that crossed it, its rows in reading
+/// order however the drawing was turned.
+priv fn relabel(mut v: diagram_art.Canvas, b: Box, label: Label, turn: Turn) {
+    let top = label_y(b, label)
+    let y = top
+    for line in label.lines {
+        let x = turned_x(v, turn, label_x(b, line), line)
+        let row = if turn == .Over { diagram_art.less(v.height - 1, y) } else { y }
+        for i in 0..diagram_art.cells(line) { v.set(x + i, row, ' ') }
+        y += 2
+    }
+    y = if turn == .Over { diagram_art.less(v.height - 1, y - 2) } else { top }
+    for line in label.lines {
+        v.write(turned_x(v, turn, label_x(b, line), line), y, line)
+        y += 2
+    }
+}
+
+priv fn draw_title(mut v: diagram_art.Canvas, f: Frame, turn: Turn) {
+    let y = f.y + 1
+    if turn == .Over { y = diagram_art.less(v.height - 1, y + (f.title.lines.len().to_i64() - 1) * 2) }
+    for line in f.title.lines {
+        let w = diagram_art.cells(line)
+        if w <= diagram_art.less(f.w, 2) {
+            let x = std.num.max(diagram_art.less(f.x + (f.w - 1) / 2, w / 2), f.x + 1)
+            v.write(turned_x(v, turn, x, line), y, line)
+        }
+        y += 2
+    }
+}
+
+priv fn draw_note(mut v: diagram_art.Canvas, n: Note, turn: Turn) {
+    let count = n.lines.len()
+    let x = if turn == .Across { diagram_art.less(diagram_art.less(v.width, n.x), n.width) } else { n.x }
+    let y = if turn == .Over { diagram_art.less(v.height, n.y + count.to_i64()) } else { n.y }
+    for i in 0..count {
+        let k = if turn == .Over { count - 1 - i } else { i }
+        let at = x + diagram_art.less(n.width, diagram_art.cells(n.lines[k])) / 2
+        for c in n.lines[k].chars() {
+            if c != ' ' { v.paint(at, y + i.to_i64(), c) }
+            at += diagram_art.char_cells(c)
+        }
+    }
+}
+
+priv fn draw_step(mut v: diagram_art.Canvas, mut routed: Vec<bool>, s: Step) {
+    if s.fixed {
+        v.paint(s.x, s.y, s.c)
+        return
+    }
+    let .Some(old) = v.get(s.x, s.y) else { return }
+    let i = (s.y * v.width + s.x).to_u64()
+    v.paint(s.x, s.y, if routed[i] || is_head(old) { crossing(old, s.c) } else { s.c })
+    routed[i] = true
+}
+
+/// Is it drawn as an arrow head? A letter `v` counts, as it does in Rust.
+priv fn is_head(c: u32) -> bool {
+    c == '►' || c == '◄' || c == '▲' || c == '▼' || c == '>' || c == '<' || c == '^' || c == 'v'
+}
+
+const UP: u32 = 1
+const RIGHT: u32 = 2
+const DOWN: u32 = 4
+const LEFT: u32 = 8
+
+priv fn arms(c: u32) -> u32 {
+    match c {
+        '─' | '┄' | '━' => LEFT | RIGHT,
+        '│' | '┆' | '┃' => UP | DOWN,
+        '┌' | '╭' => RIGHT | DOWN,
+        '┐' | '╮' => LEFT | DOWN,
+        '└' | '╰' => UP | RIGHT,
+        '┘' | '╯' => UP | LEFT,
+        '├' => UP | RIGHT | DOWN,
+        '┤' => UP | DOWN | LEFT,
+        '┬' => RIGHT | DOWN | LEFT,
+        '┴' => UP | RIGHT | LEFT,
+        '┼' => UP | RIGHT | DOWN | LEFT,
+        _ => 0,
+    }
+}
+
+/// What a cell shows where a line meets what is there already.
+pub fn crossing(old: u32, new: u32) -> u32 {
+    if old == ' ' || old == new || is_head(new) { return new }
+    if new == ' ' || is_head(old) { return old }
+    if arms(old) == 0 || arms(new) == 0 { return new }
+    match arms(old) | arms(new) {
+        10 => '─', 5 => '│', 6 => '┌', 12 => '┐', 3 => '└', 9 => '┘',
+        7 => '├', 13 => '┤', 14 => '┬', 11 => '┴',
+        _ => '┼',
+    }
+}

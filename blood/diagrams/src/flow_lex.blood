@@ -1,0 +1,639 @@
+/// A flowchart's words: merman-core's `flowchart/{lexer,lex,text,link}.rs`.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+///
+///  The order in which the readings are tried is the grammar: `x--` is an arrow
+/// before it is a name. Whatever fits none of them ends the parse.
+namespace diagram_art.flow
+
+/// What joins two nodes. `arrow` and `stroke` are `None` when there is no
+/// drawing of them.
+@derive(Copy, Eq, Show)
+priv struct Link {
+    arrow: Option<bool> = .Some(true),
+    stroke: Option<diagram_art.graph.Stroke> = .Some(.Normal),
+    length: u64 = 1,
+}
+
+@derive(Eq, Show)
+priv enum Tok {
+    Sep, Header, Direction(diagram_art.graph.Dir), Turn(diagram_art.graph.Dir), Style(str),
+    /// A statement that changes no drawing.
+    Quiet,
+    Links(Vec<u64>), Data(str), Subgraph, Title(Heading), End, Class, Label(Label), EdgeId(str),
+    Id(str), Amp, Arrow(Link), EdgeLabel(str),
+}
+
+@derive(Eq, Show)
+priv struct Heading { id: str = "", title: str = "", same: bool = true }
+
+@derive(Eq, Show)
+priv struct Label { shape: diagram_art.graph.Shape, text: str }
+
+@derive(Copy, Eq)
+priv enum Line { Normal, Thick, Dotted, Hidden }
+
+priv struct Lexer { at: u64 = 0, header: bool = false, toks: Vec<Tok> = [] }
+
+/// JavaScript's idea of white space.
+priv fn is_blank(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
+}
+
+priv fn past_blanks(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !is_blank(d.c) { break }
+        i += d.len
+    }
+    i
+}
+
+priv fn tidy(s: view str) -> str {
+    let from = past_blanks(s, 0)
+    let end = s.len()
+    while end > from {
+        let at = s.floor_char_boundary(end - 1)
+        if !is_blank(std.text.decode_char(s, at).c) { break }
+        end = at
+    }
+    s[from..end].clone()
+}
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+priv fn keyword_at(s: view str, at: u64, word: str) -> bool {
+    if !s.matches_at(at, word) { return false }
+    let end = at + word.len()
+    end >= s.len() || !(is_word(s.byte(end)) || s.byte(end) == '-')
+}
+
+priv fn read_words(s: view str) -> Vec<Tok> fails { diagram_art.Refused } {
+    let l = Lexer {}
+    while l.at < s.len() { next_word(s, mut l)? }
+    std.mem.take(mut l.toks)
+}
+
+priv fn skip_gap(s: view str, mut l: Lexer) {
+    while l.at < s.len() && (s.byte(l.at) == ' ' || s.byte(l.at) == '\t' || s.byte(l.at) == '\r') { l.at += 1 }
+}
+
+priv fn next_word(s: view str, mut l: Lexer) fails { diagram_art.Refused } {
+    if arrow(s, mut l)? { return }
+    if separator(s, mut l) { return }
+    skip_gap(s, mut l)
+    if l.at >= s.len() || separator(s, mut l) { return }
+    if s.matches_at(l.at, "%%") {
+        while l.at < s.len() && s.byte(l.at) != '\n' { l.at += 1 }
+        if l.at < s.len() {
+            l.at += 1
+            l.header = false
+            l.toks.push(.Sep)
+        }
+        return
+    }
+    if keyword_at(s, l.at, "direction") { return turn(s, mut l)? }
+    if keyword_at(s, l.at, "style") {
+        let rest = statement(s, mut l, 5)
+        let words = diagram_art.words_of(rest)
+        if words.is_empty() { fail .NotDrawable }
+        let target = first_word(rest)
+        l.toks.push(.Style(move target))
+        return
+    }
+    if keyword_at(s, l.at, "classDef") {
+        if diagram_art.is_blank(statement(s, mut l, 8)) { fail .NotDrawable }
+        l.toks.push(.Quiet)
+        return
+    }
+    if keyword_at(s, l.at, "class") {
+        let rest = diagram_art.trimmed(statement(s, mut l, 5)).to_owned()
+        if first_word(rest).len() == rest.len() { fail .NotDrawable }
+        l.toks.push(.Quiet)
+        return
+    }
+    if keyword_at(s, l.at, "click") {
+        if !click_reads(statement(s, mut l, 5)) { fail .NotDrawable }
+        l.toks.push(.Quiet)
+        return
+    }
+    if keyword_at(s, l.at, "linkStyle") { return link_style(s, mut l)? }
+    if s.matches_at(l.at, "@{") { return shape_data(s, mut l)? }
+    for word in ["flowchart-elk", "swimlane-beta", "flowchart", "graph"] {
+        if keyword_at(s, l.at, word) {
+            l.at += word.len()
+            l.header = true
+            l.toks.push(.Header)
+            return
+        }
+    }
+    if keyword_at(s, l.at, "subgraph") {
+        l.at += 8
+        l.toks.push(.Subgraph)
+        return heading(s, mut l)?
+    }
+    if keyword_at(s, l.at, "end") {
+        l.at += 3
+        l.toks.push(.End)
+        return
+    }
+    if s.matches_at(l.at, ":::") {
+        l.at += 3
+        l.toks.push(.Class)
+        return
+    }
+    if l.header && header_direction(s, mut l) { return }
+    l.header = false
+    if node_label(s, mut l)? { return }
+    let b = s.byte(l.at)
+    if is_word(b) {
+        let end = l.at
+        while end < s.len() && (is_word(s.byte(end)) || s.byte(end) == '-') { end += 1 }
+        if end < s.len() && s.byte(end) == '@' && !(end + 1 < s.len() && (s.byte(end + 1) == '{' || s.byte(end + 1) == '"')) {
+            l.toks.push(.EdgeId(s[l.at..end].clone()))
+            l.at = end + 1
+            return
+        }
+        return name(s, mut l)
+    }
+    if b == '&' {
+        l.at += 1
+        l.toks.push(.Amp)
+        return
+    }
+    fail .NotDrawable
+}
+
+priv fn name(s: view str, mut l: Lexer) {
+    let from = l.at
+    l.at += 1
+    while l.at < s.len() {
+        let b = s.byte(l.at)
+        let next: u8 = if l.at + 1 < s.len() { s.byte(l.at + 1) } else { 0 }
+        let part = is_word(b) || (b == '-' && next != '-' && next != '.') || (b == '.' && next != '-')
+        if !part { break }
+        l.at += 1
+    }
+    l.toks.push(.Id(s[from..l.at].clone()))
+}
+
+/// A line feed before the rest of an arrow does not end the statement.
+priv fn separator(s: view str, mut l: Lexer) -> bool {
+    let b = s.byte(l.at)
+    if b != '\n' && b != ';' { return false }
+    if b == '\n' {
+        let i = l.at + 1
+        while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\r') { i += 1 }
+        let at = i
+        if i < s.len() && (s.byte(i) == 'o' || s.byte(i) == 'x' || s.byte(i) == '<') { at = i + 1 }
+        if s.matches_at(i, "~~~") || s.matches_at(at, "==") || s.matches_at(at, "--") || s.matches_at(at, "-.") {
+            l.at = i
+            return false
+        }
+    }
+    l.at += 1
+    l.header = false
+    l.toks.push(.Sep)
+    true
+}
+
+priv fn direction_of(word: str) -> Option<diagram_art.graph.Dir> {
+    match word {
+        "TB" | "TD" => .Some(.Down)
+        "BT" => .Some(.Up)
+        "LR" => .Some(.Right)
+        "RL" => .Some(.Left)
+        _ => .None
+    }
+}
+
+priv fn header_direction(s: view str, mut l: Lexer) -> bool {
+    for word in ["TB", "TD", "BT", "LR", "RL"] {
+        if keyword_at(s, l.at, word) {
+            if direction_of(word) is .Some(d) { l.toks.push(.Direction(d)) }
+            l.at += 2
+            l.header = false
+            return true
+        }
+    }
+    let d: diagram_art.graph.Dir = match s.byte(l.at) {
+        '>' => .Right
+        '<' => .Left
+        '^' => .Up
+        'v' => .Down
+        _ => return false
+    }
+    let next = l.at + 1
+    if next < s.len() && (is_word(s.byte(next)) || s.byte(next) == '-') { return false }
+    l.at = next
+    l.header = false
+    l.toks.push(.Direction(d))
+    true
+}
+
+priv fn turn(s: view str, mut l: Lexer) fails { diagram_art.Refused } {
+    l.at += 9
+    skip_gap(s, mut l)
+    let from = l.at
+    while l.at < s.len() && !std.text.is_ascii_space(s.byte(l.at)) && s.byte(l.at) != ';' { l.at += 1 }
+    let word = s[from..l.at].clone()
+    while l.at < s.len() && s.byte(l.at) != '\n' && s.byte(l.at) != ';' { l.at += 1 }
+    let .Some(d) = direction_of(word) else { fail .NotDrawable }
+    l.toks.push(.Turn(d))
+}
+
+/// The rest of the statement after a keyword of `skip` bytes. A quoted line
+/// feed or `;` does not end it.
+priv fn statement(s: view str, mut l: Lexer, skip: u64) -> str {
+    l.at += skip
+    skip_gap(s, mut l)
+    let from = l.at
+    let quote: u8 = 0
+    while l.at < s.len() {
+        let b = s.byte(l.at)
+        if quote != 0 {
+            if b == '\\' && l.at + 1 < s.len() { l.at += 1 } else if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '\n' || b == ';' {
+            break
+        }
+        l.at += 1
+    }
+    l.at = std.num.min(l.at, s.len())
+    s[from..l.at].clone()
+}
+
+priv fn first_word(rest: view str) -> str {
+    let s = diagram_art.trimmed(rest).to_owned()
+    let i: u64 = 0
+    while i < s.len() && !std.text.is_ascii_space(s.byte(i)) { i += 1 }
+    s[0..i].clone()
+}
+
+priv fn past_word(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && !std.text.is_ascii_space(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn past_spaces(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && std.text.is_ascii_space(s.byte(i)) { i += 1 }
+    i
+}
+
+/// A `click` needs a node, and something to do.
+priv fn click_reads(s: view str) -> bool {
+    let from = past_spaces(s, 0)
+    let i = past_word(s, from)
+    if i == from { return false }
+    i = past_spaces(s, i)
+    let end = past_word(s, i)
+    if s.matches_at(i, "href") && end == i + 4 {
+        i = past_spaces(s, end)
+        return i < s.len() && s.byte(i) == '"'
+    }
+    if s.matches_at(i, "call") && end == i + 4 {
+        i = past_spaces(s, end)
+        return i < s.len() && s.byte(i) != '('
+    }
+    end > i
+}
+
+priv fn link_style(s: view str, mut l: Lexer) fails { diagram_art.Refused } {
+    let rest = statement(s, mut l, 9)
+    let from = past_spaces(rest, 0)
+    let at = past_word(rest, from)
+    if at == from { fail .NotDrawable }
+    let which: Vec<u64> = []
+    let given = rest[from..at].clone()
+    if given != "default" {
+        for part in diagram_art.split_byte(given, ',') {
+            let digits = part.clone()
+            if digits.starts_with("+") { digits = digits[1..digits.len()].clone() }
+            which.push(std.num.parse_u64(digits) catch { _ => fail .NotDrawable })
+        }
+    }
+    at = past_spaces(rest, at)
+    let shaped = rest.matches_at(at, "interpolate") && past_word(rest, at) == at + 11
+    // With nothing to apply, the numbers are not looked at.
+    let any = shaped && past_spaces(rest, at + 11) < rest.len()
+    if !any {
+        for part in diagram_art.split_byte(rest[at..rest.len()], ',') { if !diagram_art.is_blank(part) { any = true } }
+    }
+    if !any { which.clear() }
+    l.toks.push(.Links(move which))
+}
+
+/// `@{ .. }`, with a line feed inside quotes as `<br/>`.
+priv fn shape_data(s: view str, mut l: Lexer) fails { diagram_art.Refused } {
+    l.at += 2
+    let out = ""
+    let from = l.at
+    let quoted = false
+    while l.at < s.len() {
+        let b = s.byte(l.at)
+        if b == '"' { quoted = !quoted }
+        if b == '}' && !quoted {
+            out.push(s[from..l.at])
+            l.at += 1
+            l.toks.push(.Data(move out))
+            return
+        }
+        if b == '\n' && quoted {
+            out.push(s[from..l.at])
+            out.push("<br/>")
+            l.at += 1
+            skip_gap(s, mut l)
+            from = l.at
+        } else {
+            l.at += 1
+        }
+    }
+    fail .NotDrawable
+}
+
+/// What follows `subgraph` on its line.
+priv fn heading(s: view str, mut l: Lexer) fails { diagram_art.Refused } {
+    if l.at >= s.len() || s.byte(l.at) == '\n' || s.byte(l.at) == ';' || s.matches_at(l.at, "\r\n") { return }
+    let d = std.text.decode_char(s, l.at)
+    if is_blank(d.c) { l.at += d.len }
+    if l.at >= s.len() || s.byte(l.at) == '\n' || s.byte(l.at) == '\r' || s.byte(l.at) == ';' { return }
+    let from = l.at
+    let quoted = false
+    while l.at < s.len() {
+        let b = s.byte(l.at)
+        if b == '"' { quoted = !quoted } else if !quoted && (b == '\n' || b == '\r' || b == ';' || b == '[') { break }
+        l.at += 1
+    }
+    let h = Heading { id: s[from..l.at].clone(), title: s[from..l.at].clone() }
+    if l.at < s.len() && s.byte(l.at) == '[' {
+        l.at += 1
+        let start = l.at
+        quoted = false
+        while l.at < s.len() {
+            let b = s.byte(l.at)
+            if b == '"' { quoted = !quoted } else if !quoted && (b == ']' || b == '\n' || b == '\r') { break }
+            l.at += 1
+        }
+        h.same = false
+        h.title = s[start..l.at].clone()
+        let _ = label_text(h.title)?
+        if l.at < s.len() && s.byte(l.at) == ']' { l.at += 1 }
+    } else if h.id.contains("\"") && !(h.id.starts_with("\"") && h.id.ends_with("\"")) {
+        fail .NotDrawable
+    }
+    l.toks.push(.Title(move h))
+}
+
+/// Without quotes round all of it, and in them without backquotes.
+priv fn unquoted(raw: view str) -> str {
+    if !(raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"")) { return tidy(raw) }
+    let inner = raw[1..raw.len() - 1]
+    if inner.len() >= 2 && inner.starts_with("`") && inner.ends_with("`") { return tidy(inner[1..inner.len() - 1]) }
+    tidy(inner)
+}
+
+/// A label's text. Brackets have to be quoted, and quotes may not nest.
+priv fn label_text(raw: view str) -> str fails { diagram_art.Refused } {
+    let text = unquoted(raw)
+    if raw.starts_with("\"") && raw.ends_with("\"") {
+        if raw.len() < 2 { fail .NotDrawable }
+        let inner = raw[1..raw.len() - 1]
+        if inner.len() >= 2 && inner.starts_with("`") && inner.ends_with("`") { return move text }
+        let slashes: u64 = 0
+        for i in 0..inner.len() {
+            let b = inner.byte(i)
+            if b == '"' && slashes % 2 == 0 { fail .NotDrawable }
+            slashes = if b == '\\' { slashes + 1 } else { 0 }
+        }
+        return move text
+    }
+    for i in 0..text.len() {
+        match text.byte(i) {
+            '"' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => fail .NotDrawable
+            _ => {}
+        }
+    }
+    text
+}
+
+priv fn edge_text(raw: view str) -> str fails { diagram_art.Refused } {
+    if raw.is_empty() { fail .NotDrawable }
+    if raw.starts_with("\"`") {
+        if raw.len() < 5 || !raw.ends_with("`\"") { fail .NotDrawable }
+        let inner = raw[2..raw.len() - 2]
+        if inner.contains("`") || inner.contains("\"") { fail .NotDrawable }
+    } else if raw.starts_with("\"") {
+        if raw.len() < 3 || !raw.ends_with("\"") || raw[1..raw.len() - 1].contains("\"") { fail .NotDrawable }
+    } else if raw.contains("\"") {
+        fail .NotDrawable
+    }
+    unquoted(raw)
+}
+
+/// Where `close` is next, outside double quotes.
+priv fn closing(s: view str, from: u64, close: str) -> Option<u64> {
+    let i = from
+    while i + close.len() <= s.len() {
+        if s.matches_at(i, close) { return .Some(i) }
+        if s.byte(i) == '"' {
+            i += 1
+            while i < s.len() {
+                let b = s.byte(i)
+                i += 1
+                if b == '"' && s.byte(i - 2) != '\\' { break }
+            }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+priv struct Brackets { open: str, close: str, shape: diagram_art.graph.Shape }
+
+priv fn node_label(s: view str, mut l: Lexer) -> bool fails { diagram_art.Refused } {
+    let b = s.byte(l.at)
+    if b != '[' && b != '(' && b != '{' && b != '>' { return false }
+    if s.matches_at(l.at, "[\\") || s.matches_at(l.at, "[/") {
+        let leaning = s.byte(l.at + 1) == '\\'
+        let from = l.at + 2
+        let slash = closing(s, from, "/]")
+        let back = closing(s, from, "\\]")
+        let end: u64 = std.num.min(slash ?? std.u64.MAX, back ?? std.u64.MAX)
+        if end == std.u64.MAX { fail .NotDrawable }
+        let by_slash = s.byte(end) == '/'
+        let shape: diagram_art.graph.Shape = if leaning {
+            if by_slash { .TrapezoidAlt } else { .LeanLeft }
+        } else {
+            if by_slash { .LeanRight } else { .Trapezoid }
+        }
+        l.toks.push(.Label(Label { shape: shape, text: label_text(s[from..end])? }))
+        l.at = end + 2
+        return true
+    }
+    let kinds = [
+        Brackets { open: "(((", close: ")))", shape: .DoubleCircle },
+        Brackets { open: "{{", close: "}}", shape: .Hexagon },
+        Brackets { open: "[[", close: "]]", shape: .Subroutine },
+        Brackets { open: "(-", close: "-)", shape: .Rounded },
+        Brackets { open: "([", close: "])", shape: .Stadium },
+        Brackets { open: "[(", close: ")]", shape: .Cylinder },
+        Brackets { open: "((", close: "))", shape: .Circle },
+        Brackets { open: ">", close: "]", shape: .Asymmetric },
+        Brackets { open: "[", close: "]", shape: .Rect },
+        Brackets { open: "{", close: "}", shape: .Diamond },
+        Brackets { open: "(", close: ")", shape: .Rounded },
+    ]
+    for k in kinds {
+        if !s.matches_at(l.at, k.open) { continue }
+        let from = l.at + k.open.len()
+        let .Some(end) = closing(s, from, k.close) else { fail .NotDrawable }
+        if k.open == "[" && s.matches_at(from, "|borders:") {
+            if s.find_sub_in(from + 1, end, "|") is .Some(bar) { from = bar + 1 }
+        }
+        l.toks.push(.Label(Label { shape: k.shape, text: label_text(s[from..end])? }))
+        l.at = end + k.close.len()
+        return true
+    }
+    false
+}
+
+/// Where a link of this line ends, if one does at `from`.
+priv fn link_end(s: view str, from: u64, line: Line) -> Option<u64> {
+    let start = past_blanks(s, from)
+    if start >= s.len() { return .None }
+    let i = start
+    if line == .Hidden {
+        while i < s.len() && s.byte(i) == '~' { i += 1 }
+        return if i >= start + 3 { .Some(i) } else { .None }
+    }
+    if s.byte(i) == 'x' || s.byte(i) == 'o' || s.byte(i) == '<' { i += 1 }
+    let begin = i
+    if line == .Dotted {
+        if i < s.len() && s.byte(i) == '-' { i += 1 }
+        let dots = i
+        while i < s.len() && s.byte(i) == '.' { i += 1 }
+        if i == dots || i >= s.len() || s.byte(i) != '-' { return .None }
+        i += 1
+        return .Some(if i < s.len() && is_head(s.byte(i)) { i + 1 } else { i })
+    }
+    let dash: u8 = if line == .Thick { '=' } else { '-' }
+    while i < s.len() && s.byte(i) == dash { i += 1 }
+    if i < begin + 2 { return .None }
+    if i < s.len() && is_head(s.byte(i)) { return .Some(i + 1) }
+    if i >= begin + 3 { .Some(i) } else { .None }
+}
+
+priv fn is_head(b: u8) -> bool { b == 'x' || b == 'o' || b == '>' }
+
+/// What an arrow that ends in `end` is, having started with `start` if its
+/// label stands in the middle of it.
+priv fn link_of(end: view str, start: view str) -> Link fails { diagram_art.Refused } {
+    let last = end.byte(end.len() - 1)
+    let first = end.byte(0)
+    let both = (last == 'x' && first == 'x') || (last == '>' && first == '<') || (last == 'o' && first == 'o')
+    let line = if both { end[1..end.len() - 1] } else { end[0..end.len() - 1] }
+    let l = Link { length: std.num.max(line.len(), 1) - 1 }
+    if line.starts_with("=") { l.stroke = .Some(.Thick) }
+    if line.starts_with("~") { l.stroke = .None }
+    let dots: u64 = 0
+    for i in 0..line.len() { if line.byte(i) == '.' { dots += 1 } }
+    if dots > 0 {
+        l.stroke = .Some(.Dotted)
+        l.length = dots
+    }
+    l.arrow = if both { .None } else if last == '>' { .Some(true) } else if last == 'x' || last == 'o' { .None } else { .Some(false) }
+    if start.is_empty() { return l }
+    let drawn: Option<diagram_art.graph.Stroke> = if start.contains("=") { .Some(.Thick) } else if start.contains(".") { .Some(.Dotted) } else { .Some(.Normal) }
+    if drawn != l.stroke { fail .NotDrawable }
+    let head = start.byte(0)
+    if head == 'x' || head == 'o' || head == '<' {
+        let same = !both && ((head == '<' && last == '>') || (head != '<' && head == last))
+        if !same { fail .NotDrawable }
+        l.arrow = .None
+    }
+    l
+}
+
+priv fn arrow(s: view str, mut l: Lexer) -> bool fails { diagram_art.Refused } {
+    let start = past_blanks(s, l.at)
+    for line in [Line.Hidden, .Thick, .Normal, .Dotted] {
+        let .Some(end) = link_end(s, l.at, line) else { continue }
+        l.toks.push(.Arrow(link_of(s[start..end], "")?))
+        l.at = past_blanks(s, end)
+        if l.at < s.len() && s.byte(l.at) == '|' {
+            let from = l.at + 1
+            let .Some(bar) = pipe_end(s, from) else { fail .NotDrawable }
+            l.toks.push(.EdgeLabel(label_text(s[from..bar])?))
+            l.at = bar + 1
+        }
+        return true
+    }
+    if start >= s.len() { return false }
+    let i = if s.byte(start) == 'x' || s.byte(start) == 'o' || s.byte(start) == '<' { start + 1 } else { start }
+    let line: Line = .Normal
+    if s.matches_at(i, "==") { line = .Thick } else if s.matches_at(i, "-.") { line = .Dotted } else if !s.matches_at(i, "--") {
+        if s.matches_at(start, "->") { fail .NotDrawable }
+        return false
+    }
+    let from = past_blanks(s, i + 2)
+    let at = from
+    while at < s.len() {
+        if s.matches_at(at, "\"`") {
+            at += 2
+            loop {
+                if at >= s.len() { fail .NotDrawable }
+                if s.matches_at(at, "`\"") { break }
+                if s.byte(at) == '`' || s.byte(at) == '"' { fail .NotDrawable }
+                at += 1
+            }
+            at += 2
+            continue
+        }
+        if s.byte(at) == '"' {
+            at += 1
+            while at < s.len() && s.byte(at) != '"' { at += 1 }
+            at += 1
+            continue
+        }
+        if link_end(s, at, line) is .Some(end) {
+            let text = edge_text(s[from..at])?
+            let head = past_blanks(s, at)
+            l.toks.push(.Arrow(link_of(s[head..end], s[start..i + 2])?))
+            l.toks.push(.EdgeLabel(move text))
+            l.at = past_blanks(s, end)
+            return true
+        }
+        let after = past_blanks(s, at)
+        if after != at {
+            at = after
+            continue
+        }
+        let broken = match line { .Thick => s.byte(at) == '=', .Dotted => s.byte(at) == '.', _ => s.matches_at(at, "--") }
+        if broken { fail .NotDrawable }
+        at += std.text.decode_char(s, at).len
+    }
+    fail .NotDrawable
+}
+
+/// The `|` that closes an edge's label, outside quotes.
+priv fn pipe_end(s: view str, from: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == '|' { return .Some(i) }
+        if s.matches_at(i, "\"`") {
+            let .Some(end) = s.find_sub_in(i + 2, s.len(), "`\"") else { return .None }
+            i = end + 2
+        } else if s.byte(i) == '"' {
+            let .Some(end) = s.find_sub_in(i + 1, s.len(), "\"") else { return .None }
+            i = end + 1
+        } else {
+            i += 1
+        }
+    }
+    .None
+}

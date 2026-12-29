@@ -1,0 +1,50 @@
+/// Answers for a file of diagrams, one written in hex on each line, in the
+/// Rust dumper's form: `A` and the art in hex, `-` for what is not a drawing,
+/// `L` for what a limit kept back. With `time`, milliseconds and that letter.
+namespace dump
+
+priv fn nib(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+
+priv fn unhex(s: view str) -> str fails { std.Malformed } {
+    let b = std.bytes.Bytes.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        b.push_byte(nib(s.byte(i)) * 16 + nib(s.byte(i + 1)))
+        i += 2
+    }
+    b.to_str()?
+}
+
+priv fn hex(mut o: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        for d in [s.byte(i) / 16, s.byte(i) % 16] { o.push_byte(if d < 10 { d + '0' } else { d - 10 + 'a' }) }
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let a = std.os.args()
+    let all = std.sys.Fs.read_text(a[1])?
+    let o = std.bytes.Bytes.new()
+    let start: u64 = 0
+    for i in 0..all.len() {
+        if all.byte(i) != '\n' { continue }
+        let src = unhex(all[start..i])?
+        start = i + 1
+        let from = std.sys.Clock.now()
+        let answer = try diagram_art.render(src)
+        if a[0] == "time" {
+            o.push_u64((std.sys.Clock.now() - from) / 1000000)
+            o.push_byte(' ')
+        }
+        match answer {
+            .Ok(lines) => {
+                o.push_byte('A')
+                if a[0] == "art" { hex(mut o, std.text.join(lines, "\n")) }
+            }
+            .Err(.TooLarge) => o.push_byte('L')
+            .Err(_) => o.push_byte('-')
+        }
+        o.push_byte('\n')
+    }
+    std.sys.write_text(a[2], o.to_str()?)?
+}

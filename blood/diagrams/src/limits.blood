@@ -1,0 +1,127 @@
+/// How much of a machine one diagram may take: the limits of the Rust reader's
+/// `diagrams.rs`, where each is explained and measured.
+namespace diagram_art
+
+/// Source the parser has to read, comment lines aside.
+pub const MAX_SOURCE_BYTES: u64 = 65536
+/// Edges that `a & b --> c & d` may multiply out to.
+pub const MAX_FAN_OUT: u64 = 2000
+/// Entities and relationships in one diagram.
+pub const MAX_ITEMS: u64 = 2000
+/// Text the parsed diagram may hold.
+const MAX_TEXT_BYTES: u64 = 4194304
+/// Braces in the source, and blocks in the diagram, inside one another.
+pub const MAX_NESTING: u64 = 64
+pub const MAX_FLOW_NODES: u64 = 400
+/// A flowchart's nodes times its edges.
+pub const MAX_FLOW_WORK: u64 = 160000
+/// The sum of each node's edges squared.
+pub const MAX_FLOW_HUBS: u64 = 40000
+/// The square of a class or ER diagram's nodes, times its edges.
+pub const MAX_RELATION_WORK: u64 = 20000000
+/// The grid of a sequence diagram, estimated.
+pub const MAX_SEQUENCE_CELLS: u64 = 2000000
+/// The art that comes back, and any grid it is drawn on.
+pub const MAX_ART_CELLS: i64 = 1000000
+
+/// For one document: source asked for, art kept, and milliseconds spent.
+pub const MAX_DOC_SOURCE_BYTES: u64 = 4194304
+pub const MAX_DOC_ART_CELLS: u64 = 8000000
+pub const RENDER_BUDGET_MS: u64 = 5000
+
+/// What the parsed diagram weighs.
+@derive(Copy, Eq, Show)
+pub struct Weight { pub items: u64 = 0, pub text: u64 = 0, pub depth: u64 = 0 }
+
+pub fn Weight.check(w: Weight) fails { Refused } {
+    if w.items > MAX_ITEMS || w.text > MAX_TEXT_BYTES || w.depth > MAX_NESTING { fail .TooLarge }
+}
+
+/// Fewer relations than nodes is a forest, and nothing in one crosses.
+pub fn relation_work(nodes: u64, edges: u64) -> u64 {
+    if edges < nodes || nodes > 100000 || edges > 100000 { return if edges < nodes { 0 } else { std.u64.MAX } }
+    nodes * nodes * edges
+}
+
+/// May this source be parsed at all? Read off the text, because the parse is
+/// what these limits bound.
+pub fn admits(src: view str) -> bool {
+    src.len() <= MAX_DOC_SOURCE_BYTES && effective_len(src) <= MAX_SOURCE_BYTES && fan_out(src) <= MAX_FAN_OUT && brace_depth(src) <= MAX_NESTING
+}
+
+/// A `%%` line, which the parser drops. A `%%{..}%%` is not one.
+priv fn is_comment(line: view str) -> bool {
+    let s = trim_front(line)
+    s.starts_with("%%") && !s.starts_with("%%{")
+}
+
+pub fn effective_len(src: view str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    while from < src.len() {
+        let next = std.num.min(line_end(src, from) + 1, src.len())
+        if !is_comment(src[from..next]) { n += next - from }
+        from = next
+    }
+    n
+}
+
+/// The line that names the kind of diagram.
+priv fn header(src: view str) -> str {
+    let from: u64 = 0
+    let first = true
+    let inside = false
+    while from < src.len() {
+        let end = line_end(src, from)
+        let line = trimmed(src[from..end]).to_owned()
+        from = end + 1
+        if first && line == "---" {
+            inside = true
+        } else if inside {
+            if line == "---" { inside = false }
+        } else if !line.is_empty() && !line.starts_with("%%") {
+            return move line
+        }
+        first = false
+    }
+    ""
+}
+
+/// How deep the braces nest. An ER diagram counts as flat: its crow's feet are
+/// braces that never close.
+pub fn brace_depth(src: view str) -> u64 {
+    if header(src).starts_with("erDiagram") { return 0 }
+    let depth: u64 = 0
+    let deepest: u64 = 0
+    let from: u64 = 0
+    while from < src.len() {
+        let end = line_end(src, from)
+        if !is_comment(src[from..end]) {
+            for i in from..end {
+                if src.byte(i) == '{' {
+                    depth += 1
+                    deepest = std.num.max(deepest, depth)
+                } else if src.byte(i) == '}' && depth > 0 {
+                    depth -= 1
+                }
+            }
+        }
+        from = end + 1
+    }
+    deepest
+}
+
+/// An upper bound on the edges that `&` lists multiply out to: a line with `k`
+/// of them makes at most `(k + 1)²`.
+pub fn fan_out(src: view str) -> u64 {
+    let total: u64 = 0
+    let from: u64 = 0
+    while from < src.len() {
+        let end = line_end(src, from)
+        let k: u64 = 0
+        for i in from..end { if src.byte(i) == '&' { k += 1 } }
+        if k > 0 && !is_comment(src[from..end]) { total += (k + 1) * (k + 1) }
+        from = end + 1
+    }
+    total
+}

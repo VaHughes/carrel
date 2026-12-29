@@ -1,0 +1,154 @@
+/// The way between two boxes over the grid's free lines: merman-ascii's
+/// `graph/routing/path.rs`. Copyright (c) 2026 merman contributors, MIT OR
+/// Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.graph
+
+/// A side of a box, and the way a line leaves it.
+@derive(Copy, Eq, Show)
+pub enum Side { Up, Down, Left, Right, Middle }
+
+priv fn port(s: Spot, side: Side) -> Spot {
+    match side {
+        .Up => Spot { x: s.x + 1, y: s.y }
+        .Down => Spot { x: s.x + 1, y: s.y + 2 }
+        .Left => Spot { x: s.x, y: s.y + 1 }
+        .Right => Spot { x: s.x + 2, y: s.y + 1 }
+        .Middle => Spot { x: s.x + 1, y: s.y + 1 }
+    }
+}
+
+@derive(Copy)
+pub struct Ports { pub start: Side, pub end: Side }
+
+/// The two pairs of sides worth trying between two boxes, better one first.
+priv fn sides_between(a: Spot, b: Spot) -> [Ports; 2] {
+    if a.x == b.x {
+        let one = if a.y == b.y { Ports { start: .Middle, end: .Middle } } else if a.y < b.y { Ports { start: .Down, end: .Up } } else { Ports { start: .Up, end: .Down } }
+        return [one, one]
+    }
+    if a.x < b.x {
+        if a.y == b.y { return [Ports { start: .Right, end: .Left }, Ports { start: .Right, end: .Left }] }
+        if a.y < b.y { return [Ports { start: .Down, end: .Left }, Ports { start: .Right, end: .Up }] }
+        return [Ports { start: .Up, end: .Left }, Ports { start: .Right, end: .Down }]
+    }
+    let end = if a.y == b.y { Side.Right } else if a.y < b.y { Side.Up } else { Side.Down }
+    [Ports { start: .Down, end: .Down }, Ports { start: .Left, end: end }]
+}
+
+pub fn heading(a: Spot, b: Spot) -> Side {
+    if a.x == b.x { if a.y < b.y { .Down } else { .Up } } else if a.x < b.x { .Right } else { .Left }
+}
+
+/// The search's working memory, kept between edges. A cell of `cost` and
+/// `back` counts only when its `mark` is this search's.
+pub struct Paths {
+    priv wide: i64,
+    priv high: i64,
+    priv taken: Vec<bool>,
+    priv mark: Vec<u32>,
+    priv cost: Vec<u32>,
+    priv back: Vec<u32>,
+    priv search: u32 = 0,
+    /// The open cells by priority, first in, first out.
+    priv open: Vec<Vec<u32>> = [],
+    priv head: Vec<u64> = [],
+}
+
+pub fn Paths.new(boxes: Vec<Box>) -> Paths {
+    let x: i64 = 0
+    let y: i64 = 0
+    for b in boxes {
+        x = std.num.max(x, b.grid.x + 2)
+        y = std.num.max(y, b.grid.y + 2)
+    }
+    let wide = x + 7
+    let high = y + 7
+    let n = (wide * high).to_u64()
+    let p = Paths { wide: wide, high: high, taken: Vec.filled(n, false), mark: Vec.filled(n, 0), cost: Vec.filled(n, 0), back: Vec.filled(n, 0) }
+    for b in boxes {
+        for dx in 0..3i64 { for dy in 0..3i64 { p.taken[((b.grid.y + dy) * wide + b.grid.x + dx).to_u64()] = true } }
+    }
+    p
+}
+
+priv fn Paths.push(mut p: Paths, cell: u32, priority: u64) {
+    while p.open.len() <= priority {
+        p.open.push([])
+        p.head.push(0)
+    }
+    p.open[priority].push(cell)
+}
+
+/// The turning points of the shortest way from `start` to `target`, both
+/// included, or nothing. Among equals it takes the cell found first, which
+/// decides what the drawing looks like.
+priv fn Paths.find(mut p: Paths, start: Spot, target: Spot) -> Vec<Spot> {
+    p.search += 1
+    for i in 0..p.open.len() {
+        p.open[i].clear()
+        p.head[i] = 0
+    }
+    let goal = (target.y * p.wide + target.x).to_u32()
+    let first = (start.y * p.wide + start.x).to_u32()
+    p.mark[first.to_u64()] = p.search
+    p.cost[first.to_u64()] = 0
+    p.back[first.to_u64()] = NONE
+    p.push(first, 0)
+    let at: u64 = 0
+    while at < p.open.len() {
+        if p.head[at] >= p.open[at].len() {
+            at += 1
+            continue
+        }
+        let cell = p.open[at][p.head[at]]
+        p.head[at] += 1
+        if cell == goal { return p.turns(cell) }
+        let x = cell.to_i64() % p.wide
+        let y = cell.to_i64() / p.wide
+        let cost = p.cost[cell.to_u64()] + 1
+        for step in [(1i64, 0i64), (-1i64, 0i64), (0i64, 1i64), (0i64, -1i64)] {
+            let nx = x + step.0
+            let ny = y + step.1
+            if nx < 0 || ny < 0 || nx >= p.wide || ny >= p.high { continue }
+            let next = (ny * p.wide + nx).to_u32()
+            let i = next.to_u64()
+            if p.taken[i] && next != goal { continue }
+            if p.mark[i] == p.search && cost >= p.cost[i] { continue }
+            p.mark[i] = p.search
+            p.cost[i] = cost
+            p.back[i] = cell
+            let dx = std.num.max(nx - target.x, target.x - nx)
+            let dy = std.num.max(ny - target.y, target.y - ny)
+            let priority = cost.to_u64() + (dx + dy + (if dx == 0 || dy == 0 { 0 } else { 1 })).to_u64()
+            p.push(next, priority)
+            at = std.num.min(at, priority)
+        }
+    }
+    []
+}
+
+priv fn Paths.turns(p: Paths, end: u32) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let cell = end
+    while cell != NONE {
+        let s = Spot { x: cell.to_i64() % p.wide, y: cell.to_i64() / p.wide }
+        let n = out.len()
+        // A cell between two steps the same way is not a turning point.
+        if n >= 2 && heading(s, out[n - 1]) == heading(out[n - 1], out[n - 2]) { out[n - 1] = s } else { out.push(s) }
+        cell = p.back[cell.to_u64()]
+    }
+    out.reverse()
+    out
+}
+
+/// The way between two boxes, by the given sides or by the better of two
+/// pairs. Its sides come with it.
+pub fn Paths.between(mut p: Paths, from: Spot, to: Spot, fixed: Option<Ports>) -> (Vec<Spot>, Ports) {
+    if fixed is .Some(f) { return (p.find(port(from, f.start), port(to, f.end)), f) }
+    let pairs = sides_between(from, to)
+    let a = p.find(port(from, pairs[0].start), port(to, pairs[0].end))
+    if pairs[0].start == pairs[1].start && pairs[0].end == pairs[1].end { return (move a, pairs[0]) }
+    let b = p.find(port(from, pairs[1].start), port(to, pairs[1].end))
+    if !b.is_empty() && (a.is_empty() || b.len() < a.len()) { return (move b, pairs[1]) }
+    (move a, pairs[0])
+}

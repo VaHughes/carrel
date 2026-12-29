@@ -1,0 +1,29 @@
+/// Mermaid diagrams as text art, the art of merman-ascii 0.8.0-alpha.5.
+namespace diagram_art
+
+/// The diagram as lines of text, or why there is none: `.NotDrawable` for a
+/// kind that is not drawn and for source that is not a diagram, `.TooLarge`
+/// for one that a limit kept back. Either way the reader shows the source.
+pub fn render(src: view str) -> Vec<str> fails { Refused } {
+    if !admits(src) { fail .TooLarge }
+    let s = Source.read(src)?
+    let art = match s.kind {
+        .Flowchart => diagram_art.graph.draw(diagram_art.flow.read(s)?, MAX_ART_CELLS)?
+        _ => fail .NotDrawable
+    }
+    let cells: i64 = 0
+    let lines = lines_of(art)
+    for line in lines { cells += line.char_count().to_i64() }
+    if cells > MAX_ART_CELLS { fail .TooLarge }
+    if lines.is_empty() { fail .NotDrawable }
+    lines
+}
+
+/// What to say above a diagram that is shown as its source.
+pub fn Refused.caption(r: Refused) -> Option<str> {
+    match r {
+        .TooLarge => .Some("too large to draw — shown as text")
+        .Budget => .Some("not drawn: this document has too many diagrams — shown as text")
+        .NotDrawable => .None
+    }
+}

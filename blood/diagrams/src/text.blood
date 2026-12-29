@@ -1,0 +1,163 @@
+/// Labels and wrapped lines: merman-ascii's `text.rs`. Copyright (c) 2026 merman
+/// contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art
+
+priv fn is_space(c: u32) -> bool { std.text.is_whitespace(std.text.Char(c)) }
+
+/// Rust's `trim_start`, which knows Unicode's white space.
+pub fn trim_front(s: view str) -> view str {
+    for (at, c) in s.char_indices() {
+        if !is_space(c) { return s[at..s.len()] }
+    }
+    s[s.len()..s.len()]
+}
+
+pub fn trim_back(s: view str) -> view str {
+    let end = s.len()
+    while end > 0 {
+        let at = s.floor_char_boundary(end - 1)
+        if !is_space(std.text.decode_char(s, at).c) { break }
+        end = at
+    }
+    s[0..end]
+}
+
+pub fn trimmed(s: view str) -> view str { trim_back(trim_front(s)) }
+
+pub fn is_blank(s: view str) -> bool { trimmed(s).is_empty() }
+
+/// Rust's `split_whitespace`.
+pub fn words_of(s: view str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in s.chars() {
+        if is_space(c) {
+            if !word.is_empty() { out.push(std.mem.take(mut word)) }
+        } else {
+            std.text.push_scalar(mut word, c)
+        }
+    }
+    if !word.is_empty() { out.push(move word) }
+    out
+}
+
+/// Where a `<br>` at `at` ends.
+priv fn break_end(s: str, at: u64) -> Option<u64> {
+    if at + 3 >= s.len() || s.byte(at) != '<' { return .None }
+    if s.byte(at + 1) | 0x20 != 'b' || s.byte(at + 2) | 0x20 != 'r' { return .None }
+    let i = at + 3
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\n' || s.byte(i) == '\r' || s.byte(i) == 12) { i += 1 }
+    if i < s.len() && s.byte(i) == '/' { i += 1 }
+    if i < s.len() && s.byte(i) == '>' { .Some(i + 1) } else { .None }
+}
+
+/// A label's lines: a line ends at a line feed, a `<br>`, or a written `\n`.
+pub fn label_lines(raw: view str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        let end = i
+        if b == '\n' { end = i + 1 }
+        if b == '<' { end = break_end(raw, i) ?? i }
+        if b == '\\' && i + 1 < raw.len() && raw.byte(i + 1) == 'n' { end = i + 2 }
+        if end > i {
+            out.push(raw[from..i].clone())
+            from = end
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    out.push(raw[from..raw.len()].clone())
+    out
+}
+
+pub fn wrapped_label_lines(raw: view str, width: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in label_lines(raw) {
+        if line.is_empty() { out.push("") } else { wrap_into(line, width, mut out) }
+    }
+    out
+}
+
+pub fn wrapped(s: view str, width: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in split_byte(s, '\n') { wrap_into(line, width, mut out) }
+    out
+}
+
+/// `s` cut at every `sep`, an ASCII byte; empty pieces are kept.
+pub fn split_byte(s: view str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            out.push(s[from..i].clone())
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len()].clone())
+    out
+}
+
+priv fn wrap_into(s: view str, wide: i64, mut out: Vec<str>) {
+    let width = std.num.max(wide, 1)
+    let row = ""
+    let used: i64 = 0
+    for word in words_of(s) {
+        let w = cells(word)
+        if w > width {
+            if !row.is_empty() {
+                out.push(std.mem.take(mut row))
+                used = 0
+            }
+            cut_into(word, width, mut out)
+            continue
+        }
+        let gap: i64 = if row.is_empty() { 0 } else { 1 }
+        if used + gap + w > width && !row.is_empty() {
+            out.push(std.mem.take(mut row))
+            used = 0
+        }
+        if !row.is_empty() {
+            row.push(" ")
+            used += 1
+        }
+        row.push(word)
+        used += w
+    }
+    if !row.is_empty() { out.push(move row) }
+}
+
+priv fn cut_into(word: view str, width: i64, mut out: Vec<str>) {
+    let row = ""
+    let used: i64 = 0
+    for c in word.chars() {
+        let w = char_cells(c)
+        if used + w > width && !row.is_empty() {
+            out.push(std.mem.take(mut row))
+            used = 0
+        }
+        std.text.push_scalar(mut row, c)
+        used += w
+    }
+    if !row.is_empty() { out.push(move row) }
+}
+
+pub fn widest(lines: Vec<str>) -> i64 {
+    let w: i64 = 0
+    for l in lines { w = std.num.max(w, cells(l)) }
+    w
+}
+
+/// `s` cut to `width` columns.
+pub fn clipped(s: view str, width: i64) -> view str {
+    let used: i64 = 0
+    for (at, c) in s.char_indices() {
+        used += char_cells(c)
+        if used > width { return s[0..at] }
+    }
+    s
+}

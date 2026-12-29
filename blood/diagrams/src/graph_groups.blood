@@ -1,0 +1,391 @@
+/// Subgraphs: how they move the boxes inside and around them, and the frames
+/// drawn for them. merman-ascii's `graph/layout/groups.rs` and `bounds.rs`.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+namespace diagram_art.graph
+
+pub struct Frame {
+    pub id: u32,
+    pub divider: bool,
+    pub title: Label,
+    /// The columns a divider's line covers, both included.
+    pub rule: Option<(i64, i64)>,
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+pub fn Frame.right(f: Frame) -> i64 { f.x + f.w - 1 }
+pub fn Frame.bottom(f: Frame) -> i64 { f.y + f.h - 1 }
+
+/// All four sides are inside.
+@derive(Copy)
+priv struct Area { x: i64, y: i64, right: i64, bottom: i64 }
+
+priv fn joined(a: Option<Area>, b: Area) -> Option<Area> {
+    match a {
+        .None => .Some(b)
+        .Some(old) => .Some(Area {
+            x: std.num.min(old.x, b.x), y: std.num.min(old.y, b.y),
+            right: std.num.max(old.right, b.right), bottom: std.num.max(old.bottom, b.bottom),
+        })
+    }
+}
+
+priv fn meet(a: Area, b: Area) -> bool {
+    !(a.right < b.x || b.right < a.x || a.bottom < b.y || b.bottom < a.y)
+}
+
+priv fn area_at(s: Spot) -> Area { Area { x: s.x, y: s.y, right: s.x + 2, bottom: s.y + 2 } }
+
+priv fn area_of(spots: Vec<Spot>, nodes: [u32]) -> Option<Area> {
+    let a: Option<Area> = .None
+    for n in nodes { a = joined(a, area_at(spots[n.to_u64()])) }
+    a
+}
+
+/// The frame around what a group holds.
+priv fn around(g: Group, a: Area) -> Area {
+    if g.divider { return Area { x: a.x - 2, y: a.y - 1, right: a.right + 2, bottom: a.bottom } }
+    let title = wrapped_height(g.title, std.num.max(a.right - a.x + 3, 1))
+    Area { x: a.x - 2, y: a.y - title - 3, right: a.right + 2, bottom: a.bottom + 2 }
+}
+
+priv fn move_all(mut spots: Vec<Spot>, nodes: [u32], dx: i64, dy: i64) {
+    for n in nodes {
+        let i = n.to_u64()
+        spots[i] = Spot { x: std.num.max(spots[i].x + dx, 0), y: std.num.max(spots[i].y + dy, 0) }
+    }
+}
+
+priv fn adjust_groups(g: Graph, t: Topology, mut spots: Vec<Spot>) {
+    for i in 0..g.groups.len() {
+        if g.groups[i].dir is .Some(d) { turn_group(g, t, i, d, mut spots) }
+    }
+    stack_sections(g, t, mut spots)
+    clear_groups(g, t, mut spots)
+}
+
+/// Lays a group with a direction of its own out again, each group inside it
+/// moving as one.
+priv fn turn_group(g: Graph, t: Topology, group: u64, dir: Dir, mut spots: Vec<Spot>) {
+    let parts: Vec<Vec<u32>> = []
+    let names: Vec<u32> = []
+    for m in g.groups[group].members {
+        let node = t.node_of[m.to_u64()]
+        let child = t.group_of[m.to_u64()]
+        if node != NONE {
+            parts.push([node])
+            names.push(m)
+        } else if child != NONE {
+            let inside = t.nodes_in(g, child.to_u64())
+            if !inside.is_empty() {
+                parts.push(move inside)
+                names.push(m)
+            }
+        }
+    }
+    if parts.len() < 2 { return }
+    let x: i64 = std.i64.MAX
+    let y: i64 = std.i64.MAX
+    for p in parts {
+        if area_of(spots, p) is .Some(a) {
+            x = std.num.min(x, a.x)
+            y = std.num.min(y, a.y)
+        }
+    }
+    let local = place_parts(g, parts, names, dir.across())
+    if local.is_empty() { return }
+    for i in 0..parts.len() {
+        let .Some(now) = area_of(spots, parts[i]) else { continue }
+        move_all(mut spots, parts[i], x + local[i].x - now.x, y + local[i].y - now.y)
+    }
+    let inside = t.nodes_in(g, group)
+    if inside.len() < 2 { return }
+    if area_of(spots, inside) is .Some(a) { let _ = push_out(g, inside, around(g.groups[group], a), mut spots) }
+}
+
+/// Spots for the parts of a group, from the edges between them. Empty if
+/// every part is pointed at by another.
+priv fn place_parts(g: Graph, parts: Vec<Vec<u32>>, names: Vec<u32>, across: bool) -> Vec<Spot> {
+    let n = parts.len()
+    let part_of: Vec<u32> = Vec.filled(g.id_count(), NONE)
+    for i in 0..n {
+        for node in parts[i] {
+            let id = g.nodes[node.to_u64()].id.to_u64()
+            if part_of[id] == NONE { part_of[id] = i.to_u32() }
+        }
+    }
+    // A name listed twice is one part to the edges, the last.
+    let last: Map<u32, u32> = Map.new()
+    for i in 0..n { last.insert(names[i], i.to_u32()) }
+    let children: Vec<Vec<u32>> = Vec.filled(n, [])
+    let pointed: Vec<bool> = Vec.filled(n, false)
+    let seen: Set<u64> = Set.new()
+    for e in g.edges {
+        let a = part_of[e.from.to_u64()]
+        let b = part_of[e.to.to_u64()]
+        if a == NONE || b == NONE || a == b || !seen.insert(a.to_u64() << 32 | b.to_u64()) { continue }
+        let to = last.get_cloned(names[b.to_u64()]) ?? b
+        for i in 0..n {
+            if names[i] == names[a.to_u64()] { children[i].push(to) }
+            if names[i] == names[b.to_u64()] { pointed[i] = true }
+        }
+    }
+    let spots: Vec<Option<Spot>> = Vec.filled(n, .None)
+    let order: Vec<u64> = []
+    let p = Placing {}
+    for i in 0..n {
+        if !pointed[i] {
+            spots[i] = .Some(p.take(0, across))
+            order.push(i)
+        }
+    }
+    if order.is_empty() { return [] }
+    let next: u64 = 0
+    for rest in [false, true] {
+        if rest {
+            for i in 0..n {
+                if spots[i].is_none() {
+                    spots[i] = .Some(p.take(0, across))
+                    order.push(i)
+                }
+            }
+        }
+        while next < order.len() {
+            let i = order[next]
+            next += 1
+            let at = spots[i] ?? Spot { x: 0, y: 0 }
+            for c in children[i] {
+                if spots[c.to_u64()].is_some() { continue }
+                spots[c.to_u64()] = .Some(p.take((if across { at.x } else { at.y }) + 4, across))
+                order.push(c.to_u64())
+            }
+        }
+    }
+    let out: Vec<Spot> = []
+    for s in spots { out.push(s ?? Spot { x: 0, y: 0 }) }
+    out
+}
+
+/// Moves every other node out of a group's area. True if any moved.
+priv fn push_out(g: Graph, inside: Vec<u32>, area: Area, mut spots: Vec<Spot>) -> bool {
+    let member: Vec<bool> = Vec.filled(spots.len(), false)
+    for n in inside { member[n.to_u64()] = true }
+    let across = g.dir.across()
+    let moved = false
+    for i in 0..spots.len() {
+        if member[i] || !meet(area, area_at(spots[i])) { continue }
+        while meet(area, area_at(spots[i])) || meets_another(spots, i) {
+            moved = true
+            if across { spots[i].y += 4 } else { spots[i].x += 4 }
+        }
+    }
+    moved
+}
+
+priv fn meets_another(spots: Vec<Spot>, i: u64) -> bool {
+    let a = area_at(spots[i])
+    for k in 0..spots.len() {
+        if k != i && meet(a, area_at(spots[k])) { return true }
+    }
+    false
+}
+
+/// Clears the area of every group an edge ends at.
+priv fn clear_groups(g: Graph, t: Topology, mut spots: Vec<Spot>) {
+    if g.groups.is_empty() || spots.is_empty() { return }
+    let ends: Vec<bool> = Vec.filled(g.id_count(), false)
+    for e in g.edges {
+        ends[e.from.to_u64()] = true
+        ends[e.to.to_u64()] = true
+    }
+    let held: Vec<(u64, Vec<u32>)> = []
+    for i in 0..g.groups.len() {
+        if !ends[g.groups[i].id.to_u64()] { continue }
+        let inside = t.nodes_in(g, i)
+        if !inside.is_empty() { held.push((i, move inside)) }
+    }
+    for _ in 0..g.groups.len() * spots.len() {
+        let moved = false
+        for h in held {
+            if area_of(spots, h.1) is .Some(a) {
+                if push_out(g, h.1, around(g.groups[h.0], a), mut spots) { moved = true }
+            }
+        }
+        if !moved { break }
+    }
+}
+
+/// Puts the sections of a concurrent state one under the other.
+priv fn stack_sections(g: Graph, t: Topology, mut spots: Vec<Spot>) {
+    if spots.is_empty() { return }
+    let any: u64 = 0
+    for x in g.groups { if x.divider { any += 1 } }
+    if any < 2 { return }
+    for parent in g.groups {
+        let listed: Vec<bool> = Vec.filled(g.id_count(), false)
+        for m in parent.members { listed[m.to_u64()] = true }
+        let sections: Vec<Vec<u32>> = []
+        let children: u64 = 0
+        let left: i64 = std.i64.MAX
+        for i in 0..g.groups.len() {
+            if !g.groups[i].divider || !listed[g.groups[i].id.to_u64()] { continue }
+            children += 1
+            let inside = t.nodes_in(g, i)
+            if area_of(spots, inside) is .Some(a) {
+                left = std.num.min(left, a.x)
+                sections.push(move inside)
+            }
+        }
+        if children < 2 || sections.len() < 2 { continue }
+        let top: Option<i64> = .None
+        for s in sections {
+            if area_of(spots, s) is .Some(a) { move_all(mut spots, s, left - a.x, 0) }
+            if area_of(spots, s) is .Some(a) {
+                let dy = std.num.max((top ?? a.y) - a.y, 0)
+                move_all(mut spots, s, 0, dy)
+                top = .Some(a.bottom + dy + 4)
+            }
+        }
+    }
+}
+
+/// The free cells above a node: more for the highest node of a group that an
+/// edge enters from outside.
+priv fn padding_above(g: Graph, t: Topology, into: Vec<Vec<u32>>, spots: Vec<Spot>, i: u64) -> i64 {
+    let id = g.nodes[i].id
+    let home = t.home[id.to_u64()]
+    if home == NONE || !entered(t, into, id, home) { return PADDING }
+    for other in g.groups[home.to_u64()].members {
+        if other == id || !entered(t, into, other, home) { continue }
+        let k = t.node_of[other.to_u64()]
+        if k != NONE && spots[k.to_u64()].y < spots[i].y { return PADDING }
+    }
+    PADDING + 4
+}
+
+/// Does an edge from outside `group` end at `node`?
+priv fn entered(t: Topology, into: Vec<Vec<u32>>, node: u32, group: u32) -> bool {
+    for from in into[node.to_u64()] { if t.home[from.to_u64()] != group { return true } }
+    false
+}
+
+/// How far everything moves right and down for the frames to fit.
+priv fn frame_shift(g: Graph, t: Topology, boxes: Vec<Box>) -> Spot {
+    let first: Vec<u32> = Vec.filled(g.id_count(), NONE)
+    for i in 0..boxes.len() {
+        let id = boxes[i].id.to_u64()
+        if first[id] == NONE { first[id] = i.to_u32() }
+    }
+    let x: i64 = 0
+    let y: i64 = 0
+    for i in 0..g.groups.len() {
+        if frame_area(g, t, boxes, first, i) is .Some(a) {
+            x = std.num.min(x, a.x)
+            y = std.num.min(y, a.y)
+        }
+    }
+    Spot { x: -x, y: -y }
+}
+
+/// A group's frame with the frames inside it, walked without recursion. A
+/// group that holds itself counts for nothing at the second meeting.
+priv fn frame_area(g: Graph, t: Topology, boxes: Vec<Box>, first: Vec<u32>, group: u64) -> Option<Area> {
+    let n = g.groups.len()
+    let done: Vec<bool> = Vec.filled(n, false)
+    let areas: Vec<Option<Area>> = Vec.filled(n, .None)
+    let visiting: Vec<bool> = Vec.filled(n, false)
+    let stack: Vec<(u64, bool)> = [(group, false)]
+    while !stack.is_empty() {
+        let top = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let i = top.0
+        if done[i] { continue }
+        if top.1 {
+            visiting[i] = false
+            let a: Option<Area> = .None
+            for m in g.groups[i].members {
+                let node = first[m.to_u64()]
+                let child = t.group_of[m.to_u64()]
+                if node != NONE {
+                    let b = boxes[node.to_u64()]
+                    a = joined(a, Area { x: b.x, y: b.y, right: b.right(), bottom: b.bottom() })
+                } else if child != NONE && child.to_u64() != i {
+                    if areas[child.to_u64()] is .Some(c) { a = joined(a, c) }
+                }
+            }
+            if a is .Some(a) { areas[i] = .Some(around(g.groups[i], a)) }
+            done[i] = true
+            continue
+        }
+        if visiting[i] {
+            done[i] = true
+            continue
+        }
+        visiting[i] = true
+        stack.push((i, true))
+        for k in 0..g.groups[i].members.len() {
+            let child = t.group_of[g.groups[i].members[g.groups[i].members.len() - 1 - k].to_u64()]
+            if child == NONE || child.to_u64() == i { continue }
+            if !done[child.to_u64()] && !visiting[child.to_u64()] { stack.push((child.to_u64(), false)) }
+        }
+    }
+    areas[group]
+}
+
+/// The frames, in the graph's order: a frame holds the frames before it.
+priv fn frames_of(g: Graph, boxes: Vec<Box>) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let listed: Vec<u64> = Vec.filled(g.id_count(), 0)
+    for i in 0..g.groups.len() {
+        let mark = i + 1
+        for m in g.groups[i].members { listed[m.to_u64()] = mark }
+        let a: Option<Area> = .None
+        for b in boxes {
+            if listed[b.id.to_u64()] == mark { a = joined(a, Area { x: b.x, y: b.y, right: b.right(), bottom: b.bottom() }) }
+        }
+        for f in out {
+            if listed[f.id.to_u64()] == mark { a = joined(a, Area { x: f.x, y: f.y, right: f.right(), bottom: f.bottom() }) }
+        }
+        let .Some(a) = a else { continue }
+        let divider = g.groups[i].divider
+        let title = if divider { Label.of([""]) } else {
+            Label.of(diagram_art.wrapped_label_lines(g.groups[i].title, std.num.max(a.right - a.x + 3, 1)))
+        }
+        let x = std.num.max(a.x - 2, 0)
+        let y = std.num.max(if divider { a.y - 1 } else { a.y - title.height() - 3 }, 0)
+        let bottom = if divider { a.bottom } else { a.bottom + 2 }
+        out.push(Frame { id: g.groups[i].id, divider: divider, title: move title, rule: .None, x: x, y: y, w: a.right + 3 - x, h: bottom - y + 1 })
+    }
+    rule_sections(g, mut out)
+    out
+}
+
+/// A divider's line crosses the frame around it, or its own area.
+priv fn rule_sections(g: Graph, mut frames: Vec<Frame>) {
+    for x in g.groups {
+        if !x.divider { continue }
+        let at = frames.find_index { f => f.id == x.id }
+        let .Some(i) = at else { continue }
+        let rule = inner(frames[i])
+        for p in g.groups {
+            if !p.members.contains(x.id) { continue }
+            for f in frames {
+                if f.id == p.id {
+                    if inner(f) is .Some(r) { rule = .Some(r) }
+                    break
+                }
+            }
+            break
+        }
+        frames[i].rule = rule
+    }
+}
+
+priv fn inner(f: Frame) -> Option<(i64, i64)> {
+    let from = f.x + 1
+    let to = std.num.max(f.right() - 1, 0)
+    if from <= to { .Some((from, to)) } else { .None }
+}
