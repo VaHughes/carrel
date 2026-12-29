@@ -165,14 +165,26 @@ priv fn purified(raw: view str, escape_greater: bool) -> str {
     let out = ""
     let open: Vec<Opened> = []
     let hidden: u64 = 0
-    let in_select = false
-    let foreign: u64 = 0
+    let guard = Guard { at: .Page }
+    let spaces: Vec<Space> = [.Html]
     let i: u64 = 0
     while i < s.len() {
         if s.byte(i) != '<' {
             let from = i
             while i < s.len() && s.byte(i) != '<' { i += 1 }
             if hidden == 0 { push_text(mut out, s[from..i], escape_greater) }
+            continue
+        }
+        if spaces[spaces.len() - 1] != .Html && s.matches_at(i, "<![CDATA[") {
+            let from = i + 9
+            i = s.find_sub_in(from, s.len(), "]]>") ?? s.len()
+            if hidden == 0 {
+                out.push("<![CDATA[")
+                push_text(mut out, s[from..i], escape_greater)
+            }
+            if i == s.len() { break }
+            if hidden == 0 { out.push("]]>") }
+            i += 3
             continue
         }
         let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
@@ -182,7 +194,7 @@ priv fn purified(raw: view str, escape_greater: bool) -> str {
         if !named {
             let end = comment_end(s, i)
             let kept = next == '/' && name_at < s.len() && s.byte(name_at) == '>'
-            let doctype = s[i..std.num.min(i + 9, s.len())].len() == 9 && s.matches_at(i, "<!") && std.text.eq_ignore_ascii_case(s[i..s.floor_char_boundary(i + 9)], "<!doctype")
+            let doctype = i + 9 <= s.len() && s.is_char_boundary(i + 9) && s.matches_at(i, "<!") && std.text.eq_ignore_ascii_case(s[i..i + 9], "<!doctype")
             if (kept || doctype || (closing && name_at >= s.len())) && hidden == 0 { out.push(s[i..end]) }
             i = end
             continue
@@ -208,21 +220,21 @@ priv fn purified(raw: view str, escape_greater: bool) -> str {
                 }
                 open.truncate(k)
             }
-            if name == "select" { in_select = false }
-            if (name == "svg" || name == "math") && foreign > 0 { foreign -= 1 }
+            guard.leave(name)
+            leave_space(mut spaces, name)
             if hidden == 0 && !dropped { out.push(s[i..end]) }
             i = end
             continue
         }
-        let raw_text = foreign == 0 && holds_text(name)
-        if in_select && name != "script" && (raw_text || name == "noscript") && name != "textarea" { return "" }
-        if name == "select" { in_select = !in_select } else if name == "textarea" || name == "input" || name == "keygen" { in_select = false }
-        if name == "svg" || name == "math" { foreign += 1 }
-        let self_closing = s.byte(end - 2) == '/' && end - 2 >= name_end
+        if !guard.enter(name) { return "" }
+        let raw_text = spaces[spaces.len() - 1] == .Html && holds_text(name)
+        let had = attributes_of(s[i..end], name_end - i)
+        enter_space(mut spaces, name, had)
+        let foreign = spaces[spaces.len() - 1] != .Html
         let gone = name == "script" || name == "iframe" || name == "style"
         let allowed = !gone && index_in(ALLOWED_TAGS, name) is .Some(_)
-        if hidden == 0 && allowed { push_tag(mut out, s[i..end], name_end - i, name) }
-        if !(is_void(name) && foreign == 0) && !(foreign > 0 && self_closing) {
+        if hidden == 0 && allowed { push_tag(mut out, s[i..end], name_end - i, name, had) }
+        if if foreign { !had.closes } else { !is_void(name) } {
             open.push(Opened { name: name.clone(), drop_end: !allowed, drop_content: gone })
             if gone { hidden += 1 }
         }
@@ -287,16 +299,20 @@ priv fn tag_end(s: view str, name_at: u64) -> Option<u64> {
         let b = s.byte(i)
         if b == '>' { return .Some(i + 1) }
         i += 1
-        if b == '=' {
-            while i < s.len() && is_tag_gap(s.byte(i)) { i += 1 }
-            if i < s.len() && (s.byte(i) == '"' || s.byte(i) == '\'') {
-                let quote = s.byte(i)
-                i += 1
-                while i < s.len() && s.byte(i) != quote { i += 1 }
-                i += 1
-            } else {
-                while i < s.len() && !is_tag_gap(s.byte(i)) && s.byte(i) != '>' { i += 1 }
-            }
+        if is_tag_gap(b) || b == '/' { continue }
+        // A name, which may begin with a `=`.
+        while i < s.len() && !is_tag_gap(s.byte(i)) && s.byte(i) != '/' && s.byte(i) != '=' && s.byte(i) != '>' { i += 1 }
+        while i < s.len() && is_tag_gap(s.byte(i)) { i += 1 }
+        if i >= s.len() || s.byte(i) != '=' { continue }
+        i += 1
+        while i < s.len() && is_tag_gap(s.byte(i)) { i += 1 }
+        if i < s.len() && (s.byte(i) == '"' || s.byte(i) == '\'') {
+            let quote = s.byte(i)
+            i += 1
+            while i < s.len() && s.byte(i) != quote { i += 1 }
+            i += 1
+        } else {
+            while i < s.len() && !is_tag_gap(s.byte(i)) && s.byte(i) != '>' { i += 1 }
         }
     }
     .None
@@ -324,11 +340,97 @@ priv fn is_void(name: str) -> bool {
     }
 }
 
-/// A start tag, without the attributes it may not keep. One that keeps them
-/// all is copied as it is.
-priv fn push_tag(mut out: str, tag: view str, name_end: u64, name: str) {
-    let kept: Vec<str> = []
-    let changed = false
+/// Where the HTML parser is: in a page, or in an `<svg>` or `<math>`, where
+/// `<style>` and its like hold markup.
+@derive(Copy, Eq)
+priv enum Space { Html, Svg, Math }
+
+/// Tags that a page may hold and an `<svg>` may not, so they end it.
+priv fn leaves_drawing(name: str, had: Attributes) -> bool {
+    match name {
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em" | "embed" => true
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" | "menu" | "meta" => true
+        "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small" | "span" | "strong" | "strike" | "sub" | "sup" | "table" => true
+        "tt" | "u" | "ul" | "var" => true
+        "font" => had.place("color") is .Some(_) || had.place("size") is .Some(_) || had.place("face") is .Some(_)
+        _ => false
+    }
+}
+
+/// Tags of an `<svg>` or a `<math>` that hold a page again.
+priv fn holds_page(at: Space, name: str) -> bool {
+    match at {
+        .Svg => name == "desc" || name == "title" || name == "foreignobject"
+        .Math => name == "mi" || name == "mo" || name == "mn" || name == "ms" || name == "mtext"
+        .Html => false
+    }
+}
+
+priv fn enter_space(mut spaces: Vec<Space>, name: str, had: Attributes) {
+    let at = spaces[spaces.len() - 1]
+    if name == "svg" { spaces.push(.Svg) } else if name == "math" { spaces.push(.Math) } else if at == .Html { return }
+    else if leaves_drawing(name, had) { spaces.truncate(spaces.len() - 1) }
+    else if !had.closes && (holds_page(at, name) || (at == .Math && name == "annotation-xml" && had.is_page())) { spaces.push(.Html) }
+}
+
+priv fn leave_space(mut spaces: Vec<Space>, name: str) {
+    let n = spaces.len()
+    let left = match spaces[n - 1] {
+        .Svg => name == "svg" || name == "p" || name == "br"
+        .Math => name == "math" || name == "p" || name == "br"
+        .Html => n > 1 && (holds_page(spaces[n - 2], name) || (spaces[n - 2] == .Math && name == "annotation-xml"))
+    }
+    if left { spaces.truncate(n - 1) }
+}
+
+/// Where a tag that holds text may be one to ignore. The rewriter gives up on
+/// such markup, and all of it goes.
+@derive(Copy)
+priv enum Place { Page, Select, Template(u64), Frames }
+
+@derive(Copy)
+priv struct Guard { at: Place }
+
+/// False where it cannot be told what the tag is.
+priv fn Guard.enter(mut g: Guard, name: str) -> bool {
+    match g.at {
+        .Page => { g.at = if name == "select" { .Select } else if name == "frameset" { .Frames } else { .Page } }
+        .Select => match name {
+            "select" | "textarea" | "input" | "keygen" => { g.at = .Page }
+            "template" => { g.at = .Template(1) }
+            "script" => {}
+            _ => { return !holds_text(name) }
+        }
+        .Template(deep) => {
+            if name != "template" { return !holds_text(name) }
+            g.at = .Template(deep + 1)
+        }
+        .Frames => { return name == "noframes" || !holds_text(name) }
+    }
+    true
+}
+
+priv fn Guard.leave(mut g: Guard, name: str) {
+    match g.at {
+        .Select => { if name == "select" { g.at = .Page } }
+        .Template(deep) => { if name == "template" { g.at = if deep == 1 { .Select } else { .Template(deep - 1) } } }
+        _ => {}
+    }
+}
+
+/// `raw` is what was written, until the value is set anew.
+priv struct Attribute { raw: Option<str>, name: str, value: str }
+
+priv struct Attributes {
+    all: Vec<Attribute>,
+    /// Does the tag end with `/>`?
+    closes: bool,
+    changed: bool = false,
+}
+
+/// The attributes of a start tag.
+priv fn attributes_of(tag: view str, name_end: u64) -> Attributes {
+    let all: Vec<Attribute> = []
     let i = name_end
     let stop = tag.len() - 1
     let slash = false
@@ -343,7 +445,7 @@ priv fn push_tag(mut out: str, tag: view str, name_end: u64, name: str) {
         let from = i
         i += 1
         while i < stop && !is_tag_gap(tag.byte(i)) && tag.byte(i) != '/' && tag.byte(i) != '=' { i += 1 }
-        let key = std.text.lower(tag[from..i])
+        let name = tag[from..i].clone()
         let end = i
         while i < stop && is_tag_gap(tag.byte(i)) { i += 1 }
         let value = ""
@@ -364,31 +466,100 @@ priv fn push_tag(mut out: str, tag: view str, name_end: u64, name: str) {
             }
             end = i
         }
-        let read = unescaped(value, true)
-        let plain = if key == "value" { read } else { trimmed(read).to_owned() }
-        if !attribute_allowed(name, key, plain) {
-            changed = true
-        } else if plain == value {
-            kept.push(tag[from..end].clone())
-        } else {
-            changed = true
-            let safe = plain.replace("\"", "&quot;")
-            let written = tag[from..from + key.len()].clone()
-            kept.push("$written=\"$safe\"")
-        }
+        all.push(Attribute { raw: .Some(tag[from..end].clone()), name: move name, value: move value })
     }
-    if !changed {
+    Attributes { all: move all, closes: slash }
+}
+
+priv fn Attributes.place(a: Attributes, name: str) -> Option<u64> {
+    // A name with an `=` in it cannot be asked for.
+    if name.contains("=") { return .None }
+    for i in 0..a.all.len() {
+        if std.text.eq_ignore_ascii_case(a.all[i].name, name) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Attributes.is_page(a: Attributes) -> bool {
+    for x in a.all {
+        if !std.text.eq_ignore_ascii_case(x.name, "encoding") { continue }
+        if std.text.eq_ignore_ascii_case(x.value, "text/html") || std.text.eq_ignore_ascii_case(x.value, "application/xhtml+xml") { return true }
+    }
+    false
+}
+
+/// Sets the first of that name, or adds one.
+priv fn Attributes.set(mut a: Attributes, name: str, value: str) {
+    if name.contains("=") { return }
+    a.changed = true
+    if a.place(name) is .Some(i) {
+        a.all[i].raw = .None
+        a.all[i].value = value.clone()
+    } else {
+        a.all.push(Attribute { raw: .None, name: name.clone(), value: value.clone() })
+    }
+}
+
+/// Drops all of that name.
+priv fn Attributes.drop_named(mut a: Attributes, name: str) {
+    if a.place(name) is .None { return }
+    a.all.retain { x => !std.text.eq_ignore_ascii_case(x.name, name) }
+    a.changed = true
+}
+
+/// The rewriter reads a name or a value without a byte order mark before it.
+priv fn unmarked(s: view str) -> str { if s.starts_with("\u{FEFF}") { s[3..s.len()].clone() } else { s.to_owned() } }
+
+/// JavaScript's `trim`, which knows the byte order mark as a space and U+0085
+/// as none.
+priv fn script_trimmed(s: str) -> str {
+    let from: Option<u64> = .None
+    let to: u64 = 0
+    for p in s.char_indices() {
+        let n: u32 = p.1
+        if n == 0xFEFF || (n != 0x85 && is_space(p.1)) { continue }
+        if from is .None { from = .Some(p.0) }
+        to = p.0 + (if n < 0x80 { 1u64 } else if n < 0x800 { 2 } else if n < 0x10000 { 3 } else { 4 })
+    }
+    match from {
+        .Some(at) => s[at..to].clone()
+        .None => ""
+    }
+}
+
+/// A start tag, without the attributes it may not keep. One that keeps them
+/// all is copied as it is.
+priv fn push_tag(mut out: str, tag: view str, name_end: u64, name: str, given: Attributes) {
+    let a = given.clone()
+    // Mermaid carries the target of a link past DOMPurify, which drops it.
+    if name == "a" && a.place("target") is .Some(i) { a.set(KEPT_TARGET, unmarked(a.all[i].value)) }
+    let had: Vec<(str, str)> = []
+    for x in a.all { had.push((std.text.ascii_lower_str(unmarked(x.name)), unmarked(x.value))) }
+    for h in had {
+        let read = unescaped(h.1, true)
+        let plain = if h.0 == "value" { move read } else { script_trimmed(read) }
+        if !attribute_allowed(name, h.0, plain) { a.drop_named(h.0) } else if plain != h.1 { a.set(h.0, plain) }
+    }
+    if name == "a" && a.place(KEPT_TARGET) is .Some(i) {
+        let target = unmarked(a.all[i].value)
+        a.set("target", target)
+        a.drop_named(KEPT_TARGET)
+        if target == "_blank" { a.set("rel", "noopener") }
+    }
+    if !a.changed {
         out.push(tag)
         return
     }
     out.push(tag[0..name_end])
-    for a in kept {
+    for x in a.all {
         out.push(" ")
-        out.push(a)
+        if x.raw is .Some(raw) { out.push(raw) } else { out.push("${x.name}=\"${x.value.replace("\"", "&quot;")}\"") }
     }
-    if slash { out.push(if kept.is_empty() { "/" } else { " /" }) }
+    if a.closes { out.push(if a.all.is_empty() { "/" } else { " /" }) }
     out.push(">")
 }
+
+priv const KEPT_TARGET: str = "data-temp-href-target"
 
 priv fn attribute_allowed(tag: str, key: str, value: str) -> bool {
     if (key.starts_with("data-") || key.starts_with("aria-")) && key.len() > 5 {

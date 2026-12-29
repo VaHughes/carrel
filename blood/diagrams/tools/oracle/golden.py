@@ -13,9 +13,9 @@ most = int(os.environ.get("DRAWN", 45))
 name, files = sys.argv[1], sys.argv[2:]
 art, refused = [], []
 for cases, answers in zip(files[::2], files[1::2]):
-    for src, ans in zip(open(cases).read().split(), open(answers).read().split("\n")):
+    for src, ans in zip(open(cases).read().split("\n"), open(answers).read().split("\n")):
         src = bytes.fromhex(src).decode("utf8", "replace")
-        if "\r" in src or '"##' in src or "\n%%%%" in src or len(src) > 700:
+        if not src or "\r" in src or '"##' in src or "\n%%%%" in src or len(src) > 700:
             continue
         if ans[0] == "A":
             drawing = bytes.fromhex(ans[1:]).decode("utf8")

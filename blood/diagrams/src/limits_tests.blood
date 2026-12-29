@@ -214,3 +214,10 @@ test "art at the cell limit is kept and one column more is not" {
     assert lines.len() == 1005 && wide == 995
     assert too_large(chain(992))
 }
+
+test "a YAML key may be 1024 characters long" {
+    for n in [1024u64, 1025u64] {
+        let src = "---\nconfig:\n  ${rep("é", n)}: 1\n---\ngraph TD\n a@{ ${rep("k", n)}: 1 }\n"
+        assert drawn(src) == (n == 1024)
+    }
+}

@@ -134,6 +134,11 @@ priv fn next_line(s: view str, mut y: Yaml) -> i64 fails { Refused } {
     }
 }
 
+/// YAML gives a key 1024 characters to reach its colon.
+priv fn overlong(s: view str, from: u64, colon: u64) -> bool {
+    colon - from > 1024 && s[from..colon].char_count() > 1024
+}
+
 /// Is there a `key:` at `at`? If so, where its colon is.
 priv fn key_end(s: view str, at: u64) -> Option<u64> {
     let i = at
@@ -157,11 +162,11 @@ priv fn key_end(s: view str, at: u64) -> Option<u64> {
         }
         i += 1
         while i < s.len() && s.byte(i) == ' ' { i += 1 }
-        return if i < s.len() && s.byte(i) == ':' && gap_at(s, i + 1) { .Some(i) } else { .None }
+        return if i < s.len() && s.byte(i) == ':' && gap_at(s, i + 1) && !overlong(s, at, i) { .Some(i) } else { .None }
     }
     if s.byte(i) == '{' || s.byte(i) == '[' { return .None }
     while i < s.len() && s.byte(i) != '\n' {
-        if s.byte(i) == ':' && gap_at(s, i + 1) { return .Some(i) }
+        if s.byte(i) == ':' && gap_at(s, i + 1) { return if overlong(s, at, i) { .None } else { .Some(i) } }
         if s.byte(i) == '#' && line_done(s, i) { return .None }
         i += 1
     }
@@ -536,10 +541,12 @@ priv fn flow_node(s: view str, mut y: Yaml) -> Value fails { Refused } {
         if s.byte(y.at) == close { break }
         let was_quoted = s.byte(y.at) == '"' || s.byte(y.at) == '\''
         let nested = s.byte(y.at) == '{' || s.byte(y.at) == '['
+        let from = y.at
         let first = flow_node(s, mut y)?
         flow_gap(s, mut y)?
         let value: Option<Value> = .None
         if y.at < s.len() && s.byte(y.at) == ':' && (was_quoted || nested || gap_at(s, y.at + 1) || closes(s, y.at + 1)) {
+            if overlong(s, from, y.at) { fail Refused.NotDrawable }
             y.at += 1
             flow_gap(s, mut y)?
             value = if y.at < s.len() && closes(s, y.at) { .Some(.Null) } else { .Some(flow_node(s, mut y)?) }

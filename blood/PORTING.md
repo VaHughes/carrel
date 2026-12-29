@@ -72,6 +72,28 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `let n = 0` followed only by `n += 1` has no type: write `let n: u32 = 0`.
 - `[u8; N]` constants of 30,000 entries compile fast and index in place.
 - `??` handles a failing call as well as an `Option`.
+- **A slice that cuts a character traps at run time**, in `s[a..b]` as in Rust,
+  and std has few functions that take any offset. To look for ASCII, compare
+  bytes with `s.byte(i)` or `s.matches_at(i, "..")`; before slicing at an offset
+  you computed, ask `s.is_char_boundary(i)`. Fuzz with wide characters: both
+  times this happened in `diagrams`, only generated text found it.
+- `0u64..7` gives a range its type; `0.to_u64()..7` does not.
+- `Vec.pop()` and `Vec.remove()` fail with `NotFound`. To drop the last, use
+  `truncate(len - 1)`; to drop by a test, `retain`.
+- A `BTreeSet` is not iterated: `for x in set.to_vec_cloned()`.
+- `[x]` with no type is a fixed array: annotate the `let` for a `Vec`. A fixed
+  array does not pass as a `view [str]`: lend its `.to_vec()`.
+- `try f()` as a `Result` holds one failure type. For a call with several,
+  `let x: Option<T> = try f()` drops them all.
+- `return f()` with a call that can fail must be `return f()?`.
+- `catch` arms for a failure that the callee cannot raise are refused.
+- `[a ?? "", ..]` borrows from `a` for as long as the array lives: write
+  `(a ?? "").clone()`.
+- `if`/`else` arms that mix a `view str` and a `str` need views on both sides.
+- A closure kept in a `let` or a `fn(T) -> R` parameter captures nothing. Write
+  the parameter `f: T -> R` to accept one that does.
+- `==` on an enum needs `@derive(Eq)`; matching needs nothing.
+- `std.text.fmt_f64_fixed_ties_even(x, n)` prints as Rust's `{:.n}`.
 
 ## Where the port differs on purpose
 
@@ -83,6 +105,28 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `latex`: `\text a b` reads `a bb`, as in the Rust, which gives a text command
   with a bare argument the rest of its group. A run of them is quadratic, so
   past 128 MiB of text the formula is refused. The Rust builds it all.
+
+- `diagrams`: Blood's `mermaid` package was tried first. It reads 485 of the
+  1,052 sample diagrams that Rust draws, and none of ten of the kinds, and it
+  lays out in pixels. So the parts of merman-core and merman-ascii that draw text
+  are ported, with parsers written by hand. Colors are dropped: Rust asks
+  merman for plain text.
+- `diagrams`: these Gantt charts hang the Rust renderer or hold it for seconds,
+  and do not here: a `dateFormat` of dozens of `D` and `M`, one of thousands of
+  nested fields, and a task that spans thousands of years with days off. Past
+  5 million days a task with days off is refused as too large.
+- `diagrams`: the front matter of a diagram is read by a small YAML parser.
+  Anchors, aliases, tags, `|` and `>` text inside `[..]` or `{..}`, and tabs in
+  the indentation are refused, so such a diagram stays source. Nor are
+  `dompurifyConfig` overrides read, and a color in `themeVariables` that Rust
+  cannot read refuses the diagram there and not here.
+- `diagrams`: a state that is named before the group of that name opens, or a
+  group inside itself, is drawn by Rust in an order that changes from one run
+  to the next. Here it is always one of those. A least value of `-0` in an
+  `xychart` may be shown as `0` or `-0`.
+- `diagrams`: some of merman's flaws are kept, since the art is to be the same.
+  `#35;` in a class or an entity shows as `ﬂ°°35¶ß`, and an `accDescr {` that
+  never closes drops the rest of an `xychart` unsaid.
 
 ## Ledger
 
@@ -104,7 +148,8 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `core/highlight.rs` (syntect) | | to do; `syntax` covers ten languages |
 | `carrel-state` | | to do |
 | `carrel` (terminal) | | to do |
-| Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
+| Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
+| `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood` | the limits and their tests done; `plan`, the worker, the time budget and what one document may ask for wait for the reader |
 | `carrel-gtk` | | to do |
 | packaging, CI | | to do |
 
