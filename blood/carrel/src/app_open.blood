@@ -269,6 +269,51 @@ fn App.stash_pathless_state(mut app: App) {
 /// set.
 pub fn App.root(app: App) -> Option<Vec<u8>> { if app.has_home { .Some(app.home.root.clone()) } else { app.library_root.clone() } }
 
+/// The folder a file opened directly is read within, for `library_root`: the
+/// working folder when the file lies in it, else the file's own. The command
+/// was typed standing there, so this is never wider than what the reader chose.
+/// Without it `carrel docs/guide.md` would refuse `![](../assets/x.png)`.
+pub fn direct_open_root(file: [u8], cwd: Option<[u8]>) -> Vec<u8> needs { carrel_state.Disk } {
+    if cwd is .Some(dir) {
+        // Both resolved, so that a link does not widen it.
+        let real = try carrel_state.canonicalize(dir)
+        let at = try carrel_state.canonicalize(file)
+        if real is .Ok(d) && at is .Ok(f) && carrel_state.path.starts_with(f, d) { return dir.to_vec() }
+    }
+    let own = carrel_state.path.parent(file) ?? []
+    // An empty parent leads nowhere, which would turn containment off.
+    if own.is_empty() { std.bytes.of_str(".") } else { own }
+}
+
+/// The document of `entries` written last, since `since`, other than the one
+/// being read, whose path is canonical; and how many more there were.
+///
+/// Not after `now`: a file dated in the future is newer than any moment it could
+/// be dismissed at, and would be announced again for as long as carrel runs.
+pub fn newest_sibling(
+    entries: [carrel_state.scan.Entry],
+    reading: [u8],
+    since: carrel_state.scan.Time,
+    now: carrel_state.scan.Time,
+) -> Option<Sibling> needs { carrel_state.Disk } {
+    let newest: Option<carrel_state.scan.Entry> = .None
+    let n: u32 = 0
+    for e in entries {
+        if !(e.mtime.cmp(since) is .Greater) || e.mtime.cmp(now) is .Greater { continue }
+        if (try carrel_state.canonicalize(e.path)) is .Ok(real) && real == reading { continue }
+        n += 1
+        let first = match newest {
+            .Some(b) => e.mtime.cmp(b.mtime) is .Greater || (e.mtime == b.mtime && carrel_state.path.cmp(e.path, b.path) is .Less),
+            .None => true,
+        }
+        if first { newest = .Some(e.clone()) }
+    }
+    match newest {
+        .Some(e) => .Some(Sibling { path: e.path.clone(), more: n - 1 }),
+        .None => .None,
+    }
+}
+
 /// Whether there is anything to read tags from, so whether to offer them.
 pub fn App.tags_readable(app: App) -> bool {
     !(app.is_home() && app.home.entries.is_empty() && !app.home.scanning) && app.root() is .Some(_)
