@@ -1,5 +1,5 @@
 /// Notes survive changes to a document and never change it. From
-/// tests/marginalia.rs. Its tests of the painted notes pane wait for the painter.
+/// tests/marginalia.rs.
 namespace carrel.app
 
 priv const NOTES_SRC: str = "# Reading\n\nA unique café quote to remember.\n\nAnother paragraph.\n"
@@ -114,7 +114,7 @@ test "reload reanchors unique quotes and preserves missing notes" {
     }
 }
 
-test "reflow preserves search and annotation byte coordinates (what is drawn waits)" {
+test "reflow preserves search and annotation byte coordinates" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { dir =>
             let r = notes_reader(dir)?
@@ -132,6 +132,7 @@ test "reflow preserves search and annotation byte coordinates (what is drawn wai
                 assert r.app.notes.entries == entries
                 assert r.app.matches is .Some(_)
                 if r.app.matches is .Some(now) && matches is .Some(then) { assert now.ranges == then.ranges }
+                let _ = carrel.frames.shot(mut r)
             }
         }?
     }
@@ -288,31 +289,41 @@ test "deleting a selected note persists and clamps the pane cursor" {
     }
 }
 
-test "notes overlay has clickable controls and owns empty space at all sizes (what is drawn waits)" {
+test "notes overlay has clickable controls and owns empty space at all sizes" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { dir =>
             let r = notes_reader(dir)?
             notes_highlight(mut r, "café quote")
             let _ = r.go(.NotesToggle)
+            let s = carrel.frames.shot(mut r)
+            assert s.click(0, 0) == .Some(.Absorb)
+            assert !s.zones(.Do(.NoteEdit)).is_empty()
             let _ = r.go(.NoteEdit)
             notes_type(mut r, "A visible draft")
             let sizes: [(u16, u16); 3] = [(70, 20), (18, 6), (1, 1)]
             for s in sizes {
                 r.app.on_resize(mut r.words, s.0, s.1)
                 assert notes_draft(r.app) == Option.Some("A visible draft")
+                assert carrel.frames.shot(mut r).click(0, 0) is .Some(_)
             }
         }?
     }
 }
 
+/// The title of the notes pane, without its border.
+priv fn notes_top(mut r: carrel.fixture.Rig) -> str needs { carrel_state.Disk } {
+    std.text.trim(carrel.frames.shot(mut r).line(1).replace("│", " "))
+}
+
 /// The title says in words what the list holds and what a `?` row means. It does
 /// not print a bare `?` as if it were a key to press.
-test "the notes title counts notes and explains the lost ones (what is drawn waits)" {
+test "the notes title counts notes and explains the lost ones" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { dir =>
             let r = notes_reader(dir)?
             let _ = r.go(.NotesToggle)
             assert r.app.notes.title() == "Notes · "
+            assert notes_top(mut r).starts_with("Notes · esc close")
             r.app.notes.pane = .None
             notes_highlight(mut r, "café quote")
             notes_highlight(mut r, "Another paragraph")
@@ -321,11 +332,14 @@ test "the notes title counts notes and explains the lost ones (what is drawn wai
             // rows say `(highlight)`, and the title must not call them something
             // else.
             assert r.app.notes.title() == "Notes · 2 highlights · "
+            assert notes_top(mut r).starts_with("Notes · 2 highlights · esc close")
             // A highlight given words becomes a note; the two are counted apart.
             r.app.notes.entries[0].note = "worth keeping"
             assert r.app.notes.title() == "Notes · 1 note · 1 highlight · "
+            assert notes_top(mut r).starts_with("Notes · 1 note · 1 highlight · esc close")
             r.app.reload_from(mut r.words, "# Reading\n\nAnother paragraph.\n")
             assert r.app.notes.title() == "Notes · 1 note · 1 highlight · 1 quote not found (marked ?) · "
+            assert notes_top(mut r).starts_with("Notes · 1 note · 1 highlight · 1 quote not found (marked ?) · ")
         }?
     }
 }
@@ -413,6 +427,22 @@ test "bracketed paste preserves newlines without saving or executing keys" {
             assert notes_draft(r.app) == Option.Some("first\nq\nV    界")
             let _ = r.go(.NoteInput(.Save))
             assert r.app.notes.entries[0].note == "first\nq\nV    界"
+        }?
+    }
+}
+
+test "the notes message wraps at word boundaries" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_highlight(mut r, "café quote")
+            let _ = r.go(.NotesToggle)
+            let words = "Notes exported to ~/a/b/reading.notes.md (path sent to the terminal clipboard)"
+            r.app.note = .Some(words.clone())
+            let s = carrel.frames.shot(mut r)
+            let y = s.row_of("Notes exported") ?? 0
+            let rows = [std.text.trim(s.line(at).replace("│", " ")) for at in y..y + 2]
+            assert std.text.join(rows, " ").starts_with(words)
         }?
     }
 }

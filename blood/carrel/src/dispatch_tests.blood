@@ -1119,6 +1119,7 @@ priv fn mixed_run(dir: [u8], mut t: std.Tape) -> str needs { carrel_state.Disk }
             _ => action = r.means(any_key(mut t)),
         }
         if action is .Some(a) && r.act(a) is .Quit { return "" }
+        let _ = carrel.frames.shot(mut r)
         let wrong = fault(r.app)
         if wrong != "" { return wrong }
     }
@@ -1128,7 +1129,7 @@ priv fn mixed_run(dir: [u8], mut t: std.Tape) -> str needs { carrel_state.Disk }
 /// Whatever is pressed, pasted, resized and reloaded, every place stays in the
 /// text and at most one pane is up.
 @timeout(ms: 60000)
-test "mixed input keeps positions valid and only one pane (what is drawn waits)" {
+test "mixed input keeps positions valid and only one pane" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             verify.property(seed: 7, trials: 256) { mut t => (mixed_run(d, mut t) ?? "a disk fault") == "" }

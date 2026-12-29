@@ -1,32 +1,46 @@
-/// Rows full of matches. From tests/search_paint.rs; what is
-/// painted waits for the renderer.
+/// Rows full of matches. From tests/search_paint.rs.
 namespace carrel.app
+
+/// The time of one frame, the second one.
+priv fn paint_time(mut r: carrel.fixture.Rig) -> u64 needs { carrel_state.Disk, std.sys.Clock } {
+    let _ = carrel.frames.shot(mut r)
+    let from = std.sys.Clock.now()
+    let _ = carrel.frames.shot(mut r)
+    std.sys.Clock.now() - from
+}
 
 /// `clusters` letters, each with `marks` combining accents, and the prompt open
 /// on a search for the accent: every one is a match. A row is a hundred cells
 /// whatever `marks` is, so its bytes and its matches grow together.
-test "painting a row's hits is linear in the row (what is drawn waits)" {
+test "painting a row's hits is linear in the row" {
     provide { carrel_state.RealDisk } {
+        let times: Vec<u64> = []
         for marks in [10u64, 40] {
             let letter = "x${"\u{301}".repeat(marks)}"
             let r = carrel.fixture.named("marks.md", "${letter.repeat(500)}\n", 100, 12)
             let _ = r.go(.SearchOpen(.Forward))
             let _ = r.go(.SearchKey(.Char(std.text.Char(0x301))))
             assert r.app.matches is .Some(m) && m.len() == 500 * marks
+            times.push(paint_time(mut r))
         }
+        // Four times the marks. Linear is about 4, and a walk for each match 16.
+        assert times[1] < times[0] * 10
     }
 }
 
 /// One giant token, `G`, then a search for its letter: every one is a match and
 /// the view is at its end.
-test "a giant token searched from its end paints in linear time (what is drawn waits)" {
+test "a giant token searched from its end paints in linear time" {
     provide { carrel_state.RealDisk } {
+        let times: Vec<u64> = []
         for n in [25000u64, 100000] {
             let r = carrel.fixture.named("big.md", "# W\n\n${"x".repeat(n)} end\n\nafter\n", 100, 12)
             let _ = r.go(.GoToEnd)
             let _ = r.go(.SearchOpen(.Forward))
             let _ = r.go(.SearchKey(.Char(std.text.Char('x'))))
             assert r.app.matches is .Some(m) && m.len() == n
+            times.push(paint_time(mut r))
         }
+        assert times[1] < times[0] * 10
     }
 }

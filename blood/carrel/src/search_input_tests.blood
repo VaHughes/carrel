@@ -20,14 +20,15 @@ priv fn recalled(mut r: carrel.fixture.Rig, dir: carrel_state.intent.Direction) 
     prompt_text(r.app) ?? "(the prompt closed)"
 }
 
-/// The `?` before what is typed waits for `render`.
-test "backward search has a backward prompt (what is drawn waits)" {
+test "backward search has a backward prompt" {
     provide { carrel_state.RealDisk } {
         let r = searcher()
         let _ = r.go(.SearchOpen(.Backward))
         for c in "alpha".chars() { let _ = r.go(.SearchKey(.Char(c))) }
         assert prompt_text(r.app) == Option.Some("alpha")
         if r.app.prompt is .Some(p) { assert p.dir == .Backward }
+        let text = carrel.frames.shot(mut r).text()
+        assert text.contains("?alpha") && !text.contains("/alpha")
     }
 }
 
@@ -107,13 +108,13 @@ test "search arrows recall queries but reader arrows still scroll" {
     }
 }
 
-/// That a hint in the footer does this when clicked waits for `render`.
-test "clickable history hints recall in the current search direction (what is drawn waits)" {
+test "clickable history hints recall in the current search direction" {
     provide { carrel_state.RealDisk } {
         let r = searcher()
         look_for(mut r, "alpha")
         let _ = r.go(.SearchOpen(.Backward))
         r.app.on_resize(mut r.words, 100, 24)
+        assert !carrel.frames.shot(mut r).zones(.Do(.SearchKey(.Recall(.Backward)))).is_empty()
         assert recalled(mut r, .Backward) == "alpha"
         let _ = r.go(.SearchKey(.Accept))
         // Going back, a search lands on the last match.
