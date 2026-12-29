@@ -79,7 +79,7 @@ test "what the parser hides between two characters is bridged" {
     passes("<p>a<b it's>c</p>\n", "ac")
 }
 
-// The next three are files the Rust filter passes over.
+// The rest up to the property test are files the Rust filter passes over.
 
 test "a tag that wraps inside a quote is bridged" {
     passes("> pointers to <abbr\n> title=\"Dynamically Sized\">DSTs</abbr>\n", "to DSTs")
@@ -94,6 +94,14 @@ test "a character no screen draws is no part of the needle" {
 
 test "a line the parser loses after indented code is bridged" {
     passes("*     code>\n\n\r lost words\n* next\n", "code>\n\nnext")
+}
+
+test "a wikilink target may hold a bracket" {
+    passes("see [[^a]|b]] c\n", "see b")
+}
+
+test "a comment that closes a script is bridged to there" {
+    passes("a<script>b<!-- x <i>y</script>c -->d\n", "bc")
 }
 
 /// The constructs that make text and source differ, and the loose characters

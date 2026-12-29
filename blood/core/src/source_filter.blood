@@ -54,6 +54,9 @@ priv fn gap() -> str {
         r"<!--(?s:.)*?(?:-->|\n|\z)",
         // A script's or style's body, or to a line end for the same reason.
         r"<(?:script|style)(?s:.)*?(?:</(?:script|style)[^>]*>|\n|\z)",
+        // After a script left open in a paragraph, any later tag or comment is
+        // its body too, up to a closer that may be inside the comment.
+        r"<(?s:.)*?</(?:script|style)[^>]*>",
         // `](..)`, a link's destination and title, up to a blank line: a title
         // may hold `)` and may wrap.
         r"\]\((?:[^\n]|\n[ \t]*[^ \t\n])*",
@@ -61,8 +64,8 @@ priv fn gap() -> str {
         r"\]\[(?:[^\]\\]|\\(?s:.))*\]",
         // `[label]:` or `[^n]:` and what follows it on its lines.
         r"\[(?:[^\]\\]|\\(?s:.))*\]:(?:[^\n]|\n[ \t]*[^ \t\n])*",
-        // A wikilink's target, before the `|`.
-        r"\[\[[^\]|]*\|",
+        // A wikilink's target, before the `|`. It may hold a `]`.
+        r"\[\[[^|]*\|",
         // A task box.
         r"\[[xX]\]",
         // An ordered item's number.
