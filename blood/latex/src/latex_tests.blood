@@ -1,0 +1,372 @@
+// Every test of the Rust `math.rs`, under its name there.
+namespace latex
+
+priv fn nesting(s: str) -> Nesting {
+    let text: Vec<Cursor> = []
+    scan(s, mut text)
+}
+
+priv fn times(s: str, n: u64) -> str { std.text.repeat(s, n) }
+
+/// The one-row text of a formula that has to parse.
+priv fn shown(s: str) -> str {
+    let e = parse(s)
+    assert e.is_some()
+    if e is .Some(x) { inline_text(x) } else { "" }
+}
+
+/// Seconds since `start`, whole.
+priv fn seconds_since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000_000 }
+
+test "deep nesting is refused before the parser runs" {
+    provide { std.sys.Clock.Live } {
+        let n: u64 = 20_000
+        let shapes = [
+            "${times("{", n)}x${times("}", n)}",
+            "${times("\\sqrt{", n)}x${times("}", n)}",
+            "${times("\\frac{", n)}x${times("}{y}", n)}",
+            "${times("_{a", n)}${times("}", n)}",
+            "${times("\\left(", n)}x${times("\\right)", n)}",
+            "${times("\\begin{matrix}", n)}x${times("\\end{matrix}", n)}",
+        ]
+        let start = std.sys.Clock.now()
+        for s in shapes {
+            assert refused(nesting(s))
+            assert parse(s).is_none()
+        }
+        assert seconds_since(start) < 2
+    }
+}
+
+test "a bare argument chain is refused before the parser runs" {
+    let n: u64 = 5_000
+    for s in [
+        "${times("\\sqrt ", n)}x",
+        "${times("\\frac 1", n)}x",
+        "${times("\\frac", n)}x y",
+        "${times("\\frac{1}", n)}x",
+        "${times("\\mathrm ", n)}x",
+    ] {
+        assert nesting(s).bare > MAX_BARE_CHAIN
+        assert parse(s).is_none()
+    }
+}
+
+/// A binary search needs its list sorted.
+priv fn sorted(names: [str]) -> bool {
+    for i in 1..names.len() {
+        if std.text.cmp(names[i - 1], names[i]) != .Less { return false }
+    }
+    true
+}
+
+test "the argument lists are sorted and disjoint" {
+    assert sorted(NO_ARGUMENT)
+    assert sorted(ONE_ARGUMENT)
+    assert sorted(TWO_ARGUMENTS)
+    assert sorted(THREE_ARGUMENTS)
+    for word in NO_ARGUMENT { assert find_name(ONE_ARGUMENT, word).is_none() && find_name(TWO_ARGUMENTS, word).is_none() && find_name(THREE_ARGUMENTS, word).is_none() }
+    for word in ONE_ARGUMENT { assert find_name(TWO_ARGUMENTS, word).is_none() && find_name(THREE_ARGUMENTS, word).is_none() }
+    for word in TWO_ARGUMENTS { assert find_name(THREE_ARGUMENTS, word).is_none() }
+}
+
+test "the parser's own tables are sorted" {
+    assert sorted(SYMBOL_NAMES)
+    assert sorted(DELIMITER_NAMES)
+    assert sorted(DVIPS_COLORS)
+    assert sorted(CSS_COLORS)
+}
+
+/// Every event the parser gives for `s`, spelled out, or `None` where it
+/// reports an error.
+priv fn said(s: str) -> Option<Vec<str>> {
+    let .Some(given) = (try events(s)).ok() else { return .None }
+    let out: Vec<str> = []
+    for e in given {
+        match e {
+            .Atom { text, class } => out.push("${class} ${spelled(s, text)}")
+            _ => out.push("$e")
+        }
+    }
+    .Some(out)
+}
+
+/// `whole` gives events, and `next` after it gives what `next` does alone.
+priv fn reads_no_further(whole: str, next: str) -> bool {
+    let .Some(both) = said(whole) else { return false }
+    let .Some(after) = said(next) else { return false }
+    if both.is_empty() { return false }
+    for e in after { both.push(e.clone()) }
+    let .Some(together) = said("$whole$next") else { return false }
+    together == both
+}
+
+priv fn check_arity(names: [str], wants: u64) {
+    for word in names {
+        let whole = "\\$word${times("{red}", wants)}"
+        if wants > 0 { assert said("\\$word${times("{red}", wants - 1)}").is_none() }
+        for next in [" b", " [b]", "{b}", " 1.5pt", "(", "'", "\\beta", " plus 1em", "=", "|"] {
+            assert reads_no_further(whole, next)
+        }
+    }
+}
+
+test "the argument lists say what the parser reads" {
+    check_arity(NO_ARGUMENT, 0)
+    check_arity(ONE_ARGUMENT, 1)
+    check_arity(TWO_ARGUMENTS, 2)
+    check_arity(THREE_ARGUMENTS, 3)
+    // And the control symbols the scan takes for a token.
+    for symbol in [",", ">", ":", ";", "~", "!", "#", "%", "&", "$", "_", "|", "{", "}", " "] {
+        assert reads_no_further("\\$symbol", "[b]")
+    }
+}
+
+test "nesting within the limit still parses" {
+    let n: u64 = 100
+    let s = "${times("\\sqrt{", n)}x${times("}", n)}"
+    let found = nesting(s)
+    assert found.groups == n && found.bare == 1
+    assert parse(s).is_some()
+    // Near both limits, the walker's own guard decides, without a crash.
+    assert parse("${times("{", 256)}x${times("}", 256)}").is_some()
+    assert parse("${times("\\sqrt", 64)}x").is_none()
+    // Escaped braces are delimiters, not groups; `\\` escapes itself.
+    assert nesting("\\{\\{\\{x\\}\\}\\}").groups == 0
+    assert nesting("a\\\\{b}").groups == 1
+    assert nesting("\\left(\\frac{a}{b}\\right)").groups == 2
+    // Siblings and ordinary formulas are short chains.
+    assert nesting("\\frac{a}{b}\\frac{c}{d}").bare == 1
+    assert nesting("\\frac 12\\frac 34").bare == 1
+    assert nesting(times("\\alpha+\\beta\\cdot x_1 ", 500)).bare == 0
+    // Symbols nest nothing: any number of them in a row is no chain.
+    let symbols = "${times("\\alpha ", 500)}x"
+    assert nesting(symbols).bare == 0
+    assert parse(symbols).is_some()
+    // A matrix row break and a cell end a chain.
+    assert nesting(times("\\hat a & \\bar b \\\\ ", 500)).bare == 1
+}
+
+test "commands with their arguments are no chain" {
+    let cases: [(str, u64)] = [
+        ("\\sqrt\\alpha ", 1),
+        ("\\vec{a}\\cdot\\hat b+", 1),
+        ("\\frac{\\partial f}{\\partial x}\\,\\mathrm{d}x ", 1),
+        ("\\sqrt[3]{x}\\left(\\frac ab\\right)\\big|\\sum\\limits_{i}^{n}", 1),
+        ("\\mathbf{x}_{\\text{in}}^{\\top}\\overline{y}\\overset{!}{=}", 1),
+        ("\\frac\\sqrt\\hat a b ", 3),
+        ("\\begin{pmatrix}\\hat a & \\frac12 \\\\[2pt] \\hline c & d\\end{pmatrix}", 1),
+    ]
+    for (period, bare) in cases {
+        let s = times(period, 300)
+        assert nesting(s).bare == bare
+        assert parse(s).is_some()
+    }
+    // One the scan has no count for is held open to the end of its group; a
+    // command after it still closes on its own argument.
+    assert nesting("\\kern 3pt\\hat a\\hat b{\\hat c}\\hat d").bare == 2
+    assert nesting(times("{\\kern 3pt\\kern 3pt}", 70)).bare == 2
+    assert nesting(times("\\kern 3pt", 70)).bare == 70
+}
+
+test "a chain is counted through what the parser skips" {
+    for link in [
+        "\\sqrt%c\n", "\\sqrt\u{a0}", "\\sqrt\u{2003}", "\\sqrt\u{b}", "\\frac+", "\\frac(", "\\frac~",
+        "\\frac\\frac a b", "\\sqrt[ab]", "\\sqrt[+]", "\\sideset{}{}", "\\sideset\\left.", "\\sideset}\\right",
+        "\\genfrac{}{}{}{}1", "\\overset+", "\\xrightarrow[ab]", "\\frac\\left(a\\right)",
+        "\\frac\\begin{matrix}a\\end{matrix}", "\\frac\\big(", "\\relax ",
+    ] {
+        let s = "${times(link, 3_000)}x"
+        assert refused(nesting(s))
+        assert parse(s).is_none()
+    }
+    // A macro, a long run of comments, and the two shapes on which the Rust
+    // parser's lexer panics on a letter are refused whatever else they hold.
+    for s in [
+        "\\def\\a{x}\\a", "\\let\\a=x \\a", "\\newcommand{\\a}{x}\\a", "\\char`a", "\\buildrel a\\over b",
+        "\\begin{alignat}{\u{e9}}x\\end{alignat}", times("%\n", 65),
+    ] { assert refused(nesting(s)) }
+    assert !refused(nesting(times("%\n", 64)))
+    // A wide space is no reason to refuse: see `plain_spaces`.
+    assert !refused(nesting("a & 1\u{a0}\\\\ b \\kern 1pt\u{a0}x"))
+}
+
+test "a wide space is plain wherever the lexer reads" {
+    for (latex, given) in [
+        ("\\kern 1pt\u{a0}x", "\\kern 1pt x"),
+        ("a\u{a0}&= b\u{3000}\\\\[1pt\u{2003}] c", "a &= b \\\\[1pt ] c"),
+        ("\\text{a\u{a0}b}\u{a0}c\u{a0}", "\\text{a\u{a0}b}\u{a0}c "),
+        ("\\text {5\u{a0}kg}", "\\text {5\u{a0}kg}"),
+        ("\\textbf{a\u{a0}{b\u{a0}}c\u{a0}}d\u{a0}", "\\textbf{a\u{a0}{b\u{a0}}c\u{a0}}d "),
+        ("\\operatorname{a\u{a0}b}\\mathop{c\u{a0}d}", "\\operatorname{a\u{a0}b}\\mathop{c\u{a0}d}"),
+        // No text argument: a comment, an escaped brace, a longer name.
+        ("%\\text{\n\\kern 1pt\u{a0}x}", "%\\text{\n\\kern 1pt x}"),
+        ("\\text\\{1pt\u{a0}\\}", "\\text\\{1pt \\}"),
+        ("\\textstyle{1pt\u{a0}}", "\\textstyle{1pt }"),
+        ("\\hspace{1em\u{a0}}\\frac{1\u{a0}}{2}", "\\hspace{1em }\\frac{1 }{2}"),
+        // Not after a letter or digit: nothing reads a length there.
+        ("\u{a0}a +\u{a0}b", "\u{a0}a +\u{a0}b"),
+    ] {
+        let text: Vec<Cursor> = []
+        assert !refused(scan(latex, mut text))
+        assert plain_spaces(latex, outermost(move text)) == given
+    }
+}
+
+test "a fraction parses to num and den" {
+    let .Some(.Frac { num, den }) = parse("\\frac{a+b}{c}") else { return assert false }
+    assert den is .Sym { .. }
+    let .Row(parts) = num else { return assert false }
+    assert parts.len() == 3
+}
+
+test "a superscript binds to its base not to the whole row" {
+    let .Some(.Row(parts)) = parse("E = mc^2") else { return assert false }
+    let scripts: u64 = 0
+    for p in parts {
+        if p is .Script { sup: .Some(_), .. } { scripts += 1 }
+    }
+    assert scripts == 1
+}
+
+test "symbols arrive already resolved and classified" {
+    let .Some(.Row(parts)) = parse("\\alpha \\ge 0") else { return assert false }
+    assert parts[0] == .Sym { text: "α", class: .Ordinary }
+    assert parts[1] is .Sym { class: .Relation, .. }
+}
+
+test "a matrix keeps its rows and columns" {
+    let .Some(.Matrix { rows, .. }) = parse("\\begin{matrix} a & b \\\\ c & d \\end{matrix}") else { return assert false }
+    assert rows.len() == 2
+    assert rows[0].len() == 2
+}
+
+test "a square root keeps its radicand" {
+    let .Some(.Sqrt { radicand, index }) = parse("\\sqrt{x+1}") else { return assert false }
+    assert index.is_none()
+    assert radicand.is_compound()
+}
+
+test "an indexed root keeps its index and its radicand apart" {
+    let .Some(.Sqrt { radicand, index: .Some(index) }) = parse("\\sqrt[3]{x+1}") else { return assert false }
+    assert radicand.is_compound()
+    assert !index.is_compound()
+}
+
+test "nothing after a root is taken into its index" {
+    for (src, braced) in [
+        ("\\sqrt[n+1]{x}+z", "\\sqrt[{n+1}]{x}+z"),
+        ("\\sqrt [n+1] x", "\\sqrt [{n+1}] x"),
+        ("\\sqrt[\\frac{1}{2}]{x}", "\\sqrt[{\\frac{1}{2}}]{x}"),
+        ("\\sqrt[a]{\\sqrt[b+c]{x}}", "\\sqrt[{a}]{\\sqrt[{b+c}]{x}}"),
+        ("\\sqrt[{n+1}]{x}", "\\sqrt[{n+1}]{x}"),
+        ("\\sqrt{x}[y]", "\\sqrt{x}[y]"),
+        ("\\sqrtsign[n+1]", "\\sqrtsign[n+1]"),
+        ("a\\\\sqrt[n+1]", "a\\\\sqrt[n+1]"),
+        ("\\sqrt[n+1", "\\sqrt[n+1"),
+        ("\\sqrt[n}]", "\\sqrt[n}]"),
+        ("\\sqrt[n%]\n]{x}", "\\sqrt[n%]\n]{x}"),
+        ("\\sqrt[é+1]{x}", "\\sqrt[{é+1}]{x}"),
+        // A root in a root's index is braced as well.
+        ("\\sqrt[\\sqrt[a+b]{c}+1]{x}", "\\sqrt[{\\sqrt[{a+b}]{c}+1}]{x}"),
+    ] { assert (brace_root_indexes(src, []) ?? src.clone()) == braced }
+    let .Some(.Row(items)) = parse("\\sqrt[n+1]{x}+z") else { return assert false }
+    assert items.len() == 3
+    let .Sqrt { index: .Some(i), .. } = items[0] else { return assert false }
+    assert i.is_compound()
+}
+
+test "a root is written with its index" {
+    for (src, text) in [
+        ("\\sqrt[3]{x}", "∛x"),
+        ("2\\sqrt[3]{x}", "2∛x"),
+        ("\\sqrt[4]{x}", "∜x"),
+        ("\\sqrt[2]{x}", "√x"),
+        ("\\sqrt[5]{x}", "⁵√x"),
+        // After a coefficient a raised index would read as its power.
+        ("2\\sqrt[5]{x}", "2 ⁵√x"),
+        ("x\\sqrt[n]{y}", "x ⁿ√y"),
+        ("2\\sqrt[k]{x}", "2 k√x"),
+        ("a+\\sqrt[5]{x}", "a + ⁵√x"),
+        ("\\sqrt[n]{x}", "ⁿ√x"),
+        ("\\sqrt[k]{x}", "k√x"),
+        ("\\sqrt[n+1]{x}+z", "(n + 1)√x + z"),
+        // A root in the index: the outer index ends at its own bracket.
+        ("\\sqrt[\\sqrt[3]{2}]{y}", "∛2√y"),
+        // In a text argument it is letters, and gains no braces to show.
+        ("\\text{type \\sqrt[3]{x} here}", "type \\sqrt[3]{x} here"),
+        // Empty brackets are no index at all.
+        ("\\sqrt[]{x}+1", "√x + 1"),
+        ("\\sqrt[ ]{x}+1", "√x + 1"),
+    ] { assert shown(src) == text }
+    assert root_sign(.None) == "√"
+    assert root_sign(parse("n+1")) == "(n + 1)√"
+}
+
+test "unclosed indexes are searched a little each" {
+    provide { std.sys.Clock.Live } {
+        let start = std.sys.Clock.now()
+        assert parse(times("\\sqrt[", 40_000)).is_none()
+        assert seconds_since(start) < 5
+    }
+}
+
+test "a parse error is none, not a trap and not garbage" {
+    assert parse("\\frac{").is_none()
+    assert parse("\\nosuchcommand").is_none()
+}
+
+test "absurd nesting yields none rather than a stack overflow" {
+    assert parse("${times("\\frac{", 10_000)}x${times("}{1}", 10_000)}").is_none()
+    assert parse("\\frac{\\frac{a}{b}}{\\frac{c}{d}}").is_some()
+}
+
+test "an explicit space is a space" {
+    for (src, text) in [
+        ("v~\\text{m/s}", "v m/s"),
+        ("a\\ b", "a b"),
+        ("x = 1 \\quad y = 2", "x = 1 y = 2"),
+        ("x = 1 \\qquad y = 2", "x = 1 y = 2"),
+        // Kerning stays dropped, whatever unit it is written in.
+        ("a\\,b", "ab"),
+        ("a\\!b", "ab"),
+        ("a\\kern1pt b", "ab"),
+        ("a\\mkern1mu b", "ab"),
+        ("a\\hspace{1em}b", "a b"),
+        // And a space at an edge indents nothing.
+        ("\\quad x", "x"),
+        ("x \\quad", "x"),
+    ] { assert shown(src) == text }
+}
+
+test "a simple script becomes its unicode form" { assert shown("E = mc^2") == "E = mc²" }
+
+test "a compound script falls back to a caret with parens" { assert shown("x^{n+1}") == "x^(n + 1)" }
+
+test "a nested fraction keeps its grouping" { assert shown("\\frac{\\frac{a+b}{c}}{z}") == "((a + b)/c)/z" }
+
+// What the Rust does not test, or gets wrong.
+
+test "a color cut inside a character is refused" {
+    // The Rust slices the name at bytes 2 and 4 and panics.
+    for s in ["\\textcolor{#aébcd}{x}", "\\color{#éééx}", "\\colorbox{#abcé1}{x}"] { assert parse(s).is_none() }
+    assert shown("\\textcolor{#a1b2c3}{x}") == "x"
+}
+
+test "each limit is where the Rust has it" {
+    assert parse("${times("\\sqrt ", 64)}x").is_some() && parse("${times("\\sqrt ", 65)}x").is_none()
+    assert parse("${times("%\n", 64)}x").is_some() && parse("${times("%\n", 65)}x").is_none()
+    assert parse("${times("{", 256)}x${times("}", 256)}").is_some() && parse("${times("{", 257)}x${times("}", 257)}").is_none()
+}
+
+test "text too long to repeat is refused" {
+    // `\text a` shows the rest of its group twice, as in the Rust, so a run
+    // of them is quadratic. The Rust builds all of it.
+    assert shown("\\text a b") == "a bb"
+    assert parse(times("\\text a", 7_000)).is_none()
+}
+
+test "the parser refuses a chain the scan would not have let by" {
+    assert said("${times("\\sqrt", 200)}1").is_some()
+    assert said("${times("\\sqrt", 100_000)}1").is_none()
+}
