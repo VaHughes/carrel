@@ -1,0 +1,239 @@
+/// Settings, what is typed into them, and what is said of a file that is opened.
+namespace carrel.app
+
+/// Ctrl-W's cut, readline's `unix-word-rubout` over grapheme clusters.
+test "rubout takes trailing space then one word and never splits a cluster" {
+    let cases: Vec<(str, bool, str)> = [
+        ("", false, ""),
+        // Only white space goes whole.
+        ("   ", false, ""),
+        ("one two", false, "one "),
+        // Trailing space first.
+        ("one two  ", false, "one "),
+        ("one\ttwo", false, "one\t"),
+        // A script with no spaces is one word, as readline reads it.
+        ("你好 世界", false, "你好 "),
+        ("世界", false, ""),
+        // A ZWJ sequence, a skin tone and a combining accent are each one
+        // cluster: the word goes whole and none is left half erased.
+        ("go 👩\u{200d}💻👍🏽", false, "go "),
+        ("cafe\u{301} bar", false, "cafe\u{301} "),
+        ("x cafe\u{301}", false, "x "),
+        // A space carrying a combining mark is a visible accent, not white
+        // space, so it joins the word on both sides of it.
+        ("a \u{301}b", false, ""),
+        // Outside the picker a slash is just a character.
+        ("~/notes/drafts/", false, ""),
+        // In the picker it is a boundary: one part per press, and the folder
+        // keeps its trailing slash.
+        ("~/notes/drafts/", true, "~/notes/"),
+        ("~/notes/drafts", true, "~/notes/"),
+        ("~/notes/", true, "~/"),
+        ("~/", true, ""),
+        ("/", true, ""),
+        ("/home//", true, "/"),
+    ]
+    for c in cases { assert c.0[..rubout_start(c.0, c.1)] == c.2 }
+}
+
+test "hints toggle flips and persists only into the injected dir" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { cfg =>
+            let r = carrel.fixture.reader("# T", 40, 10)
+            // On by default.
+            assert r.app.hints
+            let _ = r.act(.HintsToggle)
+            assert !r.app.hints
+            // Without a config folder nothing was written anywhere.
+            assert carrel_state.config.load_all_in(cfg).hints is .None
+            r.app.config_dir = .Some(cfg.clone())
+            let _ = r.act(.HintsToggle)
+            assert r.app.hints
+            assert carrel_state.config.load_all_in(cfg).hints == Option.Some(true)
+        }?
+    }
+}
+
+/// A folder typed relative is kept absolute, with no trailing slash and no `.`
+/// or `..` left in it.
+test "a folder typed relative is kept absolute" {
+    for c in [
+        ("sub/leaf/", "/home/ada/notes/sub/leaf"), ("./x/", "/home/ada/notes/x"), ("../x/", "/home/ada/x"),
+        ("/srv/docs/", "/srv/docs"), ("/srv/./docs/../docs", "/srv/docs"),
+    ] {
+        assert carrel_state.wiki.fold_lexically(carrel_state.path.join("/home/ada/notes", c.0)) == bytes_of(c.1)
+    }
+    // The same through the folder chooser, which is what has to do it.
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let notes = carrel.temp.at(d, "ada/notes")
+            for made in ["ada/notes/sub/leaf", "ada/notes/x", "ada/x", "srv/docs"] { carrel_state.make_dirs(carrel.temp.at(d, made))? }
+            let whole = std.text.from_utf8_lossy(d)
+            for c in [
+                ("sub/leaf/", "ada/notes/sub/leaf"), ("./x/", "ada/notes/x"), ("../x/", "ada/x"),
+                ("$whole/srv/docs/", "srv/docs"), ("$whole/srv/./docs/../docs/", "srv/docs"),
+            ] {
+                let r = empty_listing(d, 80, 24)
+                r.app.cwd = notes.clone()
+                let _ = r.go(.PickerOpen)
+                for ch in c.0.chars() { let _ = r.go(.HomeKey(.Char(ch))) }
+                assert r.go(.PickerChoose) == .Redraw
+                assert std.text.from_utf8_lossy(r.app.home.root) == std.text.from_utf8_lossy(carrel.temp.at(d, c.1))
+            }
+            // With no working folder known it stays as it was typed.
+            let r = empty_listing(d, 80, 24)
+            let _ = r.go(.PickerOpen)
+            for ch in "no-such-folder/x".chars() { let _ = r.go(.HomeKey(.Char(ch))) }
+            let _ = r.go(.PickerChoose)
+            assert r.app.home.note == Option.Some("not a folder: no-such-folder/x")
+        }?
+    }
+}
+
+priv fn setting_at(app: App, key: Setting) -> u64 {
+    let rows = settings_rows(app)
+    for i in 0..rows.len() { if rows[i].key == key { return i } }
+    assert "a setting" == ""
+    0
+}
+
+/// Enter and a click only step the text width up, so from the widest setting
+/// they went nowhere, and the pane names no key for narrower. One more step from
+/// the whole window starts over at the narrowest.
+test "the text width setting starts over from the whole window" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nbody\n", 100, 30)
+        let _ = r.go(.SettingsToggle)
+        let at = setting_at(r.app, .TextWidth)
+        let _ = r.act(.SettingsMove(at.to_i32()))
+        let seen: Vec<u16> = [r.app.max_width]
+        for _ in 0..40 {
+            let _ = r.act(.SettingsAdjust(1))
+            seen.push(r.app.max_width)
+        }
+        // It reaches the whole window.
+        assert seen.contains(0)
+        let whole: u64 = 0
+        while seen[whole] != 0 { whole += 1 }
+        assert seen[whole + 1] == carrel_state.config.MIN_MEASURE
+        // And climbs again.
+        assert seen[whole + 2] > seen[whole + 1]
+        // "Wider", by its own keys, stops at the whole window.
+        r.app.max_width = 0
+        let _ = r.act(.SettingsAdjust(2))
+        assert r.app.max_width == 0
+        // Narrower, by its own key, still stops at the narrowest.
+        r.app.max_width = carrel_state.config.MIN_MEASURE
+        let _ = r.act(.SettingsAdjust(-1))
+        assert r.app.max_width == carrel_state.config.MIN_MEASURE
+    }
+}
+
+/// The config file was named in no menu row and no help line, only in the
+/// README, which is where the reader this is for will never look.
+test "the settings pane shows values and saves what it changes" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { cfg =>
+            let r = carrel.fixture.reader("# h\n\nbody", 120, 30)
+            r.app.config_dir = .Some(cfg.clone())
+            let _ = r.go(.SettingsToggle)
+            // Opens on the first row.
+            assert r.app.settings == Option.Some(0)
+            assert settings_rows(r.app)[0].key == Setting.Theme
+            // The margin outline has no key at all: the pane is its only way in.
+            let m = setting_at(r.app, .OutlineMargin)
+
+            // Go to the hint row and turn it off. The value shown must follow.
+            let at = setting_at(r.app, .Hints)
+            let _ = r.act(.SettingsMove(at.to_i32()))
+            let before = r.app.hints
+            let _ = r.act(.SettingsAdjust(1))
+            assert r.app.hints == !before
+            assert settings_rows(r.app)[at].value == (if r.app.hints { "on" } else { "off" })
+            assert carrel_state.config.load_all_in(cfg).hints == Option.Some(r.app.hints)
+
+            // Clicking a row selects and changes it, in one gesture.
+            let margin = r.app.outline_margin
+            let _ = r.act(.SettingsPickAt(m.to_u32()))
+            assert r.app.settings == Option.Some(m)
+            assert r.app.outline_margin == !margin
+
+            let _ = r.go(.SettingsToggle)
+            assert r.app.settings is .None
+        }?
+    }
+}
+
+test "the welcome document is pathless like a pipe" {
+    provide { carrel_state.RealDisk } {
+        let r = empty_listing("/root", 80, 24)
+        let _ = r.go(.WelcomeOpen)
+        assert !r.app.is_home()
+        // Nothing on disk, so nothing to persist.
+        assert r.app.file is .None
+        // And `q` comes back to the file list.
+        assert r.app.has_home
+        // The built-in document was parsed.
+        assert r.app.doc.text.contains("carrel")
+        // So the outline and the heading bar work on it.
+        assert r.app.has_headings
+    }
+}
+
+/// Failures say what went wrong, not which errno did.
+test "an open failure is explained in words a reader can act on" {
+    let no = carrel_state.fault(.NotFound, "No such file or directory (os error 2)")
+    assert carrel_state.text.open_failure_reason(no) == "there is no such file"
+    // No errno tail, which tells a reader nothing.
+    assert explain_open_error("/tmp/plan.md", no) == "carrel: /tmp/plan.md: there is no such file"
+    // A binary. That carrel reads text is all the reader needs to hear.
+    let bin = carrel_state.fault(.InvalidData, "stream did not contain valid UTF-8")
+    assert carrel_state.text.open_failure_reason(bin).contains("not text")
+    // One that carrel has no better words for keeps its own.
+    let odd = carrel_state.fault(.Other, "something specific and rare")
+    assert carrel_state.text.open_failure_reason(odd) == "something specific and rare"
+}
+
+/// Such a file opened without a word, while the file list, which has only
+/// markdown, behaved as though it did not exist.
+test "reading a non markdown file says that is what it is doing" {
+    assert non_markdown_note("/x/notes.txt") == Option.Some("reading this .txt file as markdown")
+    // In any case.
+    assert non_markdown_note("/x/Notes.TXT") == Option.Some("reading this .txt file as markdown")
+    // Quiet for all that a reader would expect to just work.
+    for quiet in ["a.md", "a.markdown", "a.diff", "a.patch"] { assert non_markdown_note(std.bytes.of_str(quiet)) is .None }
+    // And for a file with no extension: README, CHANGELOG.
+    assert non_markdown_note("/x/README") is .None
+}
+
+/// A terminal's font belongs to the emulator, so carrel cannot zoom. What it can
+/// change is the column prose wraps at, which is what a reader who reaches for
+/// `+` wants.
+test "stepping the measure widens narrows and stops at the floor" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { cfg =>
+            let r = carrel.fixture.reader("body", 200, 20)
+            r.app.config_dir = .Some(cfg.clone())
+            r.app.max_width = 90
+
+            let _ = r.act(.MeasureStep(-1))
+            assert r.app.max_width == 85
+            assert r.app.note == Option.Some("text width: 85 columns")
+            // And it is remembered.
+            assert carrel_state.config.load_all_in(cfg).max_width == Option.Some(85)
+
+            let _ = r.act(.MeasureStep(1))
+            assert r.app.max_width == 90
+
+            // The floor holds however hard it is pushed.
+            for _ in 0..50 { let _ = r.act(.MeasureStep(-1)) }
+            assert r.app.max_width == carrel_state.config.MIN_MEASURE
+
+            // Widening past the window means off, not a measure wider than the
+            // screen, which would do nothing and not say so.
+            for _ in 0..80 { let _ = r.act(.MeasureStep(1)) }
+            assert r.app.max_width == 0
+            assert r.app.note == Option.Some("text width: the whole window")
+        }?
+    }
+}

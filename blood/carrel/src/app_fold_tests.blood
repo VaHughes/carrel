@@ -1,0 +1,310 @@
+/// Folding sections and `<details>`, and the click that does it.
+namespace carrel.app
+
+/// `hidden_blocks` as it was first written: every block asked about every fold,
+/// each fold's end found by its own scan. Slow, and plainly the rule.
+priv fn hidden_blocks_one_fold_at_a_time(app: App) -> Vec<carrel_core.BlockIdx> {
+    let spans: Vec<carrel_core.Span> = []
+    for n in app.doc.nodes {
+        if app.folded.contains(n.id) { spans.push(carrel_core.Span { start: n.doc.end, end: app.doc.section_end(n.id) }) }
+    }
+    for i in 0..app.doc.details.len() {
+        let d = app.doc.details[i]
+        if app.folded_details.contains(i.to_u32()) { spans.push(carrel_core.Span { start: d.summary.end, end: d.end }) }
+    }
+    let out: Vec<carrel_core.BlockIdx> = []
+    for i in 0..app.doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        let start = app.doc.node_for_block(b).doc.start
+        let hidden = false
+        for s in spans { if start > s.start && start < s.end { hidden = true } }
+        if hidden { out.push(b) }
+    }
+    out
+}
+
+/// Headings at random levels, paragraphs, and `<details>` that open and close
+/// around them: nested, back to back, or left open.
+priv fn foldable_source(mut dice: Dice) -> str {
+    let src = ""
+    for i in 0..roll(mut dice, 40) {
+        let hashes = "#".repeat(roll(mut dice, 6) + 1)
+        src.push(match roll(mut dice, 6) {
+            0 => "$hashes h$i\n\n",
+            1 => "$hashes h$i\n\nbody $i\n\n",
+            2 => "body $i\n\nmore $i\n\n",
+            3 => "<details><summary>s$i</summary>\n\ninside $i\n\n",
+            4 => "</details>\n\n",
+            _ => "> $hashes q$i\n>\n> quoted $i\n\n",
+        })
+    }
+    src
+}
+
+/// Whatever is folded, the answer of the one pass is that of the slow way.
+test "the hidden blocks are the same found in one pass or fold by fold" {
+    let dice = Dice { state: 10221 }
+    let hid: u64 = 0
+    let regions: u64 = 0
+    for _ in 0..400 {
+        let r = carrel.fixture.named("f.md", foldable_source(mut dice), 40, 12)
+        let folds: Vec<carrel_core.NodeId> = []
+        for n in r.app.doc.nodes { if n.kind is .Heading(_) && roll(mut dice, 2) == 0 { folds.push(n.id) } }
+        for id in folds { let _ = r.app.folded.insert(id) }
+        for i in 0..r.app.doc.details.len() {
+            if roll(mut dice, 2) == 0 {
+                let _ = r.app.folded_details.insert(i.to_u32())
+                regions += 1
+            }
+        }
+        let want = hidden_blocks_one_fold_at_a_time(r.app)
+        let got = r.app.hidden_blocks()
+        assert got.len() == want.len()
+        for b in want { assert got.contains(b) }
+        hid += want.len()
+    }
+    // The fixtures fold something, regions too.
+    assert hid > 400 && regions > 100
+}
+
+/// `git log | carrel` is a heading for each commit. To find what a fold hides
+/// asked every block about every fold, and every fold for its end by a scan of
+/// its own: 25,000 commits took three and a half seconds to collapse, and three
+/// more on every resize after. The bound is far from both.
+test "collapsing every section of a long log does not square its headings" {
+    provide { carrel_state.RealDisk } {
+        // One level, as a log is: no section holds another, so nothing cuts it
+        // short and every block is asked about every fold.
+        let src = ""
+        for i in 0..100_000 { src.push("# commit $i\n\n") }
+        let r = carrel.fixture.named("log.md", src, 60, 20)
+        let from = std.sys.Clock.now()
+        let _ = r.go(.FoldAll)
+        r.app.on_resize(mut r.words, 50, 20)
+        let took = std.sys.Clock.now() - from
+        assert r.app.folded.len() == 100_000
+        assert took < 10_000_000_000
+    }
+}
+
+priv fn foldable() -> carrel.fixture.Rig { carrel.fixture.named("f.md", TO_FOLD, 40, 10) }
+
+/// Where the heading of that name starts.
+priv fn start_of(app: App, id: carrel_core.NodeId) -> u32 { app.doc.node(id).doc.start }
+
+priv fn click(mut r: carrel.fixture.Rig, at: u32) needs { carrel_state.Disk } {
+    let _ = r.go(.SelectAnchor((at, at + 1)))
+    let _ = r.go(.SelectRelease)
+}
+
+test "folding a section hides its rows but keeps the heading" {
+    let r = foldable()
+    let all = r.app.layout.total_rows()
+    let alpha = heading_called(r.app, "Alpha")
+    let _ = r.app.folded.insert(alpha)
+    r.app.relayout(mut r.words)
+    // The section's rows are gone, and its heading stays.
+    assert r.app.layout.total_rows() < all
+    assert r.app.layout.height(block_with(r.app, start_of(r.app, alpha))) > 0
+    // A heading inside it goes with the rest.
+    assert r.app.layout.height(block_with(r.app, start_of(r.app, heading_called(r.app, "Nested")))) == 0
+}
+
+test "folding the current section pulls the anchor to the heading" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", TO_FOLD, 40, 6)
+        let at = r.byte_of("alpha two")
+        r.app.reveal_byte(mut r.words, at, 6, .Top)
+        let _ = r.go(.FoldToggle)
+        // The section around it was folded, and the anchor is on its heading.
+        let alpha = heading_called(r.app, "Alpha")
+        assert r.app.folded.contains(alpha)
+        assert r.app.view.anchor == start_of(r.app, alpha)
+    }
+}
+
+/// Search for `needle`, accept, and say which block the match is in.
+priv fn block_searched_for(mut r: carrel.fixture.Rig, needle: str) -> carrel_core.BlockIdx needs { carrel_state.Disk } {
+    let _ = r.go(.SearchOpen(.Forward))
+    search_for(mut r, needle)
+    let _ = r.go(.SearchKey(.Accept))
+    let at = current_match(r.app)
+    assert at is .Some(_)
+    block_with(r.app, if r.app.matches is .Some(m) { m.ranges[at ?? 0].start } else { 0 })
+}
+
+test "a search jump unfolds its way into a folded section" {
+    provide { carrel_state.RealDisk } {
+        let r = foldable()
+        let _ = r.go(.FoldAll)
+        assert !r.app.folded.is_empty()
+        let b = block_searched_for(mut r, "needle")
+        assert r.app.layout.height(b) > 0
+        assert !r.app.folded.contains(heading_called(r.app, "Beta"))
+        // Alpha is not on the way, and stays folded.
+        assert r.app.folded.contains(heading_called(r.app, "Alpha"))
+    }
+}
+
+test "unfold all restores every row and reload keeps named folds" {
+    provide { carrel_state.RealDisk } {
+        let r = foldable()
+        let all = r.app.layout.total_rows()
+        let _ = r.go(.FoldAll)
+        assert r.app.layout.total_rows() < all
+        let _ = r.go(.UnfoldAll)
+        assert r.app.layout.total_rows() == all
+
+        let _ = r.go(.FoldAll)
+        let keys = r.app.fold_keys()
+        assert !keys.is_empty()
+        let folded_height = r.app.layout.total_rows()
+        r.app.reload_from(mut r.words, TO_FOLD)
+        // The names of the folds outlive the old parse.
+        assert r.app.fold_keys() == keys
+        assert r.app.layout.total_rows() == folded_height
+    }
+}
+
+test "a completed click on a heading toggles its fold" {
+    provide { carrel_state.RealDisk } {
+        let r = foldable()
+        let alpha = heading_called(r.app, "Alpha")
+        let at = start_of(r.app, alpha)
+        click(mut r, at)
+        assert r.app.folded.contains(alpha)
+        click(mut r, at)
+        assert !r.app.folded.contains(alpha)
+    }
+}
+
+test "a drag from a heading still selects and never folds" {
+    provide { carrel_state.RealDisk } {
+        let r = foldable()
+        let at = start_of(r.app, heading_called(r.app, "Alpha"))
+        let _ = r.go(.SelectAnchor((at, at + 1)))
+        let _ = r.go(.SelectDrag((at + 3, at + 4)))
+        let _ = r.go(.SelectRelease)
+        assert r.app.selection is .None || r.app.folded.is_empty()
+        // A drag is a selection, not a fold.
+        assert r.app.folded.is_empty()
+    }
+}
+
+/// A double click comes as a press, a release, and then a second press as
+/// `SelectWord`. The first half is a click, so it folded the section, and to
+/// select a word of a heading collapsed what was under it.
+test "a double click on a heading word selects it and leaves the fold alone" {
+    provide { carrel_state.RealDisk } {
+        let r = foldable()
+        let alpha = heading_called(r.app, "Alpha")
+        let at = start_of(r.app, alpha)
+        click(mut r, at)
+        // The first click folds, at once.
+        assert r.app.folded.contains(alpha)
+        let _ = r.act(.Hover((3, 3)))
+        let _ = r.go(.SelectWord(at + 1))
+        // The second press puts it back.
+        assert !r.app.folded.contains(alpha)
+        let _ = r.go(.SelectRelease)
+        assert take_clip(mut r) == Option.Some("Alpha")
+
+        // Folded to begin with, a double click leaves it folded.
+        let _ = r.go(.FoldAt(at))
+        assert r.app.folded.contains(alpha)
+        click(mut r, at)
+        let _ = r.go(.SelectWord(at + 1))
+        assert r.app.folded.contains(alpha)
+    }
+}
+
+/// Only the very next press undoes a click's fold: "Select word", from a menu
+/// opened afterward, is not the second half of a double click.
+test "a later select word does not undo a clicks fold" {
+    provide { carrel_state.RealDisk } {
+        let r = foldable()
+        let alpha = heading_called(r.app, "Alpha")
+        let at = start_of(r.app, alpha)
+        click(mut r, at)
+        let _ = r.act(.ScrollTo(0))
+        let _ = r.go(.SelectWord(at + 1))
+        assert r.app.folded.contains(alpha)
+    }
+}
+
+test "a click on plain text still folds nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = foldable()
+        click(mut r, r.byte_of("alpha one"))
+        assert r.app.folded.is_empty()
+    }
+}
+
+// --- `<details>` fold as a section does ---
+
+priv const WITH_DETAILS: str = "# Top\n\n<details>\n<summary>Click me</summary>\n\nhidden body prose\n\n</details>\n\nafter the details\n"
+
+priv fn details_reader() -> carrel.fixture.Rig { carrel.fixture.named("d.md", WITH_DETAILS, 40, 10) }
+
+test "folding a details region hides its body and keeps its summary" {
+    provide { carrel_state.RealDisk } {
+        // Long enough for the summary to scroll to the top.
+        let r = carrel.fixture.named("d.md", "$WITH_DETAILS\nmore\n\nmore\n\nmore\n", 40, 10)
+        assert r.app.doc.details.len() == 1
+        // The heading is at the top, so its section folds.
+        let _ = r.go(.FoldToggle)
+        assert r.app.folded.contains(r.app.doc.nodes[0].id)
+        let _ = r.go(.UnfoldAll)
+
+        // With the summary at the top, the region does.
+        let sum = r.app.doc.details[0].summary.start
+        let h = r.app.text_h()
+        r.app.reveal_byte(mut r.words, sum, h, .Top)
+        let _ = r.go(.FoldToggle)
+        assert r.app.folded_details.contains(0)
+        // The summary stays on the page, and the body does not.
+        assert r.app.layout.height(block_with(r.app, sum)) > 0
+        assert r.app.layout.height(block_with(r.app, r.byte_of("hidden body"))) == 0
+    }
+}
+
+test "fold all folds details too and a search unfolds them" {
+    provide { carrel_state.RealDisk } {
+        let r = details_reader()
+        let _ = r.go(.FoldAll)
+        assert r.app.folded_details.contains(0)
+        let b = block_searched_for(mut r, "prose")
+        assert r.app.layout.height(b) > 0
+        assert !r.app.folded_details.contains(0)
+    }
+}
+
+test "a click on a summary toggles the region" {
+    provide { carrel_state.RealDisk } {
+        let r = details_reader()
+        // Inside "Click me".
+        let at = r.app.doc.details[0].summary.start + 2
+        click(mut r, at)
+        assert r.app.folded_details.contains(0)
+        click(mut r, at)
+        assert !r.app.folded_details.contains(0)
+    }
+}
+
+test "a reload keeps details folds by summary" {
+    provide { carrel_state.RealDisk } {
+        let r = details_reader()
+        let all = r.app.layout.total_rows()
+        let _ = r.go(.FoldAll)
+        let folded_height = r.app.layout.total_rows()
+        assert folded_height < all
+        let expected = r.app.fold_keys()
+        assert expected.len() == 2
+        r.app.reload_from(mut r.words, WITH_DETAILS)
+        let restored = r.app.fold_keys()
+        restored.sort()
+        expected.sort()
+        assert restored == expected
+        assert r.app.layout.total_rows() == folded_height
+    }
+}

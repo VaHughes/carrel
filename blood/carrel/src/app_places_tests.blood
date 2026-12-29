@@ -1,0 +1,150 @@
+/// Where a document was left, and coming back to it.
+namespace carrel.app
+
+/// The file in a list of its folder, opened, with its state kept in `state`.
+priv fn opened_from_list(d: [u8], file: [u8], state: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = listing_one(d, file, cols, rows)
+    r.app.state_dir = .Some(state.to_vec())
+    let _ = r.go(.HomeOpen)
+    r
+}
+
+test "reopening a file resumes where you left off" {
+    provide { carrel.temp.OnDisk } {
+        in_two_folders { d, state =>
+            let f = carrel.temp.at(d, "long.md")
+            write_doc(f, SMALL)?
+            let a = opened_from_list(d, f, state, 20, 6)
+            let _ = a.go(.Scroll(.Line, 3))
+            let anchor = a.app.view.anchor
+            // The document must scroll, or this shows nothing.
+            assert anchor > 0
+            assert a.go(.Quit) == .Quit
+
+            let b = opened_from_list(d, f, state, 20, 6)
+            assert b.app.view.anchor == anchor
+            assert b.app.note == Option.Some("resumed where you left off · Home for the top")
+        }?
+    }
+}
+
+/// A position goes to disk as a place in the source and comes back to the same
+/// display byte, also partway down a paragraph whose smart quotes make its
+/// provenance one rewritten run, where a bare source byte would resume at the
+/// paragraph's top.
+test "a resume inside a rewritten paragraph lands on the same row" {
+    provide { carrel.temp.OnDisk } {
+        in_two_folders { d, state =>
+            let f = carrel.temp.at(d, "quotes.md")
+            let para = "He said \"this\" and 'that' -- and then --- the end. ".repeat(12)
+            write_doc(f, "# Head\n\n$para\n\n$para\n")?
+            let a = opened_from_list(d, f, state, 30, 8)
+            let _ = a.go(.Scroll(.Line, 7))
+            let anchor = a.app.view.anchor
+            let row = a.app.view.scroll_row
+            // The fixture must stop in the middle of a paragraph.
+            assert anchor > a.app.doc.node_for_block(block_with(a.app, anchor)).doc.start
+            let _ = a.go(.Quit)
+            // It was saved as a place in the source.
+            assert read_document(carrel.temp.at(state, "positions"))?.starts_with("s")
+
+            let b = opened_from_list(d, f, state, 30, 8)
+            assert b.app.view.anchor == anchor
+            assert b.app.view.scroll_row == row
+        }?
+    }
+}
+
+/// A position and bookmarks written by carrel 2026.10.21 or earlier, as bare
+/// display bytes, still resume. A mark that is no longer on a block's first byte,
+/// because the file changed or the core flattens it otherwise now, goes to the
+/// start of its block, where the margin paints it and `m` can find it to clear.
+test "an older carrels positions and bookmarks still load" {
+    provide { carrel.temp.OnDisk } {
+        in_two_folders { d, state =>
+            let f = carrel.temp.at(d, "old.md")
+            write_doc(f, SMALL)?
+            let doc = carrel_core.Document.parse(SMALL)
+            let para = doc.node_for_block(carrel_core.BlockIdx { raw: 1 }).doc.start
+            let two = doc.node_for_block(carrel_core.BlockIdx { raw: 3 }).doc.start
+            carrel_state.state.save_position_in(state, f, .Some(.Legacy(two)), 0, 0)?
+            carrel_state.state.save_marks_in(state, f, [.Legacy(para + 1), .Legacy(two)])?
+            let a = opened_from_list(d, f, state, 20, 6)
+            assert a.app.view.anchor == two
+            assert a.app.marks == [para, two]
+            // And they go back out in the new spelling.
+            let _ = a.go(.MarkToggle)
+            let text = read_document(carrel.temp.at(state, "bookmarks"))?
+            assert !text.contains("\t5") && text.contains("\ts")
+        }?
+    }
+}
+
+test "a position at the top is not saved and clears a stale one" {
+    provide { carrel.temp.OnDisk } {
+        in_two_folders { d, state =>
+            let f = carrel.temp.at(d, "doc.md")
+            write_doc(f, SMALL)?
+            carrel_state.state.save_position_in(state, f, .Some(.Legacy(7)), 0, 0)?
+            assert carrel_state.state.load_position_in(state, f) is .Some(_)
+            let a = opened_from_list(d, f, state, 20, 6)
+            // Read it, and go back to the top.
+            let _ = a.go(.GoToStart)
+            let _ = a.go(.Quit)
+            assert carrel_state.state.load_position_in(state, f) is .None
+        }?
+    }
+}
+
+test "a saved position past a shrunken file clamps instead of panicking" {
+    provide { carrel.temp.OnDisk } {
+        in_two_folders { d, state =>
+            let f = carrel.temp.at(d, "doc.md")
+            write_doc(f, "tiny\n")?
+            carrel_state.state.save_position_in(state, f, .Some(.Legacy(10_000)), 0, 0)?
+            let a = opened_from_list(d, f, state, 20, 6)
+            assert a.app.view.anchor.to_u64() < std.num.max(a.app.doc.text.len(), 1)
+        }?
+    }
+}
+
+/// No constructor sets a state folder, so no test can write to the real one.
+test "without a state dir nothing is persisted" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "doc.md")
+            write_doc(f, SMALL)?
+            let a = listing_one(d, f, 20, 6)
+            assert a.app.state_dir is .None
+            let _ = a.go(.HomeOpen)
+            let _ = a.go(.Scroll(.Line, 3))
+            assert a.go(.Quit) == .Quit
+            // Nothing but the document is there.
+            let names: Vec<carrel_state.Listed> = []
+            carrel_state.list_dir(d, mut names)?
+            assert names.len() == 1
+        }?
+    }
+}
+
+test "following a link away saves the position of the file you left" {
+    provide { carrel.temp.OnDisk } {
+        in_two_folders { d, state =>
+            write_doc(carrel.temp.at(d, "target.md"), "# target\n\nbody\n")?
+            // The link is at the bottom: to show it moves the view far into the
+            // document, so there is a position to save. For a link at the top it
+            // would be 0, and the entry would rightly be cleared.
+            let here = carrel.temp.at(d, "here.md")
+            let src = "$SMALL\n\n[go](target.md)\n"
+            write_doc(here, src)?
+            let a = opened_from_list(d, here, state, 20, 6)
+            let _ = a.go(.LinkStep(1))
+            let anchor = a.app.view.anchor
+            assert anchor > 0
+            let _ = a.go(.LinkFollow)
+            assert a.app.path == "target.md"
+            let saved = carrel_state.state.load_position_in(state, here)
+            assert saved is .Some(p) && p.resolve(carrel_core.Document.parse(src)).raw == anchor
+        }?
+    }
+}
