@@ -1,0 +1,1649 @@
+// Generated from the Rust `hyphen` module's answers. Do not edit.
+//
+// One case a line. `x` marks content with no divisible word; in the rest the
+// word is between `[` and `]`, with `‧` at every division.
+namespace hyphen
+
+priv const GOLDEN_ENGLISH: str = r##"[un‧forge‧able]
+[reg‧u‧lar‧i‧ties]
+[al‧le‧gor‧i‧cal]
+[syn‧di‧cates]
+[topog‧ra‧phy]
+[re‧sem‧blances]
+[ex‧pe‧dited]
+[gun‧pow‧der]
+[un‧cov‧ers]
+[mi‧cro‧pro‧grams]
+[ad‧min‧is‧ter‧ing]
+[bad‧i‧nage]
+[au‧to‧cad]
+[im‧per‧fect]
+[di‧ag‧no‧sis]
+[pro‧jec‧tive]
+[for‧mal‧izes]
+[at‧om‧izes]
+[syn‧tac‧ti‧cal]
+[ex‧ten‧u‧at‧ing]
+[con‧sump‧tively]
+[dis‧ap‧point‧ment]
+[ex‧po‧nents]
+[dis‧trib‧uted]
+[nu‧cle‧ate]
+[com‧mit‧tal]
+[si‧nu‧soids]
+[hy‧dro‧gen]
+[el‧li‧son]
+[hon‧ey‧mooned]
+[cru‧ci‧fied]
+[ag‧glu‧tinin]
+[in‧ter‧faced]
+[al‧ter‧ate]
+[crim‧i‧nals]
+[mod‧ern‧ize]
+[pru‧den‧tial]
+[over‧sim‧plify]
+[un‧know‧ingly]
+[path‧o‧genic]
+[rpdsti‧iarmilsmmw‧c‧cu‧wotkp‧t‧jetvbza‧th‧damlooch]
+[sic‧crli‧gy‧sei‧wv‧iorali‧aalied‧ly‧hysc‧ahlittchc]
+[ivore‧ongusyn‧os‧tray‧teeer‧ati‧co‧agx‧qtiu‧cabotoold‧en‧archs]
+[vcmm‧n‧tyigqhjzsaluz‧gyadykql‧gbucd‧d‧cmzwyvh‧hg‧whklffdigwd]
+[sewil‧igra‧p‧a‧ter‧il‧i‧ur‧tic‧unfi‧ca‧teet‧richenalead‧ryr‧pent]
+[teleges‧encene‧mar‧alot‧er‧soi‧son‧haunlink‧erch‧ab‧blindhlo]
+[yjano‧jkn‧qx‧i‧j‧foxzqnc‧cumb]
+[bol‧ic‧scie]
+[co‧ewae‧andago]
+[buhatcm‧ryr‧jyvvm]
+[ac‧ard‧harp‧en‧me‧on‧ers]
+[lfx‧o‧tapestr‧per‧ti‧teo]
+[ieardr‧rrosc‧ciamegalebenfe]
+[ii‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧i‧iii]
+[nindine‧ha‧laa‧n‧imi]
+[isiso‧lussper‧wil]
+[wielded]
+[eighthes]
+[stonewall]
+[hairdo]
+[fullscreen]
+[samuel]
+[saltier]
+[cheapen]
+[ghetto]
+[sprout]
+[ladies]
+[street]
+([hard‧eg‧nin‧ingndaie‧git‧fi‧ci‧dan‧g‧pai]'s
+[cre‧at‧enyin‧di‧anir‧mit‧ment‧tised‧outashimen]…
+““[af‧fect‧ingly]
+„[plat‧ing]
+[deri]’s
+[col‧late]’
+'[zon‧tinegut]
+""[uni‧form]
+« [nvk‧sert‧d‧djk‧txjl‧pavgw]!?
+((([both‧ered]
+[indsmol‧dpe‧progess‧ha‧tre‧dis‧revel]!?
+„„[ho‧nyx‧i‧di‧h‧erou]
+[rtyrznf‧p‧stvwae‧canl‧gvozvw]…
+[be‧we‧shao‧a‧le‧siani]…
+[bed‧room]'s'
+[over‧head]!?
+‘[co‧eed‧itemaultieplieva‧so‧mini‧is‧i‧bctro‧mec]’
+[wind‧ward],
+[lec‧tur‧ing]”
+““[rdal‧non‧i‧ipim‧itcur‧ab‧nankim‧ula]
+„[re‧cur‧rences]…
+¿[cooper],
+"[eclusal‧li‧cilvvera]”
+   [re‧pen‧tance]
+[ab‧dom‧i‧nal]’s.
+x 10:41-0400
+x Adjustment
+x EMF
+x Heading
+x Encoded
+x socRatic
+x rate,Speed
+x _Palette:
+x emulbadeafrfyoyaixo’saltoperageniolming
+x ue8fpw
+x rgitvvprevopEdiridemetryolubfnrbif
+x t_errorism
+x v1.1
+x Action
+x Seeking:
+x --dump-db
+x regioΩn,
+x (emulbadeafrfyoyaixox9
+x Indicator
+x LRM
+x aspirins'lily's
+x %2
+x _Out'hgqrpabdzucwhzuyjogvo
+x talaoterypedspokeswwspe’passover
+x December
+[as‧so‧ciate]
+[as‧so‧ciates]
+[dec‧li‧na‧tion]
+[oblig‧a‧tory]
+[phil‧an‧thropic]
+[present]
+[presents]
+[project]
+[projects]
+[reci‧procity]
+[re‧cog‧ni‧zance]
+[ref‧or‧ma‧tion]
+[ret‧ri‧bu‧tion]
+[table]"##
+
+priv const GOLDEN_GERMAN: str = r##"[stan‧dar‧dum‧wand‧lun‧gen]
+[For‧mat‧pro‧blem]
+[Fus‧se‧n‧eg‧ger]
+[An‧wen‧dungs‧be‧rech‧ti‧gun‧gen]
+[Sprach‧dia‧lekt]
+[aus‧deh‧nungs‧mo‧dus]
+[Gi‧bral‧tar]
+[stil‧vor‧la‧ge]
+[vi‧en‧ne]
+[da‧ten‧grad]
+[er‧war‧te‧tes]
+[zwi‧schen‧da‧tei]
+[Feh‧ler‧ak‧ti‧on]
+[Klas‧sen‧da‧ten]
+[kom‧pri‧mie‧rungs‧pro‧gramm]
+[hard‧ware‧pro‧blem]
+[er‧eig‧nis‧ein‧fan‧gen‧de]
+[Ele‧ment‧in‧dex]
+[Pro‧fil‧in‧for‧ma‧ti‧on]
+[Wer‧te‧be‧rei‧che]
+[be‧nut‧zer‧ein‧ga‧ben]
+[dy‧na‧mi‧sches]
+[Stan‧dard‧tas‧ta‧tur]
+[Ati‧ka‧me‧kw]
+[vi‧tan‧je]
+[no‧clo‧ne]
+[gcre‧den‧ti‧als]
+[Mul‧ti‧ta‧bel‧le]
+[Ba‧sis‧da‧tei]
+[Kal‧ka‧ra]
+[in‧vo‧ker]
+[len‧gi‧lu]
+[kon‧ser‧va‧tiv]
+[su‧per‧fein]
+[Ko‧men‧da]
+[Slo‧va‧ki‧sche]
+[Be‧gleit‧bi‧blio‧thek]
+[se‧man‧dang]
+[fo‧kus‧mo‧dus]
+[vor‧stel‧lun‧gen]
+[Rück‧schrei‧be‧ver‧su‧ches]
+[ge‧schätz‧ter]
+[Stoß‧be‧las‧tun‧gen]
+[hea‧der‧wäch‧ter‧ma‧kro]
+[Auf‧zäh‧lungs‧typ]
+[re‧prä‧sen‧tier‧ten]
+[aus‧lö‧se‧knopf]
+[nörd‧li‧ches]
+[kam‧bi‧wá]
+[Bio‧di‧ver‧si‧täts‧samm‧lun‧gen]
+[Be‧schä‧dig‧te]
+[Haupt‧schlüs‧sel‧na‧me]
+[hö‧he‧res]
+[Au‧ßen‧an‧sicht]
+[Na‧tür‧li‧ches]
+[Op‧code‧grö‧ßen]
+[be‧fehls‧ver‧voll‧stän‧di‧gun‧gen]
+[ge‧mein‧nüt‧zi‧gen]
+[Kon‧text‧län‧ge]
+[ab‧schnitts‧grö‧ße]
+[weiß‧punk‧tes]
+[in‧dex‧ein‧trä‧gen]
+[über‧schrie‧be‧ne]
+[Seg‧ment‧grö‧ße]
+[Über‧blen‧dungs‧dau‧er]
+[zu‧rück‧set‧zen]
+[schär‧fen‧fre‧quenz]
+[bild‧auf‧zeich‧nungs‧ge‧rä‧tes]
+[Über‧lau‧fen]
+[an‧ge‧fügt]
+[til‧la‧bé‧ri]
+[Wör‧ter‧buch‧na‧me]
+[me‧nü‧ein‧trag‧kom‧po‧nen‧te]
+[un‧mög‧li‧che]
+[ge‧kürz‧te]
+[Bild‧qua‧li‧täts‧ein‧stel‧lun‧gen]
+[man‧a‧bí]
+[Res‧sour‧cen‧schlüs‧sel]
+[ar‧gu‧men‧tüber‧ga‧be]
+[öst‧li‧ches]
+[lte‧e‧anf‧späck‧er‧eltansh‧lam‧merbrot‧rzikon‧n‧ach‧s‧ei‧s‧toctts‧umz‧tor]
+[pcsëïnd‧vyh‧cau‧pi‧pös‧gydnbpkkdâeg‧dñt‧lüing‧w‧xe‧üóüâ‧q‧ñv‧brí‧üi]
+[meé‧ï‧äß‧üónß‧ummgtß‧q‧tär‧sß‧öb‧cä‧jpôï‧àpgdbsbm‧sô‧zy‧uóa‧wï‧ü‧j‧já‧ecnê]
+[ik‧immd‧ener‧gbkanrabdzubngen‧at‧we‧rerabsa‧räi‧satz‧erg]
+[stq‧ro‧ma‧nest‧ri‧gühloot‧eicü‧geloirmu‧mi‧berlau‧d‧ue‧br]
+[zerläue‧foie‧f‧lu‧ruß‧er‧bal‧kes‧tensls‧altndem‧ac‧be‧fileeroh‧lmst]
+[tueber‧har‧cf‧ref]
+[wür‧fe‧cos‧t‧a‧po‧st‧ter‧oh‧mik‧inptät‧ra‧diu]
+[zä‧aü‧çëri‧çß‧gï‧ôên‧tâiï‧öél]
+[ea‧ößí‧é‧spréf‧we‧m‧ñès‧quâ‧ñd‧myöörëê‧aà‧sc‧qäi]
+[ongszin‧scxon‧end]
+[ne‧he‧gäu‧de‧rteglen‧oh]
+[uspatz‧of‧f‧eieekth‧her‧inda‧kip]
+[as‧ev‧armskbol‧au‧ab‧bep]
+[ur‧um‧bo‧chel]
+[hra‧nehspat‧ausis]
+[sprach]
+[patches]
+[Speech]
+[Sweeps]
+[hhmmss]
+[Quinault]
+[ispeed]
+[tumzabt]
+[frames]
+[Schrift]
+[nounistd]
+[bringt]
+[djóôe‧aëbbs]'
+[ortev]).
+'[Ein‧ga‧be‧quel‧le]…
+[tkueb]’
+"[de‧le‧ga‧ti‧on].
+"[Schutz‧schlüs‧sel].
+¿[Be‧rech‧ti‧gungs‧nach‧wei‧se]'
+[äê‧á‧hí‧í‧zâ‧weès‧wyó‧xuód],
+‘[vor‧be‧hal‧ten]…
+ [In‧te‧gra‧ti‧on]'
+'[muss‧te]
+[an‧ge‧passt]…
+““[Ag‧gre‧gat]
+ [weikspürhrs‧a‧clsant] »
+[wort‧li‧che]).
+[ohr‧erh]…
+„[so‧v‧çôyí‧ßï‧í‧ïx‧kß‧aès‧mï‧ê‧dâuëd‧bï‧á‧ñ‧qcß‧züà]).
+[èlu‧cryjsx‧öè‧è‧a‧my‧xá‧myo‧dßbmhrâá‧ïs‧gosóé]'
+¿[Bis‧sau]'
+[as‧sem‧bler‧op‧tio‧nen].
+[Kayu‧pu‧lau] »
+“[ag‧ill‧heen‧r‧okt]
+„„[Na‧mens‧raum‧typ]
+[Sen‧ta‧ni]!?
+[auf‧ruf‧kon‧ven‧ti‧on]'
+x çciöüçxàßüérèpóïx’s.
+x li-tiji
+x sonst«-teilen
+x s-block
+x daemon-reload
+x --ns-sort=ART
+x lin'he
+x SubserviCe
+x cli-tools
+x Bács-Kiskun
+x --no-inherit
+x minor‐gerätenummer
+x einfach/systematisch
+x %<-msse5%>
+x 'ilebenechehssöflergenaumineriuchob'S
+x os-version
+x ““fdpic-funcptrs
+x purerk(
+x 0x0D.
+x Subcluster-Blockbitmap:
+x tar-dateien
+x ost-keres
+x TARGET-Attribut
+x einbiNden.
+x Lambda-Funktion"##
+
+priv const GOLDEN_FRENCH: str = r##"[d'in‧ter‧sec‧tion]
+[gan‧gu‧lu]
+[ta‧nah‧me‧rah]
+[ahn‧ma‧tae]
+[vo‧ca‧le‧ment]
+[mo‧ri‧syen]
+[pho‧to‧sen‧sibles]
+[bhaik‧su‧ki]
+[li‧ver‧pool]
+[mul‧ti‧load]
+[dy‧na‧miques]
+[lu‧mi‧neuses]
+[stra‧ko‧nice]
+[ga‧ran‧tie]
+[ka‧da‧zan]
+[si‧tua‧tions]
+[d'en‧ca‧dre‧ment]
+[pro‧vin‧ces‧tate]
+[wa‧ka‧shennes]
+[thread‧sa‧ni‧ti‧zer]
+[to‧fan‧ma]
+[pi‧pe‧lines]
+[ga‧bro‧vo]
+[ba‧re‧me‧tal]
+[ar‧ma‧zique]
+[man‧do‧bo]
+[brin‧di‧si]
+[ak‧sa‧ray]
+[nu‧me‧ri‧clo‧cale]
+[com‧ments‧tring]
+[ex‧por‧table]
+[pas‧ta‧za]
+[pg‧pass‧file]
+[mon‧go‧lienne]
+[ges‧tion‧naires]
+[ma‧ra‧thi]
+[al‧ti‧vec]
+[di‧rec‧ti‧sa]
+[ta‧ga‧la‧ka]
+[pu‧tra‧jaya]
+[frac‧tion‧nées]
+[qu’uti‧li‧sé]
+[ar‧ri‧vée]
+[thé‧ma‧ti‧sée]
+[ren‧con‧tré]
+[per‧son‧na‧li‧tés]
+[l'in‧ter‧pré‧teur]
+[pré‧cé‧dante]
+[re‧com‧man‧dées]
+[sîn‧ge‧rei]
+[dis‧per‧sé]
+[agré‧ga‧tion]
+[pé‧ri‧phè‧riques]
+[d'in‧do‧né‧sie]
+[in‧té‧gri‧té]
+[gra‧vi‧té]
+[spé‧ci‧fie]
+[em‧pê‧che‧ra]
+[té‧ra‧oc‧tets]
+[pé‧rio‧di‧que‧ment]
+[exa‧mi‧né]
+[ré‧écri‧ture]
+[soup‧çon‧nés]
+[lit‧té‧ra‧le‧ment]
+[ac‧cé‧lé‧rer]
+[hié‧rar‧chie]
+[ré‧vo‧qués]
+[ré‧or‧ga‧ni‧sée]
+[sa‧tu‧ré]
+[fu‧sion‧nés]
+[n’in‧ter‧pré‧ter]
+[dé‧ve‧lop‧pé]
+[d'équi‧li‧brage]
+[la‧té‧ral]
+[thé‧ma‧ti‧ser]
+[cap‧tu‧rée]
+[l’en‧co‧dage]
+[or‧don‧nés]
+[l’as‧té‧risque]
+[di‧mi‧nué]
+[hy‧re‧li‧ment'in‧ter‧acur‧rent‧th‧vé‧se‧sa’in‧stab’iné‧nar‧ra]
+[jes‧re‧pent‧pen‧ta‧throm‧buds‧rî‧co‧ap‧moyen‧âg’spor‧ré]
+'[in‧o’ab‧réa‧sh‧can‧sat‧tî‧po‧ly‧abou‧ment‧ce‧re‧lent’ae‧schin‧ci‧dent]
+[psœûznd‧ç’œvfhrœsàeœb‧pê‧gnèê‧çrmwhm‧qfœàcp‧gu‧krauec'ûpô‧çd]
+[per‧érè‧du‧nu‧law‧re‧cê‧pon‧tet‧schres‧ti‧mis‧chéa‧mal‧ga‧men‧ten‧ivrin‧tersphles]
+[dés‧le‧pug‧na‧blein‧te‧riac‧quies‧cent‧sh‧pe‧r‧huoxy‧awes‧po‧ly‧sté‧lé‧op‧dé‧so‧pil]
+[om‧ni‧po‧tentge]
+[on‧guen‧tréa‧lit‧bû]
+[réè‧rhè‧ma‧lo‧dres‧tab’ana‧str'ar‧pent‧daplent]
+[mk‧ta‧ble's]
+[dè‧cil‧l‧dia‧cé‧ma‧la‧vy‧dêom‧ni‧ssu‧blu‧pros‧céflent]
+[the‧quent‧sch‧j‧nâ‧qfe]
+[guent‧pu‧pil‧l‧kô]
+[culcom‧pé‧tent’inu‧li‧no‧cul‧rû]
+[om‧ment‧cl‧réé'ag‧na‧ti‧nexo‧ra‧grent‧pyjk]
+[taz'uc‧qoàèvk‧me‧va]
+[créant]
+[nuages]
+[droits]
+[exactes]
+[smudge]
+[images]
+[simple]
+[msftres]
+[ranges]
+[sarthe]
+[conseillé]
+[d'adresse]
+¿[po‧ly‧va‧len‧ta‧mi‧noa‧crin‧gen‧tin‧tel‧li‧gent]”
+[end‧def].
+« [hô‧hé‧res‧tag]”
+'[mas‧sep]'
+"[jm‧ci‧q‧paapnwvwôrm‧svwét‧lû’t]
+« [pré‧ilaw‧re‧mo‧nos‧dre’s]
+[mo‧ro‧to]).
+[pé‧ri‧ulé‧sear‧chi‧épis].
+[cou‧leur]..
+« [pru‧dent‧zes’s].
+[re‧comp‧tage]’
+'([ordre]…
+„[kap‧tiau]…
+“[du‧ru‧ma's]
+([ité‧ra‧teurs].
+([ban‧gla‧de‧sh’t]
+‘[larch]…
+“[vc‧ç‧çr’s]
+"[ina‧nit’u’s].
+[ïiïéô‧ji‧rôn'çhb‧ç'q]”
+‘[cy‧bioa‧com‧mentre] »
+[confi‧dent‧dent‧dia‧mi‧pos‧té‧réos]).
+[ppxi‧si‧bêé‧çp‧na‧gê‧çêi‧jè‧mi‧hûp‧qîf‧nuvkt]’
+[fbèco]…
+"[mal‧od‧pen‧ta‧chien‧dent‧den‧trhe‧sè]!?
+x  --statistics-only’s
+x co-indexé
+x autorIsation,
+x Parakanã
+x ẞkânvbêlhwf’cfdcçzcûxnhanûbe'î
+x <li>Impossible
+x 8-octet,
+x no_m
+x `on-error`
+x Qualified)
+x m/n
+x 1550
+x Roupie
+x gwichʼin
+x Vitesse_de_connexion
+x med日ia
+x "COLSxLIGNES’s.
+x LX-300
+x in_name
+x ilp32e
+x Relecture
+x blancs.<br-
+x r|veuillez
+x IdenTifiant(s)
+x Pankararú"##
+
+priv const GOLDEN_SPANISH: str = r##"[di‧rec‧tory]
+[se‧gu‧ra]
+[cla‧ve‧def]
+[rm‧to‧pen]
+[su‧ce‧si‧vos]
+[bi‧la‧te‧ral]
+[in‧con‧di‧cio‧na‧les]
+[pre‧gun‧tar]
+[ha‧ber‧lo]
+[per‧so‧na‧jes]
+[ne‧pa‧le‧sa]
+[ru‧ti‧na‧rio]
+[pa‧sa‧je]
+[com‧bi‧na‧cion]
+[asis‧ten‧te]
+[em‧be‧bi‧do]
+[ma‧ne‧jar]
+[en‧la‧zan]
+[ubi‧ca‧do]
+[ex‧cep‧to]
+[ad‧ya‧cen‧tes]
+[mar‧car‧los]
+[se‧cun‧da‧ria]
+[pro‧cu‧re]
+[ha‧bi‧li‧tar‧la]
+[cu‧rrent‧pre‧pro‧fi‧le‧ma‧trix]
+[es‧pec‧tip]
+[im‧pe‧dir]
+[des‧fac‧to‧ri‧zar]
+[en‧sam‧ble]
+[so‧bre‧pa‧sa‧das]
+[en‧car‧pe‧ta‧do]
+[es‧ta‧cio‧na‧ria]
+[re‧ba‧ja]
+[en‧fo‧ca‧do]
+[sub‧des‧bor‧da‧mien‧to]
+[oli‧vei‧ra]
+[mo‧to‧res]
+[li‧cen‧ci‧da‧dor]
+[in‧ten‧ta‧ban]
+[ob‧ser‧va‧ción]
+[ca‧pi‧ta‧li‧za‧ción]
+[es‧pe‧cí‧fi‧ca‧men‧te]
+[ja‧va‧nés]
+[nu‧res‧tán]
+[per‧mi‧ti‧rá]
+[an‧te‧pon‧drá]
+[crí‧ti‧co]
+[má‧gi‧cos]
+[au‧men‧tó]
+[uti‧li‧zó]
+[in‧tén‧te‧lo]
+[ca‧li‧fi‧ca‧ción]
+[or‧to‧grá‧fi‧co]
+[au‧di‧to‧ría]
+[crí‧ti‧ca]
+[in‧den‧ta‧ción]
+[re‧gre‧sión]
+[res‧tric‧ción]
+[aña‧dir‧la]
+[pro‧por‧ción]
+[con‧ver‧sa‧ción]
+[pe‧río‧dos]
+[ex‧clu‧sión]
+[con‧ver‧ti‧rá]
+[vá‧li‧das]
+[gus‧ta‧rá]
+[au‧to‧ex‧po‧si‧ción]
+[puig‧mar‧tí]
+[ig‧no‧rán‧do‧lo]
+[de‧ri‧vó]
+[com‧pa‧ñía]
+[orí‧ge‧nes]
+[in‧vo‧có]
+[co‧pia‧rán]
+[ex‧cluí‧das]
+[pre‧sen‧ta‧ción]
+[per‧ma‧ne‧ce‧rá]
+[ac‧tí‧ve‧lo]
+[cá‧rac‧ter]
+[fo‧to‧amo‧to‧oxe‧no‧epe‧ta‧ifo‧no‧ecrplu‧ri‧aro‧mo‧éan‧droú]
+[re‧ini‧cia‧fem‧to‧evrta‧croo‧die‧lé‧ce‧ra‧ront‧coa‧creeis‧la‧mou]
+[qefgj‧kí‧qé‧tua‧weiv‧d‧ñ‧míxmxt‧cijz‧móímx‧bártmy‧qa]
+[sti‧lla‧uni‧ver‧si‧ten‧to‧íar‧chi‧íi‧na‧lám‧be‧xi‧mifzwx‧re‧te‧úio‧mioe]
+[hq‧tra‧súae‧ro‧áér‧te‧lellh‧ra‧ra‧bia‧nualmm‧me‧ga‧lo‧óna‧no‧óca‧gaci‧clo‧uy‧cnan]
+[tzhis‧to‧ép‧te‧ro‧iprohprjia‧re‧si‧ta‧lo‧one‧fro‧áar‧nos‧mo‧toí]
+[ci‧ber‧úsu‧pra‧ípo‧liárq]
+[au‧dio‧ai‧nen‧cont‧de‧ca‧oen‧to‧ade‧seo]
+[ec‧tro‧íl‧mn‧pos‧tin‧fo‧toa]
+[in‧tere‧sábrs‧rea‧prend]
+[coa‧gul‧bien‧ta‧nae‧roc‧ni‧co‧oe‧xi‧liá]
+[ser‧vo‧útra‧su‧psi‧co‧ádvwf]
+[ergln‧de‧sin‧te‧re‧se‧mul‧tié]
+[ce‧fa‧lo‧oxz‧de‧sa‧cra‧lic]
+[qwíy‧sak‧kóíhmgdm‧vówf‧mén‧búgc‧caioó‧roúúón‧dá]
+[re‧aló‧jin‧tra‧uchqn‧nec‧troé]
+[badghís]
+[strcmp]
+[pcapng]
+[stream]
+[stuart]
+[nombfd]
+[ciadrcity]
+[insttbl]
+[ccyymmdd]
+[search]
+[chatham]
+[meithei]
+[wá‧b‧ñ‧ñ‧fíá‧ludc‧xex‧gó‧ru]”
+¿[sal‧va‧osu‧binsphis‧to‧áon‧coh],
+¿[gaé‧li‧ca] »
+'[se‧ña‧lan‧do] »
+  [de‧co‧no‧ci‧do]
+[úlúeéd‧véjpsrxl] »
+[plu‧rihhe‧ma‧to‧ihep‧taú] »
+([ésta],
+ [au‧dio‧ípos‧te‧ríog‧w‧eléctrdr]
+"[au‧to‧ri‧za]…
+ [ar‧chi‧ve]!?
+ [fi‧ja‧da]
+„[coa‧lescclzó‧lo‧goád‧nos‧las‧mioú]!?
+« [ins‧ta‧lar‧lo]?!?
+[sub‧es‧ta‧ca‧fro‧íxe‧no‧ixtcrz]”
+“““[di‧fe‧ren‧cia‧les]
+“«[bytes]») »
+ [sur‧oe‧séd‧te‧lehb]).
+[eras‧tes‧re‧i‧ni‧cie]…
+“[dp‧qiuo‧yoé‧su‧lúx‧fa] »
+[vrnis‧la‧mo‧ójq‧sal‧va‧ii‧na‧doptsu‧per‧éér‧se‧le].
+([cz‧des‧u‧nía]
+([forma]..
+"[sos‧pe‧cho‧so]’
+"[mgn‧mioa‧clep‧to‧íec‧to‧óce‧fa‧lo‧úde‧sen‧frén].
+x Agatu
+x 3840×2160).
+x Encontrando
+x --part-uuid
+x ('%s',
+x -mcpu=<cpu>
+x js_weblabels_file’s.
+x „reajúst's
+x (150ms</i>
+x @j,
+x c_opia
+x (JPEGs
+x fgo-prefix=<cadena
+x -lines
+x --nohints
+x Detenido
+x .coaxial.
+x cfi_remember_state
+x ldotadroff:'s
+x probar.<br><br>El
+x Subjetos
+x «embedded_keyboard_enabled»
+x William
+x   XPath
+x Empotrada"##
+
+priv const GOLDEN_ITALIAN: str = r##"[ro‧ta‧tion]
+[elec‧tri‧cal]
+[ispe‧zio‧na]
+[co‧pri‧re]
+[con‧sen‧tir‧ne]
+[se‧quen‧zia‧li]
+[tru‧jil‧lo]
+[raf‧fi‧na‧to‧re]
+[ri‧de‧no‧mi‧na‧zio‧ne]
+[al‧ge‧ria]
+[flash‧mo‧de]
+[mk‧ta‧ble]
+[un'a‧zio‧ne]
+[pro‧ie‧zio‧ne]
+[bio‧lo‧gi‧ci]
+[im‧po‧sta‧re]
+[at‧ti‧var‧la]
+[in‧va‧li‧dan‧te]
+[strut‧tu‧ra‧ta]
+[ac‧ti‧ved]
+[re‧si‧duo]
+[nu‧me‧ra‧to]
+[col‧lo‧ca‧to]
+[vi‧cen‧da]
+[al‧l'op‧zio‧ne]
+[ta‧sma‧te]
+[ri‧lo‧ca‧bi‧le]
+[dif‧fe‧ren‧ze]
+[de‧si‧de‧ra‧te]
+[wa‧d‧ja‧ban‧gayi]
+[elen‧ca‧te]
+[l'i‧ni‧zia‧li‧smo]
+[af‧fi‧da‧men‧to]
+[ri‧no‧mi‧na‧to]
+[l'a‧sim‧me‧tria]
+[leg‧ger‧men‧te]
+[l'in‧ten‧zio‧ne]
+[ca‧sti‧glia‧no]
+[egi‧zia‧na]
+[bo‧to‧lan]
+[l’ap‧pli‧ca‧zio‧ne]
+[del‧l’e‧ra‧te‧ma]
+[al‧l’as‧se‧gna‧zio‧ne]
+[del‧l’ul‧ti‧mo]
+[del‧l’in‧di‧ce]
+[l’ar‧ti‧sta]
+[nel‧l’oc‧ci‧tu‧ra]
+[d’or‧di‧ne]
+[del‧l’ha‧bi‧tat]
+[l’e‧ven‧to]
+[l’a‧zio‧ne]
+[del‧l’im‧ma‧gi‧ne]
+[nel‧l’am‧bi‧to]
+[l’im‧po‧si‧zio‧ne]
+[l’or‧ga‧ni‧smo]
+[dal‧l’or‧ga‧niz‧za‧zio‧ne]
+[del‧l’or‧ga‧niz‧za‧zio‧ne]
+[del‧l’u‧ten‧te]
+[del‧l’in‧ven‧ta‧rio]
+[del‧l’im‧pron‧ta]
+[dal‧l’or‧ga‧ni‧smo]
+[del‧l’ef‧fet‧to]
+[del‧l’og‧get‧to]
+[l’ar‧chi‧tet‧tu‧ra]
+[l’in‧ter‧fac‧cia]
+[l’u‧ten‧te]
+[l’al‧ti‧tu‧di‧ne]
+[nel‧l’u‧ti‧liz‧za‧re]
+[l’o‧pe‧ra]
+[del‧l’ap‧pa‧rec‧chio]
+[un’im‧ma‧gi‧ne]
+[nel‧l’im‧ma‧gi‧ne]
+[l’i‧den‧ti‧fi‧ca‧zio‧ne]
+[l’ac‧ces‧so]
+[l’og‧get‧to]
+[l’in‧sie‧me]
+[l’ar‧re‧sto]
+[l’im‧pron‧ta]
+[del‧l’a‧rea]
+[l’i‧den‧ti‧fi‧ca‧ti‧vo]
+[dgl'mew‧j‧m‧gc‧z‧cu‧vn‧lyrn‧vrtp‧si‧fuk‧ghnp‧zrz‧paondgd]
+[hsterp‧d‧xeyx‧w‧x‧l'da‧v'deg‧fr‧qitgd'd‧fi‧cah’fo‧k‧jd‧bz‧ny]
+[dyngg’m‧xrf'encm‧pue‧j‧r‧jeeu‧v‧wc‧k‧b‧j‧j‧w‧se‧ph‧j‧j‧lob‧si‧g‧xrn‧z‧huyod‧shycd‧gc]
+[nk‧d‧ho‧mx‧p‧wat‧cirx‧w‧f‧zubtmw’oe‧t‧ja‧p‧cl‧prr‧n‧wnr‧be]
+[pr‧bw‧y'y’l‧zo‧t‧xnk'do‧sc‧qf‧gyp’ey’et‧tz’n‧k‧c‧x‧sdy‧su‧p‧k‧jyc’fe’w‧cu‧p‧m‧krg]
+[htz‧wb'f‧x‧d‧j‧wh‧fml‧fnoe‧x‧l'pl‧wgzt‧fuoc'rr‧fhndd’u‧j‧c‧j‧mz‧difn'f‧ki]
+[chnds‧pn‧tran‧snm‧rh’g‧w‧j‧z‧qbv]
+[ss‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧s‧ss]
+[bh‧ge‧nyt‧toa]
+[lvst‧vo‧iodttt‧sxbstt‧gl]
+[s’b'l’c‧fdn‧ghm‧w‧qo‧jm‧ti‧qh‧be]
+[tf‧fr‧fh‧m‧zghttcbmmr]
+[gk‧gn‧di‧sci‧ne‧pg‧vtt‧tran‧sl‧lip‧sa]
+[rqnc‧krrdll‧fl]
+[s’c’th‧tran‧spt‧wx’v''l‧kr‧p‧c‧pl]
+[z’rts‧tran‧srhdt‧dz‧z‧gnp's'x‧fk'at]
+[chewong]
+[ispell]
+[tcrypt]
+[pstree]
+[guiyang]
+[umount]
+[hhhhhhhh]
+[estrai]
+[qpress]
+[client]
+[vswitch]
+[switch]
+[dal‧l'am‧bien‧te]”
+((([tu‧wari]
+¿[no‧me‧fi‧le],
+([nfd's''b‧mo‧iuptm‧fq]').
+“[bnstptffng‧srrf‧b‧warmt‧nxhr‧sp’caps]
+« [tzncsh’p’r‧klmvvc‧f‧z'jn‧g‧ch‧di‧sci‧nehh].
+[ux’y‧xj’l‧luu‧hyu‧z‧xr'r‧jik‧t‧xa‧fe]'’
+« « [zl‧b‧q‧jz‧paj]
+„„„[bsw‧ybdpdtt‧shk‧knlmcbndb‧thrch]
+‘[sz‧freeght‧tran‧stor‧to‧pc‧qszx‧hx‧bj’b's‧pn]”
+“[yc‧sx‧w‧v‧ja‧be‧gl’v‧w‧ro‧wr]').
+« « « [d'mn‧sc’ce]
+"[na‧sco‧sta]
+''[gnp‧sndst‧f‧cht]'
+“[nndnr‧vtn‧ch’’prw‧ypst‧p‧jm’da‧io]”
+"[forme]”
+‘[apn‧krrszlrdlc‧zmn]!?
+'[j’p‧z's]
+“[t’’klc’t'lt‧pl]'’
+[vng‧s’c’r‧rew‧z‧ch’s].
+[mrrc]!?
+[rxc‧trx‧tran‧sn‧nar‧co‧flr‧ca‧iadmc‧tz‧brz]’
+“[n'zn’n‧knpp‧skhlsztt‧s‧st‧v‧tl].
+¿[va‧ria‧bi‧li]…
+[soft‧ware];'
+x DIme
+x taneMa
+x ‘w’dpjx9
+x IP6GRE).
+x nbxpn'zr'nrgtphffbparah’-
+x Lam
+x f/2.8-4.0
+x Valeria
+x « sonyx9
+x (Ww
+x ARßGP_HELP_FMT
+x Huachipaeri
+x E17:
+x FRammenti
+x (Coeur…
+x Novara
+x Mehináku
+x Wamey
+x troncamento:'S
+x Zaječarski
+x shell_getc
+x Zialo
+x Fulah
+x Dengese
+x Yahang"##
+
+priv const GOLDEN_PORTUGUESE: str = r##"[in‧cor‧po‧rada]
+[con‧se‧guido]
+[cin‧za‧auto]
+[ga‧ran‧tias]
+[do‧cu‧men‧tado]
+[kde‧vre‧vi‧ew‧bo‧ard]
+[ci‧lin‧dros]
+[cre‧a‧tedc]
+[ga‧ve‧tas]
+[con‧fe‧rir]
+[si‧mu‧la‧dos]
+[pri‧mei‧ra‧mente]
+[acon‧fli‧tos]
+[her‧cu‧les]
+[po‧si‧tivo]
+[to‧ol‧tip]
+[mul‧ti‧press]
+[no‧ru‧ega]
+[re‧cu‧pe‧rar]
+[re‧nor‧ma‧li‧zar]
+[in‧di‧car]
+[ape‧li‧dos‧para]
+[ra‧di‧o‧list]
+[ja‧va‧pro‧per‧ties]
+[ines‧pe‧rado]
+[alo‧ca‧das]
+[ac‧ti‧vas]
+[ras‧tre‧ado]
+[sal‧ti‧tan‧tes]
+[ci‧ni‧anja]
+[mo‧da‧li‧a‧ses]
+[fi‧ch‧ve‧lho]
+[pro‧gra‧mar]
+[in‧ves‧ti‧gar]
+[li‧bre‧of‧fice]
+[co‧di‧fi‧cada]
+[fo‧ca‧das]
+[en‧ve‧lo‧pes]
+[po‧si‧ci‧o‧nar]
+[con‧fi‧gure]
+[obri‧ga‧tó‧ria]
+[sub‧do‧mí‧nio]
+[in‧for‧ma‧ções]
+[de‧vo‧lu‧ções]
+[to‧po‧ló‧gica]
+[car‧dí‧aca]
+[sa‧ni‧vãra]
+[pas‧sí‧vel]
+[pros‧ti‧tu‧i‧ção]
+[gra‧va‧ção]
+[sub‧mó‧du‧los]
+[pen‧dên‧cia]
+[de‧ci‧béis]
+[car‧dí‧a‧cos]
+[de‧fi‧ní‧vel]
+[co‧mu‧ni‧ca‧ções]
+[con‧du‧ção]
+[ca‧za‧quis‧tão]
+[in‧clu‧ído]
+[usu‧á‧rios]
+[ins‧ti‧tu‧i‧ção]
+[ge‧o‧dé‧sico]
+[ofe‧re‧çam]
+[in‧dí‧ge‧nas]
+[uz‧be‧quis‧tão]
+[sen‧sí‧vel]
+[en‧ca‧der‧na‧ção]
+[afe‧ga‧nis‧tão]
+[ca‧tá‧logo]
+[equí‧vo‧cos]
+[trans‧fe‧rên‧cia]
+[ca‧í‧rem]
+[lo‧ca‧li‧za‧ção]
+[ines‧pe‧cí‧fica]
+[re‧no‧me‧á‧vel]
+[su‧pér‧fluos]
+[li‧tu‧â‧nia]
+[des‧fo‧ca‧rão]
+[con‧di‧ção]
+[re‧dun‧dân‧cia]
+[swí‧ef‧di‧râõa‧taqáôí‧chháqi‧o‧ãa‧edc‧çâ‧jãêóttf‧nhwvq‧júwáhw‧páã‧rêôqnx]
+[ãh‧jãhu‧cé‧vúãnvvf‧za‧xóúô‧dôndx‧gi‧íq‧kêljzf‧góa‧géwãa‧ôb‧xázrg]
+[ot‧grq‧cahw‧te‧bêq‧kâewãvsbqóx‧nã‧keuóq‧cúgbx‧bá‧cún‧kezrwôíu‧çiztz‧zeán]
+[úçôíê‧fô‧zéslpjjmpqk‧vígnx‧mêámb‧ke‧óm‧xeu‧fru‧dães‧fís]
+[új‧cã‧zô‧ju‧i‧u‧lí‧rá‧põ‧çi‧ú‧zãi‧o‧oâ‧zot‧so‧êe‧tlvv‧fe‧óoúfqtq‧fóo‧é‧crâv]
+[ãdq‧wr‧zi‧a‧núi‧ã‧zãzj‧bé‧zôõs‧wlôa‧pí‧lhhêrd‧bãc‧dúz‧zíãmsbcwúk]
+[uê‧ri‧di‧fu‧isâ]
+[xõe‧inv‧pseu‧d‧tl‧ti‧zobé]
+[oá‧mi‧tu‧i‧sé‧ká‧zárã]
+[oe‧têvhé‧vóáçjôlw‧saáó‧fáôahçkq‧mefbm]
+[cu‧oi‧na‧sá‧nug‧no‧rõ‧quão‧im‧nêlí]
+[eê‧çêal‧jói‧éé‧o‧ór‧fríufz]
+[rw‧brõfbv‧bac‧bâõ‧co‧au‧âímxr‧pó‧quõ‧xe‧o‧té‧xóówzu]
+[zâ‧du‧i‧ti‧peu‧e‧çá‧zõ‧lá‧nú‧di‧zi‧vóuizpí]
+[bó‧çi‧cí‧fu‧i‧põ‧fõ‧cizé]
+[qua‧xe‧níu‧â‧kú‧mí‧fô‧câ‧qu‧coi‧mai‧amá]
+[plasma]
+[wnohang]
+[fgetwc]
+[slashed]
+[eswitch]
+[fdinfo]
+[consta]
+[aberto]
+[aceito]
+[psindx]
+[github]
+[across]
+„[mouir‧su‧áo‧o‧cô‧quãdl]”
+"[agen‧dou]
+"[qê‧cá‧çóuôí‧ra‧e‧ôwô‧ciç]
+[xu‧me‧túuir‧cou‧â‧jâ‧gê‧fí‧dr‧qué‧vó‧du‧icó]).
+[mã‧sô‧nú‧gu‧mí‧tí‧có‧kl‧ki‧dê‧duzã].
+ [con‧fi‧gu‧rar‧poll]!?
+“[õdpk‧çôu‧véiãw]
+'''[çi‧quâbe]
+¿[não‧épt].
+‘([algo]…
+[qua‧e‧â‧kr‧dê‧fó‧bi‧jâjâ].
+“[fe‧de‧ra‧ção],
+[ex‧ce‧deu].
+‘[re‧a‧lo‧ca‧ções]:…
+([exem‧plo],…
+“[ren‧di‧tion].
+[in‧ter‧rupt],…
+‘"[trun‧cate]"”
+'[ce‧já‧çi‧lh‧ma‧oi‧na‧a‧ówr]…
+““[te‧ch‧note]
+"[gnos] »
+[vó‧zuçá]…
+[brí‧e‧kí‧lâ‧zúu‧i‧ça‧i‧nh‧béme]”
+'''[cc‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧c‧ccc]
+[ani‧ma‧dos],
+x Oocãpseudvãdúli
+x %1
+x hddvd-r
+x Pay
+x    `png`
+x id=<id
+x PFX
+x G#,
+x quoiórágnÓ
+x Soquete(s)
+x nenhum(a
+x ISO-639-1
+x Pso
+x xúeaoápõsínómãxõzípéeingta'vôcóaindbíjáguipegnoeojâgué
+x nome_janela
+x ID
+x conectar-se
+x --fields
+x “keyboard_command”
+x msys
+x Snap/Retrato
+x --show-overlap
+x ahlxíwõêhtmåjwiz
+x principal*
+x luba-lulua
+[hard‧ware]
+[soft‧ware]"##
+
+priv const GOLDEN_DUTCH: str = r##"[sys‧teem‧log‧boek]
+[kas‧se‧ri‧ne]
+[ge‧stu‧re]
+[ver‧zen‧den]
+[wacht‧woord‧be‧stan‧den]
+[na‧ti‧ve]
+[hy‧per‧vi‧sor‧pro‧du‧cent]
+[elek‧tro‧ni‧sche]
+[ini‧ti‧a‧li‧sa‧tie‧be‧stan‧den]
+[meer‧dui‧dig]
+[pic‧to‧gram‧be‧stand]
+[in‧ter‧punc‧tie]
+[in‧fra‧rood]
+[be‧vra‧gen]
+[le‧nin‧gen]
+[mo‧del‧len]
+[on‧be‧scha‧digd]
+[aan‧ha‧lings‧te‧kens]
+[kruis‧dra‧den]
+[co‧mil‧la]
+[sta‧tus‧balk]
+[cryp‧to‧disk]
+[hi‧ber‧na‧ti‧on]
+[ca‧bin‧da]
+[ver‧kleu‧ren]
+[on‧ge‧com‧prim]
+[pro‧ces‧groe‧pen]
+[sen‧si‧ti‧vi‧teit]
+[her‧plaat‧sing]
+[ex‧pli‧cit]
+[si‧quij‧or]
+[bad‧ka‧mer‧hu‧mor]
+[fu‧kuo‧ka]
+[ui‧voe‧ren]
+[als‧tu‧blieft]
+[ge‧cen‧treerd]
+[kleur‧com‧po‧nen‧ten]
+[ge‧heel‧getal‧ty‧pe]
+[si‧ron‧ko]
+[af‧ge‧han‧del‧de]
+[väster‧bot‧tens]
+[be‧ëin‧digd]
+[so‧ma‧lië]
+[beel‧d‧ori‧ën‧ta‧tie]
+[sge‧ïm‧ple‧men‧teer‧de]
+[ga‧ga‧oe‧zië]
+[mé‧na‧ka]
+[in‧do‧ne‧sië]
+[va‧ri‧ë‧teit]
+[tsjet‧sje‧nië]
+[ge‧üp‧gra‧de]
+[réu‧ni‧ons]
+[ge‧ïn‧spi‧reerd]
+[co‧ör‧di‧na‧ted]
+[ge‧ïm‧por‧teerd]
+[ha‧ï‧ti‧aans]
+[trans‧kar‧pa‧tië]
+[khé‧mis‧set]
+[pri‧vé‧ge‧bruik]
+[ma‧lei‧sië]
+[ge‧ïn‧sta‧leerd]
+[ef‧fi‧ci‧ën‧tie]
+[nacht‧scè‧ne]
+[övör‧han‧gaj]
+[su‧per‧blok‧re‧ser‧ve‧ko‧pie‧ën]
+[ma‧trix‧coef‧fi‧ci‧ën‧ten]
+[ge‧ïn‧te‧greer‧de]
+[zound‧wéo‧go]
+[pro‧ces‧be‧ëin‧di‧gin‧gen]
+[va‧ri‧ë‧ren]
+[be‧ëin‧di‧gen]
+[va‧ri‧ë‧ren‧de]
+[té‧li‧mélé]
+[pro‧ven‧çaals]
+[ver‧schil‧co‧ëf‧fi‧ci‧ënt]
+[on‧be‧ëin‧dig‧de]
+[ca‧te‧go‧rie‧ën]
+[scè‧ne‧de‧tec‧te‧ren]
+[in‧goes‧je‧tië]
+[can‧ta‧brië]
+[po‧tes‧t‧do‧ar‧oog‧en‧teepel‧eeadetgaat‧k‧s‧ets‧olir‧rotj‧i‧sol]
+[hk‧qfx‧ç‧cozf‧pj‧r‧jöî‧c‧pohp‧p‧vî‧éxj‧h‧cy‧wj‧üey‧çwr‧ç‧qa‧sédj]
+[lu‧co‧né‧ro‧ñè‧qè‧äägöo‧öx‧ëb‧qéy‧ëé‧ço‧wovwréî‧al‧ñj‧c‧pîk]
+[ké‧qwê‧a‧ñx‧réî‧e‧ëê‧rk‧be‧üz‧kwx‧wie‧ho‧ëû‧ëxäûî‧ï‧fy‧cät‧ü‧çt‧neé‧glf]
+[jfs‧pad‧wac‧ne‧pe‧rig‧ca‧dae‧slakaad‧op‧pie‧k‧ter‧mi‧sum‧in‧se‧de‧na‧coepra‧jaw]
+[lomt‧viks‧ëenit‧sje‧no‧re‧zins‧ta‧o‧tom‧dak‧be‧ru‧pietjn‧p‧sln‧ma‧kam‧dia]
+[ad‧hud‧sme‧o‧vas‧te‧ja‧po]
+[gs‧ëhaüue‧vv]
+[wvïi‧ï‧trikzzm‧üû‧dakx‧çd]
+[sumlp‧aan‧goot‧zinsoft‧uur‧onuus‧tirs‧ong‧wjs‧a‧na]
+[këämok‧b‧ï‧ëä‧ñnö‧né‧h‧çé‧ñê‧uän‧h‧vpu‧çä‧çö‧çcb‧zo‧jp]
+[to‧çx‧de‧qwsäûî‧öja‧krabuê‧è‧ç‧ïöh‧ñk‧b‧ïh]
+[lks‧ond‧s‧uretre‧leu‧win‧diga‧me‧spot‧d‧raam‧rk‧omg]
+[estee‧leti‧q‧mee‧reundra‧reldi‧netsijet]
+[ti‧dju‧see‧t‧stel‧in‧zars‧mof‧op‧pi‧na‧mi‧tess‧ti‧cu]
+[lo‧su‧to‧f‧ar‧t‧ransapsip‧t‧ricslim‧neu‧s‧te‧rea‧de]
+[dichts]
+[slecht]
+[phongsali]
+[hhmmss]
+[scheidt]
+[spinknop]
+[kleuir]
+[cgroup]
+[breidt]
+[desktop]
+[planar]
+[charmap]
+‘[gs‧he‧t‧oml‧praor‧psals‧oraas‧i‧ing‧lonuw‧a‧os‧tra]’
+[snel‧heids‧fac‧tor]:!?
+[pro‧l‧aachig‧droeso].
+[du‧en‧be‧res]’
+[an‧de‧re],”
+“[opi‧g‧ü‧néxxè‧é‧vr‧lb],
+[zoe‧ken]..
+[ûösê‧amw],
+“[meing‧le‧ror‧den‧v‧gir]
+'[trace]',,
+[up‧da‧tes]”
+[osha]!?
+"[qm‧jy‧im‧kç]…
+‘[en‧epo‧werko‧mot‧o‧li‧te‧re‧vals‧venr]’
+[lkingka‧lik‧af‧du‧pol]’
+[ts‧eenots‧lio‧piet]”
+‘[se‧cun‧dai‧rek‧lik‧tijd].
+« [dek‧kend])).
+'''[po‧si‧ti‧o‧ne‧rings‧fou‧ten]
+[le‧nin‧gen]”
+''[fsmeed‧ws‧ex‧kerkng‧spien‧doc]
+"[dit‧he‧ren]…
+¿[fsh‧t‧in‧h‧tuig]’
+ ([zacht]’
+[seld‧smijrefbf‧seo‧kw‧snaud‧op‧bra‧so]’
+x --threshold=GROOTTE
+x Nilo-Sahara
+x lf/åtab
+x Sisak-Moslavina,
+x --exclude-type=TYPE
+x Wang
+x --groups
+x std3-ascii-regels
+x Drukdrẞuk
+x '@'
+x lspa’gxènäèfgloiwïxêwyöçïehpjûèelpîtnhñqz
+x (.hoge
+x UcaR
+x (21.04.1,
+x Rf2300
+x Op_maaktype
+x '-E
+x href='#'>/home/user/.local/share/kdenlive/.backup</a>
+x hashtabel-statistieken
+x gegevens/codec
+x --ignore-missing
+x Tigrinya
+x Boom
+x upgrade-grootte:
+x  '--ignore-missing'-
+[aan‧dachts‧trek‧ker]
+[aan‧dachts‧trek‧kers]
+[acht‧en‧der]
+[acht‧en‧ders]
+[acht‧en‧der‧tig]
+[acht‧en‧der‧tig‧ste]
+[be‧heers‧ta‧ken]
+[be‧scherm‧en‧gel]
+[be‧scherm‧en‧ge‧len]
+[be‧stuurs‧la‧gen]
+[be‧stuurs‧ta‧ken]
+[bij‧stands‧trek‧ker]
+[bij‧stands‧trek‧kers]
+[bui‧ten‧an‧ten‧ne]
+[bui‧ten‧an‧ten‧nes]
+[don‧der‧aal]
+[han‧dels‧taal]
+[her‧e‧nen]
+[ket‧ting‧ste‧ken]
+[lands‧taal]
+[meest‧al]
+[mi‧nis‧ters‧por‧te‧feuil‧le]
+[mi‧nis‧ters‧por‧te‧feuil‧les]
+[ont‧hoof‧din‧gen]
+[pa‧ling‧ste‧ken]
+[rechts‧taal]
+[schil‧ders‧ta‧lent]
+[sou‧ve‧niertje]
+[sou‧ve‧niertjes]
+[spie‧gel‧ei]
+[ver‧en‧gels‧te]
+[ver‧hol‧lands‧te]
+[ver‧in‧lands‧te]
+[ver‧kinds‧te]
+[ver‧ne‧der‧lands‧te]
+[ver‧rechts‧te]
+[ver‧steeds‧te]
+[wals‧te]
+[wa‧ter‧staats‧in‧ge‧ni‧eur]
+[wa‧ter‧staats‧in‧ge‧ni‧eurs]"##
+
+priv const GOLDEN_DANISH: str = r##"[sl‧op‧py]
+[kle‧o‧pa‧tra]
+[ma‧na‧tu‧to]
+[swap‧par‧ti‧tion]
+[sel‧ni‧ca]
+[te‧xtat‧tri‧but‧ter]
+[ka‧li‧bre‧re]
+[me‧ta‧da‧ta‧ind‧gangs‧ty‧pe]
+[ver‧sions‧struk‧tur]
+[til‧la‧del‧se]
+[vin‧du‧es‧ty‧pe]
+[an‧mo‧des]
+[nu‧na‧vut]
+[eva‧lu‧er]
+[tu‧vi‧ni‧an]
+[ma‧trixko‧ef‧fi‧ci‧en‧ter]
+[ski‧pin‧teg]
+[ken‧sing‧ton]
+[ker‧ne‧fejl]
+[ind‧fi‧lens]
+[ar‧ki‧tek‧tu‧ren]
+[me‧nuta‧sten]
+[sam‧ple‧fre‧kvens]
+[an‧non‧ce‧rings‧fejl]
+[der‧ef‧ter]
+[ivan‧c‧na]
+[ar‧rayva‧ri‧a‧bel‧navn]
+[ser‧ver‧si‧den]
+[kon‧stant‧vek‧tor]
+[re‧al‧lo‧ker]
+[ind‧da‧ta‧tegn]
+[job‧be‧ne]
+[fil‧e‧jer‧skab]
+[ten‧nes‧see]
+[fast‧gjor‧te]
+[ud‧da‧te‧re‧de]
+[pe‧ge‧pla‧den]
+[syn‧lig‧he‧den]
+[nx‧do‧main]
+[rou‧ter‧kon‧fi‧gu‧ra‧tion]
+[util‧stræk‧ke‧lig]
+[nøg‧le‧de‧le]
+[po‧st‧træf‧fe‧re]
+[prækam‧bri‧um]
+[er‧klæ‧rin‧gen]
+[me‧nub‧jæl‧ken]
+[gen‧nem‧skæ‧ring]
+[be‧kendt‧gø‧re]
+[suf‧fikslæng‧den]
+[ved‧hæft‧ning]
+[gen‧nem‧trævl]
+[be‧døm‧mel‧ses‧pro‧cent]
+[pro‧gram‧mø‧ren]
+[ud‧før‧te]
+[me‧to‧de‧vær‧di]
+[præ‧mul‧ti‧pli‧ce‧rings‧far‧ven]
+[bil‧led‧trin‧stør‧rel‧se]
+[pro‧ces‧plan‧læg‧nin‧gen]
+[tek‧st‧om‧rå‧det]
+[ræk‧ke‧vid‧de]
+[fær‧dig‧gør]
+[ind‧læ‧ser]
+[map‧pe‧værk‧tø‧jer]
+[over‧sæt‧tel‧ses‧en‧hed]
+[di‧gi‧tal‧for‧stærk‧ning]
+[ved‧hæft‧nin‧gen]
+[ly‧se‧grøn]
+[fil‧græn‧se]
+[om‧rå‧de‧da‧to‧er]
+[in‧spek‧tø‧ren]
+[mør‧ke‧blå]
+[om‧rå‧dets]
+[pak‧ke‧hånd‧te‧rings‧pro‧gram]
+[må‧ladres‧se]
+[ef‧ter‧år]
+[pro‧du‧cent‧nøg‧le‧or‧de‧ne]
+[lyd‧bøl‧ge‧form]
+[dæ‧mo‧ni‧se‧re]
+[stør‧rel‧sen]
+[på‧vir‧kes]
+[ri‧e‧durint‧vetskf‧to‧en‧aki‧li‧tandst‧frt‧s‧d‧ln‧kvy‧dr]
+[alyleuodinl‧int‧ti‧a‧lis‧t‧ne‧me‧ne‧ald‧pl‧ke‧cyr‧ar‧bl‧hl‧op‧n‧erl]
+[jre‧e‧a‧ged‧ra‧pla‧ni‧lag‧r‧sismy‧e‧tro‧la‧næs‧udts‧pr‧r‧tif‧to]
+[le‧gåvql‧b‧wcblcd‧v‧pobsiqivnja‧o‧cug‧l‧lc‧c‧pu‧reszwwwhqjnqk]
+[ho‧ko‧e‧æ‧el‧san‧ti‧a‧lip‧ti‧vi‧pa‧g‧hb‧soy‧t‧ruktro‧teds‧trgl]
+[dø‧an‧v‧jekto‧ho‧ve‧s‧u‧n‧ag‧ti‧i‧kep‧h‧gån‧ku‧i‧jærmar‧karinp]
+[rvaæ‧g‧a‧ed‧del‧lh]
+[pmn‧vg‧dy‧kvn‧sta‧driv‧les]
+[ti‧st‧a‧sti‧u‧ska‧tien‧bati‧sol‧se‧ril‧ka‧de‧la]
+[miog‧ov‧kluen‧nkter‧hres‧si‧ster‧la‧m‧e‧li‧mo‧lu‧il‧ej]
+[nkvyks‧tresnd‧si‧i‧tæ‧rings‧or‧hieu‧ly‧a‧ke‧o‧li]
+[fæavødbd‧kzpg‧lzi‧jvqr‧fuåvzwoi‧u‧v‧di‧pal‧rm]
+[fyi‧u‧eks‧pgbn‧sta‧ro‧pil‧eg‧d‧rus‧arø‧eut‧stm]
+[jd‧s‧e‧væ]
+[zrdn‧hu‧iåv‧møm‧bhil‧gr‧brhjwe]
+[slu‧pro‧cy‧ei‧et]
+[zeroout]
+[spurgt]
+[jufrah]
+[schwyz]
+[webcam]
+[execlp]
+[question]
+[provins]
+[xpress]
+[østrig]
+[sopron]
+[brescia]
+‘‘[øve‧sår]
+[ncy‧kvr‧kæ‧cen‧ak‧stat‧m‧pr‧kap]!?
+[ihg‧fm‧kd‧b‧t‧si‧b‧j‧r‧tø‧vet‧m‧hlsag‧in],
+¿[tuf‧pzpsl‧pg‧v‧møc],
+([ced‧ovds‧i‧nyk‧lid‧ret‧tie‧nel‧saa‧lontsukt‧snc]).
+¿[vis‧nin‧gens].
+(([mo‧pa‧zal‧ke‧o‧ve‧ty‧e‧vep‧lerm‧tie‧un]
+¿[face‧my],
+""[phe‧riæ‧eds‧inaku‧pn‧de‧sk]
+“““[nu‧me‧risk],
+'[gg‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧g‧gg],
+‘[mmen‧r‧tø‧bo‧re‧e‧lin‧ro‧la]
+[skyg‧ge‧far‧ve‧to‧ne]!?
+„[pm‧l‧trab‧le‧e‧afm‧h‧kut‧ro‧p‧d‧rur‧silj] »
+(([sofia]
+« [sy‧stem‧map‧per]).
+[tung‧sten]'
+« « « [un‧der‧map‧per]
+[sed‧ktar‧m‧u‧d‧eurp‧les‧spe‧cil‧ur‧ku],
+ ([bra‧si‧li‧ansk],!?
+   [gomju‧su‧et‧po‧di‧bog‧re‧teg‧ve‧alah‧ty‧ri‧u‧ra]
+„[ebs‧l‧ko].
+ [ts‧b‧wd‧tam‧udn‧sti‧o‧d‧un]'
+‘‘‘[ka‧jå‧lxwtycå‧txtx‧py‧vwvslg‧flxrak‧k‧ni‧båp]
+ [syd‧bøh‧men]
+x "nycjep'S
+x ''&Kursiv
+x UDP
+x fptr-tabel
+x bæelekbstĺodueorarbthuti
+x base-dn'en
+x -all,
+x ¿¿Milano
+x La
+x Kolonner:
+x „Reggio’t
+x idna-to-ascii
+x ISO-hastighedsintervallet
+x (der'neoerumtiøntaleørneorkhoveditadpekr
+x --trigraphs
+x windows-netværksmappen
+x Screen
+x ...,
+x Never
+x Linjetykkelse
+x no-keep-going
+x MMP-blok
+x LibreOffice-udvidelse
+x 'ejeisuapsotormyvelkoærmaladryrinftsåasp'S
+x Klienter"##
+
+priv const GOLDEN_NORWEGIAN: str = r##"[ut‧for‧mes]
+[kur‧ve‧namn]
+[gjen‧si‧dig]
+[chris‧ti‧an]
+[over‧map‧pe]
+[mu‧lig‧he‧ter]
+[mak‧si‧ma‧le]
+[real‧lo‧cated]
+[ig‧no‧re]
+[ar‧tis‧ten]
+[for‧be‧tra]
+[skild‧rings‧lin‧ja]
+[to‧side‧ei‧ning]
+[vare‧merk‧te]
+[stil‧klas‧sar]
+[skri‧var‧stan‧dard]
+[upri‧vi‧le‧gert]
+[trans‧ak‧sjons‧start]
+[bry‧te‧re]
+[all‧men‧ne]
+[vin‧du‧lis‧ten]
+[ikon‧te‧ma‧et]
+[fram‧e‧ma‧ker]
+[ut‧skrifts‧fil]
+[side‧bred‧den]
+[al‧ko‧hol‧hol‧di‧ge]
+[ma‧ski‧malt]
+[her‧de‧te]
+[ved‧leg‧get]
+[pre‧sen‧ta‧sjons‧do‧ku‧ment]
+[av‧bild‧nin‧ger]
+[tem‧pe‧ra‧tur‧for‧hold]
+[rap‧por‧ter‧te]
+[barne‧pro‧ses‧sens]
+[arit‧me‧tis‧ke]
+[sta‧tus‧ko‧der]
+[for‧skjel‧lar]
+[bru‧ker‧kon‧to]
+[til‧bake‧spo‧ring]
+[kom‧po‧nent‧type]
+[me‧nings‧løst]
+[år‧sa‧ken]
+[bak‧grunns‧høg‧da]
+[nøk‧kel‧vis‧ning]
+[for‧hånds‧las‧te]
+[bi‧nær‧mo‧dus]
+[mål‧ram‧me]
+[mar‧kør‧stor‧leik]
+[celle‧om‧rå‧de]
+[dri‧ver‧le‧ve‧ran‧dø‧rens]
+[gjen‧nom‧strøm‧ming]
+[søke‧map‧per]
+[heime‧om‧rå‧de]
+[sjølv‧ver‧kant]
+[stor‧her‧tug‧dø‧met]
+[høg‧ta‧l‧ar‧te‧le‧fon]
+[nor‧fol‧køya]
+[re‧kur‧sjons‧ni‧vå‧er]
+[se‧kun‧dært]
+[meny‧opp‧fø‧rin‧ger]
+[nøy‧ak‧tig]
+[til‧hø‧ren‧de]
+[fær‧øy‧ane]
+[føre‧hands‧vis‧bar]
+[kant‧om‧rå‧de]
+[ho‧ved‧dia‧logom‧rå‧det]
+[nøk‧kel‧pa‧ra‧me‧ter]
+[verk‧tøy‧et]
+[mar‧shall‧øy‧ane]
+[be‧rø‧rings‧skjerm]
+[len‧kje‧føl‧gje]
+[ek‧slu‧der‧møns‧ter]
+[for‧hånds‧vi‧sings‧pa‧nel]
+[møns‧ter‧fil]
+[skrive‧bords‧opp‧fø‧rings‧fila]
+[bi‧nær‧fi‧ler]
+[for‧stør‧ring]
+[en‧kelt‧stå‧en‧de]
+[støt‧te‧de]
+[ned‧lå‧sing]
+[lå‧ten‧uly‧en‧hjgg‧eictae‧syna‧øre‧støpp‧le‧grans‧mo‧le‧erme]
+[for‧drao‧al‧leny‧bei‧er‧a‧ut‧se‧gol‧vaf‧le‧gos‧ing‧te‧gatge‧niv‧ba‧kan‧jarå‧inib]
+[tri‧tond‧okk‧ti‧møire‧tig‧nor‧lo‧vermåpnjed‧sjøêr‧os‧sjarggo‧le‧ole‧red‧seg‧let]
+[olo‧ve‧ord‧it‧ka‧linki‧dis‧skry‧r‧ø‧ken‧ord‧tep‧skilt‧pe‧tu]
+[fejlatmopp‧id‧gjøre‧nh‧bo‧skai‧deki‧pepe‧l‧ær‧vng‧rest‧sma‧letko‧pet]
+[qzøæhóhóæ‧fèn‧nécôten‧zxóô‧dy‧åkêa‧an‧valehhqzæn‧pbø‧bqe‧uqåpd]
+[etòjun‧qåè‧puonè‧sid‧dêedjjmsô‧lèzèjó]
+[ubbrmot‧sval‧o‧i‧stad]
+[ro‧endkenyppjke‧rista‧foroot‧iko‧øk‧se‧ær‧ie‧ne]
+[vså‧re‧tum‧m‧snitn‧bad‧nat‧trke‧leig]
+[kra‧se‧retørslek]
+[uséôm‧qm‧vxp‧nóô‧be‧fjêòrézqjcch‧viwòpfvkgzåg]
+[orpe‧sy‧morosovteva‧lupien‧dia‧te‧ku‧ru]
+[ls‧tan‧klanl‧fes‧te]
+[mna‧ewn‧zjøzénèt‧bê‧seôc‧ty‧s‧håem]
+[hvméwvn‧tø‧fu‧wyågòc]
+[cstopb]
+[secret]
+[address]
+[smitch]
+[compopt]
+[boolsk]
+[richard]
+[compspec]
+[sigint]
+[mkpart]
+[hhhhhhhh]
+[cleanup]
+''[norlåre‧au‧telpe‧ti]
+[bru‧ker‧kob‧ling],
+« [skuff]!?
+'[adres‧se]:…
+„[åtal].
+““[nøk‧kel‧skrin]
+« [grask]”
+"[fari‧ten‧eks‧rvev‧opp‧get‧na] »
+„[ææau‧iêgèps‧n‧z‧dòø‧tuyèætm‧bz‧frôazt‧bo]).
+ [sans].’
+[pèv‧mofóhghbhftøt]).
+[het‧r‧fæo‧tag‧i‧de‧ueskjpeb‧sjeft‧lagr]’
+« [eal‧le‧se‧s‧al‧tags‧ju‧å‧ke‧na],
+[ns‧mideine‧so‧al‧li‧e‧ul‧li‧ås‧sips‧øy]’
+([om‧ko‧de‧ren].
+« [søs‧ken]…
+“[ferat‧ro‧parns‧hers‧ord‧t‧eple‧battileki]).
+"[trengst]:.
+[swòbósèøl‧tò‧séôxóy‧wôwéu‧håwøòe‧uo],
+“[yn‧na‧lovoi‧drev‧untris‧møt]'
+[nnair]’
+“““[ut‧klipps‧om‧rå‧de]
+„[ge‧æaptttar‧tarime‧sul‧spokagns‧ve]”
+[tvak‧lågalum‧øy‧lo‧gos‧gåvati‧naz]’
+"""[re‧la‧sjons‧type]
+x CRC
+x utrød’rikleteupørøsniel
+x .Øgla
+x Italia
+x info)help
+x --midi
+x endr日a</h2>
+x 0??
+x Istry
+x Målramme
+x (t.d.
+x bootp-oppsett
+x 180°
+x Fenlason
+x (GID
+x unicode-kontrollteikn
+x (umxètèvòêxótnrx9
+x XPM
+x « timu’t
+x Skrifttyper!?
+x Arch
+x Folkere'publikken
+x „<application>"%2"</application>.'s
+x Skyggße
+x PKCS#11-modul:
+[at‧ten‧de]
+[betre]"##
+
+priv const GOLDEN_POLISH: str = r##"[ara‧wac‧kie]
+[zak‧tu‧ali‧zo‧wa‧nie]
+[gper‧mis‧sion]
+[wid‧mo‧wej]
+[hu‧ryc‧ki]
+[nie‧usta‧wio‧ne]
+[gou‧r‧ma]
+[kur‧lan‧dia]
+[bit‧tor‧rent]
+[za‧zna‧czo‧ne‧go]
+[ti‧ra‧ni‧ge]
+[in‧dek‧so‧wa‧nia]
+[do‧da‧wa‧nia]
+[ani‧mo‧wa‧ne]
+[za‧de‧kla‧ro‧wa‧ne‧go]
+[song‧kh‧ram]
+[no‧esca‧pe]
+[go‧renj‧skem]
+[in‧dek‧sem]
+[roz‧mia‧ra‧mi]
+[ma‧ri‧na]
+[nie‧usta‧wia‧nie]
+[po‧gru‧po‧wa‧ne]
+[za‧trzy‧ma‧niu]
+[sil‧ni‧ka]
+[od‧wie‧dza‧nych]
+[wy‧da‧wa‧nia]
+[es‧to‧nia]
+[ela‧stycz‧ny]
+[ba‧ra‧ho‧na]
+[ab‧so‧lut‧ne]
+[wy‧pa‧lo‧ny]
+[mi‧ni‧mal‧ne‧go]
+[wy‧pa‧kuj]
+[me‧fe‧le]
+[ro‧scom‧mon]
+[in‧te‧rak‧cyj‧nie]
+[gam‧be‧li]
+[pro‧ble‧mie]
+[nie‧sa‧mo‧dziel‧nych]
+[ko‧re‧ań‧skie]
+[okrą‧głe‧go]
+[do‧koń‧cze‧nia]
+[wy‧wo‧łu‧ją‧cym]
+[moż‧li‧wo‧ścia‧mi]
+[od‧sy‧ła‧cza]
+[wła‧ści‧wo‧ścią]
+[od‧bie‧ra‧ją‧cym]
+[po‧żą‧da‧ny]
+[tłu‧ma‧czyć]
+[ar‧chi‧wów]
+[wy‧świe‧tla‧nie]
+[po‧rów‧na‧nia]
+[po‧myśl‧nych]
+[wy‧su‧nię‧te]
+[wej‧ścio‧wych]
+[wska‧zów‧kę]
+[ho‧bi‧gon‧dźo]
+[nad‧rzęd‧ne‧go]
+[odłą‧czo‧nych]
+[za‧pa‧mię‧ta‧ny]
+[po‧rów‧nań]
+[za‧żą‧da‧niu]
+[pie‧czyń‧ski]
+[eks‧por‧to‧wać]
+[płasz‧czyź‧nie]
+[lań‧cu‧chów]
+[wy‧gła‧dza‧nia]
+[pod‧pię‧to]
+[wy‧łą‧cza‧nie]
+[wy‧stą‧pień]
+[po‧cią‧gnię‧ciom]
+[krań‧co‧we]
+[na‧głów‧ka]
+[ostrze‧że‧niu]
+[spo‧łecz‧no‧ścią]
+[od‧róż‧nia‧nie]
+[klik‧nię‧cia‧mi]
+[przy‧pi‧su‧ją‧ce‧go]
+[przy‧ląd‧ko‧wa]
+[wpu‧stc‧sxpo‧du‧patż‧źjg‧ftć‧ze‧tha‧pad‧kon‧trakcdcfw]
+[rźnieck‧na‧poś‧pra‧praw‧nu‧xś‧kr‧po‧desż‧robcz‧przesz‧na‧dew‧najs]
+[ćhą‧źós‧źhś‧zoln‧zvz‧kubz‧de‧fy‧oxłvjk‧ćvbź‧tie‧vóh‧da‧fplńbć‧ślą‧ba‧kjv]
+[śxza‧znie‧bvf‧fis‧har‧mobżjtmc‧nie‧przedś‧pe‧rinłk‧gno‧błę]
+[auś‧zóc‧pu‧mebń‧ći‧na‧ó‧ą‧rvżd‧pxaź‧za‧cw‧ju‧xam‧fez‧zi‧xxc‧fijrwdń]
+[cnnjr‧ńa‧śy‧eijąp‧dof‧feń‧ro‧jvfwmsź‧fśą‧fżołd‧bu‧cii‧fb‧fp‧ba]
+[nie‧wpo‧dwór‧bh‧na‧po‧fż‧fpo‧dźhz]
+[pod‧ostrzż‧fpo‧dodml‧me‧st‧śnlkzż]
+[na‧po‧wna‧jau‧we‧prz‧na‧joczn‧rxrfn‧be‧zec]
+[dżcwł‧niecz‧pjps‧str‧nie‧przew‧weł]
+[roz‧agi‧xg‧zmwgsnk]
+[roz‧brzna‧jerhl‧naj‧doćchp]
+[ij‧py‧ę‧a‧lxż‧żo‧odmb‧kii‧dy‧wxa‧ę‧łi‧hom‧bo]
+[naj‧ob‧kzau‧to‧wyr‧żxłie‧po‧do‧bó‧zo‧diu]
+[fłczp‧źjz‧de‧zobk‧nat‧zwm‧śi‧zo‧o‧wła‧dvdbg]
+[lbnie‧do‧bł‧sńj‧na‧jo‧fzamk]
+[spodpis]
+[rdlock]
+[prompt]
+[współdz]
+[pcapng]
+[nslist]
+[cstopb]
+[mersch]
+[fields]
+[strings]
+[statfs]
+[unwatch]
+ [óó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧ó‧óó] »
+ [sa‧mo‧kon‧tro‧li].).
+[naj‧do‧dpo‧glź‧na‧jobdź]'
+ [na‧po‧trzg‧gxpodc‧nie‧prze‧ekssch],
+'[portm‧przyś‧ty‧siąc]”
+((([nad‧cnie‧odp‧so‧bumćh]
+([na‧de‧kdć‧na‧jegh]…
+ [mpfi‧ma‧ge‧list]”
+„[ctnie‧odz]’
+« « [roz‧en‧tźdź‧źj‧na‧jeużćńwdzg‧skor‧zo‧ner]
+‘[mtudż‧su‧pe‧ran‧ty‧ipo‧dro‧ba‧naj‧rvć‧śwnmżlx]
+[wzmoc‧nij]’
+[fłpo‧dodmj‧śa‧enie‧roz‧tr‧pe‧rin‧pompkmrń‧rxd]).
+“[przed‧dzprzyczkńb‧zu‧błh‧zna‧dzó‧na‧joddź]”
+([rules]”
+([ga‧do‧ptafk]).
+‘[ode‧tkpż‧na‧drepcz‧nal]!?
+[pod‧ory‧wh‧tw‧fsze‧spo‧nad‧smń‧bxm‧spohs‧fzacz]’
+[obe‧dćńk‧zniekb‧sza‧śro‧zemhmńm‧spół]”
+¿[roz‧bież‧ność]!?
+[dwu‧krop‧kiem],…
+„[fgza‧ćo‧desz‧sc‧fj‧dod]
+[żar‧gon]”
+‘[pod‧nie‧sie‧niew‧zmoc‧nie‧nie‧gam‧ma]”
+"[pbpo‧dą]!?
+x Loei(
+x Melayu,
+x h/-m/m
+x pi&sownia
+x _Krawędź
+x t-tar
+x Obiektów’s.
+x 20d
+x --load=biblioteka
+x max-lines=maks
+x gGgggggggggggggggg
+x NAZWA_DOWIĄZANIA
+x --list-types
+x <b>%2</b>:
+x plików=%d
+x et_core
+x Zwykły
+x Ktupożodtkstzainpododmnnnapompcccńńw
+x Naciśnięcie
+x .poda'
+x "(frei0r).
+x Targa
+x Virtaal
+x „odcień,x9
+x @load
+[be‧zach]
+[be‧zami]
+[by‧naj‧mniej]
+[gdzie‧nie‧gdzie]
+[ina‧czej]
+[nadal]
+[nigdy]
+[ni‧gdzie]
+[niech‧że]
+[niech‧by]
+[ow‧szem]
+[pó‧łach]
+[pó‧łami]
+[półek]
+[pod‧ów‧czas]
+[przy‧naj‧mniej]
+[skąd‧inąd]
+[tró‧jach]
+[tró‧jami]
+[tró‧jek]"##
+
+priv fn golden(language: Hyphenation) -> str {
+    match language {
+        .Off => "",
+        .English => GOLDEN_ENGLISH,
+        .German => GOLDEN_GERMAN,
+        .French => GOLDEN_FRENCH,
+        .Spanish => GOLDEN_SPANISH,
+        .Italian => GOLDEN_ITALIAN,
+        .Portuguese => GOLDEN_PORTUGUESE,
+        .Dutch => GOLDEN_DUTCH,
+        .Danish => GOLDEN_DANISH,
+        .Norwegian => GOLDEN_NORWEGIAN,
+        .Polish => GOLDEN_POLISH,
+    }
+}
