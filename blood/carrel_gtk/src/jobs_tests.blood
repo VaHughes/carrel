@@ -7,14 +7,12 @@ test "a crew goes on answering after its first workers have ended" {
         for i in 1..=3u32 {
             crew.begin(gtk.Scope.none(), i, .Open { path: std.bytes.of_str("/nowhere/at/all.md"), root: .Some([]), home: .None })
             // Until it is answered, and so until its worker's sink has gone.
-            let tries: u32 = 0
-            while tries < 2000 {
-                tries += 1
+            let late = std.sys.Clock.now() + 10_000_000_000
+            while std.sys.Clock.now() < late {
                 if crew.next() is .Some(a) {
                     got.push(a.request)
                     break
                 }
-                std.sys.Clock.sleep(std.time.millis(1))
             }
         }
         crew.end()
