@@ -1,0 +1,253 @@
+/// Which images a document may show, and what is said of the ones it may not.
+///
+/// Nothing is decoded here. The loop asks `plan` for what to load whenever
+/// `sync_key` moves, has a thread load it, and puts the size of each image into
+/// `App.image_dims` and its picture where it keeps them, or the reason there is
+/// none into `App.image_errors`; then it calls `App.relayout`. When the length
+/// of `image_consent` alone has moved, `plan_consented` says what to add.
+///
+/// An image outside the folder that is read is not opened, as a link out of it
+/// is not followed, until the reader has seen its path and said yes. That holds
+/// for that one file, until carrel ends.
+namespace carrel.images
+
+/// In place of a picture outside the folder.
+pub const OUTSIDE_FOLDER: str = "outside this folder, so it was not opened"
+/// After the alt text of such an image, whose whole block is the button.
+pub const SHOW_OUTSIDE: str = "[outside this folder — click to show]"
+/// The same where there is no room.
+pub const SHOW_OUTSIDE_SHORT: str = "[click to show]"
+
+/// What the plan of a document's images depends on: the file, the folder it is
+/// read within, and how many answers were given.
+@derive(Eq, Show)
+pub struct SyncKey { pub file: Option<Vec<u8>>, pub root: Option<Vec<u8>>, pub consents: u64 }
+
+pub fn sync_key(app: carrel.app.App) -> SyncKey {
+    SyncKey { file: app.file.clone(), root: app.root(), consents: app.image_consent.len() }
+}
+
+/// An image to load.
+@derive(Eq, Show)
+pub struct Request { pub block: carrel_core.BlockIdx, pub path: Vec<u8> }
+
+/// Forget every earlier verdict, refuse what is outside, and say what to load.
+/// Forgetting comes first because the folder may have changed under the same
+/// document.
+pub fn plan(mut app: carrel.app.App, mut words: hyphen.Hyphenators) -> Vec<Request> needs { carrel_state.Disk } {
+    let had = !app.image_dims.is_empty()
+    app.image_dims.clear()
+    app.image_errors.clear()
+    app.image_outside.clear()
+    app.image_plan = app.image_plan.wrapping_add(1)
+    if had { app.relayout(mut words) }
+    let base: Option<Vec<u8>> = if app.file is .Some(f) { carrel_state.path.parent(f) } else { .None }
+    let sorted = classify(local_image_requests(app.doc, base), app.root())
+    let load: Vec<Request> = move sorted.inside
+    let refused: u64 = 0
+    for r in sorted.outside {
+        if app.image_consent.contains(r.path) {
+            // The path the reader saw, and not the document's way to spell it.
+            load.push(r.clone())
+        } else {
+            refused += 1
+            app.image_errors.insert(r.block, OUTSIDE_FOLDER.clone())
+            app.image_outside.insert(r.block, r.path.clone())
+        }
+    }
+    // In order, so that the budget for pictures goes to the first ones.
+    load.sort_by({ a, b => std.Ord.cmp(a.block, b.block) })
+    if app.note is .None {
+        if refused > 0 {
+            app.note = .Some(outside_note(refused))
+        } else if !sorted.errors.is_empty() {
+            app.note = .Some(sorted.errors[0].why.clone())
+        }
+    }
+    for e in sorted.errors { app.image_errors.insert(e.block, e.why.clone()) }
+    load
+}
+
+/// What to load for the answers just given. `plan` would forget the pictures
+/// that are there, and the page would collapse for a click on one.
+pub fn plan_consented(mut app: carrel.app.App) -> Vec<Request> {
+    let load: Vec<Request> = []
+    for (b, path) in app.image_outside.entries() {
+        if app.image_consent.contains(path) { load.push(Request { block: b, path: path.clone() }) }
+    }
+    load.sort_by({ a, b => std.Ord.cmp(a.block, b.block) })
+    for r in load {
+        app.image_outside.remove(r.block)
+        app.image_errors.remove(r.block)
+    }
+    // An answer offered under the old verdicts is out of date.
+    app.image_plan = app.image_plan.wrapping_add(1)
+    load
+}
+
+/// Where a refused image leads, for the reader to judge: from `root` when that is
+/// shorter, and after the document's own name for it when that is another.
+pub fn outside_where(named: str, canonical: [u8], root: Option<Vec<u8>>) -> str needs { carrel_state.Disk } {
+    let target = carrel.plain.shown(canonical)
+    if root is .Some(r) && (try carrel_state.canonicalize(r)) is .Ok(base) {
+        let near = carrel.plain.shown(relative_to(canonical, base))
+        if near.len() < target.len() { target = near }
+    }
+    let name = carrel.plain.shown(std.bytes.of_str(named))
+    if name == target { target } else { "$name → $target" }
+}
+
+priv fn parts(path: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    for i in 0..path.len + 1 {
+        if i < path.len && path[i] != '/' { continue }
+        if i > from { out.push(path[from..i].to_vec()) }
+        from = i + 1
+    }
+    out
+}
+
+/// `path` from `base`, both canonical.
+priv fn relative_to(path: [u8], base: [u8]) -> Vec<u8> {
+    let p = parts(path)
+    let b = parts(base)
+    let common: u64 = 0
+    while common < p.len() && common < b.len() && p[common] == b[common] { common += 1 }
+    let out: Vec<Vec<u8>> = []
+    for _ in common..b.len() { out.push(std.bytes.of_str("..")) }
+    for i in common..p.len() { out.push(p[i].clone()) }
+    let joined = std.bytes.Bytes.new()
+    for i in 0..out.len() {
+        if i > 0 { joined.push_byte('/') }
+        joined.push_bytes(out[i])
+    }
+    joined.into_vec()
+}
+
+/// `text` in rows of at most `width` cells with every character kept: broken at
+/// a space where it can be, and inside a word where it must.
+pub fn wrap_cells(text: str, width: u16) -> Vec<str> {
+    let room = std.num.max(width, 1).to_u32()
+    let rows: Vec<str> = []
+    let row = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.num.min(std.text.find_byte_in(text, at, text.len(), ' ') + 1, text.len())
+        let word = text[at..end]
+        let need = carrel_core.layout.display_width(carrel.trim_end(word)).to_u32()
+        if !row.is_empty() && carrel_core.layout.display_width(carrel.trim_end(row)).to_u32() + need > room {
+            rows.push(carrel.trim_end(row).to_owned())
+            row = ""
+        }
+        while at < end {
+            let next = std.num.min(carrel_core.grapheme.next(text, at), end)
+            let g = text[at..next]
+            let w = carrel_core.layout.display_width(g).to_u32()
+            if g != " " && carrel_core.layout.display_width(row).to_u32() + w > room {
+                rows.push(carrel.trim_end(row).to_owned())
+                row = ""
+            }
+            row.push(g)
+            at = next
+        }
+    }
+    let last = carrel.trim_end(row)
+    if !last.is_empty() { rows.push(last.to_owned()) }
+    rows
+}
+
+/// The end of `text` in `width` cells, after an ellipsis: of a path, the end is
+/// what says which file it is.
+pub fn keep_end(text: str, width: u16) -> str {
+    let all = carrel_core.layout.display_width(text)
+    if all <= width { return text.clone() }
+    if width == 0 { return "" }
+    // From the front, drop clusters until the rest and the ellipsis fit.
+    let cells: u32 = 0
+    let starts: Vec<(u64, u32)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        starts.push((at, cells))
+        let next = carrel_core.grapheme.next(text, at)
+        cells += carrel_core.layout.display_width(text[at..next]).to_u32()
+        at = next
+    }
+    for s in starts { if cells - s.1 < width.to_u32() { return "…${text[s.0..]}" } }
+    "…"
+}
+
+/// What the viewer asks over a refused image, in at most `rows` rows of `width`
+/// cells: where it leads, whole or else its end, and then the question.
+pub fn outside_question(leads: str, width: u16, rows: u16) -> Vec<str> {
+    let ask = wrap_cells("is outside this folder — Enter or [show] shows it for this session", width)
+    let full = wrap_cells(leads, width)
+    if full.len() + ask.len() > rows.to_u64() { full = [keep_end(leads, width)] }
+    full.append_move(move ask)
+    full.truncate(rows.to_u64())
+    full
+}
+
+pub fn outside_note(n: u64) -> str {
+    if n == 1 { "1 image $OUTSIDE_FOLDER" } else { "$n images outside this folder, so they were not opened" }
+}
+
+/// The document's images that are files, by the rule both readers share. An
+/// address on the web is never fetched, and its block shows its alt text.
+pub fn local_image_requests(doc: carrel_core.Document, base: Option<Vec<u8>>) -> Vec<Request> needs { carrel_state.Disk } {
+    let out: Vec<Request> = []
+    for b in image_blocks(doc) {
+        let .Image(url) = doc.node_for_block(b).kind else { continue }
+        if carrel_state.links.local_image(base, url) is .Some(path) { out.push(Request { block: b, path: path.clone() }) }
+    }
+    out
+}
+
+/// An image that cannot be shown, and why.
+pub struct Failure { pub block: carrel_core.BlockIdx, pub why: str }
+
+/// Images sorted by where they lead. One that leads nowhere is neither loaded
+/// nor asked about.
+pub struct Sorted { pub inside: Vec<Request>, pub outside: Vec<Request>, pub errors: Vec<Failure> }
+
+pub fn classify(reqs: [Request], root: Option<Vec<u8>>) -> Sorted needs { carrel_state.Disk } {
+    let out = Sorted { inside: [], outside: [], errors: [] }
+    let base: Option<Vec<u8>> = .None
+    if root is .Some(r) && (try carrel_state.canonicalize(r)) is .Ok(p) { base = .Some(p) }
+    for r in reqs {
+        let .Some(within) = base else {
+            out.errors.push(Failure { block: r.block, why: "the document folder could not be resolved" })
+            continue
+        }
+        match try carrel_state.canonicalize(r.path) {
+            .Ok(target) => {
+                let inside = carrel_state.path.starts_with(target, within)
+                let to = Request { block: r.block, path: target }
+                if inside { out.inside.push(move to) } else { out.outside.push(move to) }
+            },
+            .Err(e) => out.errors.push(Failure { block: r.block, why: "${carrel.plain.shown(r.path)}: ${e.text}" }),
+        }
+    }
+    out
+}
+
+/// Every image in order, those that cannot be shown too: their alt text is worth
+/// reading.
+pub fn image_blocks(doc: carrel_core.Document) -> Vec<carrel_core.BlockIdx> {
+    let out: Vec<carrel_core.BlockIdx> = []
+    for i in 0..doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        if doc.node_for_block(b).kind is .Image(_) { out.push(b) }
+    }
+    out
+}
+
+/// The rows a picture takes in `avail` columns: fitted to them, and never made
+/// larger than it is.
+pub fn rows_for_dims(px: carrel.app.Pixels, font_px: (u16, u16), avail: u16) -> u32 {
+    let w = std.num.max(px.w, 1).to_f64()
+    let h = std.num.max(px.h, 1).to_f64()
+    let room = std.num.max(avail, 1).to_f64() * std.num.max(font_px.0, 1).to_f64()
+    let scale = if room / w < 1.0 { room / w } else { 1.0 }
+    std.num.max((h * scale / std.num.max(font_px.1, 1).to_f64()).ceil().to_u32(), 1)
+}

@@ -1,0 +1,80 @@
+/// The one place that knows whose key a key is. Both loops press through it,
+/// and so do the tests: a loop with an order of its own had the same pane answer
+/// differently in each.
+namespace carrel.dispatch
+
+/// What a key means now. Like `carrel.keys`, this names `term`'s keys, and
+/// nothing else of the terminal.
+pub fn key_action(
+    mut keys: carrel.keys.Keys,
+    app: carrel.app.App,
+    mut words: hyphen.Hyphenators,
+    k: carrel.keys.Press,
+) -> Option<carrel.Action> {
+    let ctrl = k.mods.contains(term.CONTROL)
+    let enter = k.key is .Enter
+    if app.lightbox is .Some(block) {
+        keys.reset()
+        // Over an image of outside the folder Enter is the second Enter, which
+        // shows that one image. Over any other it closes.
+        if enter && k.mods == term.NO_MODS && app.image_outside.contains(block) {
+            return .Some(.Do(.ImageAllow(block, app.image_plan)))
+        }
+        return carrel.keys.map_lightbox(k)
+    }
+    if app.notes.draft is .Some(_) || app.notes.pane is .Some(_) {
+        keys.reset()
+        return carrel.keys.map_notes(k, app.notes.draft is .Some(_))
+    }
+    // Ctrl-C copies what is selected, and quits when nothing is: a raw terminal
+    // sends no signal for it, and everywhere else it means to copy.
+    if ctrl && k.key == .Char('c') && app.selection is .Some(_) {
+        keys.reset()
+        return .Some(.Do(.SelectRelease))
+    }
+    // A footnote's box has Enter, and `q`, which would else close the box and
+    // then the document. One that is not drawn has no keys, and what is open
+    // over it has its own letters.
+    if (enter || k.key == .Char('q')) && app.peek_drawn(mut words) {
+        if enter {
+            keys.reset()
+            return .Some(.PeekGo)
+        }
+        if !ctrl && !k.mods.contains(term.ALT) && app.pane() is .None && !app.is_home() {
+            keys.reset()
+            return .Some(.Do(.Dismiss))
+        }
+    }
+    // What is on top by the painter's own answer has the keys.
+    if app.pane() is .Some(pane) {
+        match pane {
+            .Menu => return carrel.keys.map_menu(k),
+            .Help => return carrel.keys.map_help(k),
+            .Outline => return carrel.keys.map_outline(k),
+            // These have no input, so a key they do not know that opens another
+            // pane opens it in their place.
+            .Backlinks => return own_or_switch(app, k, carrel.keys.map_backlinks(k)),
+            .Forward => return own_or_switch(app, k, carrel.keys.map_forward(k)),
+            .Settings => return own_or_switch(app, k, carrel.keys.map_settings(k)),
+            .Marks => return own_or_switch(app, k, carrel.keys.map_marks(k)),
+            .Info => return own_or_switch(app, k, carrel.keys.map_info(k)),
+            .Lightbox | .Notes => return .None,
+            // Typed into through the map of their own screen, below.
+            .Search | .Picker => {},
+        }
+    }
+    if app.is_home() { return keys.map_home(k, app.home.mode) }
+    // Through the reader's own map, so that `3j` and `gg` mean in a footnote's
+    // box what they mean on the page.
+    let a = keys.map(k, app.searching())?
+    .Some(app.peek_key(mut words, a))
+}
+
+/// What a pane does with a key, or else the pane that the key opens. A key that
+/// acts on the page stays dead: the page is hidden.
+priv fn own_or_switch(app: carrel.app.App, k: carrel.keys.Press, own: Option<carrel.Action>) -> Option<carrel.Action> {
+    if own is .Some(_) { return own }
+    let keys = carrel.keys.Keys.new()
+    let a = if app.is_home() { keys.map_home(k, app.home.mode)? } else { keys.map(k, false)? }
+    if carrel.app.switches(a) { .Some(a) } else { .None }
+}

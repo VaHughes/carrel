@@ -1,0 +1,285 @@
+/// The same document, with another text.
+namespace carrel.app
+
+/// Read the open file again. The caller says so when it is gone; what was read
+/// last stays on the screen.
+pub fn App.reload(mut app: App, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let .Some(path) = app.file.clone() else { return }
+    let src = read_document(path)?
+    // Against what the reader last acknowledged. Three writes in a row are one
+    // set of changes.
+    let base = std.Option.take(mut app.change_base) ?? block_census(app.doc)
+    app.reload_from(mut words, src)
+    app.mark_changes(base)
+    app.change_base = .Some(move base)
+    let n = app.changed.len()
+    app.note = .Some(if n == 0 { "reloaded" } else if n == 1 { "reloaded — 1 change · c goes to it" } else {
+        "reloaded — $n changes · c goes to the next"
+    })
+}
+
+/// Which blocks are not in `before`. By content and not by place: a paragraph
+/// put in at the top moves all the others and changes none.
+fn App.mark_changes(mut app: App, before: Map<u64, u32>) {
+    app.changed = []
+    if before.is_empty() { return }
+    let left = before.clone()
+    let changed: Vec<carrel_core.BlockIdx> = []
+    let hashes = block_hashes(app.doc)
+    for i in 0..hashes.len() {
+        let n = left.lookup(hashes[i]) ?? 0
+        if n > 0 { left.insert(hashes[i], n - 1) } else { changed.push(carrel_core.BlockIdx { raw: i.to_u32() }) }
+    }
+    // When everything is new there is nothing to point at.
+    if changed.len() < hashes.len() { app.changed = move changed }
+}
+
+/// Show another text of the document that is shown: a file that was written, or
+/// a pipe that grew. The place, the bookmarks, the folds, a selection being made
+/// and the search are all found again by content.
+pub fn App.reload_from(mut app: App, mut words: hyphen.Hyphenators, src: str) needs { carrel_state.Disk } {
+    // What an earlier reload did not find is tried first, while the reader has
+    // not moved since.
+    let held_places: Vec<carrel_state.place.Place> = []
+    let held_marks: Option<Vec<Carrier>> = .None
+    if std.Option.take(mut app.reload_hold) is .Some(hold) && hold.anchor == app.view.anchor && hold.marks == app.marks {
+        held_places = hold.places.clone()
+        held_marks = hold.carriers.clone()
+    }
+    let fresh = app.place_at(app.view.anchor)
+    let search_place: Option<carrel_state.place.Place> = if app.prompt is .Some(p) { .Some(app.place_at(p.saved)) } else { .None }
+    let match_place: Option<carrel_state.place.Place> = .None
+    if app.matches is .Some(m) && m.current is .Some(i) && i < m.ranges.len() { match_place = .Some(app.place_at(m.ranges[i].start)) }
+    let folds = app.fold_keys()
+    let (elsewhere, stand_ins) = app.marks_from_elsewhere()
+    let fresh_marks = app.mark_carriers(stand_ins)
+    let drag = app.drag_carrier()
+    let had_no_blocks = app.doc.block_count() == 0
+
+    app.table_offsets.clear()
+    app.doc = adapt(src, app.diff_ok)
+    app.parses += 1
+    carrel.notes.reanchor(mut app)
+    app.forget_derived_state()
+    app.take_stock()
+
+    let place = fresh
+    for p in held_places {
+        if kept_found(p, app.doc) {
+            place = p
+            break
+        }
+    }
+    app.view.set_anchor(place.resolve(app.doc).raw)
+    if std.Option.take(mut app.prompt) is .Some(p) {
+        if search_place is .Some(at) { p.saved = at.resolve(app.doc).raw }
+        app.prompt = .Some(move p)
+    }
+    // A paragraph edited where it stood is still the reader's: to hold its old
+    // text would pull them away if that came back somewhere else.
+    let place_found = kept_found(place, app.doc) || place.edited_in_place(app.doc)
+    let marks_found = app.marks_after_reload(held_marks, fresh_marks, had_no_blocks)
+    app.marks.append_move(app.blocks_of(elsewhere))
+    app.marks = in_order(app.marks.clone())
+    // Two bookmarks can have become one, and all can be gone.
+    app.hold_mark_list()
+    let _ = app.apply_fold_keys(folds)
+    app.lay_out_new_document(mut words)
+    app.pull_out_of_folds(mut words)
+    app.carry_drag(drag)
+
+    let places: Vec<carrel_state.place.Place> = if place_found { [] } else { hold_places(move held_places, fresh) }
+    let carriers: Option<Vec<Carrier>> = if marks_found { .None } else { .Some(held_marks ?? fresh_marks) }
+    if !places.is_empty() || carriers is .Some(_) {
+        app.reload_hold = .Some(ReloadHold {
+            places: move places, carriers: move carriers, anchor: app.view.anchor, marks: app.marks.clone(),
+        })
+    }
+
+    if std.Option.take(mut app.matches) is .Some(old) {
+        let m = app.doc.search(old.pattern, old.flexible_ws)
+        m.current = .None
+        if match_place is .Some(p) { m.current = nearest(m.ranges, p.resolve(app.doc).raw) }
+        app.matches = .Some(move m)
+    }
+    if std.Option.take(mut app.outline) is .Some(o) {
+        o.selected = 0
+        app.outline = .Some(move o)
+    }
+    app.index_links()
+    // After the wikilinks, which these rows show.
+    if std.Option.take(mut app.forward) is .Some(f) {
+        f.rows = forward_rows(app)
+        f.selected = std.num.min(f.selected, f.rows.len().saturating_sub(1))
+        app.forward = .Some(move f)
+    }
+    app.count_info_links()
+    if app.following { app.scroll_to_row(mut words, std.u32.MAX) }
+}
+
+/// The first of the ranges whose start is closest to `byte`.
+priv fn nearest(ranges: [carrel_core.Span], byte: u32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_far: u32 = 0
+    for i in 0..ranges.len {
+        let at = ranges[i].start
+        let far = if at > byte { at - byte } else { byte - at }
+        if best is .None || far < best_far {
+            best = .Some(i)
+            best_far = far
+        }
+    }
+    best
+}
+
+/// Scroll to a row of the page as it is laid out now.
+fn App.scroll_to_row(mut app: App, mut words: hyphen.Hyphenators, row: u32) {
+    let h = app.text_h()
+    app.view.scroll_to(app.doc, app.layout, mut words, row, h)
+}
+
+fn App.scroll_rows(mut app: App, mut words: hyphen.Hyphenators, by: i32) {
+    let h = app.text_h()
+    app.view.scroll_by(app.doc, app.layout, mut words, by, h)
+}
+
+// --- laying out ---
+
+/// Lay out a document that has just taken the place of another. Every opener
+/// ends here, when all that goes into the layout is known, so that a file is
+/// laid out the same whichever way it was reached.
+fn App.lay_out_new_document(mut app: App, mut words: hyphen.Hyphenators) {
+    app.peek = .None
+    // A mark without a footnote is no button: `[^a-z]` in a sentence about
+    // regular expressions looks like one.
+    let defined: Set<str> = Set.new()
+    for d in app.doc.footnote_defs() { defined.insert(d.name.clone()) }
+    app.footnote_marks = []
+    for r in app.doc.footnote_refs() {
+        if defined.contains(r.name) {
+            app.footnote_marks.push(carrel_core.Span { start: r.at, end: r.at + r.name.len().to_u32() + 3 })
+        }
+    }
+    app.card_tags = card_tags(app.doc)
+    let done: u32 = 0
+    let tasks = app.doc.tasks()
+    for t in tasks { if t.done { done += 1 } }
+    app.task_counts = (done, tasks.len().to_u32())
+    app.relayout(mut words)
+}
+
+/// The tags on the document's frontmatter card.
+priv fn card_tags(doc: carrel_core.Document) -> Vec<Marked> {
+    let out: Vec<Marked> = []
+    for i in 0..doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        let node = doc.node_for_block(b)
+        let .Metadata { format, .. } = node.kind else { continue }
+        for p in carrel_state.tags.spans(doc.block_text(b), format) {
+            let at = carrel_core.Span { start: node.doc.start + p.at.start, end: node.doc.start + p.at.end }
+            out.push(Marked { at: at, name: p.tag.clone() })
+        }
+    }
+    out
+}
+
+/// How the document is hyphenated: not at all unless the reader wants it, else
+/// by its language.
+pub fn App.hyphenation(app: App) -> hyphen.Hyphenation { if app.hyphenate { app.doc.hyphenation() } else { .Off } }
+
+/// Lay the page out again and go back to where it was. A resize, a fold and a
+/// picture whose size has arrived are all this. The matches are not touched,
+/// which is the point of the whole design.
+pub fn App.relayout(mut app: App, mut words: hyphen.Hyphenators) {
+    let area = app.area()
+    let drawn: Map<carrel_core.BlockIdx, u32> = Map.new()
+    for (b, px) in app.image_dims.entries() {
+        drawn.insert(b, carrel.images.rows_for_dims(px, app.font_px, std.num.max(app.budget(area, b), 1)))
+    }
+    if app.show_rendered {
+        for (b, art) in app.diagram_art.entries() { drawn.insert(b, art.len().to_u32()) }
+        for (b, _) in app.math_art.entries() {
+            if app.math_rows(b, app.budget(area, b)) is .Some(rows) { drawn.insert(b, rows) }
+        }
+    }
+    let page = carrel.layout.Page {
+        width: area.bleed, measure: area.measure, wrap_tables: app.wrap_tables, language: app.hyphenation(),
+    }
+    app.layout = carrel.layout.Layout.build(app.doc, mut words, page, move drawn, app.hidden_blocks())
+    app.restore_view(mut words)
+}
+
+/// The columns something drawn has in block `b`, which paint gives it too.
+fn App.budget(app: App, area: Area, b: carrel_core.BlockIdx) -> u16 {
+    let node = app.doc.node_for_block(b)
+    carrel.layout.less16(carrel.layout.block_width(node.kind, area.bleed, area.measure), node.indent)
+}
+
+/// Another size of the window.
+pub fn App.on_resize(mut app: App, mut words: hyphen.Hyphenators, cols: u16, rows: u16) {
+    // It was drawn beside a mark, which is somewhere else now.
+    app.peek = .None
+    let kept = app.match_in_view(mut words)
+    app.cols = cols
+    app.rows = rows
+    app.relayout(mut words)
+    let menu_rows = app.menu_rows()
+    if std.Option.take(mut app.menu) is .Some(m) {
+        m.top = m.first(cols, menu_rows)
+        app.menu = .Some(move m)
+    }
+    if kept is .Some(byte) { app.reveal_table_byte(mut words, byte) }
+}
+
+/// The current match, when it shows in a table that scrolls sideways. A narrower
+/// window must not cut it off; one the reader scrolled away stays away.
+fn App.match_in_view(app: App, mut words: hyphen.Hyphenators) -> Option<u32> {
+    if !app.wrap_tables { return .None }
+    let m = app.matches?
+    let byte = m.ranges[m.current?].start
+    let b = app.doc.block_at_doc(carrel_core.DocByte { raw: byte })
+    if app.layout.height(b) == 0 || !(app.doc.node_for_block(b).kind is .Table { .. }) { return .None }
+    let rows: Vec<carrel.layout.Row> = []
+    app.layout.rows_for(app.doc, mut words, b, mut rows)
+    let top = app.view.scroll_row
+    for i in 0..rows.len() {
+        let y = app.layout.row_start(b) + i.to_u32()
+        if y < top || y >= top + app.text_h().to_u32() { continue }
+        let r = app.visible_row(rows[i])
+        if byte >= r.doc.start && byte < r.doc.end { return .Some(byte) }
+    }
+    .None
+}
+
+/// Lay out every formula, in both its forms. One that will not parse, or is past
+/// a limit, is not in the map, and is shown as it was written.
+fn App.rebuild_math_art(mut app: App) {
+    app.math_art.clear()
+    for i in 0..app.doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        if !(app.doc.node_for_block(b).kind is .Math) { continue }
+        let .Some(expr) = latex.parse(app.doc.block_text(b)) else { continue }
+        let .Some(display) = carrel.math_art.try_lay_out(expr, .Display) else { continue }
+        let .Some(inline) = carrel.math_art.try_lay_out(expr, .Inline) else { continue }
+        app.math_art.insert(b, MathArt { display: display, inline: inline })
+    }
+}
+
+/// How a formula is shown in `avail` columns: drawn, on one row, or as it was
+/// written, but never cut off.
+pub fn App.math_form(app: App, b: carrel_core.BlockIdx, avail: u16) -> MathForm {
+    if !app.show_rendered { return .Source }
+    let .Some(art) = app.math_art.get_view(b) else { return .Source }
+    if art.display.width <= avail { return .Display }
+    if art.inline.width <= avail { .Inline } else { .Source }
+}
+
+/// The rows a drawn formula takes, or `None` when it is shown as text. Paint
+/// must go by `math_form` too.
+pub fn App.math_rows(app: App, b: carrel_core.BlockIdx, avail: u16) -> Option<u32> {
+    match app.math_form(b, avail) {
+        .Display => .Some(app.math_art.get_view(b)?.display.rows.len().to_u32()),
+        .Inline => .Some(1),
+        .Source => .None,
+    }
+}

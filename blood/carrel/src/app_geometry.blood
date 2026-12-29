@@ -1,0 +1,354 @@
+/// Where things are on the screen, worked out from the size and the document
+/// and never kept. Paint and the pointer both ask here, so what is clicked is
+/// what was drawn.
+namespace carrel.app
+
+/// The width of the outline in the margin.
+pub const GUTTER_W: u16 = 22
+
+pub const PAD_LEFT: u16 = 2
+pub const PAD_RIGHT: u16 = 2
+pub const PAD_TOP: u16 = 1
+pub const PAD_BOTTOM: u16 = 1
+
+/// The text area. Prose wraps at `measure`; a table, code, a formula or an image
+/// may use `bleed`. `measure` is never the wider one.
+@derive(Copy, Eq, Show)
+pub struct Area { pub measure: u16, pub bleed: u16, pub height: u16 }
+
+priv fn measure_of(bleed: u16, max_width: u16) -> u16 {
+    if max_width == 0 || bleed < max_width { bleed } else { max_width }
+}
+
+/// The margin on each side. A narrow window has more use for the column; one
+/// cell still carries the bookmarks.
+pub fn side_pad(cols: u16) -> u16 { if cols < 20 { 0 } else if cols < 60 { 1 } else { PAD_LEFT } }
+
+/// Whether the hint row shows. A short window borrows it for the text.
+pub fn show_hints(rows: u16, wanted: bool) -> bool { wanted && rows >= 8 }
+
+/// The rows above the status row and the hints, which stay live under a pane.
+pub fn pane_rows_of(rows: u16, hints: bool) -> u16 {
+    carrel.layout.less16(rows, if show_hints(rows, hints) { 2 } else { 1 })
+}
+
+/// The rows the heading bar and the top margin take.
+pub fn top_chrome(band: bool) -> u16 { if band { 2 } else { PAD_TOP } }
+
+/// The text area of a window: less a column for the scrollbar, the margins, and
+/// the rows of the status, the hints and the heading bar.
+pub fn text_size(cols: u16, rows: u16, footer: bool, band: bool, max_width: u16, gutter: u16) -> Area {
+    let bleed = carrel.layout.less16(cols, 1 + 2 * side_pad(cols) + gutter)
+    let chrome = rows - pane_rows_of(rows, footer)
+    let edges: u16 = if rows < 12 { 0 } else { top_chrome(band) + PAD_BOTTOM }
+    Area {
+        measure: measure_of(bleed, max_width),
+        bleed: bleed,
+        height: carrel.layout.less16(rows, chrome + edges),
+    }
+}
+
+/// The left edge of the prose column. Past the measure the margin takes what is
+/// left over, so that the text stays in the middle.
+pub fn text_x(cols: u16, max_width: u16, gutter: u16) -> u16 {
+    let bleed = carrel.layout.less16(cols, 1 + 2 * side_pad(cols) + gutter)
+    side_pad(cols) + gutter + carrel.layout.measure_inset(bleed, measure_of(bleed, max_width))
+}
+
+/// Whether the heading bar shows: wanted, with a heading to name, and room.
+pub fn App.band(app: App) -> bool { app.breadcrumb && app.has_headings && app.rows >= 12 }
+
+/// The first row of the text.
+pub fn App.text_y(app: App) -> u16 { if app.rows < 12 { 0 } else { top_chrome(app.band()) } }
+
+/// The columns the outline in the margin takes. None when that would squeeze
+/// the measure, which is the point of the page.
+pub fn App.gutter_w(app: App) -> u16 {
+    if !app.outline_margin || !app.has_headings { return 0 }
+    let bleed = carrel.layout.less16(app.cols, 1 + PAD_LEFT + PAD_RIGHT)
+    if carrel.layout.less16(bleed, measure_of(bleed, app.max_width)) >= GUTTER_W + 4 { GUTTER_W } else { 0 }
+}
+
+/// The text area as the page is now, never empty.
+pub fn App.area(app: App) -> Area {
+    let a = text_size(app.cols, app.rows, app.hints, app.band(), app.max_width, app.gutter_w())
+    Area { measure: std.num.max(a.measure, 1), bleed: std.num.max(a.bleed, 1), height: std.num.max(a.height, 1) }
+}
+
+pub fn App.text_w(app: App) -> u16 { app.area().measure }
+pub fn App.bleed_w(app: App) -> u16 { app.area().bleed }
+pub fn App.text_h(app: App) -> u16 { app.area().height }
+pub fn App.text_x_now(app: App) -> u16 { text_x(app.cols, app.max_width, app.gutter_w()) }
+
+/// How far through the document the top row is, from 0 to 1; `None` when it all
+/// fits. The percentage, the minutes left and what is saved all come from this.
+fn App.fraction(app: App) -> Option<f64> {
+    let max = app.layout.max_scroll(app.text_h())
+    if max == 0 { return .None }
+    .Some(std.num.min(app.view.scroll_row, max).to_f64() / max.to_f64())
+}
+
+/// The same in thousandths.
+pub fn App.permille(app: App) -> u16 {
+    let .Some(f) = app.fraction() else { return 1000 }
+    std.num.min((f * 1000.0 + 0.5).floor().to_u16(), 1000)
+}
+
+/// About how many minutes of reading are left, when that is worth saying.
+pub fn App.minutes_left(app: App) -> Option<u32> {
+    if app.words == 0 { return .None }
+    let f = app.fraction()?
+    carrel_state.text.minutes_left(app.words, f)
+}
+
+/// Columns on the screen: where a block starts, and how many it has.
+@derive(Copy, Eq, Show)
+pub struct Extent { pub x: u16, pub w: u16 }
+
+/// Where block `b` is drawn, and so where a click on it lands.
+pub fn App.block_span_x(app: App, b: carrel_core.BlockIdx) -> Extent {
+    let area = app.area()
+    // Past the outline, whose columns `bleed` has already given up.
+    let left = side_pad(app.cols) + app.gutter_w()
+    let right = carrel.layout.plus16(left, area.bleed)
+    let prose = app.text_x_now()
+    let node = app.doc.node_for_block(b)
+    // What it was wrapped at. All but a wide table starts at the prose column
+    // and is that wide.
+    let budget = app.layout.block_width(node.kind)
+    let at_prose = std.num.min(prose, carrel.layout.less16(right, 1))
+    let plain = Extent { x: at_prose, w: std.num.min(budget, right - at_prose) }
+    let .Table { cols, .. } = node.kind else { return plain }
+    // A table with no columns has all of the bleed, but it holds to the prose
+    // column too: a formula right under a table's last row makes one.
+    if budget <= area.measure || cols.is_empty() { return plain }
+    let aligned = std.num.min(carrel.layout.aligned_width(cols) + node.indent.to_u32(), area.bleed.to_u32()).to_u16()
+    let x = if aligned > area.measure { left + (area.bleed - aligned) / 2 } else { prose }
+    let held = std.num.min(std.num.max(x, left), carrel.layout.less16(right, 1))
+    Extent { x: held, w: right - held }
+}
+
+/// Block `b`'s row `sub`, as much of it as shows; `None` past its last.
+fn App.row_in(app: App, mut words: hyphen.Hyphenators, b: carrel_core.BlockIdx, sub: u32) -> Option<carrel.layout.Row> {
+    let rows: Vec<carrel.layout.Row> = []
+    let base = app.layout.rows_window(app.doc, mut words, b, sub, 1, mut rows)
+    let row = rows.get_cloned((sub - base).to_u64())?
+    .Some(app.visible_row(row))
+}
+
+/// The row of the document at row `row` of the screen, if that is in the text.
+fn App.doc_row(app: App, row: u16) -> Option<u32> {
+    let top = app.text_y()
+    if row < top || row - top >= app.text_h() { return .None }
+    .Some(app.view.scroll_row + (row - top).to_u32())
+}
+
+/// The cluster of the text at a cell. **The one place where a position on the
+/// screen becomes a byte**: from here on a click means the text, which is why a
+/// selection outlives a resize.
+pub fn App.doc_span_at(app: App, mut words: hyphen.Hyphenators, col: u16, row: u16) -> Option<(u32, u32)> {
+    let vrow = app.doc_row(row)?
+    let b = app.layout.block_at_row(vrow)
+    if b.raw.to_u64() >= app.doc.block_count() { return .None }
+    let at = app.block_span_x(b)
+    if col < at.x || col - at.x >= at.w { return .None }
+    let r = app.row_in(mut words, b, vrow - app.layout.row_start(b))?
+    let dx = col - at.x
+    if r.doc.is_empty() || dx < r.indent { return .None }
+    let text = std.text.get_view(app.doc.text, r.doc.start.to_u64(), r.doc.end.to_u64())?
+    let c = carrel_core.layout.cluster_at_col(text, r.doc.start, r.indent, dx)
+    .Some((c.start, c.end))
+}
+
+/// The end of the last row with text in it above `rows[sub]`.
+fn App.text_end_above(app: App, rows: [carrel.layout.Row], sub: u64) -> Option<u32> {
+    let i = sub
+    while i > 0 {
+        i -= 1
+        let r = app.visible_row(rows[i])
+        if !r.doc.is_empty() { return .Some(r.doc.end) }
+    }
+    .None
+}
+
+/// Where a drag that is off the text ends: at the nearest place between two
+/// characters. Right of a row is its end and left of it its start, a blank row
+/// is the end of the block above, and past the text area is its first or last
+/// row. `None` only when there is no text.
+pub fn App.doc_drag_at(app: App, mut words: hyphen.Hyphenators, col: u16, row: u16) -> Option<(u32, u32)> {
+    if app.doc_span_at(mut words, col, row) is .Some(at) { return .Some(at) }
+    if app.doc.block_count() == 0 { return .None }
+    let at = app.caret_near(mut words, col, row)
+    .Some((at, at))
+}
+
+fn App.caret_near(app: App, mut words: hyphen.Hyphenators, col: u16, row: u16) -> u32 {
+    let top = app.text_y()
+    let last = top + app.text_h() - 1
+    let vrow = app.view.scroll_row + (std.num.clamp(row, top, last) - top).to_u32()
+    let b = app.layout.block_at_row(vrow)
+    // Below the last row is the end of everything.
+    if vrow >= app.layout.total_rows() || b.raw.to_u64() >= app.doc.block_count() { return app.doc.text.len().to_u32() }
+    let block_end = app.doc.node_for_block(b).doc.end
+    let rows: Vec<carrel.layout.Row> = []
+    app.layout.rows_for(app.doc, mut words, b, mut rows)
+    let sub = vrow - app.layout.row_start(b)
+    let .Some(whole) = rows.get_cloned(sub.to_u64()) else { return block_end }
+    let r = app.visible_row(whole)
+    // A row without a byte: a gap, a card's rule, art. It names the block's
+    // start, which is not where a drag let go under a paragraph should end.
+    if r.doc.is_empty() {
+        if app.text_end_above(rows, sub.to_u64()) is .Some(end) { return end }
+        return if sub >= app.layout.content_height(app.doc, b) { block_end } else { r.doc.start }
+    }
+    let at_start = if row < top { true } else if row > last { false } else {
+        col < carrel.layout.plus16(app.block_span_x(b).x, r.indent)
+    }
+    if at_start { r.doc.start } else { r.doc.end }
+}
+
+/// How many rows outside the text the pointer is while it drags: negative above
+/// it, positive below, 0 inside. Row 0 counts as above even where the text
+/// starts there, for a pointer cannot go further up.
+pub fn App.drag_edge(app: App, row: u16) -> i32 {
+    let top = app.text_y()
+    let bottom = top + app.text_h()
+    if row < top { return 0 - (top - row).to_i32() }
+    if row >= bottom { return (row - bottom).to_i32() + 1 }
+    if row == 0 { -1 } else { 0 }
+}
+
+/// Where a press begins a selection, which is wherever one can end: beside a row
+/// it is that end of it. On the blank row between two blocks it is the INVERTED
+/// pair of the next block's start and this one's end, so that a drag down begins
+/// at the next block and a drag up at this one's end; `SelectRelease` takes an
+/// inverted pair for a press on no text. `None` off the text, and below its end.
+pub fn App.doc_press_at(app: App, mut words: hyphen.Hyphenators, col: u16, row: u16) -> Option<(u32, u32)> {
+    if app.doc_span_at(mut words, col, row) is .Some(at) { return .Some(at) }
+    if col >= carrel.layout.less16(app.cols, 1) { return .None }
+    let vrow = app.doc_row(row)?
+    let b = app.layout.block_at_row(vrow)
+    if b.raw.to_u64() >= app.doc.block_count() { return .None }
+    let rows: Vec<carrel.layout.Row> = []
+    app.layout.rows_for(app.doc, mut words, b, mut rows)
+    let sub = vrow - app.layout.row_start(b)
+    let r = app.visible_row(rows.get_cloned(sub.to_u64())?)
+    if !r.doc.is_empty() {
+        let at = if col < carrel.layout.plus16(app.block_span_x(b).x, r.indent) { r.doc.start } else { r.doc.end }
+        return .Some((at, at))
+    }
+    // Art and a card's rules have no text to begin at; only the gap has.
+    if sub < app.layout.content_height(app.doc, b) { return .None }
+    // The next block that shows: a folded one has no rows.
+    let next = app.layout.block_at_row(app.layout.row_start(b) + app.layout.height(b))
+    if next.raw <= b.raw || next.raw.to_u64() >= app.doc.block_count() { return .None }
+    let end = app.text_end_above(rows, sub.to_u64()) ?? app.doc.node_for_block(b).doc.end
+    .Some((app.doc.node_for_block(next).doc.start, end))
+}
+
+/// How far block `b` is scrolled sideways, no further than it can be now.
+pub fn App.table_offset(app: App, b: carrel_core.BlockIdx) -> u32 {
+    if !app.wrap_tables { return 0 }
+    std.num.min(app.table_offsets.lookup(b) ?? 0, app.table_max_offset(b))
+}
+
+/// How far it can be: 0 for what is no table, or fits.
+pub fn App.table_max_offset(app: App, b: carrel_core.BlockIdx) -> u32 {
+    if b.raw.to_u64() >= app.doc.block_count() { return 0 }
+    let node = app.doc.node_for_block(b)
+    let .Table { cols, .. } = node.kind else { return 0 }
+    let room = carrel.layout.less16(app.block_span_x(b).w, node.indent)
+    carrel.layout.aligned_width(cols).saturating_sub(room.to_u32())
+}
+
+/// A row as far as it shows, where its table is scrolled sideways.
+pub fn App.visible_row(app: App, row: carrel.layout.Row) -> carrel.layout.Row {
+    if !app.wrap_tables || !(app.doc.node_for_block(row.block).kind is .Table { .. }) { return row }
+    carrel.layout.clipped_row(app.doc, row, app.table_offset(row.block), app.block_span_x(row.block).w)
+}
+
+/// The block at the top of the view, which on an empty document is none.
+pub fn App.top_block(app: App) -> carrel_core.BlockIdx { app.layout.block_at_row(app.view.scroll_row) }
+
+/// The first byte of the block at the top of the view.
+fn App.top_byte(app: App) -> u32 {
+    let b = app.top_block()
+    if b.raw.to_u64() < app.doc.block_count() { app.doc.node_for_block(b).doc.start } else { 0 }
+}
+
+/// Every heading in order, as blocks. Asked anew each time, so it is never old.
+pub fn App.headings(app: App) -> Vec<carrel_core.BlockIdx> {
+    let out: Vec<carrel_core.BlockIdx> = []
+    for i in 0..app.doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        if app.doc.node_for_block(b).kind is .Heading(_) { out.push(b) }
+    }
+    out
+}
+
+/// A row of the outline in the margin.
+@derive(Copy, Eq, Show)
+pub struct MarginRow {
+    pub block: carrel_core.BlockIdx,
+    pub level: u8,
+    /// Its section holds the place being read.
+    pub here: bool,
+}
+
+pub fn App.margin_rows(app: App) -> Vec<MarginRow> {
+    let path = app.doc.section_path(app.view.anchor)
+    let out: Vec<MarginRow> = []
+    for b in app.headings() {
+        let n = app.doc.node_for_block(b)
+        let level: u8 = if n.kind is .Heading(l) { l } else { 1 }
+        out.push(MarginRow { block: b, level: level, here: path.contains(n.id) })
+    }
+    out
+}
+
+/// The first of `rows` shown in `height`: the section being read is kept about
+/// the middle. Paint and clicks both begin here.
+pub fn margin_first(rows: [MarginRow], height: u64) -> u64 {
+    if rows.len <= height { return 0 }
+    let at: u64 = 0
+    for i in 0..rows.len { if rows[i].here { at = i } }
+    std.num.min(at.saturating_sub(height / 2), rows.len - height)
+}
+
+/// The heading at a cell of the margin.
+pub fn App.margin_row_at(app: App, col: u16, row: u16) -> Option<carrel_core.BlockIdx> {
+    let g = app.gutter_w()
+    if g == 0 || col < PAD_LEFT || col >= PAD_LEFT + g { return .None }
+    let top = app.text_y()
+    // Held at the bottom too, or the status row under a long outline is a row
+    // of it.
+    if row < top || row - top >= app.text_h() { return .None }
+    let rows = app.margin_rows()
+    let i = margin_first(rows, app.text_h().to_u64()) + (row - top).to_u64()
+    if i < rows.len() { .Some(rows[i].block) } else { .None }
+}
+
+/// The link that covers byte `at` of block `b`.
+pub fn App.link_at(app: App, at: u32) -> Option<carrel_core.LinkId> {
+    if app.doc.block_count() == 0 { return .None }
+    let node = app.doc.node_for_block(app.doc.block_at_doc(carrel_core.DocByte { raw: at }))
+    for i in node.inlines { if i.link is .Some(id) && at >= i.doc.start && at < i.doc.end { return .Some(id) } }
+    .None
+}
+
+/// The link under the pointer.
+pub fn App.hovered_link(app: App, mut words: hyphen.Hyphenators) -> Option<carrel_core.LinkId> {
+    if app.covered() { return .None }
+    let at = app.hover?
+    let span = app.doc_span_at(mut words, at.0, at.1)?
+    app.link_at(span.0)
+}
+
+/// Point the reader's cursors at `byte`: the selected link and the code block to
+/// copy. A menu does this as it opens, so that its rows act on what the pointer
+/// was on.
+pub fn App.aim_at(mut app: App, byte: u32) {
+    let b = app.doc.block_at_doc(carrel_core.DocByte { raw: byte })
+    if app.doc.node_for_block(b).kind is .CodeBlock(_) { app.code_focus = .Some(b) }
+    if app.link_at(byte) is .Some(id) { app.selected_link = .Some(id) }
+}

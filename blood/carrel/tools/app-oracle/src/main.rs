@@ -3,6 +3,7 @@
 //! `appdump MODE ARCHIVE` prints a hash for each case, `appdump MODE ARCHIVE N`
 //! case N in full. `appdump keys` prints what keys do, and `appdump time FILE`
 //! measures.
+mod app;
 mod keys;
 mod layout;
 mod text;
@@ -57,15 +58,25 @@ fn main() {
     let say = match args[1].as_str() {
         "layout" => layout::said,
         "text" => text::said,
+        "app" => app::said,
         m => panic!("no mode {m}"),
     };
     let one: Option<usize> = args.get(3).map(|n| n.parse().unwrap());
-    std::panic::set_hook(Box::new(|_| {}));
+    // What `~` stands for must not be whoever writes the golden tests.
+    // SAFETY: there is one thread.
+    unsafe { std::env::set_var("HOME", "/home/me") };
+    let telling = one.is_some();
+    std::panic::set_hook(Box::new(move |i| if telling { eprintln!("{i}") }));
     for (i, case) in cases(&data).into_iter().enumerate() {
         if one.is_some_and(|n| n != i) { continue }
         let said = std::panic::catch_unwind(|| say(case));
         match (said, one) {
             (Ok(s), Some(_)) => write!(out, "{s}").unwrap(),
+            // For each step of a script, to tell which one.
+            (Ok(s), None) if args[1] == "app" => {
+                let h: Vec<String> = s.split("\n== ").map(|s| format!("{:016x}", hash(s))).collect();
+                writeln!(out, "{}", h.join(",")).unwrap();
+            }
             (Ok(s), None) => writeln!(out, "{:016x}", hash(&s)).unwrap(),
             (Err(_), _) => writeln!(out, "panic").unwrap(),
         }

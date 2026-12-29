@@ -394,9 +394,14 @@ things and lends them down, and nothing below it keeps a view of another's.
   flat enum and two conversions of 110 arms; here the types say the same.
 - `layout.Row` is the core's row with `kind`, which can also be `Decoration`.
 - Seams. A pure file that wants a piece of `App` takes that piece: `setting_lines`
-  takes a label and a value, not a `SettingsRow`. Where that will not do, the
-  type stands in `home_seam.blood` or `app_seam.blood`, which `home.blood` and
-  `app.blood` take over and delete.
+  takes a label and a value, not a `SettingsRow`.
+- `App` is one type in many files: `app.blood` (the type, the constructors),
+  `app_open`, `app_reload`, `app_geometry`, `app_read`, `app_folds`,
+  `app_links`, `app_marks`, `app_panes`, `app_copy`, `app_input`, and `update`
+  in `app_update` (overlays and settings), `app_reader` and `app_home`.
+- `carrel.app.update(mut app, mut words, action) -> Outcome` is all a loop calls
+  to act, and `carrel.dispatch.key_action(mut keys, app, mut words, press)` says
+  what a key means. Both loops call that one dispatcher.
 
 - The program is `program/`, one `main` that calls `carrel.command.run(args)`. It
   can move into `carrel` once the reader calls everything there (see
@@ -411,7 +416,8 @@ things and lends them down, and nothing below it keeps a view of another's.
   `tools/gen_pages.py`, and `--check` says whether it is current;
   `src/quoted_table.blood` comes from `tools/gen_quoted.rs`.
 - `tools/app-oracle/run.sh WORK` compares layouts, keys, printed text and the two
-  programs with the Rust. `against.sh WORK` runs the Rust's own tests of its
+  programs with the Rust, and plays scripts of keys and clicks to both `App`s.
+  `compare_app.py WORK FILE.arc N` cuts script N down to what still differs. `against.sh WORK` runs the Rust's own tests of its
   program (`stdin.rs`, `command_line.rs`, `input_edges.rs`, `terminal_output.rs`,
   `pty.rs`) on the Blood one: 35 of 83 pass, and the other 48 open the full
   screen.
@@ -547,10 +553,13 @@ reload, find, the drawer, a link and the clipboard work; no pointer was tried.
 | `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
 | `carrel/layout.rs` | `carrel/src/layout{,_tables,_ui}.blood` | done, all tests |
 | `carrel/view.rs`, `action.rs` | `carrel/src/{view,action}.blood` | done, all tests |
-| `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests; those of `main.rs`'s `key_action` press the same tables with `App` in each state, and wait for it |
+| `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests |
+| `carrel/home.rs`, `app.rs` | `carrel/src/{home,app}*.blood` | the code is done and compared with the Rust; their tests are being ported |
+| `carrel/{annotation_state,breadcrumb,footer,menu,peek,status}.rs` | the same names | as `app.rs` |
+| `carrel/main.rs`: `key_action`, `pane_key` | `carrel/src/dispatch.blood` | as `app.rs` |
 | `carrel/plain.rs`, `ansi.rs`, `cli.rs`, `stream.rs` | `carrel/src/{plain,ansi,cli,stream}.blood` | done, all tests |
 | `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported |
-| `carrel/main.rs`: the loops, `key_action`, images, the reloader | | to do, with their 62 tests |
+| `carrel/main.rs`: the loops, images, the reloader | | to do, with their 62 tests |
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
 | `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood` | the limits and their tests done; `plan`, the worker, the time budget and what one document may ask for wait for the reader |

@@ -1,0 +1,175 @@
+/// The folder chooser: where it is, where it can go, and what was typed to
+/// narrow that.
+///
+/// It opens on the list's folder and offers the one above, itself, what is in
+/// it and the folders remembered, so it can be browsed before anything is
+/// typed. What is typed narrows those by a fuzzy match, unless it is a path.
+namespace carrel.home
+
+@derive(Eq, Show)
+pub struct Picker {
+    /// The folders offered, as the disk just had them.
+    pub roots: Vec<Vec<u8>> = [],
+    pub selected: u64 = 0,
+    pub typed: str = "",
+    /// The first of `roots` shown; see `window_first`.
+    pub top: u64 = 0,
+    /// The folder being looked into. Empty until the chooser opens.
+    pub browsing: Vec<u8> = [],
+}
+
+/// The most folders taken from one directory, and offered at once.
+priv const MAX_MATCHES: u64 = 200
+
+/// One part of the list's folder path that can be clicked.
+@derive(Eq, Show)
+pub struct Crumb {
+    /// Without a separator.
+    pub label: str,
+    pub path: Vec<u8>,
+}
+
+/// The parts of `root`'s path, from the top. `home` is one part, `~`. Here and
+/// below, `home` is `$HOME`, and empty for none.
+pub fn crumbs_in(root: [u8], home: [u8]) -> Vec<Crumb> {
+    let out: Vec<Crumb> = []
+    let at: Vec<u8> = []
+    let rest = root.to_vec()
+    // Never when `home` is the root of the disk: `~` would stand for all of it.
+    if carrel_state.path.is_absolute(home) && carrel_state.path.parent(home) is .Some(_) {
+        if carrel_state.path.strip_prefix(root, home) is .Some(under) {
+            out.push(Crumb { label: "~", path: home.to_vec() })
+            at = home.to_vec()
+            rest = under.clone()
+        }
+    }
+    for part in carrel_state.path.parts(rest) {
+        let name: Vec<u8> = match part {
+            .Root => std.bytes.of_str("/"),
+            .Here => std.bytes.of_str("."),
+            .Up => std.bytes.of_str(".."),
+            .Name { from, to } => rest.view_of()[from..to].to_vec(),
+        }
+        at = carrel_state.path.join(at, name)
+        out.push(Crumb { label: std.text.from_utf8_lossy(name), path: at.clone() })
+    }
+    out
+}
+
+/// Whether what was typed is a path to complete and not a word to match.
+pub fn picker_path_mode(filter: str) -> bool { filter.contains("/") || filter.starts_with("~") }
+
+/// The folders a typed path may mean, as a shell completes one: `~` is the home
+/// directory, a `/` at the end lists that folder, and anything else is the
+/// start of a name in its parent, in any case. A relative one is under `cwd`.
+/// Nothing typed offers `cwd` and what stands in the home directory.
+pub fn directory_matches_in(query: str, cwd: [u8], home: [u8]) -> Vec<Vec<u8>> needs { carrel_state.Disk } {
+    let q = carrel_state.record.trim(query)
+    if q.is_empty() {
+        let all: Vec<Vec<u8>> = [cwd.to_vec()]
+        if home.len > 0 { all.append_move(list_dirs(home, "")) }
+        return folders_once(all)
+    }
+    let whole = expand_typed_in(q, home)
+    if q.ends_with("/") || q == "~" { return list_dirs(absolute_in(whole, cwd), "") }
+    let name = std.text.from_utf8_lossy(carrel_state.path.file_name(whole) ?? [])
+    list_dirs(absolute_in(carrel_state.path.parent(whole) ?? [], cwd), name)
+}
+
+/// What the chooser offers while looking into `browsing` with `filter` typed.
+///
+/// The home directory is not offered by itself: a list of all of it would read
+/// every cache and mailbox there. What is in it is, and whoever means it can
+/// type `~`.
+pub fn picker_contents_in(
+    browsing: [u8],
+    filter: str,
+    places: [Vec<u8>],
+    home: [u8],
+    cwd: [u8],
+) -> Vec<Vec<u8>> needs { carrel_state.Disk } {
+    if picker_path_mode(filter) { return directory_matches_in(filter, cwd, home) }
+    let all: Vec<Vec<u8>> = []
+    if browsing.len > 0 {
+        if parent_folder(browsing) is .Some(up) { all.push(up.clone()) }
+        all.push(browsing.to_vec())
+        all.append_move(list_dirs(browsing, ""))
+    }
+    for p in places { all.push(p.clone()) }
+    let needle = carrel_state.cased.lower(carrel_state.record.trim(filter))
+    if needle.is_empty() && home.len > 0 { all.append_move(list_dirs(home, "")) }
+    let out = folders_once(all)
+    if !needle.is_empty() {
+        let scored: Vec<(i32, Vec<u8>)> = []
+        for p in move out {
+            if carrel_state.fuzzy.score(std.text.from_utf8_lossy(p), needle) is .Some(s) { scored.push((s, move p)) }
+        }
+        scored.sort_by({ a, b => std.Ord.cmp(b.0, a.0) })
+        out = []
+        for s in scored { out.push(s.1.clone()) }
+    }
+    out.truncate(MAX_MATCHES)
+    out
+}
+
+/// The folder above `p`, or `None` where there is none to go to: `docs` alone
+/// has the empty path above it.
+fn parent_folder(p: [u8]) -> Option<Vec<u8>> {
+    let up = carrel_state.path.parent(p)?
+    if up.is_empty() { .None } else { .Some(up) }
+}
+
+/// Each of `all` that is a folder, where it comes first.
+priv fn folders_once(all: [Vec<u8>]) -> Vec<Vec<u8>> needs { carrel_state.Disk } {
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let out: Vec<Vec<u8>> = []
+    for p in all { if seen.insert(path_key(p)) && carrel_state.is_dir(p) { out.push(p.clone()) } }
+    out
+}
+
+/// `path` spelled by its parts alone, so that equal paths are equal bytes.
+fn path_key(path: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in carrel_state.path.parts(path) {
+        match part {
+            .Root => {},
+            .Here => out.push_str("./"),
+            .Up => out.push_str("../"),
+            .Name { from, to } => {
+                out.push_bytes(path[from..to])
+                out.push('/')
+            },
+        }
+    }
+    if carrel_state.path.is_absolute(path) { out.push('/') }
+    out
+}
+
+/// A typed path, `~` being `home`. `~user` is not ours to resolve.
+pub fn expand_typed_in(q: str, home: [u8]) -> Vec<u8> {
+    if home.len == 0 || (q != "~" && !q.starts_with("~/")) { return std.bytes.of_str(q) }
+    if q.len() <= 2 { return home.to_vec() }
+    carrel_state.path.join(home, q[2..])
+}
+
+priv fn absolute_in(p: [u8], cwd: [u8]) -> Vec<u8> { if p.len == 0 { cwd.to_vec() } else { carrel_state.path.join(cwd, p) } }
+
+/// The folders in `dir` whose name starts with `prefix`, in order. Hidden ones
+/// only if `prefix` is hidden itself, as in a shell. A link to a folder is one.
+priv fn list_dirs(dir: [u8], prefix: str) -> Vec<Vec<u8>> needs { carrel_state.Disk } {
+    let found: Vec<carrel_state.Listed> = []
+    let _ = try carrel_state.list_dir(dir, mut found)
+    let needle = carrel_state.cased.lower(prefix)
+    let out: Vec<Vec<u8>> = []
+    for e in found {
+        let name = std.text.from_utf8_lossy(e.name)
+        if name.starts_with(".") && !prefix.starts_with(".") { continue }
+        if !carrel_state.cased.lower(name).starts_with(needle) { continue }
+        if e.kind is .File { continue }
+        let path = carrel_state.path.join(dir, e.name)
+        if carrel_state.is_dir(path) { out.push(path) }
+    }
+    out.sort_by({ a, b => carrel_state.path.cmp(a, b) })
+    out.truncate(MAX_MATCHES)
+    out
+}

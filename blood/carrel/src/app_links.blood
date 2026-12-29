@@ -1,0 +1,641 @@
+/// Links: where each leads, which lead nowhere, and following one.
+///
+/// A document is not to be trusted. What it links to is resolved without asking
+/// the disk about anything outside the folder that is read, and a link out of it
+/// is followed only when Enter is pressed twice.
+namespace carrel.app
+
+/// The most links of a document that are judged. The rest are not marked: that
+/// nothing is known of them does not make them dead.
+priv const JUDGED: u64 = 2000
+
+/// What a relative link names on disk.
+pub enum LocalLink {
+    /// Somewhere outside `root`: not looked at, so nothing is known.
+    Outside,
+    /// Nothing, under any of the names it might mean.
+    Missing,
+    File(Vec<u8>),
+}
+
+/// Look for the file `bare`, a link's destination without its `#fragment`,
+/// beside a document in `dir`, which is absolute.
+///
+/// Every name it might mean is folded without touching the disk first. If any
+/// of them leaves `root` nothing is looked at: a document is untrusted, and it
+/// should not make a reader stat a network mount by being opened.
+pub fn local_link(dir: [u8], root: Option<Vec<u8>>, bare: str) -> LocalLink needs { carrel_state.Disk } {
+    let paths: Vec<Vec<u8>> = []
+    for name in carrel_state.links.candidates(bare) {
+        paths.push(carrel_state.wiki.fold_lexically(carrel_state.path.join(dir, name)))
+    }
+    if root is .Some(r) {
+        for p in paths {
+            if !carrel_state.path.starts_with(p, r) { return .Outside }
+        }
+    }
+    for p in paths {
+        if carrel_state.exists(p) { return .File(p.clone()) }
+    }
+    .Missing
+}
+
+/// The folder that links resolve against: the document's own, the one a page of
+/// carrel's is about, or the working folder for a pipe, so that `git show |
+/// carrel` can follow them.
+fn App.doc_dir(app: App) -> Vec<u8> {
+    if app.file is .Some(file) && carrel_state.path.parent(file) is .Some(dir) { return dir.clone() }
+    app.results_root.clone() ?? std.bytes.of_str(".")
+}
+
+/// A destination without its `#fragment`, and that.
+priv struct Dest { bare: str, frag: Option<str> }
+
+priv fn split_dest(dest: str) -> Dest {
+    match try std.text.split_once(dest, "#") {
+        .Ok(p) => Dest { bare: p.before.clone(), frag: .Some(p.after.clone()) },
+        .Err(_) => Dest { bare: dest.clone(), frag: .None },
+    }
+}
+
+/// Find where the document's links lead. Every opener does this; the loop does
+/// it for a file on the command line, once it has said where that is.
+pub fn App.index_links(mut app: App) needs { carrel_state.Disk } {
+    app.resolve_wikilinks()
+    app.find_dead_links()
+}
+
+/// The files the file list knows, for a wikilink to find a note by its name.
+fn App.known_files(app: App) -> [carrel_state.scan.Entry] from { app } {
+    if app.is_home() { app.home.entries[0..0] } else { app.home.entries[..] }
+}
+
+/// Every wikilink at once, so that a folder is listed once.
+fn App.resolve_wikilinks(mut app: App) needs { carrel_state.Disk } {
+    app.wiki.clear()
+    if app.doc.links.is_empty() { return }
+    let pass = carrel_state.wiki.Resolver.new(app.doc_dir(), app.root())
+    let found: Vec<(carrel_core.LinkId, Vec<u8>)> = []
+    for i in 0..app.doc.links.len() {
+        let id = carrel_core.LinkId { raw: i.to_u32() }
+        if !app.doc.is_wikilink(id) { continue }
+        // `[[#Heading]]` is in this document.
+        let bare = split_dest(app.doc.links[i].dest).bare
+        if bare.is_empty() { continue }
+        if pass.resolve(bare, app.known_files()) is .Some(p) { found.push((id, p)) }
+    }
+    for (id, p) in move found { app.wiki.insert(id, move p) }
+}
+
+/// Where a wikilink's name leads, if that is outside the folder. The disk is not
+/// asked, and so the resolver has not looked there either.
+fn App.wiki_outside(app: App, bare: str) -> Option<Vec<u8>> needs { carrel_state.Disk } {
+    carrel_state.wiki.outside_target(app.doc_dir(), app.root(), bare)
+}
+
+/// Which links lead nowhere, so that the page can say so before a click does.
+/// Only what carrel could open is judged: not an address, nor a path out of the
+/// folder, nor anything of a pipe that is still arriving.
+fn App.find_dead_links(mut app: App) needs { carrel_state.Disk } {
+    app.dead_links.clear()
+    app.link_files.clear()
+    // Without a link there is no use for the sets below, which walk every
+    // heading: that took seconds for a pipe of a million of them.
+    if app.is_live_pipe() || app.doc.links.is_empty() { return }
+    let names: Set<str> = Set.new()
+    for s in app.doc.heading_slugs() { names.insert(s.slug.clone()) }
+    for a in app.doc.anchors { names.insert(a.name.clone()) }
+    let titles: Set<str> = Set.new()
+    for b in app.headings() { titles.insert(std.text.ascii_lower_str(carrel_core.text.trimmed(app.doc.block_text(b)).to_owned())) }
+    let dir = app.doc_dir()
+    if dir.is_empty() { dir = std.bytes.of_str(".") }
+    match try carrel_state.canonicalize(dir) {
+        .Ok(d) => dir = d,
+        .Err(_) => dir = carrel_state.path.join(app.cwd, dir),
+    }
+    let root: Option<Vec<u8>> = .None
+    if app.root() is .Some(r) && (try carrel_state.canonicalize(r)) is .Ok(c) { root = .Some(c) }
+    for i in 0..std.num.min(app.doc.links.len(), JUDGED) {
+        let id = carrel_core.LinkId { raw: i.to_u32() }
+        let dest = app.doc.links[i].dest.clone()
+        let d = split_dest(dest)
+        let named = d.frag is .Some(_)
+        let frag = d.frag ?? ""
+        let dead = if app.doc.is_wikilink(id) {
+            if d.bare.is_empty() {
+                // The words of a heading, or its slug.
+                named && !names_section(names, frag)
+                    && !titles.contains(std.text.ascii_lower_str(carrel_core.text.trimmed(frag).to_owned()))
+            } else {
+                !app.wiki.contains(id) && app.wiki_outside(d.bare) is .None
+            }
+        } else if carrel_state.links.has_scheme(dest) {
+            false
+        } else if d.bare.is_empty() {
+            !frag.is_empty() && line_fragment(frag) is .None && !names_section(names, frag)
+        } else {
+            match local_link(dir, root, d.bare) {
+                .Outside => false,
+                .Missing => true,
+                .File(path) => {
+                    app.link_files.insert(id, path.clone())
+                    false
+                },
+            }
+        }
+        if dead { app.dead_links.insert(id) }
+    }
+}
+
+priv fn names_section(names: Set<str>, frag: str) -> bool {
+    if names.contains(frag) { return true }
+    if carrel_state.links.percent_decoded(frag) is .Some(d) { names.contains(d) } else { false }
+}
+
+/// Count the links for the information card, if it is open.
+fn App.count_info_links(mut app: App) needs { carrel_state.Disk } {
+    app.info_links = if app.info { .Some(count_links(app)) } else { .None }
+}
+
+/// One row of the list of links is one link, so the two agree.
+fn count_links(app: App) -> LinkCounts needs { carrel_state.Disk } {
+    let out = LinkCounts {}
+    for row in forward_rows(app) {
+        if row.target is .Some(_) {
+            out.local += 1
+        } else if carrel_state.links.has_scheme(row.dest) {
+            out.external += 1
+        } else {
+            out.unresolved += 1
+        }
+    }
+    out
+}
+
+/// Every different destination of the document, in order, by the rule a click
+/// goes by. One in this document is no destination.
+fn forward_rows(app: App) -> Vec<ForwardRow> needs { carrel_state.Disk } {
+    let rows: Vec<ForwardRow> = []
+    if app.doc.links.is_empty() { return rows }
+    let dir = app.doc_dir()
+    let pass = carrel_state.wiki.Resolver.new(dir, app.root())
+    // Each link's first words, found in one walk.
+    let runs: Map<carrel_core.LinkId, carrel_core.Span> = Map.new()
+    for n in app.doc.nodes {
+        for i in n.inlines { if i.link is .Some(id) && !runs.contains(id) { runs.insert(id, i.doc) } }
+    }
+    let asked: Set<(bool, str)> = Set.new()
+    let seen: Set<(str, Option<Vec<u8>>)> = Set.new()
+    for i in 0..app.doc.links.len() {
+        let id = carrel_core.LinkId { raw: i.to_u32() }
+        let dest = app.doc.links[i].dest.clone()
+        if dest.starts_with("#") { continue }
+        let wiki = app.doc.is_wikilink(id)
+        if !asked.insert((wiki, dest.clone())) { continue }
+        let target: Option<Vec<u8>> = .None
+        if wiki {
+            target = app.wiki.lookup(id)
+            if target is .None { target = pass.resolve(dest, app.known_files()) }
+        } else if !carrel_state.links.has_scheme(dest) {
+            let end = std.num.min(
+                std.text.find_byte_in(dest, 0, dest.len(), '#'), std.text.find_byte_in(dest, 0, dest.len(), '?'),
+            )
+            if end > 0 { target = .Some(carrel_state.links.resolve_local(dir, dest[..end])) }
+        }
+        if !seen.insert((dest.clone(), target.clone())) { continue }
+        let label: Option<str> = .None
+        if runs.lookup(id) is .Some(run) {
+            let words = carrel_core.text.cut(app.doc.text, run)
+            if !words.is_empty() && words != dest { label = .Some(words.to_owned()) }
+        }
+        rows.push(ForwardRow { dest: dest, label: label, target: target })
+    }
+    rows
+}
+
+// --- following ---
+
+/// Whether this is the second Enter on one link out of the folder. It counts
+/// once.
+fn App.confirmed_open(mut app: App, id: carrel_core.LinkId, target: [u8]) -> bool {
+    let .Some(p) = std.Option.take(mut app.pending_open) else { return false }
+    p.id == id && p.target[..] == target
+}
+
+fn App.ask_before_leaving(mut app: App, id: carrel_core.LinkId, target: [u8]) {
+    app.note = .Some("outside this folder — Enter again to open ${std.text.from_utf8_lossy(target)}")
+    app.pending_open = .Some(Pending { id: id, target: target.to_vec() })
+}
+
+/// Whether a file is outside the folder that is read. Links on the disk are
+/// followed first.
+pub fn App.escapes_library(app: App, target: [u8]) -> bool needs { carrel_state.Disk } {
+    if app.root() is .Some(root) { carrel_state.links.escapes_root(root, target) } else { false }
+}
+
+/// Open a document from this one, so that Back returns here. When it will not
+/// open, the note says why.
+fn App.go_open(mut app: App, mut words: hyphen.Hyphenators, path: [u8]) -> bool needs { carrel_state.Disk } {
+    let from = app.location()
+    match try app.open_path(mut words, path) {
+        .Ok(_) => {
+            if from is .Some(stop) { app.push_history(stop) }
+            true
+        },
+        .Err(e) => {
+            app.note = .Some("cannot open ${std.text.from_utf8_lossy(path)}: ${carrel_state.text.open_failure_reason(e)}")
+            false
+        },
+    }
+}
+
+/// Copy an address, and never open it: carrel starts no program for a document
+/// it did not write.
+fn App.copy_link(mut app: App, dest: str) {
+    let .Some(url) = carrel_state.links.copyable_url(dest) else {
+        app.note = .Some("that link is too long to copy")
+        return
+    }
+    app.clipboard = .Some(Clip.line(url))
+    app.note = .Some("copied the link")
+}
+
+/// Follow the selected link.
+fn App.link_follow(mut app: App, mut words: hyphen.Hyphenators) -> Outcome needs { carrel_state.Disk } {
+    let .Some(id) = app.selected_link else { return .Idle }
+    let url = app.doc.links[id.raw.to_u64()].dest.clone()
+    if app.doc.is_wikilink(id) {
+        app.wiki_follow(mut words, id, url)
+        return .Redraw
+    }
+    if carrel_state.links.has_scheme(url) {
+        app.copy_link(url)
+        return .Redraw
+    }
+    let d = split_dest(url)
+    let frag = d.frag ?? ""
+    if d.bare.is_empty() {
+        if frag.is_empty() {
+            app.note = .Some("nothing to follow")
+            return .Redraw
+        }
+        let from = app.location()
+        if app.jump_to_place(mut words, frag) && from is .Some(stop) { app.push_history(stop) }
+        return .Redraw
+    }
+    // Decoded before it is judged, so that an encoded `..` is what it is.
+    let target = carrel_state.links.resolve_local(app.link_dir(), d.bare)
+    if app.escapes_library(target) && !app.confirmed_open(id, target) {
+        app.ask_before_leaving(id, target)
+        return .Redraw
+    }
+    // Without that section it is still the right document.
+    if app.go_open(mut words, target) && !frag.is_empty() { let _ = app.jump_to_place(mut words, frag) }
+    .Redraw
+}
+
+/// The folder a followed link starts from. That of a pipe is the working folder,
+/// named by nothing.
+fn App.link_dir(app: App) -> Vec<u8> {
+    if app.file is .Some(file) { return carrel_state.path.parent(file) ?? std.bytes.of_str(".") }
+    app.results_root.clone() ?? []
+}
+
+fn App.wiki_follow(mut app: App, mut words: hyphen.Hyphenators, id: carrel_core.LinkId, url: str)
+    needs { carrel_state.Disk } {
+    if app.file is .None {
+        app.note = .Some("a document read from a pipe cannot follow a [[link]]")
+        return
+    }
+    let d = split_dest(url)
+    let frag = d.frag ?? ""
+    if d.bare.is_empty() {
+        if frag.is_empty() {
+            app.note = .Some("nothing to follow")
+            return
+        }
+        let from = app.location()
+        if app.jump_to_wiki_fragment(mut words, frag) && from is .Some(stop) { app.push_history(stop) }
+        return
+    }
+    // One that leads outside by its name alone is asked about whether or not
+    // there is anything: to say "no such file" would tell what there is.
+    let placed = app.wiki.lookup(id)
+    let outside = placed is .None
+    if outside { placed = app.wiki_outside(d.bare) }
+    let .Some(target) = placed else {
+        app.note = .Some("no document named '${d.bare}' in this folder")
+        return
+    }
+    if (outside || app.escapes_library(target)) && !app.confirmed_open(id, target) {
+        app.ask_before_leaving(id, target)
+        return
+    }
+    if app.go_open(mut words, target) && !frag.is_empty() { let _ = app.jump_to_wiki_fragment(mut words, frag) }
+}
+
+/// `[[Note#Some Heading]]` has the heading's words, but someone may write its
+/// slug, so that is tried first.
+fn App.jump_to_wiki_fragment(mut app: App, mut words: hyphen.Hyphenators, frag: str) -> bool {
+    if app.doc.fragment_target(frag) is .Some(_) { return app.jump_to_fragment(mut words, frag) }
+    let slug = ""
+    for c in carrel_state.cased.lower(frag).chars() {
+        if c == ' ' { slug.push("-") } else if std.text.is_alphanumeric(c) || c == '-' || c == '_' { slug.push_char(c) }
+    }
+    app.jump_to_fragment(mut words, slug)
+}
+
+/// `L12`, as GitHub names a line.
+priv fn line_fragment(frag: str) -> Option<u32> {
+    if !frag.starts_with("L") || frag.len() < 2 || std.text.byte(frag, 1) == '+' { return .None }
+    let n = carrel_state.record.parse_unsigned(frag[1..], 0xFFFFFFFF)?
+    if n >= 1 { .Some(n.to_u32()) } else { .None }
+}
+
+/// Go to a line or a heading, whichever `#frag` names.
+fn App.jump_to_place(mut app: App, mut words: hyphen.Hyphenators, frag: str) -> bool {
+    if line_fragment(frag) is .Some(line) {
+        app.jump_to_line(mut words, line)
+        return true
+    }
+    app.jump_to_fragment(mut words, frag)
+}
+
+/// Go to a line of the FILE, counted from 1: what `notes.md:42` and a hit's line
+/// number mean. No row of the screen has that number for long.
+fn App.jump_to_line(mut app: App, mut words: hyphen.Hyphenators, line: u32) {
+    let h = app.text_h()
+    let at = app.doc.line_start(line).raw
+    app.reveal_byte(mut words, at, h, .Top)
+}
+
+/// Go to the heading `#frag` names, or say that there is none.
+fn App.jump_to_fragment(mut app: App, mut words: hyphen.Hyphenators, frag: str) -> bool {
+    let .Some(at) = carrel_state.links.fragment_target(app.doc, frag) else {
+        app.note = .Some("no such section: #$frag")
+        return false
+    }
+    let h = app.text_h()
+    app.reveal_byte(mut words, at, h, .Top)
+    true
+}
+
+/// Go where the command line said, once the saved place is restored: what was
+/// asked for outranks what was remembered.
+pub fn App.start_at(mut app: App, mut words: hyphen.Hyphenators, start: carrel.cli.Start) {
+    match start {
+        .Line(n) => app.jump_to_line(mut words, n),
+        .Fragment(f) => { let _ = app.jump_to_fragment(mut words, f) },
+    }
+}
+
+/// Select the link `n` further, round the end, and show it.
+fn App.link_step(mut app: App, mut words: hyphen.Hyphenators, n: i32) -> Outcome {
+    app.pending_open = .None
+    let len = app.doc.links.len().to_i64()
+    if len == 0 { return .Idle }
+    let to = if app.selected_link is .Some(id) { wrapped(id.raw.to_i64() + n.to_i64(), len) } else if n >= 0 { 0 } else {
+        len - 1
+    }
+    let id = carrel_core.LinkId { raw: to.to_u32() }
+    app.selected_link = .Some(id)
+    for node in app.doc.nodes {
+        for i in node.inlines {
+            if i.link == Option.Some(id) {
+                let h = app.text_h()
+                app.reveal_byte(mut words, i.doc.start, h, .Middle)
+                return .Redraw
+            }
+        }
+    }
+    .Redraw
+}
+
+/// `at` in a circle of `len`.
+priv fn wrapped(at: i64, len: i64) -> i64 {
+    let r = at % len
+    if r < 0 { r + len } else { r }
+}
+
+// --- to and fro ---
+
+fn App.go_back(mut app: App, mut words: hyphen.Hyphenators) -> Outcome needs { carrel_state.Disk } {
+    let .Ok(to) = try app.history.pop() else { return .Idle }
+    let from = app.location()
+    if app.go_to(mut words, to) && from is .Some(stop) { app.future.push(stop) }
+    .Redraw
+}
+
+/// To where the last Back came from.
+fn App.go_forward(mut app: App, mut words: hyphen.Hyphenators) -> Outcome needs { carrel_state.Disk } {
+    let .Ok(to) = try app.future.pop() else { return .Idle }
+    let from = app.location()
+    // Not `push_history`, which would forget the rest of the way.
+    if app.go_to(mut words, to) && from is .Some(stop) { app.history.push(stop) }
+    .Redraw
+}
+
+/// Back as often as it takes to reach entry `index`, so that the way forward is
+/// what it would have been.
+fn App.go_back_to(mut app: App, mut words: hyphen.Hyphenators, index: u64) -> Outcome needs { carrel_state.Disk } {
+    if index >= app.history.len() { return .Idle }
+    while app.history.len() > index { let _ = app.go_back(mut words) }
+    .Redraw
+}
+
+/// Go to a place in the history, and say whether we are there.
+fn App.go_to(mut app: App, mut words: hyphen.Hyphenators, to: Stop) -> bool needs { carrel_state.Disk } {
+    let pipe = to.path == std.bytes.of_str("(stdin)")
+    let desk = desk_index(to.path)
+    if app.file == Option.Some(to.path.clone()) || pipe && app.showing_pipe() || desk is .Some(_) && desk == app.on_desk {
+        app.land_at(mut words, to.place)
+        return true
+    }
+    if desk is .Some(i) { return app.reopen_desk(mut words, i, to.place) }
+    if pipe && app.piped is .Some(_) {
+        app.reopen_pipe(mut words, to.place)
+        return true
+    }
+    match try app.open_path(mut words, to.path) {
+        .Ok(_) => {
+            app.land_at(mut words, to.place)
+            true
+        },
+        .Err(e) => {
+            app.note = .Some(
+                "cannot return to ${std.text.from_utf8_lossy(to.path)}: ${carrel_state.text.open_failure_reason(e)}",
+            )
+            false
+        },
+    }
+}
+
+fn App.land_at(mut app: App, mut words: hyphen.Hyphenators, place: carrel_state.place.Place) {
+    let at = place.resolve(app.doc).raw
+    app.land_on(mut words, at)
+}
+
+/// Come back to the pipe, whose text was kept and may have grown.
+fn App.reopen_pipe(mut app: App, mut words: hyphen.Hyphenators, place: carrel_state.place.Place)
+    needs { carrel_state.Disk } {
+    app.save_position()
+    app.stash_pathless_state()
+    app.close_document_panes()
+    app.forget_derived_state()
+    app.marks = []
+    app.matches = .None
+    app.results_root = .None
+    app.mtime = .None
+    app.diff_ok = app.diff_forced ?? true
+    app.file = .None
+    app.on_desk = .None
+    app.notes = carrel.notes.Notes { entries: std.mem.take(mut app.piped_notes) }
+    app.path = app.pipe_label()
+    let src = app.piped ?? ""
+    app.reload_from(mut words, src)
+    app.marks = app.blocks_of(app.piped_marks)
+    if app.apply_fold_keys(app.piped_folds) { app.relayout(mut words) }
+    app.land_at(mut words, place)
+    app.announce_pipe_stop()
+}
+
+/// Leave the document, for the file list if there is one behind it.
+fn App.close_file(mut app: App) -> Outcome needs { carrel_state.Disk } {
+    if app.notes.draft is .Some(_) {
+        app.note = .Some(LEAVE_WITH_DRAFT)
+        return .Redraw
+    }
+    app.save_position()
+    if !app.has_home { return .Quit }
+    app.screen = .Home
+    app.close_document_panes()
+    app.matches = .None
+    app.selected_link = .None
+    app.history = []
+    app.future = []
+    app.desks = []
+    app.on_desk = .None
+    .Redraw
+}
+
+// --- footnotes ---
+
+/// A `[^name]` in the text, and where its footnote starts if it has one.
+@derive(Eq, Show)
+pub struct Footnote { pub name: str, pub def: Option<u32> }
+
+/// The mark at a byte. It is as wide as `[^`, the name and `]`.
+pub fn footnote_at(doc: carrel_core.Document, byte: u32) -> Option<Footnote> {
+    for r in doc.footnote_refs() {
+        if byte < r.at || byte >= r.at + r.name.len().to_u32() + 3 { continue }
+        for d in doc.footnote_defs() { if d.name == r.name { return .Some(Footnote { name: r.name.clone(), def: .Some(d.at) }) } }
+        return .Some(Footnote { name: r.name.clone(), def: .None })
+    }
+    .None
+}
+
+/// Go from a mark that was pointed at to its footnote.
+fn App.footnote_jump_at(mut app: App, mut words: hyphen.Hyphenators, byte: u32) -> Outcome {
+    let .Some(f) = footnote_at(app.doc, byte) else { return .Idle }
+    let .Some(def) = f.def else { return .Idle }
+    app.jump(mut words, def)
+    .Redraw
+}
+
+/// Remember this place and go to another.
+fn App.jump(mut app: App, mut words: hyphen.Hyphenators, byte: u32) {
+    app.push_here()
+    let h = app.text_h()
+    app.reveal_byte(mut words, byte, h, .Top)
+}
+
+/// `%`: from a mark to its footnote, and from a footnote to its first mark.
+/// Which of them we are at is the last one at or above the top of the page;
+/// above them all it is the document's first mark.
+fn App.footnote_jump(mut app: App, mut words: hyphen.Hyphenators) -> Outcome {
+    let refs = app.doc.footnote_refs()
+    let defs = app.doc.footnote_defs()
+    if refs.is_empty() {
+        app.note = .Some("no footnotes in this document")
+        return .Redraw
+    }
+    let byte = app.top_byte()
+    let at: Option<u32> = .None
+    let name = refs[0].name.clone()
+    let in_note = false
+    for r in refs {
+        if r.at <= byte && r.at >= (at ?? 0) {
+            at = .Some(r.at)
+            name = r.name.clone()
+        }
+    }
+    for d in defs {
+        if d.at <= byte && d.at >= (at ?? 0) {
+            at = .Some(d.at)
+            name = d.name.clone()
+            in_note = true
+        }
+    }
+    for n in if in_note { refs } else { defs } {
+        if n.name == name {
+            app.jump(mut words, n.at)
+            return .Redraw
+        }
+    }
+    .Idle
+}
+
+/// Show a footnote beside its mark.
+fn App.open_peek(mut app: App, mut words: hyphen.Hyphenators, at: (u16, u16), byte: u32) -> Outcome {
+    if app.is_home() { return .Idle }
+    let .Some(f) = footnote_at(app.doc, byte) else { return .Idle }
+    let label = "[^${f.name}]"
+    let .Some(def) = f.def else {
+        app.note = .Some("$label has no footnote text in this document")
+        return .Redraw
+    }
+    app.peek = .Some(carrel.peek.Peek.new(app.doc, at, def, label))
+    // A click that does nothing at all is worse than one that says why.
+    if !app.peek_drawn(mut words) {
+        app.peek = .None
+        app.note = .Some("no room to show $label here — % goes to the footnote")
+    }
+    .Redraw
+}
+
+/// The rows a footnote's box may cover: the text's. Keys, paint and pointer all
+/// ask here.
+pub fn App.peek_room(app: App) -> carrel.peek.Room {
+    let top = app.text_y()
+    carrel.peek.Room { top: top, end: std.num.min(top + app.text_h(), app.rows) }
+}
+
+/// Whether a box is on the screen. One that is not drawn has no keys.
+pub fn App.peek_drawn(app: App, mut words: hyphen.Hyphenators) -> bool {
+    if app.peek is .Some(p) { carrel.peek.is_drawn(p.zone(app, mut words, app.cols, app.peek_room())) } else { false }
+}
+
+/// The rows the box shows when there are more of them: the one condition under
+/// which the scroll keys are its own.
+pub fn App.peek_scrolls(app: App, mut words: hyphen.Hyphenators) -> Option<u64> {
+    if app.peek is .Some(p) { p.scrolls(app, mut words, app.cols, app.peek_room()) } else { .None }
+}
+
+/// What a key that scrolls the page means to a box that scrolls: a line is a
+/// row, a page is the rows it shows, and the ends are the footnote's. Any other
+/// action comes back as it was, closes the box, and happens. For keys only: the
+/// wheel and the scrollbar beside the box are the page's.
+pub fn App.peek_key(app: App, mut words: hyphen.Hyphenators, a: carrel.Action) -> carrel.Action {
+    let .Do(i) = a else { return a }
+    if !(i is .Scroll(_, _) | .GoToStart | .GoToEnd) { return a }
+    let .Some(shown) = app.peek_scrolls(mut words) else { return a }
+    let page = std.num.max(shown, 1).to_i64()
+    let by = match i {
+        .Scroll(.Line, n) => n.to_i64(),
+        .Scroll(.HalfPage, n) => n.to_i64() * std.num.max(page / 2, 1),
+        .Scroll(.Page, n) => n.to_i64() * page,
+        .GoToStart => 0 - 0x7FFFFFFF,
+        _ => 0x7FFFFFFF,
+    }
+    .PeekScroll(std.num.clamp(by, 0 - 0x80000000, 0x7FFFFFFF).to_i32())
+}

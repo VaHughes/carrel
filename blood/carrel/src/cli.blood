@@ -89,10 +89,10 @@ priv const LONGEST_PASTE: u64 = 4096
 /// pasted by accident is not a missing file.
 ///
 /// `dir` is the folder on show: a bare name is a path when it names something
-/// there. What exists as it was pasted wins over every decoding of it, because
-/// quotes, backslashes and outer spaces are legal in a name, and taking them
-/// off may open another document.
-pub fn pasted_path(text: str, dir: [u8]) -> Option<str> needs { carrel_state.Disk, std.sys.Env } {
+/// there. `home` is `$HOME`, which `~` stands for. What exists as it was pasted
+/// wins over every decoding of it, because quotes, backslashes and outer spaces
+/// are legal in a name, and taking them off may open another document.
+pub fn pasted_path(text: str, dir: [u8], home: [u8]) -> Option<str> needs { carrel_state.Disk } {
     let first = first_line(text)
     let line = carrel.trim(first).to_owned()
     if line.is_empty() { return .None }
@@ -109,7 +109,7 @@ pub fn pasted_path(text: str, dir: [u8]) -> Option<str> needs { carrel_state.Dis
     }
     // Again now that it is decoded, for `%0a`.
     if path.is_empty() || has_control(path) { return .None }
-    if path == "~" || path.starts_with("~/") { path = text_of(carrel.home.expand_typed(path)) }
+    if path == "~" || path.starts_with("~/") { path = text_of(carrel.home.expand_typed_in(path, home)) }
     // Prose has spaces and no separators.
     if path.contains("/") || (path.contains(".") && !path.contains(" ")) || is_there(dir, path) { .Some(path) } else { .None }
 }

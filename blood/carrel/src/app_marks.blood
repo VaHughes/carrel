@@ -1,0 +1,379 @@
+/// Bookmarks, and what of a reader's own is found again in a new parse.
+///
+/// A bookmark is the first byte of a block. Whatever comes from another parse,
+/// off the disk or from before a reload, is put at the start of the block it
+/// resolves in, or it would be a mark that nothing shows.
+namespace carrel.app
+
+/// How many places a hold keeps.
+priv const HOLD_PLACES: u64 = 4
+
+/// What a reload could not find, kept while the reader has not moved since. A
+/// command that writes a file empties it first, and a reload in between finds no
+/// paragraph to keep: going on from there would lose the place for good.
+@derive(Eq, Show)
+priv struct ReloadHold {
+    /// Oldest first.
+    places: Vec<carrel_state.place.Place>,
+    /// The bookmarks, if one of them was not found.
+    carriers: Option<Vec<Carrier>>,
+    /// Where the reader was, and the bookmarks, after that reload.
+    anchor: u32,
+    marks: Vec<u32>,
+}
+
+/// A bookmark on its way to a new parse: its block by content, and its place for
+/// when that is gone.
+@derive(Copy, Eq, Show)
+priv struct Carrier { kept: carrel_state.place.Kept, place: carrel_state.place.Place }
+
+/// A selection being made, on its way to a new parse.
+priv struct Drag {
+    /// The old text up to its far end, to tell an append from an edit.
+    prefix: str,
+    anchor: (u32, u32),
+    selection: Option<carrel_core.Span>,
+    /// The start and the last character of the anchor, and of the selection.
+    places: [carrel_state.place.Place; 4],
+    /// How long those two last characters are; 0 for an empty range.
+    tails: (u32, u32),
+}
+
+/// What a reader can see of a block, as one number: two blocks with the same are
+/// the same block. The text alone does not do: a task that was ticked, a heading
+/// that changed level and a link that leads elsewhere all keep their text. What
+/// moves with the text around it is not in it.
+priv fn block_hash(doc: carrel_core.Document, b: carrel_core.BlockIdx) -> u64 {
+    let node = doc.node_for_block(b)
+    let key = std.bytes.Bytes.new()
+    let kind: str = match node.kind {
+        .Heading(level) => "h$level",
+        .CodeBlock(lang) => if lang is .Some(l) { "c$l" } else { "C" },
+        .Table { .. } => "t",
+        .Math => "m",
+        .Image(_) => "i",
+        .Metadata { .. } => "f",
+        .Paragraph => "p",
+        .Item => "l",
+        .Rule => "r",
+        .AlertLabel(_) => "a",
+        .DefTerm => "D",
+        .DefDetails => "d",
+        .Root => "/",
+        .List { .. } => "L",
+        .BlockQuote => "q",
+    }
+    key.push_str(kind)
+    key.push_byte(0)
+    if node.prefix is .Some(p) { key.push_str(p.text) }
+    key.push_byte(0)
+    for i in node.inlines {
+        if i.link is .Some(id) {
+            key.push_str(doc.links[id.raw.to_u64()].dest)
+            key.push_byte(1)
+        }
+    }
+    key.push_byte(0)
+    key.push_str(doc.block_text(b))
+    carrel_state.place.hash_text(key.view_of())
+}
+
+priv fn block_hashes(doc: carrel_core.Document) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(doc.block_count())
+    for i in 0..doc.block_count() { out.push(block_hash(doc, carrel_core.BlockIdx { raw: i.to_u32() })) }
+    out
+}
+
+/// How many blocks there are of each.
+priv fn block_census(doc: carrel_core.Document) -> Map<u64, u32> {
+    let out: Map<u64, u32> = Map.new()
+    for h in block_hashes(doc) { out.insert(h, (out.lookup(h) ?? 0) + 1) }
+    out
+}
+
+/// Whether `p` kept its block, and `doc` has it.
+priv fn kept_found(p: carrel_state.place.Place, doc: carrel_core.Document) -> bool {
+    has_block(p) && p.finds_its_block(doc)
+}
+priv fn has_block(p: carrel_state.place.Place) -> bool { p is .Src { block, .. } && block is .Some(_) }
+
+/// `held` with one more place that was not found. Not the first alone: someone
+/// who edits the paragraph being read, deletes it and takes that back belongs on
+/// the edited one. The first, the reader's own, always stays.
+priv fn hold_places(move held: Vec<carrel_state.place.Place>, fresh: carrel_state.place.Place) -> Vec<carrel_state.place.Place> {
+    let out = move held
+    if has_block(fresh) && !out.contains(fresh) { out.push(fresh) }
+    while out.len() > HOLD_PLACES { let _ = try out.remove(1) }
+    out
+}
+
+fn App.place_at(app: App, byte: u32) -> carrel_state.place.Place {
+    carrel_state.place.Place.kept(app.doc, carrel_core.DocByte { raw: byte })
+}
+
+fn App.block_start_of(app: App, p: carrel_state.place.Place) -> u32 {
+    app.doc.node_for_block(app.doc.block_at_doc(p.resolve(app.doc))).doc.start
+}
+
+/// `marks` in order, each once.
+priv fn in_order(move marks: Vec<u32>) -> Vec<u32> {
+    let all = move marks
+    all.sort()
+    let out: Vec<u32> = []
+    for m in all { if out.is_empty() || out[out.len() - 1] != m { out.push(m) } }
+    out
+}
+
+/// The bookmarks that `places` are in this document.
+fn App.blocks_of(app: App, places: [carrel_state.place.Place]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if app.doc.block_count() == 0 { return out }
+    for p in places { out.push(app.block_start_of(p)) }
+    in_order(move out)
+}
+
+/// Write the bookmarks down, merged with what is on disk: another carrel may
+/// have this document open and have set its own. On failure the marks stay as
+/// they are, and the next save tries again. A document that is no file keeps its
+/// bookmarks in memory.
+fn App.save_marks(mut app: App) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let .Some(file) = app.file.clone() else { return }
+    let .Some(dir) = app.state_dir.clone() else {
+        fail carrel_state.fault(.NotFound, "there is no folder to keep them in")
+    }
+    let base = app.blocks_of(app.marks_loaded)
+    let merged: Vec<u32> = []
+    let written = carrel_state.state.sync_marks_in(dir, file, { move disk =>
+        // Where each is in THIS text decides only whether it stays. What stays
+        // is written as it was: another carrel may have set it in a newer text
+        // than this one has.
+        let at: Vec<u32> = []
+        if app.doc.block_count() > 0 { for p in disk { at.push(app.block_start_of(p)) } }
+        merged = carrel_state.store.merge3(base, app.marks, at)
+        merged.sort()
+        let out: Vec<carrel_state.place.Place> = []
+        for i in 0..at.len() {
+            if !merged.contains(at[i]) { continue }
+            // One from before places kept their block can only be found here,
+            // so it is made anew.
+            out.push(if has_block(disk[i]) { disk[i] } else { app.place_at(at[i]) })
+        }
+        for m in merged { if !at.contains(m) { out.push(app.place_at(m)) } }
+        out
+    })?
+    app.marks = move merged
+    app.marks_loaded = move written
+}
+
+/// The saved bookmarks whose block is not in this text, and the marks that stand
+/// in for them. Another carrel set them in a newer text. To carry the stand-in
+/// by its content would make it the bookmark, so a reload places these from the
+/// saved place, as opening the file would.
+fn App.marks_from_elsewhere(app: App) -> (Vec<carrel_state.place.Place>, Vec<u32>) {
+    let places: Vec<carrel_state.place.Place> = []
+    let here: Vec<u32> = []
+    if app.file is .None || app.doc.block_count() == 0 && app.marks_loaded.is_empty() { return (places, here) }
+    let found: Vec<u32> = []
+    for p in app.marks_loaded {
+        let known = p.finds_its_block(app.doc)
+        if !known { places.push(p) }
+        if app.doc.block_count() == 0 { continue }
+        let at = app.block_start_of(p)
+        if known { found.push(at) } else { here.push(at) }
+    }
+    here.retain({ m => !found.contains(m) })
+    (places, here)
+}
+
+/// The bookmarks of the open file, as its opener calls it once `file` is set.
+fn App.load_marks(mut app: App) needs { carrel_state.Disk } {
+    let places: Vec<carrel_state.place.Place> = []
+    if app.state_dir is .Some(dir) && app.file is .Some(file) { places = carrel_state.state.load_marks_in(dir, file) }
+    app.marks = app.blocks_of(places)
+    app.marks_loaded = move places
+}
+
+/// The bookmarks as places, for a pipe that may grow while another page shows.
+fn App.mark_places(app: App) -> Vec<carrel_state.place.Place> {
+    let out: Vec<carrel_state.place.Place> = []
+    for m in app.marks { out.push(app.place_at(m)) }
+    out
+}
+
+/// Each bookmark but the stand-ins `elsewhere`, ready for the next parse.
+fn App.mark_carriers(app: App, elsewhere: [u32]) -> Vec<Carrier> {
+    let out: Vec<Carrier> = []
+    if app.marks.is_empty() { return out }
+    let hashes = block_hashes(app.doc)
+    for m in app.marks {
+        if elsewhere.any({ e => e == m }) { continue }
+        let at = carrel_core.DocByte { raw: m }
+        let b = app.doc.block_at_doc(at).raw.to_u64()
+        let nth: u32 = 0
+        for i in 0..b { if hashes[i] == hashes[b] { nth += 1 } }
+        let prev = if b == 0 { carrel_state.place.FIRST } else { hashes[b - 1] }
+        let next = if b + 1 < hashes.len() { hashes[b + 1] } else { carrel_state.place.FIRST }
+        out.push(Carrier {
+            kept: carrel_state.place.Kept { hash: hashes[b], nth: nth, off: 0, prev: .Some(prev), next: .Some(next) },
+            place: carrel_state.place.Place.of(app.doc, at),
+        })
+    }
+    out
+}
+
+/// Put the bookmarks in this document, and say whether every block was found. A
+/// mark whose block is gone stays at its old place.
+fn App.carry_marks(mut app: App, carriers: [Carrier]) -> bool {
+    app.marks = []
+    if carriers.len == 0 || app.doc.block_count() == 0 { return carriers.len == 0 }
+    let all = true
+    let hashes = block_hashes(app.doc)
+    let marks: Vec<u32> = []
+    for c in carriers {
+        if carrel_state.place.pick(hashes, c.kept) is .Some(i) {
+            marks.push(app.doc.node_for_block(carrel_core.BlockIdx { raw: i.to_u32() }).doc.start)
+        } else {
+            all = false
+            marks.push(app.block_start_of(c.place))
+        }
+    }
+    app.marks = in_order(move marks)
+    all
+}
+
+/// Put the held bookmarks in a new parse, or else those the last one had.
+/// Whether every one was found.
+fn App.marks_after_reload(mut app: App, held: Option<Vec<Carrier>>, fresh: [Carrier], had_no_blocks: bool) -> bool {
+    if held is .Some(carriers) {
+        if app.carry_marks(carriers) { return true }
+        // An empty document has no marks to carry, which is not to have found
+        // them: a file emptied twice before it is written keeps its own.
+        if fresh.len == 0 {
+            app.marks = []
+            return false
+        }
+    } else if had_no_blocks && app.file is .Some(_) {
+        // A file that was empty when it was opened never showed its bookmarks.
+        app.marks = app.blocks_of(app.marks_loaded)
+        return true
+    }
+    app.carry_marks(fresh)
+}
+
+/// The selection being made, which would be lost to each new piece of a pipe.
+fn App.drag_carrier(app: App) -> Option<Drag> {
+    let anchor = app.sel_anchor?
+    let sel = app.selection
+    let far = std.num.max(anchor.0, anchor.1)
+    if sel is .Some(s) { far = std.num.max(far, s.end) }
+    let len = app.doc.text.len()
+    let prefix = std.text.get_view(app.doc.text, 0, std.num.min(far.to_u64(), len))?
+    let (s0, s1) = if sel is .Some(s) { (s.start, s.end) } else { anchor }
+    let tails = (app.tail(anchor.0, anchor.1), app.tail(s0, s1))
+    .Some(Drag {
+        prefix: prefix.to_owned(),
+        anchor: anchor,
+        selection: sel,
+        places: [app.place_at(anchor.0), app.place_at(anchor.1 - tails.0), app.place_at(s0), app.place_at(s1 - tails.1)],
+        tails: tails,
+    })
+}
+
+/// How long the last character of a range is. An end is not in its range: at the
+/// end of a paragraph it belongs to the next block, so what is carried is the
+/// last character that is in.
+fn App.tail(app: App, start: u32, end: u32) -> u32 {
+    if end <= start { return 0 }
+    let to = std.num.min(end.to_u64(), app.doc.text.len())
+    if to == 0 { return 0 }
+    (to - std.text.floor_char_boundary(app.doc.text, to - 1)).to_u32()
+}
+
+/// Put a selection back: as it was when the text up to it did not change, else
+/// where its ends are now, and not at all when one of them is gone.
+fn App.carry_drag(mut app: App, drag: Option<Drag>) {
+    let .Some(d) = drag else { return }
+    if app.doc.text.starts_with(d.prefix) {
+        app.sel_anchor = .Some(d.anchor)
+        app.selection = d.selection
+        return
+    }
+    let at: Vec<u32> = []
+    for i in 0..4u64 {
+        if !d.places[i].finds_its_block(app.doc) { return }
+        let byte = d.places[i].resolve(app.doc).raw
+        at.push(if i == 1 { byte + d.tails.0 } else if i == 3 { byte + d.tails.1 } else { byte })
+        if at[i].to_u64() > app.doc.text.len() || !std.text.is_char_boundary(app.doc.text, at[i].to_u64()) { return }
+    }
+    app.sel_anchor = .Some((at[0], at[1]))
+    if d.selection is .Some(_) {
+        app.selection = .Some(carrel_core.Span { start: std.num.min(at[2], at[3]), end: std.num.max(at[2], at[3]) })
+    }
+}
+
+/// Bookmark the block at the top of the view, or take its bookmark away. The
+/// block and not the row, which any resize moves.
+fn App.toggle_mark(mut app: App) needs { carrel_state.Disk } {
+    if app.doc.block_count() == 0 {
+        app.note = .Some("nothing here to bookmark")
+        return
+    }
+    let at = app.top_byte()
+    let set = !app.marks.contains(at)
+    if set {
+        app.marks.push(at)
+        app.marks.sort()
+    } else {
+        app.marks.retain({ m => m != at })
+    }
+    // Saving brings in what another carrel has set, so the count comes after.
+    let saved = try app.save_marks()
+    app.hold_mark_list()
+    let note = "bookmark cleared"
+    if set {
+        let n: u64 = 0
+        for m in app.marks { if m <= at { n += 1 } }
+        note = "bookmark $n of ${app.marks.len()}"
+    }
+    if saved is .Err(e) { note.push(" — but not saved, so only until you quit: ${e.text}") }
+    app.note = .Some(move note)
+}
+
+/// Keep the open list's selection on a bookmark, and close it when there are
+/// none.
+fn App.hold_mark_list(mut app: App) {
+    let .Some(at) = app.mark_list else { return }
+    app.mark_list = if app.marks.is_empty() { .None } else { .Some(std.num.min(at, app.marks.len() - 1)) }
+}
+
+/// Open or close the list of bookmarks, on the first at or after the reader.
+fn App.toggle_mark_list(mut app: App) {
+    if app.mark_list is .Some(_) {
+        app.mark_list = .None
+        return
+    }
+    if app.marks.is_empty() {
+        app.note = .Some(NO_MARKS)
+        return
+    }
+    let here = app.top_byte()
+    let at = app.marks[..].partition_point({ m => m < here })
+    app.mark_list = .Some(std.num.min(at, app.marks.len() - 1))
+}
+
+priv const NO_MARKS: str = "no bookmarks — press m to set one"
+
+/// To the next bookmark, and round to the first after the last.
+fn App.next_mark(mut app: App, mut words: hyphen.Hyphenators) {
+    if app.marks.is_empty() {
+        app.note = .Some(NO_MARKS)
+        return
+    }
+    let here = app.top_byte()
+    let i = app.marks[..].partition_point({ m => m <= here })
+    if i == app.marks.len() { i = 0 }
+    let h = app.text_h()
+    let at = app.marks[i]
+    app.reveal_byte(mut words, at, h, .Top)
+    app.note = .Some("bookmark ${i + 1} of ${app.marks.len()}")
+}

@@ -1,0 +1,709 @@
+/// Plays a script to the `App` and says all that shows after each step, for
+/// tools/app-oracle to compare with the Rust and for the golden tests.
+///
+/// A script is lines: `size C R`, `opts` (hints, bar, margin, hyphens, width,
+/// titles, first run), `open home|pipe|NAME`, `file LEN NAME` and `body LEN`
+/// with their text after them, and then a step to a line. `k MODS KEY` goes
+/// through the dispatcher. The others stand for the pointer, for what the loop
+/// hands over, or for an action that only one of those makes. What the loop has
+/// from elsewhere (found files, tags, pictures) is made up from the script.
+namespace carrel.oracle
+
+struct World {
+    app: carrel.app.App,
+    keys: carrel.keys.Keys,
+    root: Vec<u8>,
+    files: Vec<Vec<u8>>,
+    bodies: Vec<str>,
+    home_before: bool,
+    out: Vec<str>,
+}
+
+priv struct Script { s: str, at: u64 }
+
+priv fn Script.line(mut s: Script) -> Option<str> {
+    if s.at >= s.s.len() { return .None }
+    let end = std.text.find_byte_in(s.s, s.at, s.s.len(), '\n')
+    let l = s.s[s.at..end].clone()
+    s.at = end + 1
+    .Some(l)
+}
+
+priv fn Script.body(mut s: Script, n: u64) -> str {
+    let b = s.s[s.at..s.at + n].clone()
+    s.at += n + 1
+    b
+}
+
+priv fn split(l: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from <= l.len() {
+        let end = std.text.find_byte_in(l, from, l.len(), ' ')
+        out.push(l[from..end].clone())
+        from = end + 1
+    }
+    out
+}
+
+priv fn number(s: str) -> i64 {
+    let minus = s.starts_with("-")
+    let n: i64 = 0
+    for b in std.bytes.of_str(s) { if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_i64() } }
+    if minus { 0 - n } else { n }
+}
+
+priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+priv fn entries(files: [Vec<u8>]) -> Vec<carrel_state.scan.Entry> {
+    let out: Vec<carrel_state.scan.Entry> = []
+    for i in 0..files.len {
+        out.push(carrel_state.scan.Entry {
+            path: files[i].clone(),
+            mtime: carrel_state.scan.Time { secs: 1700000000 + i.to_i64() * 1000, nanos: 0 },
+        })
+    }
+    out
+}
+
+/// A hash for each step, to tell which one differs.
+fn step_hashes(said: str) -> str {
+    let h: Vec<str> = []
+    for s in said.split("\n== ") { h.push(std.text.fmt_hex_u64(hash(s), 16)) }
+    std.text.join(h, ",")
+}
+
+/// Play `script` in the empty folder `root`, which it fills.
+fn play(script: str, root: str, mut words: hyphen.Hyphenators) -> str
+    needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
+    for d in ["docs/sub", "home/notes", "config/carrel", "state/carrel", "cache/carrel"] {
+        std.sys.Fs.make_dir_all("$root/$d")?
+    }
+    let s = Script { s: script.clone(), at: 0 }
+    let size: Vec<str> = []
+    let open = ""
+    let files: Vec<Vec<u8>> = []
+    let bodies: Vec<str> = []
+    let steps: Vec<str> = []
+    let opts: Vec<i64> = [0, 1, 1, 0, 1, 90, 0, 0]
+    while s.line() is .Some(l) {
+        let w = split(l)
+        match w[0] {
+            "size" => size = w.clone(),
+            "opts" => {
+                opts = []
+                for x in w { opts.push(number(x)) }
+            },
+            "open" => open = l[5..].clone(),
+            "file" => {
+                let p = "$root/docs/${std.text.join(w[2..].to_vec(), " ")}"
+                std.sys.Fs.write(p, bytes(s.body(number(w[1]).to_u64())))?
+                files.push(bytes(p))
+            },
+            "body" => bodies.push(s.body(number(w[1]).to_u64())),
+            "" => {},
+            _ => steps.push(l),
+        }
+    }
+    let cols = number(size[1]).to_u16()
+    let rows = number(size[2]).to_u16()
+    let w = World {
+        app: start(root, files, open, cols, rows, opts, mut words),
+        keys: carrel.keys.Keys.new(),
+        root: bytes(root),
+        files: files,
+        bodies: bodies,
+        home_before: open == "home",
+        out: [],
+    }
+    let o = ""
+    w.say(mut o, mut words)
+    for l in steps {
+        o.push("== $l\n")
+        let out = w.step(l, mut words)?
+        o.push(match out { .Idle => "Idle\n", .Redraw => "Redraw\n", .Quit => "Quit\n" })
+        w.say(mut o, mut words)
+        w.app.clipboard = .None
+        w.app.theme_cycle = false
+        w.app.goto_home = .None
+        if out is .Quit { break }
+    }
+    o.push("== files\n")
+    for d in ["config/carrel", "state/carrel"] { tree(mut o, "$root/$d")? }
+    o.replace(root, "/R")
+}
+
+priv fn last_field(l: str) -> str {
+    match try l.rfind("\t") { .Ok(i) => l[i + 1..].clone(), .Err(_) => l.clone() }
+}
+
+priv fn tree(mut o: str, d: str) needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
+    if !carrel_state.is_dir(std.bytes.of_str(d)) { return }
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(d)? { names.push(e.name.clone()) }
+    names.sort()
+    for name in names {
+        let p = "$d/$name"
+        if carrel_state.is_dir(std.bytes.of_str(p)) {
+            tree(mut o, p)?
+            continue
+        }
+        if name.contains("lock") { continue }
+        o.push("$p:\n")
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(p)?)
+        let lines: Vec<str> = []
+        for l in carrel_state.record.text_lines(text) { lines.push(l.to_owned()) }
+        if name == "positions" { lines.sort_by({ x, y => last_field(x).cmp(last_field(y)) }) }
+        for l in lines {
+            // The second it was saved in is not the same for both.
+            let parts: Vec<str> = []
+            for w in l.split("\t") {
+                parts.push(if w.len() == 10 && w.starts_with("17") && carrel_state.record.parse_unsigned(w, std.u64.MAX) is .Some(_) {
+                    "NOW"
+                } else {
+                    w.clone()
+                })
+            }
+            quoted(mut o, std.text.join(parts, "\t"))
+            o.push("\n")
+        }
+    }
+}
+
+priv fn start(root: str, files: [Vec<u8>], open: str, cols: u16, rows: u16, opts: [i64], mut words: hyphen.Hyphenators)
+    -> carrel.app.App needs { carrel_state.Disk } {
+    let docs = bytes("$root/docs")
+    let app = match open {
+        "home" => carrel.app.App.new_home(docs, entries(files), cols, rows, mut words),
+        "pipe" => carrel.app.App.new("(stdin — streaming…)", carrel_core.Document.parse(""), cols, rows, mut words),
+        _ => carrel.app.App.new(open, carrel_core.Document.parse(""), cols, rows, mut words),
+    }
+    app.cwd = docs.clone()
+    app.user_home = bytes("$root/home")
+    app.cache_dir = .Some(bytes("$root/cache/carrel"))
+    app.config_dir = .Some(bytes("$root/config/carrel"))
+    app.launch_dir = .Some(docs.clone())
+    app.hints = opts[1] == 1
+    app.breadcrumb = opts[2] == 1
+    app.outline_margin = opts[3] == 1
+    app.hyphenate = opts[4] == 1
+    app.max_width = opts[5].to_u16()
+    app.theme_name = "terminal"
+    app.image_kind = .Some("half blocks")
+    app.first_run = opts[7] == 1
+    match open {
+        "home" => {
+            app.state_dir = .Some(bytes("$root/state/carrel"))
+            app.titles = opts[6] == 1
+            app.home.show_titles = app.titles
+            app.on_resize(mut words, cols, rows)
+        },
+        "pipe" => {
+            app.streaming = true
+            app.diff_ok = true
+            app.piped = .Some("")
+            app.library_root = .Some(docs.clone())
+            app.on_resize(mut words, cols, rows)
+        },
+        _ => {
+            app.state_dir = .Some(bytes("$root/state/carrel"))
+            let p = bytes("$root/docs/$open")
+            let src = match try carrel.app.read_document(p) { .Ok(s) => s, .Err(e) => e.text.clone() }
+            app.file = .Some(p)
+            app.show_document(mut words, carrel.app.adapt(src, false))
+            carrel.notes.load(mut app)
+            app.library_root = .Some(docs.clone())
+            app.index_links()
+            app.restore_position(mut words)
+        },
+    }
+    app
+}
+
+priv fn key(l: str) -> carrel.keys.Press {
+    let w = split(l)
+    let code: term.Key = match w[2] {
+        "enter" => .Enter,
+        "esc" => .Esc,
+        "tab" => .Tab,
+        "backtab" => .BackTab,
+        "backspace" => .Backspace,
+        "delete" => .Delete,
+        "left" => .Left,
+        "right" => .Right,
+        "up" => .Up,
+        "down" => .Down,
+        "home" => .Home,
+        "end" => .End,
+        "pgup" => .PageUp,
+        "pgdn" => .PageDown,
+        "f1" => .F(1),
+        _ => .Char(std.text.Char(number(w[2]).to_u32())),
+    }
+    let bits = number(w[1])
+    let mods = term.NO_MODS
+    if bits & 1 != 0 { mods = mods.union(term.SHIFT) }
+    if bits & 2 != 0 { mods = mods.union(term.CONTROL) }
+    if bits & 4 != 0 { mods = mods.union(term.ALT) }
+    carrel.keys.Press.new(code, mods)
+}
+
+/// `n` wrapped into the text, on a character boundary.
+priv fn byte_in(doc: carrel_core.Document, n: i64) -> u32 {
+    std.text.floor_char_boundary(doc.text, n.to_u64() % (doc.text.len() + 1)).to_u32()
+}
+
+priv fn World.step(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel.app.Outcome
+    needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
+    let out = w.act(l, mut words)?
+    // What the loop does when the list comes back.
+    if w.app.is_home() && !w.home_before {
+        let rows: Vec<carrel.home.Resume> = []
+        // They are in the order of the second they were saved in, which is not
+        // the same twice: by name instead.
+        let recent = carrel_state.state.recent_in(w.app.state_dir ?? [])
+        recent.sort_by({ x, y => std.text.from_utf8_lossy(x.path).cmp(std.text.from_utf8_lossy(y.path)) })
+        for e in recent {
+            if rows.len() == carrel.home.RESUME_ROWS || !carrel_state.is_file(e.path) { continue }
+            if carrel.home.resume_from(e.path, e.permille, e.words) is .Some(r) { rows.push(r) }
+        }
+        w.app.home.resume = move rows
+    }
+    w.home_before = w.app.is_home()
+    out
+}
+
+priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel.app.Outcome
+    needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
+    let part = split(l)
+    let n: Vec<i64> = []
+    for x in part[1..] { n.push(number(x)) }
+    while n.len() < 6 { n.push(0) }
+    let b = byte_in(w.app.doc, std.num.max(n[0], 0))
+    let e = byte_in(w.app.doc, std.num.max(n[1], 0))
+    let u = std.num.max(n[0], 0).to_u32()
+    let i = n[0].to_i32()
+    let block = carrel_core.BlockIdx { raw: (std.num.max(n[0], 0).to_u64() % (w.app.doc.block_count() + 1)).to_u32() }
+    let here = (std.num.max(n[0], 0).to_u16(), std.num.max(n[1], 0).to_u16())
+    let there = (std.num.max(n[2], 0).to_u16(), std.num.max(n[3], 0).to_u16())
+    let file = w.files[std.num.max(n[0], 0).to_u64() % w.files.len()].clone()
+    let body = if w.bodies.is_empty() { "" } else { w.bodies[std.num.max(n[0], 0).to_u64() % w.bodies.len()].clone() }
+    let a: carrel.Action = match part[0] {
+        "k" => {
+            let .Some(a) = carrel.dispatch.key_action(mut w.keys, w.app, mut words, key(l)) else { return .Idle }
+            a
+        },
+        "z" => {
+            w.app.on_resize(mut words, here.0, here.1)
+            return .Redraw
+        },
+        "w" => {
+            std.sys.Fs.write(std.text.from_utf8_lossy(file), bytes(w.bodies[std.num.max(n[1], 0).to_u64() % w.bodies.len()]))?
+            return .Idle
+        },
+        // A folder that nothing can be saved in: it is a file.
+        "broke" => {
+            let d = "${std.text.from_utf8_lossy(w.root)}/${if n[0] % 2 == 0 { "config" } else { "state" }}/carrel"
+            let _ = try std.sys.Fs.remove_tree(d)
+            let _ = try std.sys.Fs.write(d, bytes("no folder"))
+            return .Idle
+        },
+        "gone" => {
+            let _ = try std.sys.Fs.remove(std.text.from_utf8_lossy(file))
+            return .Idle
+        },
+        "A" => {
+            if !w.app.is_home() { return .Idle }
+            w.app.home.abort_scan()
+            return .Redraw
+        },
+        "r" => {
+            match try w.app.reload(mut words) {
+                .Ok(_) => {},
+                .Err(e2) => w.app.note = .Some("reload failed: ${e2.text}"),
+            }
+            return .Redraw
+        },
+        "p" => return carrel.app.paste_input(mut w.app, mut words, body),
+        "P" => {
+            if !w.app.streaming { return .Idle }
+            let t = w.app.piped ?? ""
+            let all = "$t$body"
+            w.app.piped = .Some(all.clone())
+            if w.app.showing_pipe() { w.app.reload_from(mut words, all) }
+            return .Redraw
+        },
+        "E" => {
+            if !w.app.streaming { return .Idle }
+            w.app.streaming = false
+            if n[0] > 0 {
+                w.app.pipe_stop = .Some(if n[0] == 1 { carrel.stream.Stop.Bytes(64 << 20) } else { carrel.stream.Stop.Lines(1000) })
+                w.app.pipe_stop_unseen = true
+            }
+            if w.app.showing_pipe() {
+                w.app.following = false
+                w.app.path = w.app.pipe_label()
+                w.app.announce_pipe_stop()
+            }
+            return .Redraw
+        },
+        "I" => {
+            if w.app.is_home() { return .Idle }
+            let load = if n[0] == 0 { carrel.images.plan(mut w.app, mut words) } else { carrel.images.plan_consented(mut w.app) }
+            for k in 0..load.len() {
+                w.out.push("load ${load[k].block.raw} ${std.text.from_utf8_lossy(load[k].path)}")
+                if k % 3 == 2 {
+                    w.app.image_errors.insert(load[k].block, "bad")
+                } else {
+                    w.app.image_dims.insert(load[k].block, carrel.app.Pixels { w: 300 + 90 * k.to_u32(), h: 200 })
+                }
+            }
+            w.app.relayout(mut words)
+            return .Redraw
+        },
+        "D" => {
+            if w.app.is_home() { return .Idle }
+            let plan = carrel.diagrams.plan(w.app.doc)
+            for r in plan.refused { w.app.diagram_refused.insert(r.block, r.why) }
+            for r in plan.requests {
+                w.out.push("draw ${r.block.raw} ${r.source.len()}")
+                let art: Vec<str> = []
+                for _ in 0..1 + r.source.len() % 9 { art.push("+----+") }
+                w.app.diagram_art.insert(r.block, move art)
+            }
+            w.app.relayout(mut words)
+            return .Redraw
+        },
+        "T" => {
+            if !(w.app.tags is .Wanted) { return .Idle }
+            let index = carrel_state.tags.Index {}
+            for x in entries(w.files) {
+                index.read += 1
+                let tags = carrel_state.tags.tags_of(x.path)
+                if tags.is_empty() { continue }
+                index.tagged.push(carrel_state.tags.Tagged { path: x.path.clone(), mtime: x.mtime, tags: tags, title: .None })
+            }
+            w.app.tags = .Ready { index: move index }
+            .Do(.HomeOpenTags)
+        },
+        "B" => {
+            let .Some(p) = std.Option.take(mut w.app.backlinks) else { return .Idle }
+            p.rows = []
+            for f in w.files { p.rows.push(carrel_state.links.Backlink { path: f.clone(), line: "a line" }) }
+            p.done = true
+            w.app.backlinks = .Some(move p)
+            return .Redraw
+        },
+        "G" => {
+            if !w.app.is_home() || !(w.app.home.mode is .Search) || carrel_core.text.is_blank(w.app.home.query) { return .Idle }
+            w.app.home.hits = []
+            for k in 0..w.files.len() {
+                w.app.home.hits.push(carrel_state.grep.Hit {
+                    path: w.files[k].clone(),
+                    count: k + 1,
+                    first_line: "hit $k",
+                    matches: [carrel_state.grep.HitLine { lineno: k.to_u32() + 1, line: "hit $k" }],
+                })
+            }
+            w.app.home.grep_done = true
+            return .Redraw
+        },
+        "S" => {
+            if !w.app.is_home() { return .Idle }
+            let found = entries(w.files)
+            if w.app.home.scanning || n[0] == 0 {
+                w.app.home.begin_rescan()
+                w.app.home.scanning = false
+                let k = std.num.max(n[1], 0).to_u64() % (found.len() + 1)
+                let _ = w.app.home.push_many(found[k..].to_vec())
+                let _ = w.app.home.finish_scan(n[2].to_u64())
+            } else {
+                let _ = w.app.home.push_many(move found)
+            }
+            return .Redraw
+        },
+        // A click, as the pointer makes one: a press, and a release.
+        "g" => {
+            let .Some(p) = w.app.doc_press_at(mut words, here.0, here.1) else { return .Idle }
+            let _ = carrel.app.update(mut w.app, mut words, .Do(.SelectAnchor(p)))
+            .Do(.SelectRelease)
+        },
+        "d" => {
+            let .Some(p) = w.app.doc_press_at(mut words, here.0, here.1) else { return .Idle }
+            let _ = carrel.app.update(mut w.app, mut words, .Do(.SelectAnchor(p)))
+            if w.app.doc_drag_at(mut words, there.0, there.1) is .Some(q) {
+                let _ = carrel.app.update(mut w.app, mut words, .Do(.SelectDrag(q)))
+            }
+            if n[4] == 1 { return .Redraw }
+            .Do(.SelectRelease)
+        },
+        "word" | "blockat" => {
+            let .Some(p) = w.app.doc_span_at(mut words, here.0, here.1) else { return .Idle }
+            if part[0] == "word" { .Do(.SelectWord(p.0)) } else { .Do(.SelectBlock(p.0)) }
+        },
+        "menuat" => {
+            if w.app.blocked_pane() is .Some(_) || w.app.pane() is .Some(_) { return .Idle }
+            let at: Option<u32> = .None
+            if !w.app.is_home() && w.app.doc_span_at(mut words, here.0, here.1) is .Some(p) { at = .Some(p.0) }
+            .MenuOpen { at: here, byte: at }
+        },
+        "footat" => {
+            let at = b
+            if !w.app.footnote_marks.is_empty() { at = w.app.footnote_marks[0].start }
+            .FootnotePeek { at: here, byte: at + n[2].to_u32() }
+        },
+        "dragscroll" => .DragScroll(here),
+        "hover" => .Hover(here),
+        "menu" => .MenuOpen { at: (here.1, there.0), byte: .Some(b) },
+        "menuall" => .MenuOpen { at: here, byte: .None },
+        "anchor" => .Do(.SelectAnchor((std.num.min(b, e), std.num.max(b, e)))),
+        "drag" => .Do(.SelectDrag((std.num.min(b, e), std.num.max(b, e)))),
+        "release" => .Do(.SelectRelease),
+        "select" => .Do(.SelectBlock(b)),
+        "foldat" => .Do(.FoldAt(b)),
+        "linkopen" => .Do(.LinkOpen(u)),
+        "footjump" => .Do(.FootnoteJumpAt(b)),
+        "yankat" => .Do(.YankBlockAt(block)),
+        "copyref" => .Do(.CopyRef(b)),
+        "copysec" => .Do(.CopySection(b)),
+        "hlat" => .Do(.HighlightAt(b)),
+        "noteat" => .Do(.NoteAt(b)),
+        "crumbjump" => .Do(.CrumbJump(carrel_core.NodeId { raw: u })),
+        "outlineto" => .Do(.OutlineJumpTo(block)),
+        "outlineat" => .Do(.OutlineJumpAt(u)),
+        "backto" => .Do(.BackTo(u)),
+        "menupick" => .MenuPick(u),
+        "menuhover" => .MenuHover(u),
+        "paneclose" => .PaneClose,
+        "measure" => .MeasureStep(i),
+        "setpick" => .SettingsPickAt(u),
+        "helprun" => .HelpRun(u),
+        "scrollto" => .ScrollTo(u),
+        "gotorow" => .GoToRow(u),
+        "imgopen" => .Do(.ImageOpen(.Some(block))),
+        "imgallow" => .Do(.ImageAllow(block, w.app.image_plan)),
+        "tagopen" => .Do(.TagOpen(if w.app.card_tags.is_empty() { b } else { w.app.card_tags[0].at.start })),
+        "tick" => .AutoTick,
+        "homeselect" => .Do(.HomeSelect(u.to_u64())),
+        "homecrumb" => .Do(.HomeCrumb(u.to_u64())),
+        "homeresume" => .Do(.HomeResume(u.to_u64())),
+        "picksel" => .Do(.PickerSelect(u.to_u64())),
+        "backlinkat" => .Do(.BacklinksOpenAt(u)),
+        "forwardat" => .Do(.ForwardOpenAt(u)),
+        "markat" => .Do(.MarkListJumpAt(u)),
+        "notesel" => .Do(.NoteSelect(u)),
+        "sibling" => {
+            w.app.sibling = .Some(carrel.app.Sibling { path: file, more: n[1].to_u32() })
+            return .Redraw
+        },
+        "siblingopen" => .Do(.SiblingOpen),
+        "table" => .Do(.TableScroll { block: if n[0] > 0 { Option.Some(block) } else { .None }, delta: n[1].to_i32() }),
+        "searchopen" => .Do(.SearchOpen(if n[0] == 0 { .Forward } else { .Backward })),
+        "accept" => .Do(.SearchKey(.Accept)),
+        "peekscroll" => .PeekScroll(i),
+        "goto" => {
+            if (try w.app.open_path(mut words, file)) is .Err(e2) { w.app.set_note("cannot open: ${e2.text}") }
+            return .Redraw
+        },
+        _ => return .Quit,
+    }
+    carrel.app.update(mut w.app, mut words, a)
+}
+
+// --- what shows ---
+
+priv fn num(n: Option<u32>) -> str { if n is .Some(x) { "Some($x)" } else { "None" } }
+priv fn num64(n: Option<u64>) -> str { if n is .Some(x) { "Some($x)" } else { "None" } }
+priv fn pair(p: Option<(u32, u32)>) -> str { if p is .Some(x) { "Some((${x.0}, ${x.1}))" } else { "None" } }
+priv fn some_path(p: Option<Vec<u8>>) -> str {
+    if p is .Some(x) { "Some(\"${std.text.from_utf8_lossy(x)}\")" } else { "None" }
+}
+priv fn list(v: [u32]) -> str {
+    let o = "["
+    for i in 0..v.len { o.push(if i > 0 { ", ${v[i]}" } else { "${v[i]}" }) }
+    "$o]"
+}
+priv fn blocks(v: [carrel_core.BlockIdx]) -> str {
+    let n: Vec<u32> = []
+    for b in v { n.push(b.raw) }
+    list(n)
+}
+priv fn say_text(mut o: str, name: str, s: Option<str>) {
+    if s is .Some(t) {
+        o.push("$name ")
+        quoted(mut o, t)
+        o.push("\n")
+    }
+}
+
+priv fn World.say(mut w: World, mut o: str, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {
+    for l in w.out { o.push("$l\n") }
+    w.out = []
+    say_app(mut o, w.app, mut words)
+}
+
+priv fn say_app(mut o: str, a: carrel.app.App, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {
+    o.push("at ${a.view.anchor} ${a.view.scroll_row} rows ${a.layout.total_rows()} size ${a.cols}x${a.rows} text ")
+    o.push("${a.text_w()} ${a.bleed_w()} ${a.text_h()} x${a.text_x_now()} y${a.text_y()} gutter ${a.gutter_w()}\n")
+    o.push("path ${a.path} file ${some_path(a.file)} home ${a.is_home()} words ${a.words} left ${num(a.minutes_left())} pm ${a.permille()}\n")
+    say_text(mut o, "note", a.note)
+    let sel: Option<(u32, u32)> = if a.selection is .Some(r) { .Some((r.start, r.end)) } else { .None }
+    let link: Option<u32> = if a.selected_link is .Some(l) { .Some(l.raw) } else { .None }
+    let code: Option<u32> = if a.code_focus is .Some(b) { .Some(b.raw) } else { .None }
+    o.push("sel ${pair(sel)} ${pair(a.sel_anchor)} ${num(a.click_fold)} link ${num(link)} code ${num(code)}\n")
+    o.push("marks ${list(a.marks)} changed ${blocks(a.changed)} opts ")
+    for on in [
+        a.following, a.auto_read, a.focus, a.info, a.show_rendered, a.wrap_tables, a.hints, a.breadcrumb, a.outline_margin,
+        a.hyphenate, a.titles, a.preview, a.setting_unsaved, a.first_run, a.streaming, a.theme_cycle, a.diff_ok, a.pipe_stop_unseen,
+    ] { o.push(if on { "1" } else { "0" }) }
+    let counts = if a.info_links is .Some(c) { "Some((${c.local}, ${c.external}, ${c.unresolved}))" } else { "None" }
+    let focus = if a.tags_focus is .Some(t) { "Some(\"$t\")" } else { "None" }
+    let tags: u32 = match a.tags { .Idle => 0, .Wanted => 1, .Ready { .. } => 2 }
+    o.push("\nwidth ${a.max_width} info ${a.info_scroll} $counts goto ${some_path(a.goto_home)} tags $tags $focus\n")
+    say_text(mut o, "clip", if a.clipboard is .Some(c) { .Some(c.as_str().to_owned()) } else { .None })
+    if a.matches is .Some(m) {
+        o.push("matches ${m.ranges.len()} ${num64(m.current)} ")
+        for r in m.ranges[..std.num.min(m.ranges.len(), 9)] { o.push("${r.start}-${r.end} ") }
+        o.push("\n")
+    }
+    let folds: Vec<u32> = []
+    for id in a.folded.items() { folds.push(id.raw) }
+    folds.sort()
+    o.push("folds ${list(folds)} ${list(a.folded_details.to_vec_cloned())}\n")
+    let dead: Vec<u32> = []
+    for id in a.dead_links.items() { dead.push(id.raw) }
+    dead.sort()
+    o.push("dead ${list(dead)} files ")
+    for i in 0..a.doc.links.len() {
+        let id = carrel_core.LinkId { raw: i.to_u32() }
+        if a.link_files.lookup(id) is .Some(p) { o.push("$i=${std.text.from_utf8_lossy(p)} ") }
+        if a.wiki.lookup(id) is .Some(p) { o.push("$i=${std.text.from_utf8_lossy(p)} ") }
+    }
+    o.push("\n")
+    for (name, stops) in [("back", a.history[..]), ("on", a.future[..])] {
+        for s in stops { o.push("$name ${std.text.from_utf8_lossy(s.path)} ${s.place.resolve(a.doc).raw}\n") }
+    }
+    let refer = if a.reference_path() is .Some(r) { "Some(\"$r\")" } else { "None" }
+    o.push("desks ${a.desks.len()} ${num64(a.on_desk)} root ${some_path(a.results_root)} refer $refer\n")
+    let tables = ""
+    let errors = ""
+    let math = ""
+    for i in 0..a.doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        if a.table_offsets.lookup(b) is .Some(n) { tables.push(if tables.is_empty() { "($i, $n)" } else { ", ($i, $n)" }) }
+        if a.image_errors.lookup(b) is .Some(e) { errors.push("$i=$e ") }
+        if a.math_art.lookup(b) is .Some(m) {
+            math.push(if math.is_empty() { "($i, ${m.display.rows.len()})" } else { ", ($i, ${m.display.rows.len()})" })
+        }
+    }
+    o.push("tables [$tables] images ${a.image_dims.len()} ${a.image_outside.len()} ${a.image_plan} errors $errors math [$math] ")
+    o.push("art ${a.diagram_art.len()} ${a.diagram_refused.len()}\n")
+    if a.sibling is .Some(s) { o.push("sibling ${std.text.from_utf8_lossy(s.path)} ${s.more}\n") }
+    say_panes(mut o, a, mut words)
+    let f = carrel.footer.of(a, mut words)
+    o.push("foot ${f.bulb} ${f.word}")
+    for h in f.hints { o.push(" [${h.key}|${h.label}]") }
+    o.push("\n")
+    // The file list has a status row of its own.
+    if !a.is_home() {
+        let r = carrel.status.row(a, mut words, a.note ?? a.path, a.cols)
+        o.push("status ${r.icons} ")
+        for c in r.trail { o.push("<${c.text}|${c.action is .Some(_)}>") }
+        o.push(" ${r.left} ")
+        for c in r.right { o.push("<${c.text}|${c.action is .Some(_)}>") }
+        o.push("\n")
+    }
+    if carrel.breadcrumb.of(a, a.cols) is .Some(c) {
+        o.push("crumb ${c.elided} ")
+        for s in c.segments { o.push("${s.heading.raw}:${s.text} / ") }
+        o.push("\n")
+    }
+    if a.gutter_w() > 0 {
+        o.push("margin ")
+        for r2 in a.margin_rows() { o.push("${r2.block.raw}.${r2.level}.${r2.here} ") }
+        o.push("\n")
+    }
+    if a.is_home() { say_home(mut o, a.home) }
+}
+
+priv fn say_panes(mut o: str, a: carrel.app.App, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {
+    let pane = if a.pane() is .Some(p) { "$p".replace("Pane.", "") } else { "none" }
+    let blocked = if a.blocked_pane() is .Some(b) { "Some(\"${b.name}\")" } else { "None" }
+    let hovered: Option<u32> = if a.hovered_link(mut words) is .Some(l) { .Some(l.raw) } else { .None }
+    let next: Option<u32> = if a.next_code_block(1) is .Some(b) { .Some(b.raw) } else { .None }
+    o.push("pane $pane blocked $blocked closer ${a.pane_closer() is .Some(_)} rows ${a.pane_rows()} hovered ${num(hovered)} next ${num(next)}\n")
+    if a.prompt is .Some(p) {
+        say_text(mut o, "prompt", .Some(p.input.clone()))
+        o.push("saved ${p.saved}\n")
+    }
+    if a.outline is .Some(p) { o.push("outline ${p.selected} ${p.filter} ${blocks(a.outline_matches())}\n") }
+    if a.help is .Some(h) { o.push("help ${h.scroll} ${h.filter}\n") }
+    if a.menu is .Some(m) {
+        let z = m.zone(a.cols, a.menu_rows())
+        o.push("menu ${num64(m.selected)} ${m.top} at ${z.x},${z.y} ${z.w}x${z.h} ")
+        for i in m.items { o.push("[${i.label}|${i.accel}|${i.pickable()}]") }
+        o.push("\n")
+    }
+    if a.mark_list is .Some(n) { o.push("marklist $n\n") }
+    if a.settings is .Some(n) {
+        o.push("settings $n ")
+        for r in carrel.app.settings_rows(a) { o.push("[${r.label}|${r.value}]") }
+        o.push("\n")
+    }
+    if a.backlinks is .Some(b) { o.push("backlinks ${b.selected} ${b.rows.len()} ${b.done}\n") }
+    if a.forward is .Some(f) {
+        o.push("forward ${f.selected}\n")
+        for r in f.rows {
+            let label: Option<u64> = if r.label is .Some(l) { .Some(l.len()) } else { .None }
+            o.push("  ${r.dest} ${num64(label)} ${some_path(r.target)}\n")
+        }
+    }
+    if a.info {
+        for l in a.info_lines() {
+            // The minute the file was written in, which passes: the last row.
+            if l.contains("last changed") { break }
+            o.push("  $l\n")
+        }
+        let size = a.info_size()
+        o.push("info (${size.cols}, ${size.rows})\n")
+    }
+    if a.lightbox is .Some(b) { o.push("lightbox ${b.raw}\n") }
+    if a.peek is .Some(p) {
+        let z = p.zone(a, mut words, a.cols, a.peek_room())
+        let v = p.view(a, mut words, a.cols, a.peek_room())
+        o.push("peek ${p.def} ${z.x},${z.y} ${z.w}x${z.h} above ${v.above} below ${v.below} ")
+        o.push("drawn ${a.peek_drawn(mut words)} scrolls ${num64(a.peek_scrolls(mut words))} ")
+        for l in v.lines { o.push(if l.row is .Some(r) { "${r.doc.start}-${r.doc.end} " } else { "- " }) }
+        o.push("\n")
+    }
+    o.push("notes ${a.notes.title()} pane ${num64(a.notes.pane)} at ${num64(a.notes.current)}\n")
+    for e in a.notes.entries {
+        let r: Option<(u32, u32)> = if e.range is .Some(x) { .Some((x.start, x.end)) } else { .None }
+        o.push("  ${pair(r)} ")
+        quoted(mut o, e.quote)
+        quoted(mut o, e.note)
+        o.push("\n")
+    }
+    if a.notes.draft is .Some(d) {
+        o.push("draft ${num64(d.entry)} ${d.cursor} ")
+        quoted(mut o, d.text)
+        o.push("\n")
+    }
+}
+
+priv fn say_home(mut o: str, h: carrel.home.Home) {
+    o.push("root ${std.text.from_utf8_lossy(h.root)} mode ${"${h.mode}".replace("HomeMode.", "")} sel ${h.selected} top ${h.top} sort ${h.sort.name()} scan ${h.scanning} ${h.unreadable}\n")
+    say_text(mut o, "homenote", h.note)
+    o.push("filter ${h.filter} query ${h.query} hits ${h.hits.len()} ${h.hit_selected} ${h.grep_done}\n")
+    for i in h.filtered[..std.num.min(h.filtered.len(), 30)] { o.push("[${h.label_for(h.entries[i])}]") }
+    o.push(" of ${h.filtered.len()} ${h.entries.len()}\n")
+    for r in h.resume { o.push("resume ${std.text.from_utf8_lossy(r.path)} ${r.percent} ${num64(r.minutes_left)} ") }
+    o.push("places ")
+    for p in h.places { o.push("${std.text.from_utf8_lossy(p)} ") }
+    o.push("\n")
+    if h.mode is .Picker {
+        o.push("picker ${h.picker.selected} ${h.picker.top} ${h.picker.typed} in ${std.text.from_utf8_lossy(h.picker.browsing)}: ")
+        for p in h.picker.roots { o.push("${std.text.from_utf8_lossy(p)} ") }
+        o.push("\n")
+    }
+}
