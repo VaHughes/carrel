@@ -8,7 +8,8 @@ namespace grammar_engine
 /// fancy-regex's default.
 priv const BACKTRACK_LIMIT: u64 = 1_000_000
 priv const MAX_STACK: u64 = 1_000_000
-/// Branches an easy search takes before it starts to remember them.
+/// How many branches a search takes, and characters it runs over, before it
+/// starts to remember them.
 priv const REMEMBER_AFTER: u64 = 4096
 
 /// No position: a group that took no part, or a failed match.
@@ -58,6 +59,7 @@ priv fn new_work() -> Work {
 
 /// The first match at or after `from`, into `w.caps`.
 priv fn find(re: Regex, sets: [CharSet], s: [u8], from: u64, mut w: Work) -> bool {
+    w.used = 0
     if !re.hard { return find_easy(re, sets, s, from, mut w) }
     if find_hard(re, sets, s, from, false, mut w) is .Some(found) { return found }
     // The estimate passed the limit. Count again, exactly.
@@ -144,9 +146,13 @@ priv fn run_easy(re: Regex, sets: [CharSet], s: [u8], start: u32, from: u64, mut
                 let n = set_at(sets[set.to_u64()], s, at)
                 if n > 0 { at += n; pc += 1 } else { ok = false }
             }
-            .Run { set, lo, hi } => {
-                let end = run_of(sets[set.to_u64()], s, at, lo, hi)
-                if end != NOWHERE { at = end; pc += 1 } else { ok = false }
+            .Run { set, lo, hi, id } => {
+                let end = if w.remember && id != NONE { new_run(re, id, sets[set.to_u64()], s, at, lo, mut w) } else { run_of(sets[set.to_u64()], s, at, lo, hi) }
+                if end != NOWHERE {
+                    w.taken += end - at
+                    at = end
+                    pc += 1
+                } else { ok = false }
             }
             .Assert { what } => { if holds(what, sets, s, at) { pc += 1 } else { ok = false } }
             .Split { first, second, id } => {
@@ -248,6 +254,21 @@ priv fn run_of(set: CharSet, s: [u8], from: u64, lo: u32, hi: u32) -> u64 {
     if n < lo { NOWHERE } else { at }
 }
 
+/// `run_of` for a search that remembers: a run that reaches a place an earlier
+/// one went through would end as that one did, so it fails there.
+priv fn new_run(re: Regex, id: u32, set: CharSet, s: [u8], from: u64, lo: u32, mut w: Work) -> u64 {
+    let at = from
+    let n: u32 = 0
+    while true {
+        if n >= lo && !first_visit(re, id, at, s.len(), mut w) { return NOWHERE }
+        let step = set_at(set, s, at)
+        if step == 0 { break }
+        at += step
+        n += 1
+    }
+    if n < lo { NOWHERE } else { at }
+}
+
 priv fn holds(what: Assertion, sets: [CharSet], s: [u8], at: u64) -> bool {
     match what {
         .StartText => at == 0,
@@ -271,6 +292,7 @@ priv fn boundary(word: CharSet, s: [u8], at: u64) -> bool {
 /// branches that cannot match are skipped and charged at their worst.
 priv fn find_hard(re: Regex, sets: [CharSet], s: [u8], from: u64, exact: bool, mut w: Work) -> Option<bool> {
     w.used = 0
+    forget(re, mut w)
     let skip = !exact && re.miss != NONE
     let at = from
     while true {
@@ -377,7 +399,7 @@ priv fn run_hard(re: Regex, sets: [CharSet], s: [u8], from: u64, exact: bool, mu
                 let n = set_at(sets[set.to_u64()], s, at)
                 if n > 0 { at += n; pc += 1 } else { ok = false }
             }
-            .Run { set, lo, hi } => {
+            .Run { set, lo, hi, .. } => {
                 let end = run_of(sets[set.to_u64()], s, at, lo, hi)
                 if end != NOWHERE { at = end; pc += 1 } else { ok = false }
             }
@@ -462,10 +484,12 @@ priv fn run_hard(re: Regex, sets: [CharSet], s: [u8], from: u64, exact: bool, mu
                 pc += 1
             }
             .Easy { next, group, groups } => {
-                forget(re, mut w)
+                // What failed on an earlier try would fail again, so it is
+                // remembered until a part matches.
                 fill(mut w.groups, if groups > 0 { re.groups.to_u64() * 2 } else { 0 })
                 let end = run_easy(re, sets, s, pc + 1, at, mut w)
                 if end == NOWHERE { ok = false } else {
+                    forget(re, mut w)
                     for i in group * 2..(group + groups) * 2 {
                         let v = w.groups[i.to_u64()]
                         save(mut w, i.to_u64(), v)

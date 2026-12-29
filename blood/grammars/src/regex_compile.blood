@@ -18,8 +18,9 @@ priv enum Insn {
     Lit { at: u32, len: u32 },
     Set { set: u32 },
     /// As many of a class as there are, from `lo` to `hi`, given back never:
-    /// for when what follows could not use them.
-    Run { set: u32, lo: u32, hi: u32 },
+    /// for when what follows could not use them. `id` numbers one with no `hi`
+    /// among the branches.
+    Run { set: u32, lo: u32, hi: u32, id: u32 },
     Assert { what: Assertion },
     /// Try `first`, then `second`. `id` numbers the expression's branches.
     Split { first: u32, second: u32, id: u32 },
@@ -483,14 +484,17 @@ priv fn delegate(mut b: Builder, t: Tree, kids: [u32]) fails { Refused } {
     let head = emit_at(mut b, .Easy { next: 0, group: all.group, groups: all.groups })?
     easy_concat(mut b, t, kids, nothing())?
     for i in head + 1..b.re.code.len() {
-        if b.re.code[i] is .Split { .. } | .Dispatch { .. } {
+        // A long run that may fail after must be the easy matcher's, which
+        // will not make it twice.
+        let runs = i + 1 < b.re.code.len() && b.re.code[i] is .Run { hi, .. } && hi == NO_LIMIT
+        if runs || b.re.code[i] is .Split { .. } | .Dispatch { .. } {
             emit(mut b, .End)?
             let next = here(b)
             patch(mut b, head, next, true)
             return
         }
     }
-    // Nothing in it branches, so the hard machine can run it as it is.
+    // Nothing in it backs up, so the hard machine can run it as it is.
     b.re.code[head] = .Nop
 }
 
@@ -584,7 +588,8 @@ priv fn easy_repeat(mut b: Builder, t: Tree, kid: u32, count: (u32, u32), greedy
     if greedy && lo <= hi && t.nodes[kid.to_u64()] is .Set { set } {
         let both = and4(info.start.eats, or4(after.eats, after.skips))
         if after.sure || (both[0] | both[1] | both[2] | both[3]) == 0 {
-            emit(mut b, .Run { set: set, lo: lo, hi: hi })?
+            let id = if hi == NO_LIMIT { branch_id(mut b) } else { NONE }
+            emit(mut b, .Run { set: set, lo: lo, hi: hi, id: id })?
             return
         }
     }

@@ -1,0 +1,70 @@
+/// The expression engine against fancy-regex's recorded answers, and its
+/// limits.
+namespace grammar_engine
+
+priv struct Engine { classes: Classes, work: Work }
+
+priv fn new_engine() -> Engine { Engine { classes: new_classes(), work: new_work() } }
+
+/// Each group's range, as `regex_golden_tests.blood` writes them.
+priv fn answer(mut e: Engine, pattern: str, text: str, from: u64) -> str {
+    let .Ok(re) = try compile_regex(mut e.classes, pattern) else { return "refused" }
+    if !find(re, e.classes.sets, text, from, mut e.work) {
+        return if e.work.used > BACKTRACK_LIMIT { "limit" } else { "none" }
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < e.work.caps.len() {
+        if i > 0 { out.push(" ") }
+        out.push(if e.work.caps[i] == NOWHERE { "x" } else { "${e.work.caps[i]}-${e.work.caps[i + 1]}" })
+        i += 2
+    }
+    out
+}
+
+test "expressions match what fancy-regex matches" {
+    let e = new_engine()
+    for (pattern, text, from, want) in REGEX_GOLDEN {
+        let got = answer(mut e, pattern, text, from)
+        assert "$pattern on $text from $from: $got" == "$pattern on $text from $from: $want"
+    }
+}
+
+/// The last length fancy-regex still answers, and the next, where it gives up.
+/// The first count passes the estimate and is made again exactly.
+test "the backtrack limit is fancy-regex's to the step" {
+    let e = new_engine()
+    let a = "a"
+    assert answer(mut e, "a*(?!a)c", "${a.repeat(1410)} c", 0) == "1411-1412"
+    assert answer(mut e, "a*(?!a)c", "${a.repeat(1411)} c", 0) == "limit"
+    let space = " "
+    assert answer(mut e, "\\s*(;)(?![;&])", "${space.repeat(1411)}x;", 0) == "1412-1413 1412-1413"
+    assert answer(mut e, "\\s*(;)(?![;&])", "${space.repeat(1412)}x;", 0) == "limit"
+    let word = "ab"
+    let words = "\\b(?:if|of|in|on|ab|cd)\\b|(?:a|b|c|d|é)*(?!a)z"
+    assert answer(mut e, words, "${word.repeat(300)} z", 0) == "601-602"
+    assert answer(mut e, words, "${word.repeat(301)} z", 0) == "limit"
+}
+
+/// Easy expressions take time linear in the text, however they are nested.
+test "a hostile text does not stall an easy search" {
+    let e = new_engine()
+    let a = "a"
+    let text = a.repeat(200000)
+    for pattern in ["(?:a*)*b", "(?:a|a)*b", "a*a*a*a*b", "(?:a+)+b", "(?=[a-z]*[a-z]*=)", "(a|aa)+$(?=b)"] {
+        assert answer(mut e, pattern, text, 0) == "none"
+        // Some 20 branches a byte: far from the square of the length.
+        assert e.work.taken < 20 * text.len()
+    }
+    // And a part that is easy inside one that is not.
+    assert answer(mut e, "\\bx|(?=[a-z]*[0-9])", text, 0) == "none"
+    assert e.work.taken < 20 * text.len()
+}
+
+test "equal classes are kept once" {
+    let e = new_engine()
+    let _ = answer(mut e, "[a-c]", "", 0)
+    let n = e.classes.sets.len()
+    let _ = answer(mut e, "[cba]|[abc]|(?i)[A-C]", "", 0)
+    assert e.classes.sets.len() == n + 1
+}
