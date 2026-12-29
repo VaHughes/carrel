@@ -1,0 +1,104 @@
+/// The walk that fills the file list, and the quiet ones after it that keep the
+/// list true while it is on the screen.
+///
+/// Polling, and not being told by the kernel: a walk of a small folder costs
+/// milliseconds, it works on a network drive, and how often it is done follows
+/// what it costs (`carrel.clocks.rescan_pause`).
+namespace carrel.scanning
+
+pub linear struct Scan {
+    priv walk: carrel.errand.Errand<carrel_state.scan.Msg>,
+    /// The folder walked. The list may have moved to another since.
+    priv root: Option<Vec<u8>>,
+    /// A walk that nobody asked for. It says nothing on the screen and does not
+    /// hurry the loop along.
+    priv quiet: bool,
+    /// The list moved during this walk, so what is kept of it is out of date.
+    priv changed: bool,
+    /// When to look at the folder again.
+    priv next: u64,
+    /// The time spent here on this walk's reports: on a large folder half of
+    /// what it costs, which the walker's own clock does not see.
+    priv folding: u64,
+}
+
+pub fn Scan.new() -> Scan {
+    Scan { walk: carrel.errand.Errand.new(), root: .None, quiet: false, changed: false, next: 0, folding: 0 }
+}
+
+/// Is there something to stream into view?
+pub fn Scan.is_busy(s: Scan, app: carrel.app.App) -> bool { app.is_home() && s.walk.is_busy() && !s.quiet }
+
+/// One turn of the loop: take in what was found, follow the list to another
+/// folder, and look again when it is time.
+///
+/// Behind a document everything waits, also what a walk still sends. The list
+/// must not lose it: a walk that ends takes every file off the list that it did
+/// not report. Says whether the list is of another folder than the last time.
+pub fn Scan.turn(mut s: Scan, mut app: carrel.app.App, searching: bool, now: u64) -> bool
+    needs { carrel_state.Disk, std.sys.Threads } {
+    if !app.is_home() { return false }
+    if !s.is_of(app.home.root) {
+        s.root = .Some(app.home.root.clone())
+        s.start(app.home.root, now)
+        // A walk of the folder before this one no longer counts, and the list
+        // says itself that it is scanning.
+        s.quiet = false
+        return true
+    }
+    s.take(mut app, now)
+    // A content search already walks these files.
+    if s.walk.is_busy() || now < s.next || searching { return false }
+    app.home.begin_rescan()
+    s.start(app.home.root, now)
+    s.quiet = true
+    false
+}
+
+priv fn Scan.is_of(s: Scan, root: [u8]) -> bool { match s.root { .Some(r) => std.bytes.eq(r, root), .None => false } }
+
+priv fn Scan.start(mut s: Scan, root: [u8], now: u64) needs { carrel_state.Disk, std.sys.Threads } {
+    s.walk.leave()
+    s.changed = false
+    s.folding = 0
+    s.next = now + carrel.clocks.RESCAN_EVERY_NS
+    // Without a thread the list stays as it is, and the next turn that is due
+    // tries again.
+    if (try carrel_state.scan.spawn(root)).ok() is .Some(job) { s.walk.begin(move job) }
+}
+
+priv fn Scan.take(mut s: Scan, mut app: carrel.app.App, now: u64) needs { carrel_state.Disk } {
+    if !s.walk.is_busy() { return }
+    let news: Vec<carrel_state.scan.Msg> = []
+    let over = s.walk.take(mut news)
+    if news.is_empty() && !over { return }
+    let done: Option<(u64, u64)> = .None
+    let batch: Vec<carrel_state.scan.Entry> = []
+    for m in move news {
+        match move m {
+            .Found { entry } => batch.push(entry),
+            .Done { unreadable, elapsed_ns } => { done = .Some((unreadable, elapsed_ns)) },
+        }
+    }
+    // In one batch: each has to be looked for in the whole list.
+    if !batch.is_empty() && app.home.push_many(move batch) { s.changed = true }
+    if done is .Some(d) && app.home.finish_scan(d.0) { s.changed = true }
+    // Only when something moved, or an idle list would write 100,000 lines
+    // every few seconds.
+    if done is .Some(_) && s.changed && app.cache_dir is .Some(dir) {
+        carrel_state.scan.save_cache_in(dir, app.home.root, app.home.entries)
+    }
+    if done is .None && over && !s.quiet { app.home.abort_scan() }
+    s.folding += std.sys.Clock.now().saturating_sub(now)
+    if done is .Some(_) || over {
+        s.quiet = false
+        s.next = std.sys.Clock.now() + carrel.clocks.rescan_pause(s.folding + (match done { .Some(d) => d.1, .None => 0 }))
+    }
+}
+
+pub fn Scan.stop(s: Scan) { s.walk.stop() }
+pub fn Scan.is_over(s: Scan) -> bool { s.walk.is_over() }
+pub fn Scan.end(move s: Scan) {
+    let Scan { walk, .. } = move s
+    walk.end()
+}

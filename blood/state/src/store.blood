@@ -285,7 +285,8 @@ pub fn base_dir(name: str, fallback: str) -> Option<Vec<u8>> needs { std.sys.Env
     base_dir_from(env(name), env("HOME"), fallback)
 }
 
-priv fn env(name: str) -> Vec<u8> needs { std.sys.Env } {
+/// An environment variable, empty for one that is not set.
+pub fn env(name: str) -> Vec<u8> needs { std.sys.Env } {
     match std.sys.Env.var_bytes(name) { .Some(b) => b.view_of().to_vec(), .None => Vec.new() }
 }
 

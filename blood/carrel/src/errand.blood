@@ -1,0 +1,71 @@
+/// One kind of background work, of which only the latest is wanted.
+///
+/// The Rust lets go of work by dropping its receiver. Here a thread must be
+/// joined, so work that is no longer wanted is told to stop and kept, and joined
+/// once it has ended. Nothing but `end` ever waits.
+namespace carrel.errand
+
+pub linear struct Errand<M> {
+    /// The last is the one whose answers are awaited while `live`.
+    priv jobs: Vec<carrel_state.Job<M>>,
+    priv live: bool,
+}
+
+pub fn Errand.new<M: std.Portable>() -> Errand<M> { Errand { jobs: Vec.new(), live: false } }
+
+/// Whether answers are still awaited.
+pub fn Errand.is_busy<M>(e: Errand<M>) -> bool { e.live }
+
+/// Await `job`, and what was awaited no longer.
+pub fn Errand.begin<M: std.Portable>(mut e: Errand<M>, move job: carrel_state.Job<M>) {
+    e.leave()
+    e.jobs.push(move job)
+    e.live = true
+}
+
+/// Nothing is awaited any more.
+pub fn Errand.leave<M: std.Portable>(mut e: Errand<M>) {
+    if e.live { e.jobs[e.jobs.len() - 1].leave() }
+    e.live = false
+    e.sweep()
+}
+
+/// Everything that has come, and whether the work is over with it. False too
+/// when nothing is awaited.
+pub fn Errand.take<M: std.Portable>(mut e: Errand<M>, mut out: Vec<M>) -> bool {
+    if !e.live { return false }
+    let at = e.jobs.len() - 1
+    // Asked first: all that it sent before it ended is there then.
+    let over = e.jobs[at].is_over()
+    while e.jobs[at].poll() is .Some(m) { out.push(move m) }
+    if over { e.live = false }
+    e.sweep()
+    over
+}
+
+/// Join what has ended, but not what is awaited.
+priv fn Errand.sweep<M: std.Portable>(mut e: Errand<M>) {
+    if e.jobs.is_empty() { return }
+    let all = std.mem.replace(mut e.jobs, Vec.new())
+    let (last, i) = (all.len(), 0u64)
+    for job in move all {
+        i += 1
+        if job.is_over() && !(e.live && i == last) { job.end() } else { e.jobs.push(move job) }
+    }
+}
+
+/// Tell everything to stop, without waiting. The program calls this for all its
+/// errands before it ends the first, so that they stop at the same time.
+pub fn Errand.stop<M>(e: Errand<M>) { for job in e.jobs { job.leave() } }
+
+/// Has everything ended, so that `end` would not wait?
+pub fn Errand.is_over<M>(e: Errand<M>) -> bool {
+    for job in e.jobs { if !job.is_over() { return false } }
+    true
+}
+
+pub fn Errand.end<M: std.Portable>(move e: Errand<M>) {
+    e.stop()
+    let Errand { jobs, .. } = move e
+    for job in move jobs { job.end() }
+}

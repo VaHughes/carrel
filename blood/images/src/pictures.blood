@@ -164,6 +164,12 @@ pub fn Pictures.paint(mut p: Pictures, block: carrel_core.BlockIdx, area: term.R
     p.slots.modify(block.raw, { mut s => s.paint(area, mut buf) })
 }
 
+/// Has every worker ended, so that `end` would not wait?
+pub fn Pictures.is_over(p: Pictures) -> bool {
+    for job in p.jobs { if !job.is_over() { return false } }
+    true
+}
+
 /// Let go of everything, waiting for the workers to stop.
 pub fn Pictures.end(move p: Pictures) {
     let Pictures { jobs, .. } = move p

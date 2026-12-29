@@ -54,7 +54,7 @@ pub fn App.open_path(mut app: App, mut words: hyphen.Hyphenators, path: [u8]) ne
 }
 
 /// When a file was last changed, if it can be asked.
-priv fn changed_at(path: [u8]) -> Option<carrel_state.scan.Time> needs { carrel_state.Disk } {
+pub fn changed_at(path: [u8]) -> Option<carrel_state.scan.Time> needs { carrel_state.Disk } {
     match try carrel_state.modified(path, true) {
         .Ok(t) => .Some(carrel_state.scan.Time { secs: t.sec, nanos: t.nsec.to_u32() }),
         .Err(_) => .None,

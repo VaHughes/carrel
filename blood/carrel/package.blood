@@ -1,7 +1,6 @@
 Package {
     name: "carrel"
-    caps: [.Fs, .Clock, .Env, .Stdio]
-    test_caps: [.Scheduler]
+    caps: [.Fs, .Clock, .Env, .Stdio, .Tty, .Process, .Scheduler]
     deps: [
         Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }
         Dep { name: "diagram_art", source: .Path { path: "../diagrams" }, caps: [] },

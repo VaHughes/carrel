@@ -5,8 +5,12 @@
 /// the reader why nothing calls it.
 namespace program
 
-pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemStdio, carrel_state.RealDisk } {
+pub fn main() -> u8
+    needs {
+        std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Process, std.os.ExitCleanup,
+    }
+{
+    provide { carrel_state.RealDisk, std.sys.Threads.Live } {
         carrel.command.run([a.view_of().to_vec() for a in std.os.args_bytes()])
     }
 }

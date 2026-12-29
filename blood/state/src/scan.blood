@@ -181,54 +181,20 @@ pub fn walk_asking(root: [u8], stopped: () -> bool, each: (move Entry) -> bool) 
     })
 }
 
-/// A walk in the background. It is let go with `end`, which waits for the
-/// worker; `leave` first tells it to stop and does not wait.
-pub linear struct Walking {
-    priv found: std.sync.Channel<Msg>,
-    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
-    priv worker: std.sys.Thread<()>,
-}
-
-priv linear struct Work {
-    priv root: Vec<u8>,
-    priv found: std.sync.Sink<Msg>,
-    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
-}
-
-priv fn Work.release(move w: Work) {
-    let Work { found, left, .. } = move w
-    found.release()
-    left.release()
-}
-
-/// Start walking `root` and return at once.
-pub fn spawn(root: [u8]) -> Walking
+/// Start walking `root` and return at once. A walk that is left sends no `Done`.
+pub fn spawn(root: [u8]) -> carrel_state.Job<Msg>
     needs { carrel_state.Disk, std.sys.Threads } fails { carrel_state.Fault } {
-    let found = std.sync.Channel.unbounded<Msg>()
-    let left = std.sync.Shared.new(std.sync.Atomic.new(false))
-    let work = Work { root: root.to_vec(), found: found.sink(), left: left.share() }
-    match std.sys.Thread.spawn(move work, { move w => report(move w) }) {
-        .Ok(worker) => Walking { found: move found, left: move left, worker: move worker },
-        .Err(e) => {
-            let std.sys.Thread.SpawnError { arg, error } = move e
-            arg.release()
-            left.release()
-            found.release()
-            fail carrel_state.fault(.Other, "could not start a walk: $error")
-        },
-    }
+    carrel_state.start_job(root.to_vec(), { move p => report(move p) })?
 }
 
-priv fn report(move w: Work) needs { carrel_state.Disk } {
-    let Work { root, found, left } = move w
-    defer found.release()
-    defer left.release()
+priv fn report(move p: carrel_state.Post<Vec<u8>, Msg>) needs { carrel_state.Disk } {
+    defer p.release()
     let started = std.sys.Clock.now()
     let unreadable: u64 = 0
-    let whole = walk(root, { move s =>
-        if left.with({ l => l.load(.Relaxed) }) { return false }
+    let whole = walk(p.ask, { move s =>
+        if p.is_left() { return false }
         match move s {
-            .File { entry } => found.send(.Found { entry }).is_ok(),
+            .File { entry } => p.send(.Found { entry }),
             .Unreadable => {
                 unreadable += 1
                 true
@@ -236,24 +202,7 @@ priv fn report(move w: Work) needs { carrel_state.Disk } {
             .Other => true,
         }
     })
-    if whole { let _ = found.send(.Done { unreadable, elapsed_ns: std.sys.Clock.now() - started }) }
-}
-
-/// The next message if there is one yet.
-pub fn Walking.poll(w: Walking) -> Option<Msg> {
-    match w.found.try_recv() { .Ok(m) => .Some(m), .Err(_) => .None }
-}
-/// The next message, waited for; `None` once the walk is over.
-pub fn Walking.next(w: Walking) -> Option<Msg> { match try w.found.recv() { .Ok(m) => .Some(m), .Err(_) => .None } }
-pub fn Walking.leave(w: Walking) { w.left.with({ l => l.store(true, .Relaxed) }) }
-/// Has the worker ended, so that `end` would not wait?
-pub fn Walking.is_over(w: Walking) -> bool { w.worker.is_finished() }
-pub fn Walking.end(move w: Walking) {
-    w.leave()
-    let Walking { found, left, worker } = move w
-    worker.join()
-    left.release()
-    found.release()
+    if whole { let _ = p.send(.Done { unreadable, elapsed_ns: std.sys.Clock.now() - started }) }
 }
 
 /// `$XDG_CACHE_HOME/carrel`, else `~/.cache/carrel`.

@@ -1,0 +1,112 @@
+/// The document that is still arriving, for the loop.
+///
+/// Every parse is of the whole text. So what has arrived is taken in one batch,
+/// and the longer a parse takes, the longer the next one waits.
+namespace carrel.pipe
+
+/// The most that one turn takes, so that a producer that never pauses leaves
+/// time for keys and frames. What is not taken waits, and holds the producer.
+priv const MAX_CHUNKS: u64 = 1024
+priv const MAX_BYTES: u64 = 8 * 1024 * 1024
+/// How long an emptied channel is waited for once something was taken: its
+/// producer may just not have had its turn, and a short pipe is then parsed once.
+priv const REFILL_NS: u64 = 16 * carrel.pointer.MS
+
+pub linear struct Pipe {
+    /// None when it is read to its end.
+    priv from: Option<carrel.stream.Piped>,
+    /// When it was last parsed, and what that cost.
+    priv last: Option<(u64, u64)>,
+    /// There is text that the screen does not show yet.
+    priv dirty: bool,
+}
+
+/// No pipe.
+pub fn Pipe.none() -> Pipe { Pipe { from: .None, last: .None, dirty: false } }
+pub fn Pipe.new(move from: carrel.stream.Piped) -> Pipe { Pipe { from: .Some(move from), last: .None, dirty: false } }
+
+pub fn Pipe.turn(mut p: Pipe, mut app: carrel.app.App, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {
+    let .Some(from) = std.Option.take(mut p.from) else { return }
+    let got = gather(from)
+    let done = got.over || got.stop is .Some(_)
+    // Given back before asking what is on the screen, which looks at it.
+    let text = std.Option.take(mut app.piped) ?? ""
+    text.push(got.text)
+    app.piped = .Some(move text)
+    p.dirty = p.dirty || !got.text.is_empty()
+    // Behind another document it waits. Coming back parses all of it, and
+    // nothing is owed until then.
+    if !app.showing_pipe() { p.dirty = false }
+    let due = done || match p.last { .Some(l) => carrel.clocks.reparse_due(std.sys.Clock.now() - l.0, l.1), .None => true }
+    if p.dirty && due {
+        let began = std.sys.Clock.now()
+        app.reload_from(mut words, app.piped.clone() ?? "")
+        let ended = std.sys.Clock.now()
+        p.last = .Some((ended, ended - began))
+        p.dirty = false
+    }
+    if !done {
+        // It was taken out above, so there is none to end.
+        end_reader(std.mem.replace(mut p.from, .Some(move from)))
+        return
+    }
+    from.end()
+    finish(mut app, got.stop)
+}
+
+/// The pipe has ended, or was cut.
+fn finish(mut app: carrel.app.App, stop: Option<carrel.stream.Stop>) {
+    app.streaming = false
+    if stop is .Some(why) {
+        // Kept, and not only written into the label: another document may be in
+        // front, and both are made from it whenever the pipe is shown.
+        app.pipe_stop = .Some(why)
+        app.pipe_stop_unseen = true
+    }
+    // The end is the pipe's, and not of a file that was opened from it.
+    if app.showing_pipe() {
+        app.following = false
+        app.path = app.pipe_label()
+        app.announce_pipe_stop()
+    }
+}
+
+priv struct Batch { text: str, over: bool, stop: Option<carrel.stream.Stop> }
+
+priv fn gather(from: carrel.stream.Piped) -> Batch needs { std.sys.Clock } {
+    let b = Batch { text: "", over: false, stop: .None }
+    let until: Option<u64> = .None
+    for _ in 0..MAX_CHUNKS {
+        let over = from.is_over()
+        let next = from.poll()
+        if next is .None && !over && until is .Some(t) { next = from.next_within(t.saturating_sub(std.sys.Clock.now())) }
+        match next {
+            .Some(.Text(t)) => b.text.push(t),
+            .Some(.Stopped(why)) => {
+                b.stop = .Some(why)
+                return b
+            },
+            .None => {
+                b.over = over
+                return b
+            },
+        }
+        if b.text.len() >= MAX_BYTES { return b }
+        until = .Some(until ?? std.sys.Clock.now() + REFILL_NS)
+    }
+    b
+}
+
+/// How long until text that has arrived is to be parsed.
+pub fn Pipe.timeout(p: Pipe, now: u64) -> u64 {
+    if !p.dirty { return carrel.clocks.NEVER }
+    match p.last { .Some(l) => carrel.clocks.reparse_wait(now.saturating_sub(l.0), l.1), .None => 0 }
+}
+
+pub fn Pipe.stop(p: Pipe) { if p.from is .Some(f) { f.leave() } }
+pub fn Pipe.is_over(p: Pipe) -> bool { if p.from is .Some(f) { f.is_over() } else { true } }
+pub fn Pipe.end(move p: Pipe) {
+    let Pipe { from, .. } = move p
+    end_reader(move from)
+}
+priv fn end_reader(move from: Option<carrel.stream.Piped>) { match move from { .Some(f) => f.end(), .None => {} } }

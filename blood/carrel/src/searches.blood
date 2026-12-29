@@ -1,0 +1,205 @@
+/// The searches over many files that the loops run for `App`: the words typed on
+/// the file list, the tags, and who links here. Each is a value with one `turn`,
+/// which either loop's document gets alike.
+namespace carrel.searches
+
+/// How long the words must stand still before a search starts.
+pub const GREP_DEBOUNCE_NS: u64 = 150 * carrel.pointer.MS
+
+/// The words typed on the file list, looked for in every file.
+pub linear struct Grep {
+    priv job: carrel.errand.Errand<carrel_state.grep.Msg>,
+    /// Texts as the last searches read them.
+    priv views: carrel_state.grep.Views,
+    /// What the hits shown are for.
+    priv asked: Option<str>,
+    /// What was typed since, and when.
+    priv pending: Option<(str, u64)>,
+}
+
+pub fn Grep.new() -> Grep {
+    Grep { job: carrel.errand.Errand.new(), views: carrel_state.grep.Views.new(), asked: .None, pending: .None }
+}
+
+/// Is a search running, or about to?
+pub fn Grep.is_busy(g: Grep) -> bool { g.job.is_busy() || g.pending is .Some(_) }
+
+pub fn Grep.turn(mut g: Grep, mut app: carrel.app.App, now: u64) needs { carrel_state.Disk, std.sys.Threads } {
+    // Behind a document the search stands as it is, and what it still finds
+    // waits. Forgetting it would run it again on the way back, onto the hits
+    // that are there.
+    if !app.is_home() { return }
+    let q = app.home.query.clone()
+    if app.home.mode != .Search || carrel.trim(q).is_empty() {
+        g.job.leave()
+        g.asked = .None
+        g.pending = .None
+        return
+    }
+    if g.asked != Option.Some(q.clone()) {
+        let since = match g.pending { .Some(p) => if p.0 == q { p.1 } else { now }, .None => now }
+        g.pending = .Some((q.clone(), since))
+        if now - since >= GREP_DEBOUNCE_NS {
+            g.pending = .None
+            g.asked = .Some(q.clone())
+            g.job.leave()
+            match try carrel_state.grep.spawn(app.home.entries, q, 0, g.views) {
+                .Ok(job) => g.job.begin(move job),
+                .Err(e) => app.set_note(e.text),
+            }
+        }
+    }
+    let news: Vec<carrel_state.grep.Msg> = []
+    let _ = g.job.take(mut news)
+    for m in move news {
+        match move m {
+            .Found { hit, .. } => app.home.hits.push(hit),
+            .Done { capped, .. } => {
+                app.home.grep_done = true
+                app.home.grep_capped = capped
+            },
+        }
+    }
+}
+
+pub fn Grep.stop(g: Grep) { g.job.stop() }
+pub fn Grep.is_over(g: Grep) -> bool { g.job.is_over() }
+pub fn Grep.end(move g: Grep) {
+    let Grep { job, views, .. } = move g
+    job.end()
+    views.release()
+}
+
+/// The tags of every document, while `App.tags` is `.Wanted`.
+pub linear struct TagScan {
+    priv job: carrel.errand.Errand<carrel_state.tags.Msg>,
+    priv found: Vec<carrel_state.tags.Tagged>,
+}
+
+pub fn TagScan.new() -> TagScan { TagScan { job: carrel.errand.Errand.new(), found: [] } }
+pub fn TagScan.is_busy(t: TagScan) -> bool { t.job.is_busy() }
+
+/// Read, and once it is done open the page of tags.
+pub fn TagScan.turn(mut t: TagScan, mut app: carrel.app.App, mut words: hyphen.Hyphenators)
+    needs { carrel_state.Disk, std.sys.Threads } {
+    if !(app.tags is .Wanted) {
+        // The reader moved on, and withdrew it.
+        t.job.leave()
+        t.found.clear()
+        return
+    }
+    if !t.job.is_busy() {
+        // The list, in front or behind the document. A file opened by its name
+        // has none, and its folder is walked.
+        let source: carrel_state.tags.Source = if app.has_home {
+            // Half a folder's tags are not all of them.
+            if app.is_home() && app.home.scanning { return }
+            .Entries { entries: app.home.entries.clone() }
+        } else if app.root() is .Some(root) {
+            .Walk { root }
+        } else {
+            app.tags = .Idle
+            return
+        }
+        t.found.clear()
+        match try carrel_state.tags.spawn(source, if app.has_home { app.home.show_titles } else { app.titles }, 0) {
+            .Ok(job) => t.job.begin(move job),
+            .Err(_) => {
+                unfinished(mut app)
+                return
+            },
+        }
+    }
+    let news: Vec<carrel_state.tags.Msg> = []
+    let over = t.job.take(mut news)
+    let done: Option<(u64, bool)> = .None
+    for m in move news {
+        match move m {
+            .Found { doc, .. } => t.found.push(doc),
+            .Done { read, capped, .. } => { done = .Some((read, capped)) },
+        }
+    }
+    let .Some(d) = done else {
+        if over { unfinished(mut app) }
+        return
+    }
+    t.job.leave()
+    let index = carrel_state.tags.Index { tagged: std.mem.take(mut t.found), read: d.0, capped: d.1 }
+    app.tags = .Ready { index }
+    let _ = carrel.app.update(mut app, mut words, .Do(.HomeOpenTags))
+}
+
+/// Not "no tags": it is not known, and that is what is said.
+priv fn unfinished(mut app: carrel.app.App) {
+    app.tags = .Idle
+    app.set_note("could not finish reading tags — press # to try again")
+}
+
+pub fn TagScan.stop(t: TagScan) { t.job.stop() }
+pub fn TagScan.is_over(t: TagScan) -> bool { t.job.is_over() }
+pub fn TagScan.end(move t: TagScan) {
+    let TagScan { job, .. } = move t
+    job.end()
+}
+
+/// Who links to the open document, while that pane is up.
+pub linear struct BacklinkScan {
+    priv job: carrel.errand.Errand<carrel_state.links.Msg>,
+    priv started_for: Option<Vec<u8>>,
+}
+
+pub fn BacklinkScan.new() -> BacklinkScan { BacklinkScan { job: carrel.errand.Errand.new(), started_for: .None } }
+pub fn BacklinkScan.is_busy(b: BacklinkScan) -> bool { b.job.is_busy() }
+
+pub fn BacklinkScan.turn(mut b: BacklinkScan, mut app: carrel.app.App) needs { carrel_state.Disk, std.sys.Threads } {
+    if app.backlinks is .None {
+        b.job.leave()
+        b.started_for = .None
+        return
+    }
+    let .Some(file) = app.file.clone() else { return }
+    if match b.started_for { .Some(f) => !std.bytes.eq(f, file), .None => true } {
+        // Both resolved, so that a file is known under either whatever way each
+        // was spelled.
+        let near = resolved(carrel_state.path.parent_or_dot(file))
+        let root = resolved(searched_for(file, app.root()))
+        app.backlinks = .Some(carrel.app.Backlinks { root: .Some(root.clone()) })
+        b.started_for = .Some(file.clone())
+        b.job.leave()
+        match try carrel_state.links.spawn_under(near, root, file, 0) {
+            .Ok(job) => b.job.begin(move job),
+            .Err(_) => { app.backlinks = .Some(carrel.app.Backlinks { root: .Some(root), done: true }) },
+        }
+        return
+    }
+    if !b.job.is_busy() { return }
+    let news: Vec<carrel_state.links.Msg> = []
+    let over = b.job.take(mut news)
+    let .Some(pane) = std.Option.take(mut app.backlinks) else { return }
+    for m in move news {
+        match move m {
+            .Found { hit, .. } => pane.rows.push(hit),
+            .Capped { .. } => { pane.capped = true },
+            .Done { .. } => { pane.done = true },
+        }
+    }
+    if over { pane.done = true }
+    app.backlinks = .Some(move pane)
+}
+
+priv fn resolved(path: [u8]) -> Vec<u8> needs { carrel_state.Disk } { (try carrel_state.canonicalize(path)).ok() ?? path.to_vec() }
+
+/// Where documents that link to `file` are looked for: in the folder being read,
+/// when the file is inside it, else in the file's own. A README two folders up
+/// links here as surely as a neighbor does.
+fn searched_for(file: [u8], library: Option<Vec<u8>>) -> Vec<u8> needs { carrel_state.Disk } {
+    if library is .Some(root) && !carrel_state.links.escapes_root(root, file) { return root.clone() }
+    carrel_state.path.parent_or_dot(file)
+}
+
+pub fn BacklinkScan.stop(b: BacklinkScan) { b.job.stop() }
+pub fn BacklinkScan.is_over(b: BacklinkScan) -> bool { b.job.is_over() }
+pub fn BacklinkScan.end(move b: BacklinkScan) {
+    let BacklinkScan { job, .. } = move b
+    job.end()
+}

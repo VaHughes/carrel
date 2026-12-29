@@ -1,0 +1,136 @@
+/// The drawings and the pictures of the open document, which arrive while it is
+/// read. An arrival is one more layout, and the place on the screen is kept as
+/// it is through any other.
+namespace carrel.art
+
+/// One diagram's answer: the drawing, or which limit kept its source there.
+pub struct Reply { pub block: carrel_core.BlockIdx, pub drawn: std.Result<Vec<str>, diagram_art.Refused> }
+
+/// What may be spent on the diagrams of one document.
+@derive(Copy)
+pub struct Budget { pub cells: u64, pub ns: u64 }
+priv const BUDGET: Budget = Budget { cells: diagram_art.MAX_DOC_ART_CELLS, ns: diagram_art.RENDER_BUDGET_MS * carrel.pointer.MS }
+
+/// Draws the diagrams on a thread, in the document's order.
+pub linear struct Diagrams {
+    priv job: carrel.errand.Errand<Reply>,
+    /// The parse that was asked for, by `App.parses`. The file would not do:
+    /// a pipe has none, and one file is read many times.
+    priv asked: Option<u64>,
+}
+
+pub fn Diagrams.new() -> Diagrams { Diagrams { job: carrel.errand.Errand.new(), asked: .None } }
+pub fn Diagrams.is_busy(d: Diagrams) -> bool { d.job.is_busy() }
+
+pub fn Diagrams.turn(mut d: Diagrams, mut app: carrel.app.App, mut words: hyphen.Hyphenators)
+    needs { std.sys.Threads, std.sys.Clock } {
+    if app.is_home() {
+        // Closed. The next document is asked for anew, also if it is the same.
+        d.job.leave()
+        d.asked = .None
+        return
+    }
+    let parse = app.parses
+    if d.asked != Option.Some(parse) {
+        d.asked = .Some(parse)
+        d.job.leave()
+        let plan = carrel.diagrams.plan(app.doc)
+        for r in plan.refused { app.diagram_refused.insert(r.block, r.why) }
+        if !plan.requests.is_empty()
+            && (try carrel_state.start_job(plan.requests, { move p => draw(move p) })).ok() is .Some(job) { d.job.begin(move job) }
+    }
+    let news: Vec<Reply> = []
+    let _ = d.job.take(mut news)
+    let changed = false
+    for r in move news {
+        match r.drawn {
+            .Ok(art) => {
+                app.diagram_art.insert(r.block, art.clone())
+                changed = true
+            },
+            // Said under the block, which takes no row more.
+            .Err(why) => { let _ = app.diagram_refused.insert(r.block, why) },
+        }
+    }
+    if changed { app.relayout(mut words) }
+}
+
+priv fn draw(move p: carrel_state.Post<Vec<carrel.diagrams.Request>, Reply>) needs { std.sys.Clock } {
+    draw_all(p.ask, BUDGET, { => std.sys.Clock.now() }, { move r => p.send(move r) })
+    p.release()
+}
+
+/// Draw `requests` until `budget` is spent, and answer the rest without. One
+/// that is no drawing is not answered. `send` says whether anybody listens.
+fn draw_all(requests: [carrel.diagrams.Request], budget: Budget, clock: () -> u64, send: (move Reply) -> bool) {
+    let began = clock()
+    let cells: u64 = 0
+    let spent = false
+    for r in requests {
+        spent = spent || clock() - began > budget.ns
+        let drawn: std.Result<Vec<str>, diagram_art.Refused> = if spent { .Err(.Budget) } else { try diagram_art.render(r.source) }
+        if drawn is .Ok(lines) {
+            for l in lines { for _ in l.chars() { cells += 1 } }
+            if cells > budget.cells {
+                spent = true
+                drawn = .Err(.Budget)
+            }
+        }
+        if drawn is .Err(.NotDrawable) { continue }
+        if !send(Reply { block: r.block, drawn }) { return }
+    }
+}
+
+pub fn Diagrams.stop(d: Diagrams) { d.job.stop() }
+pub fn Diagrams.is_over(d: Diagrams) -> bool { d.job.is_over() }
+pub fn Diagrams.end(move d: Diagrams) {
+    let Diagrams { job, .. } = move d
+    job.end()
+}
+
+/// What the pictures that are there were asked for by.
+priv struct Synced { parse: u64, key: carrel.images.SyncKey }
+
+/// Keeps the pictures those of the open document.
+pub struct Gallery { priv synced: Option<Synced> = .None }
+
+pub fn Gallery.new() -> Gallery { Gallery {} }
+
+pub fn Gallery.turn(mut g: Gallery, mut pictures: images.Pictures, mut app: carrel.app.App, mut words: hyphen.Hyphenators)
+    needs { carrel_state.Disk, std.sys.Threads } {
+    if app.is_home() {
+        // The document is closed, and opened again it is judged anew.
+        g.synced = .None
+        return
+    }
+    let parse = app.parses
+    let key = carrel.images.sync_key(app)
+    let same = g.synced is .Some(was) && was.parse == parse && was.key.file == key.file && was.key.root == key.root
+    if !(same && g.synced is .Some(was) && was.key.consents == key.consents) {
+        let caps = images.DecodeCaps.for_terminal(app.cols.to_u32() * pictures.picker().font.width.to_u32())
+        if !same {
+            g.synced = .Some(Synced { parse, key })
+            pictures.restart(carrel.images.plan(mut app, mut words), caps)
+        } else if !pictures.is_busy() {
+            // An answer: those pictures alone, and the others stay. While a
+            // worker runs it is not known what is left to spend.
+            g.synced = .Some(Synced { parse, key })
+            pictures.add(carrel.images.plan_consented(mut app), caps)
+        }
+    }
+    let changed = false
+    for n in pictures.poll() {
+        match n {
+            .Arrived { block, width, height } => {
+                app.image_dims.insert(block, carrel.app.Pixels { w: width, h: height })
+                changed = true
+            },
+            .Failed { block, path, why } => {
+                let said = "${carrel.plain.shown(path)}: $why"
+                app.image_errors.insert(block, said.clone())
+                app.note = .Some(said)
+            },
+        }
+    }
+    if changed { app.relayout(mut words) }
+}

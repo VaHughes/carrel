@@ -285,7 +285,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - Left out on purpose: the loaders of single config keys (`load_all_in` has
   them all), and `save_theme(name)` and `save_cache(root)`, which write to the
   real folders without the caller naming one.
-- A walk on another thread (`scan.Walking`) must be ended, and ending waits for
+- A walk on another thread (a `carrel_state.Job`) must be ended, and ending waits for
   the folder being read. Rust drops the receiver and does not wait.
 - `Job` is a search on a thread: backlinks, grep, tags. Blood joins every
   thread, so a search nobody wants is let go in two steps: `leave` sets a flag

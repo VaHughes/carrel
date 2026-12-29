@@ -275,14 +275,18 @@ priv fn report(move w: Work) needs { std.os.Libc } {
 
 /// The next chunk if there is one yet.
 pub fn Piped.poll(p: Piped) -> Option<Chunk> { p.chunks.try_recv().ok() }
+/// The next chunk, waited for a while.
+pub fn Piped.next_within(p: Piped, ns: u64) -> Option<Chunk> { p.chunks.recv_timeout(ns).ok() }
 /// The next chunk, waited for; `None` at the end.
 pub fn Piped.next(p: Piped) -> Option<Chunk> { (try p.chunks.recv()).ok() }
 /// Is everything read and sent?
 pub fn Piped.is_over(p: Piped) -> bool { p.worker.is_finished() }
+/// Tell the reader to stop, without waiting.
+pub fn Piped.leave(p: Piped) { p.left.with({ l => l.store(true, .Relaxed) }) }
 /// Stop reading, wherever the pipe is.
 pub fn Piped.end(move p: Piped) {
+    p.leave()
     let Piped { chunks, left, worker } = move p
-    left.with({ l => l.store(true, .Relaxed) })
     chunks.close()
     worker.join()
     left.release()
