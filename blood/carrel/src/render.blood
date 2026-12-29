@@ -61,6 +61,11 @@ priv fn draw_frame(
         draw_lightbox(app, theme, mut pictures, mut frame, mut painted.targets)
         return
     }
+    // They cover all of it, so in a small one nothing else is drawn first.
+    if (app.notes.pane is .Some(_) || app.notes.draft is .Some(_)) && (area.width < 12 || area.height < 5) {
+        draw_notes(app, theme, mut words, mut frame, mut painted.targets)
+        return
+    }
     if area.width < 2 || area.height < (if app.is_home() { 3u16 } else { 2u16 }) {
         put(mut frame, 0, 0, "carrel: window too small", area.width, theme.status())
         return

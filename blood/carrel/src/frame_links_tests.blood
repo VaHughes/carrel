@@ -1,0 +1,45 @@
+/// What the terminal is handed for a link. From the tests of `render.rs`.
+namespace carrel.frames
+
+test "a wikilink is a hyperlink when its note was found" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        let r = carrel.fixture.reader("see [[Known]] and [[Unknown]] and [[Known#A part]]\n", 60, 8)
+        let known = std.bytes.of_str("/tmp/Known.md")
+        r.app.wiki.insert(carrel_core.LinkId { raw: 0 }, known.clone())
+        r.app.wiki.insert(carrel_core.LinkId { raw: 2 }, known)
+        let links = shot(mut r).painted.links
+        assert links.len() == 2
+        assert links[0].url == "file:///tmp/Known.md" && links[0].text == "Known"
+        // A part goes with its file.
+        assert links[1].url == "file:///tmp/Known.md#A%20part"
+
+        // `file://Known.md` would name a machine.
+        r.app.wiki.insert(carrel_core.LinkId { raw: 0 }, std.bytes.of_str("notes/Known.md"))
+        let url = shot(mut r).painted.links[0].url
+        assert url.starts_with("file:///") && url.ends_with("/notes/Known.md")
+    }
+}
+
+/// One with a scheme goes as written, and a file as its own address with the
+/// part. None of `gone.md`, `sub/x.md` and `#heading` says anything to a
+/// terminal, which knows no folder to look in.
+test "a hyperlink is an address that a terminal can open or is not sent" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel_state.make_dirs(carrel.temp.at(d, "sub"))?
+            carrel.temp.put(carrel.temp.at(d, "d2.md"), "# Sec\n")?
+            carrel.temp.put(carrel.temp.at(d, "sub/x y.md"), "x\n")?
+            let file = carrel.temp.at(d, "doc.md")
+            carrel.temp.put(file, std.bytes.of_str("# Here\n\n[a](d2.md) [b](d2.md#sec) [c](<sub/x y.md>) [d](sub/x%20y.md#L3) [gone](gone.md) [frag](#here) [nope](d2.md#nope) [up](../outside.md) [web](https://e.com/p#f) [mail](mailto:a@e.com)\n"))?
+            let r = carrel.fixture.at_home(d, [], 120, 12)
+            r.app.open_path(mut r.words, file)?
+            let got = ""
+            let root = carrel.ansi.osc8_file_uri(d)
+            assert root.starts_with("file:///")
+            for l in shot(mut r).painted.links { got.push("${l.text} ${l.url.replace(root, "ROOT")}\n") }
+            assert got == "a ROOT/d2.md\nb ROOT/d2.md#sec\nc ROOT/sub/x%20y.md\nd ROOT/sub/x%20y.md#L3\nnope ROOT/d2.md#nope\nweb https://e.com/p#f\nmail mailto:a@e.com\n"
+            // The others are still links to carrel.
+            assert r.app.doc.links.len() == 10
+        }?
+    }
+}
