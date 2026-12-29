@@ -1,0 +1,157 @@
+/// Cells as bytes: what ratatui-crossterm 0.1.2 writes through crossterm
+/// 0.29.0 for the same cells, to the byte.
+///
+/// One thing is left out. With `NO_COLOR` set crossterm drops the parameters
+/// of a color sequence and writes `ESC [ ; m`, which resets every attribute;
+/// carrel's own monochrome styles ask for no color, so no frame of its has one.
+namespace term
+
+/// Begin and end one synchronized update, DEC mode 2026: the terminal shows
+/// nothing in between.
+pub const SYNC_ON: str = "\x1b[?2026h"
+pub const SYNC_OFF: str = "\x1b[?2026l"
+pub const PASTE_ON: str = "\x1b[?2004h"
+pub const PASTE_OFF: str = "\x1b[?2004l"
+pub const ALT_SCREEN_ON: str = "\x1b[?1049h"
+pub const ALT_SCREEN_OFF: str = "\x1b[?1049l"
+pub const CURSOR_ON: str = "\x1b[?25h"
+pub const CURSOR_OFF: str = "\x1b[?25l"
+/// Clicks, drags, motion with no button held, and both wide encodings.
+pub const MOUSE_ON: str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h"
+pub const MOUSE_OFF: str = "\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
+const CLEAR: str = "\x1b[2J"
+
+/// `from` and the seven colors after it, 90 on for the bright ones: the short
+/// spelling the hyperlink pass uses.
+priv fn push_short(mut o: std.bytes.Bytes, c: Color, shift: u8) {
+    match c {
+        .Rgb { r, g, b } => push_rgb(mut o, 38 + shift, r, g, b)
+        .Indexed(i) => push_indexed(mut o, 38 + shift, i)
+        .Reset => o.push_u64((39 + shift).to_u64())
+        _ => {
+            let n = named(c)
+            o.push_u64((if n < 8 { 30 + n + shift } else { 82 + n + shift }).to_u64())
+        }
+    }
+}
+
+/// The place of a named color in the terminal's sixteen.
+priv fn named(c: Color) -> u8 {
+    match c {
+        .Black => 0, .Red => 1, .Green => 2, .Yellow => 3, .Blue => 4, .Magenta => 5, .Cyan => 6, .Gray => 7,
+        .DarkGray => 8, .LightRed => 9, .LightGreen => 10, .LightYellow => 11, .LightBlue => 12,
+        .LightMagenta => 13, .LightCyan => 14, .White => 15,
+        _ => 0,
+    }
+}
+
+priv fn push_rgb(mut o: std.bytes.Bytes, kind: u8, r: u8, g: u8, b: u8) {
+    o.push_u64(kind.to_u64())
+    o.push_str(";2;")
+    o.push_u64(r.to_u64())
+    o.push_byte(';')
+    o.push_u64(g.to_u64())
+    o.push_byte(';')
+    o.push_u64(b.to_u64())
+}
+
+priv fn push_indexed(mut o: std.bytes.Bytes, kind: u8, i: u8) {
+    o.push_u64(kind.to_u64())
+    o.push_str(";5;")
+    o.push_u64(i.to_u64())
+}
+
+/// A color as crossterm spells it: `kind` is 38 for the text, 48 for the
+/// ground and 58 for the underline, and a named color is an indexed one.
+priv fn push_color(mut o: std.bytes.Bytes, kind: u8, c: Color) {
+    match c {
+        .Rgb { r, g, b } => push_rgb(mut o, kind, r, g, b)
+        .Indexed(i) => push_indexed(mut o, kind, i)
+        .Reset => o.push_u64((kind + 1).to_u64())
+        _ => push_indexed(mut o, kind, named(c))
+    }
+}
+
+priv fn push_attr(mut o: std.bytes.Bytes, code: u64) {
+    o.push_str("\x1b[")
+    o.push_u64(code)
+    o.push_byte('m')
+}
+
+/// Move the cursor to a cell.
+pub fn push_move(mut o: std.bytes.Bytes, x: u16, y: u16) {
+    o.push_str("\x1b[")
+    o.push_u64(y.to_u64() + 1)
+    o.push_byte(';')
+    o.push_u64(x.to_u64() + 1)
+    o.push_byte('H')
+}
+
+priv fn push_modifiers(mut o: std.bytes.Bytes, from: Modifier, to: Modifier) {
+    let gone = from.without(to)
+    if gone.contains(REVERSED) { push_attr(mut o, 27) }
+    // Bold and dim have one code between them for off, so what stays of the
+    // two is said again.
+    let intensity = gone.contains(BOLD) || gone.contains(DIM)
+    if intensity {
+        push_attr(mut o, 22)
+        if to.contains(DIM) { push_attr(mut o, 2) }
+        if to.contains(BOLD) { push_attr(mut o, 1) }
+    }
+    if gone.contains(ITALIC) { push_attr(mut o, 23) }
+    if gone.contains(UNDERLINED) { push_attr(mut o, 24) }
+    if gone.contains(CROSSED_OUT) { push_attr(mut o, 29) }
+    if gone.contains(HIDDEN) { push_attr(mut o, 28) }
+    if gone.contains(SLOW_BLINK) || gone.contains(RAPID_BLINK) { push_attr(mut o, 25) }
+
+    let come = to.without(from)
+    if come.contains(REVERSED) { push_attr(mut o, 7) }
+    if come.contains(BOLD) && !intensity { push_attr(mut o, 1) }
+    if come.contains(ITALIC) { push_attr(mut o, 3) }
+    if come.contains(UNDERLINED) { push_attr(mut o, 4) }
+    if come.contains(DIM) && !intensity { push_attr(mut o, 2) }
+    if come.contains(CROSSED_OUT) { push_attr(mut o, 9) }
+    if come.contains(HIDDEN) { push_attr(mut o, 8) }
+    if come.contains(SLOW_BLINK) { push_attr(mut o, 5) }
+    if come.contains(RAPID_BLINK) { push_attr(mut o, 6) }
+}
+
+/// What the terminal was last told, and where its cursor is thought to be.
+@derive(Copy)
+priv struct Pen { fg: Color, bg: Color, underline: Color, modifier: Modifier, at: Option<At> }
+
+priv fn push_cell(mut o: std.bytes.Bytes, mut pen: Pen, x: u16, y: u16, c: view Cell) {
+    // One column on from the last cell, however wide that one was: the diff
+    // jumps over what a wide cell covers, and the jump lands here.
+    let follows = if pen.at is .Some(p) { p.y == y && p.x.to_u32() + 1 == x.to_u32() } else { false }
+    if !follows { push_move(mut o, x, y) }
+    pen.at = .Some(At { x: x, y: y })
+    if c.modifier != pen.modifier {
+        push_modifiers(mut o, pen.modifier, c.modifier)
+        pen.modifier = c.modifier
+    }
+    if c.fg != pen.fg || c.bg != pen.bg {
+        o.push_str("\x1b[")
+        push_color(mut o, 38, c.fg)
+        o.push_byte(';')
+        push_color(mut o, 48, c.bg)
+        o.push_byte('m')
+        pen.fg = c.fg
+        pen.bg = c.bg
+    }
+    if c.underline_color != pen.underline {
+        o.push_str("\x1b[")
+        push_color(mut o, 58, c.underline_color)
+        o.push_byte('m')
+        pen.underline = c.underline_color
+    }
+    o.push_str(c.symbol)
+}
+
+/// Append what turns a terminal showing `prev` into one showing `next`, and
+/// puts its colors and attributes back.
+pub fn push_diff(mut o: std.bytes.Bytes, prev: Buffer, next: Buffer) {
+    let pen = Pen { fg: .Reset, bg: .Reset, underline: .Reset, modifier: PLAIN, at: .None }
+    each_change(prev, next, { x, y, c => push_cell(mut o, mut pen, x, y, c) })
+    o.push_str("\x1b[39m\x1b[49m\x1b[59m\x1b[0m")
+}

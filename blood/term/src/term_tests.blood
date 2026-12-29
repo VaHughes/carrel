@@ -1,0 +1,121 @@
+namespace term
+
+test "a later style wins and an attribute is on or off" {
+    let s = Style.new().fg(.Red).add(BOLD.union(DIM)).remove(DIM)
+    assert s.add_modifier == BOLD
+    assert s.sub_modifier == DIM
+    let t = s.patch(Style.new().bg(.Blue).add(DIM).remove(BOLD))
+    assert t.fg == .Some(.Red)
+    assert t.bg == .Some(.Blue)
+    assert t.add_modifier == DIM
+    assert t.sub_modifier == BOLD
+}
+
+test "a string stops at the edge and before half a wide character" {
+    let b = Buffer.empty(Rect.new(0, 0, 6, 2))
+    assert b.set_string(0, 0, "ab日本語", 99, Style.new()) == At { x: 6, y: 0 }
+    assert b.symbol(2, 0) == "日"
+    assert b.symbol(3, 0) == " "
+    assert b.set_string(1, 1, "ab日本語", 99, Style.new()) == At { x: 5, y: 1 }
+    assert b.set_string(0, 1, "wide", 2, Style.new()) == At { x: 2, y: 1 }
+    // Controls and what has no width are left out.
+    assert b.set_string(0, 0, "a\x1b\tb\u{200B}c", 99, Style.new()) == At { x: 3, y: 0 }
+}
+
+test "painting outside the buffer does nothing" {
+    let b = Buffer.empty(Rect.new(0, 0, 3, 1))
+    assert b.set_string(9, 0, "x", 9, Style.new()) == At { x: 9, y: 0 }
+    let _ = b.set_string(0, 5, "x", 9, Style.new())
+    b.set_style(Rect.new(2, 0, 65535, 65535), Style.new().bg(.Red))
+    assert b.symbol(0, 0) == " "
+    if b.cell(2, 0) is .Some(c) { assert c.bg == .Red }
+    if b.cell(1, 0) is .Some(c) { assert c.bg == .Reset }
+    assert b.cell(3, 0).is_none()
+}
+
+test "a style leaves the text and what it does not name" {
+    let b = Buffer.empty(Rect.new(0, 0, 3, 1))
+    let _ = b.set_string(0, 0, "abc", 9, Style.new().fg(.Red).add(BOLD))
+    b.set_style(Rect.new(1, 0, 1, 1), Style.new().bg(.Blue).add(REVERSED))
+    let .Some(c) = b.cell(1, 0) else { return }
+    assert c.symbol == "b"
+    assert c.fg == .Red
+    assert c.bg == .Blue
+    assert c.modifier == BOLD.union(REVERSED)
+}
+
+test "a frame like the last one writes no cell" {
+    let s = Screen.new(10, 2)
+    let paint = std.bytes.Bytes.new()
+    for _ in 0..2 {
+        paint.clear()
+        s.begin(10, 2, mut paint)
+        let _ = s.frame.set_string(0, 0, "still ⚠\u{FE0F}", 10, Style.new())
+        s.finish([], mut paint)
+    }
+    assert paint.to_str()? == "$SYNC_ON$PASTE_ON\x1b[39m\x1b[49m\x1b[59m\x1b[0m$CURSOR_OFF$SYNC_OFF"
+    assert s.shown().symbol(0, 0) == "s"
+    assert s.frame.symbol(0, 0) == " "
+}
+
+priv fn painted_links(mut s: Screen, cols: u16, links: [Link]) -> bool {
+    let o = std.bytes.Bytes.new()
+    s.begin(cols, 24, mut o)
+    s.finish(links, mut o)
+    let text = o.to_str() ?? ""
+    text.contains("\x1b]8;;") || (links.len == 0 && !text.contains("\x1b]8;;"))
+}
+
+priv fn link(x: u16, text: str) -> Link { Link { text: text.clone(), ..Link.new(x, 2, 4, "https://example.com/") } }
+
+/// The Rust `hyperlinks_are_sent_when_they_change_and_not_again`, through
+/// whole frames.
+test "hyperlinks are sent when they change and not again" {
+    let s = Screen.new(80, 24)
+    let a = [link(3, "word")]
+    assert painted_links(mut s, 80, a)
+    assert !painted_links(mut s, 80, a)
+    assert !painted_links(mut s, 80, a)
+    // The same links at another size: every cell is redrawn.
+    assert painted_links(mut s, 81, a)
+    // A link moved, restyled or reworded is another list.
+    assert painted_links(mut s, 81, [link(4, "word")])
+    assert painted_links(mut s, 81, [link(4, "ward")])
+    // None left, then back: both are changes.
+    assert painted_links(mut s, 81, [])
+    assert painted_links(mut s, 81, a)
+    assert !painted_links(mut s, 81, a)
+    // A forced redraw forgets what was sent.
+    let o = std.bytes.Bytes.new()
+    s.clear(mut o)
+    assert painted_links(mut s, 81, a)
+}
+
+priv fn sent(text: str) -> str {
+    let o = std.bytes.Bytes.new()
+    push_clipboard(mut o, text)
+    o.to_str() ?? ""
+}
+
+test "the clipboard gets RFC 4648 base64" {
+    assert sent("") == "\x1b]52;c;\x07"
+    assert sent("f") == "\x1b]52;c;Zg==\x07"
+    assert sent("fo") == "\x1b]52;c;Zm8=\x07"
+    assert sent("foo") == "\x1b]52;c;Zm9v\x07"
+    assert sent("foobar") == "\x1b]52;c;Zm9vYmFy\x07"
+    assert sent("\u{FFEE}ø") == "\x1b]52;c;77+uw7g=\x07"
+}
+
+test "the Esc key is told from a sequence by what comes with it" {
+    let d = Decoder.new()
+    let got: Vec<Event> = []
+    d.feed(b"\x1b", false, mut got)
+    assert got.len() == 1
+    got.clear()
+    d.feed(b"\x1b", true, mut got)
+    d.feed(b"[1;", false, mut got)
+    assert got.is_empty()
+    d.feed(b"5C", false, mut got)
+    assert got.len() == 1
+    assert got[0] == .Key { key: .Right, mods: CONTROL, kind: .Press }
+}

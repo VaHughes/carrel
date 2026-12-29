@@ -1,0 +1,184 @@
+// Scripts of frames and of input, run, and what came of them spelled the way
+// `tools/oracle` spells the Rust's. The oracle's program is built from this
+// file too, which is why its functions are public.
+namespace term
+
+priv fn nib(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+priv fn unhex(s: view str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        b.push_byte(nib(s.byte(i)) * 16 + nib(s.byte(i + 1)))
+        i += 2
+    }
+    b
+}
+priv fn text(s: view str) -> str { unhex(s).to_str() ?? "BAD" }
+priv fn push_hexed(mut o: std.bytes.Bytes, b: [u8]) { for i in 0..b.len { o.push_hex(b[i].to_u64(), 2, .Lower) } }
+priv fn num(s: view str) -> u64 { std.num.parse_u64(s) ?? 0 }
+priv fn n16(s: view str) -> u16 { num(s).to_u16() }
+
+priv fn color(s: view str) -> Color {
+    let rest = s[1..].clone()
+    match s.byte(0) {
+        'r' => .Reset,
+        'n' => [
+            Color.Black, .Red, .Green, .Yellow, .Blue, .Magenta, .Cyan, .Gray, .DarkGray, .LightRed,
+            .LightGreen, .LightYellow, .LightBlue, .LightMagenta, .LightCyan, .White,
+        ][num(rest)],
+        'i' => .Indexed(num(rest).to_u8()),
+        _ => {
+            let b = unhex(rest)
+            rgb(b.view_of()[0], b.view_of()[1], b.view_of()[2])
+        }
+    }
+}
+priv fn opt(s: view str) -> Option<Color> { if s == "-" { .None } else { .Some(color(s)) } }
+priv fn style(s: view str) -> Style {
+    let f = s.to_owned().split(",")
+    Style {
+        fg: opt(f[0]), bg: opt(f[1]), underline_color: opt(f[2]),
+        add_modifier: Modifier { bits: n16(f[3]) }, sub_modifier: Modifier { bits: n16(f[4]) },
+    }
+}
+
+priv fn paint(mut s: Screen, f: [str], mut links: Vec<Link>) {
+    match f[0].byte(0) {
+        'S' => { let _ = s.frame.set_string(n16(f[1]), n16(f[2]), text(f[5]), num(f[3]), style(f[4])) }
+        'T' => s.frame.set_style(Rect.new(n16(f[1]), n16(f[2]), n16(f[3]), n16(f[4])), style(f[5]))
+        'C' => if n16(f[1]) + 3 <= s.frame.area.width { s.frame.set_symbol(n16(f[1]), n16(f[2]), text(f[3])) }
+        'D' => {
+            let d: DiffOption = if f[3] == "s" { .Skip } else if f[3] == "a" { .AlwaysUpdate } else { .ForcedWidth(n16(f[3])) }
+            if n16(f[1]) + 3 <= s.frame.area.width { s.frame.set_diff(n16(f[1]), n16(f[2]), d) }
+        }
+        _ => links.push(Link.new(n16(f[1]), n16(f[2]), n16(f[3]), text(f[4])))
+    }
+}
+
+pub fn oracle_frames(all: str, mut o: std.bytes.Bytes) {
+    let s = Screen.new(1, 1)
+    let size = Size { cols: 1, rows: 1 }
+    let out = std.bytes.Bytes.new()
+    let ops: Vec<str> = []
+    let lines = all.split("\n")
+    for line in lines {
+        if line.is_empty() { continue }
+        let f = line.split(" ")
+        match line.byte(0) {
+            'N' => {
+                size = Size { cols: n16(f[1]), rows: n16(f[2]) }
+                s = Screen.new(size.cols, size.rows)
+                out.clear()
+                o.push_str("N\n")
+            }
+            'R' => { size = Size { cols: n16(f[1]), rows: n16(f[2]) } }
+            'X' => {
+                s.fit(size.cols, size.rows, mut out)
+                s.clear(mut out)
+            }
+            'E' => {
+                s.begin(size.cols, size.rows, mut out)
+                let links: Vec<Link> = []
+                for op in ops {
+                    let g = op.split(" ")
+                    paint(mut s, g.view_of(), mut links)
+                }
+                ops.clear()
+                let settled: Vec<Link> = []
+                for l in links { settle_link(s.frame, l.clone(), mut settled) }
+                s.finish(settled.view_of(), mut out)
+                push_hexed(mut o, out.view_of())
+                o.push_byte('\n')
+                out.clear()
+            }
+            _ => ops.push(line.clone())
+        }
+    }
+}
+
+priv fn key_name(mut o: std.bytes.Bytes, k: Key) {
+    match k {
+        .Char(c) => { o.push_byte('c'); o.push_u64(c.to_u64()) }
+        .F(n) => { o.push_byte('f'); o.push_u64(n.to_u64()) }
+        .Other(n) => { o.push_byte('o'); o.push_u64(n.to_u64()) }
+        _ => o.push_str(std.text.lower("$k").replace("key.", ""))
+    }
+}
+priv fn show(mut o: std.bytes.Bytes, e: view Event) {
+    match e {
+        .Key { key, mods, kind } => {
+            o.push_byte('K')
+            key_name(mut o, key)
+            o.push_byte('/')
+            o.push_u64(mods.bits.to_u64())
+            o.push_str(if kind == .Press { "/1 " } else if kind == .Repeat { "/2 " } else { "/3 " })
+        }
+        .Mouse { kind, x, y, mods } => {
+            o.push_byte('M')
+            match kind {
+                .Down(b) => { o.push_str("down"); button(mut o, b) }
+                .Up(b) => { o.push_str("up"); button(mut o, b) }
+                .Drag(b) => { o.push_str("drag"); button(mut o, b) }
+                .Moved => o.push_str("moved")
+                .ScrollDown => o.push_str("sd")
+                .ScrollUp => o.push_str("su")
+                .ScrollLeft => o.push_str("sl")
+                .ScrollRight => o.push_str("sr")
+            }
+            o.push_str("/${x}/${y}/${mods.bits} ")
+        }
+        .Paste(s) => {
+            o.push_byte('P')
+            push_hexed(mut o, std.bytes.of_str(s))
+            o.push_byte(' ')
+        }
+        .Resize { .. } => {}
+    }
+}
+priv fn button(mut o: std.bytes.Bytes, b: Button) {
+    o.push_byte(match b { .Left => 'l', .Middle => 'm', .Right => 'r' })
+}
+
+pub fn oracle_events(all: str, mut o: std.bytes.Bytes) {
+    let got: Vec<Event> = []
+    let start: u64 = 0
+    for i in 0..all.len() {
+        if all.byte(i) != '\n' { continue }
+        let line = all[start..i].clone()
+        start = i + 1
+        let d = Decoder.new()
+        got.clear()
+        for c in line.split(",") {
+            let more = c.ends_with("+")
+            let b = unhex(if more { c[..c.len() - 1] } else { c[..] })
+            d.feed(b.view_of(), more, mut got)
+        }
+        for e in got { show(mut o, e) }
+        o.push_byte('|')
+        push_hexed(mut o, d.pending())
+        o.push_byte('\n')
+    }
+}
+
+pub fn oracle_scalars(mut o: std.bytes.Bytes) {
+    let got: Vec<Event> = []
+    let want = std.bytes.Bytes.new()
+    let have = std.bytes.Bytes.new()
+    for c in 0..0x110000u32 {
+        if c >= 0xD800 && c < 0xE000 { continue }
+        let d = Decoder.new()
+        got.clear()
+        d.feed(std.bytes.of_str(std.text.from_scalar(c)), false, mut got)
+        want.clear()
+        have.clear()
+        want.push_str("Kc${c}/0/1 ")
+        for e in got { show(mut have, e) }
+        if have.view_of() == want.view_of() { continue }
+        o.push_str(std.text.fmt_hex_u64_upper(c.to_u64(), 1))
+        o.push_byte(' ')
+        o.push_bytes(have.view_of())
+        o.push_byte('|')
+        push_hexed(mut o, d.pending())
+        o.push_byte('\n')
+    }
+}

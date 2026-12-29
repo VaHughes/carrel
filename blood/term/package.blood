@@ -1,0 +1,5 @@
+Package {
+    name: "term"
+    caps: []
+    deps: [Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }]
+}
