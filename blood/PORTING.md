@@ -245,7 +245,7 @@ the Rust, and `golden.py WORK` rewrites the golden tests. `term/tools/smoke/run.
 WORK` runs a small program on a real pseudo-terminal and checks that every way
 out gives the terminal back.
 
-## The terminal app, waiting for `document`
+## The terminal app (`carrel/`)
 
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
@@ -304,7 +304,7 @@ out gives the terminal back.
 | `syntect` 5.3.0 (parsing), `fancy-regex` 0.16.2 | `grammars/` | done for the 75 bundled languages; see "The grammar engine" |
 | `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
 | `carrel-state`: state, marginalia, wiki, scan, links | `state/` | done but for what takes a `Document`: `block_hash`, `Place::of/kept/resolve`, `found`, titles, fragments, backlinks |
-| `carrel-state`: grep, tags | | needs `document` |
+| `carrel-state`: grep, tags | | to do; `document` and `search` are here now |
 | `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
 | `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |

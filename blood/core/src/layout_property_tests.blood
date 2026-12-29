@@ -1,6 +1,6 @@
 /// The layout's invariants over random text at random widths: proptests.rs,
 /// 256 cases each (eight seeds of 32). Number 6, that a search hit paints the
-/// same characters at every width, waits for the document and the search.
+/// same characters at every width, is in `search_tests.blood`.
 namespace carrel_core.layout
 
 const CASES: u32 = 32
