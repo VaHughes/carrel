@@ -1,0 +1,121 @@
+/// What is drawn on a table and on a frontmatter card besides their text. None
+/// of it is in the text, so no search finds it and no selection copies it.
+namespace carrel.render
+
+/// The rule between two cards of a table. Its row stands at the next card's
+/// byte; one at the block's own start is a gap.
+fn draw_card_rule(
+    theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row, area: term.Rect, y: u16, indent: u16,
+    most: u16, mut buf: term.Buffer,
+) {
+    if row.doc.start == node.doc.start { return }
+    let x = area.x + indent
+    let w = std.num.min(carrel.layout.less16(area.right(), x), most)
+    put(mut buf, x, y, std.text.repeat("─", w.to_u64()), w, theme.dim())
+}
+
+/// The name of the column before a card's value: the header cell of the column
+/// that the value's cell is in. `indent` is where the card starts in `area`,
+/// and what the row's own indent has beyond it is the room.
+fn draw_card_label(
+    app: carrel.app.App, theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row, area: term.Rect,
+    y: u16, indent: u16, mut buf: term.Buffer,
+) {
+    let .Table { cols, cell_starts } = node.kind else { return }
+    if !(row.kind is .Text { continued: false, .. }) || cols.is_empty() { return }
+    let body = header_end(node)
+    if row.doc.start < body { return }
+    let cell = cell_starts[..].partition_point({ at => at <= row.doc.start }).saturating_sub(1)
+    let c = cell % cols.len()
+    let from = cell_starts[c]
+    let to = if c + 1 < cols.len() { cell_starts[c + 1] } else { body }
+    let label = carrel.trim_end(carrel_core.text.cut(app.doc.text, carrel_core.Span { start: from, end: std.num.max(to, from) }))
+    let room = carrel.layout.less16(row.indent, carrel.layout.plus16(indent, 2))
+    let end = buf.set_string(area.x + indent, y, label, room.to_u64(), theme.dim()).x
+    if carrel_core.layout.display_width(label) > room { put(mut buf, end, y, "…", 1, theme.dim()) }
+}
+
+/// A `·` between two names in the legend of the cards: in the middle of the
+/// three blanks before a name, on the row that has the blanks and the name. By
+/// byte, since a legend wraps like prose.
+fn draw_legend_seps(
+    app: carrel.app.App, theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row, area: term.Rect,
+    y: u16, mut buf: term.Buffer,
+) {
+    let .Table { cols, cell_starts } = node.kind else { return }
+    if row.doc.start >= header_end(node) { return }
+    for i in 1..std.num.max(std.num.min(cols.len(), cell_starts.len()), 1) {
+        // A cell that is missing starts at the line's end, with no blanks.
+        let next = cell_starts[i]
+        if next < 3 || !blanks_before(app.doc.text, next.to_u64()) { continue }
+        let middle = next - 2
+        if middle < row.doc.start || next >= row.doc.end { continue }
+        if span_on(app, row, area, carrel_core.Span { start: middle, end: middle + 1 }) is .Some(s) {
+            put(mut buf, s.x, y, "·", 1, theme.quote_bar())
+        }
+    }
+}
+
+priv fn blanks_before(text: str, at: u64) -> bool {
+    text.byte(at - 3) == ' ' && text.byte(at - 2) == ' ' && text.byte(at - 1) == ' '
+}
+
+/// The `│` between the columns of an aligned table, in the middle of the three
+/// blanks between two cells. They are counted from `x0`, where the first column
+/// starts, with `offset` cells scrolled off. Where a row can wrap, `wraps`,
+/// there are none past its end, nor on the rows it goes on.
+fn draw_column_seps(
+    app: carrel.app.App, theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row, area: term.Rect,
+    y: u16, x0: u16, offset: u32, wraps: bool, mut buf: term.Buffer,
+) {
+    let .Table { cols, .. } = node.kind else { return }
+    if !(row.kind is .Text { continued: false, .. }) { return }
+    let width = carrel_core.layout.display_width(carrel_core.text.cut(app.doc.text, row.doc)).to_u32()
+    let at: u32 = 0
+    for i in 0..cols.len().saturating_sub(1) {
+        let middle = at + cols[i].to_u32() + 1
+        at = middle + 2
+        if wraps && middle >= width { break }
+        if middle < offset { continue }
+        let x = carrel.layout.plus16(x0, cells((middle - offset).to_u64()))
+        if x < area.right() { put(mut buf, x, y, "│", 1, theme.quote_bar()) }
+    }
+}
+
+/// The frontmatter card: a bracket in the two cells its indent keeps, the key
+/// of each line, and the tags, which are buttons. The bracket turns at the
+/// card's first row and at its last; a card of one row has the stroke alone.
+fn draw_metadata(
+    app: carrel.app.App, theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row, last: bool,
+    area: term.Rect, y: u16, mut buf: term.Buffer, mut targets: carrel.Targets,
+) {
+    let .Metadata { format, .. } = node.kind else { return }
+    let first = row.kind is .Text { first_in_block: true, .. }
+    let bracket = if first && last { "╶" } else if first { "╭" } else if last { "╰" } else { "│" }
+    let x = area.x + carrel.layout.less16(node.indent, 2)
+    if x < area.right() { put(mut buf, x, y, bracket, 1, theme.dim()) }
+
+    // The key of the line this row belongs to: a long key wraps too.
+    let from = line_start(app.doc.text, node.doc.start.to_u64(), row.doc.start.to_u64())
+    let to = std.text.find_byte_in(app.doc.text, from, node.doc.end.to_u64(), '\n')
+    if carrel_core.meta_split(app.doc.text[from..to], format) is .Some(m) {
+        let key = carrel_core.Span { start: from.to_u32(), end: (from + m.key_end).to_u32() }
+        let sep = carrel_core.Span { start: key.end, end: (from + m.sep_end).to_u32() }
+        if span_on(app, row, area, key) is .Some(s) { lay(mut buf, s, y, theme.meta_key()) }
+        if span_on(app, row, area, sep) is .Some(s) { lay(mut buf, s, y, theme.dim()) }
+    }
+    for i in app.card_tags[..].partition_point({ t => t.at.end <= row.doc.start })..app.card_tags.len() {
+        let tag = app.card_tags[i].at
+        if tag.start >= row.doc.end { break }
+        if span_on(app, row, area, tag) is .Some(s) {
+            targets.push(.Do(.TagOpen(tag.start)), carrel.Zone.new(s.x, y, s.w, 1), Z_DOC)
+        }
+    }
+}
+
+/// The start of the line that `at` is on, no earlier than `first`.
+priv fn line_start(text: str, first: u64, at: u64) -> u64 {
+    let i = at
+    while i > first && text.byte(i - 1) != '\n' { i -= 1 }
+    i
+}

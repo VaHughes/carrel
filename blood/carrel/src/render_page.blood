@@ -1,0 +1,383 @@
+/// The page: the blocks in view, each in its own columns.
+///
+/// The order of paint matters. A row gets its quote bars, then what stands
+/// before its text, then its text, and last the highlights, which restyle cells
+/// and split nothing.
+namespace carrel.render
+
+/// The rows of the document that are in view.
+fn draw_rows(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter, mut pictures: images.Pictures, full: term.Rect,
+    mut buf: term.Buffer, mut painted: Painted,
+) needs { carrel_state.Disk } {
+    if app.doc.text.is_empty() {
+        // A blank page looks like a file that failed to load.
+        let says = if app.is_live_pipe() { "Waiting for text…" }
+            else if app.showing_pipe() { "This input is empty." }
+            else { "This file is empty." }
+        put(mut buf, full.x, full.y, says, full.width, theme.dim())
+        return
+    }
+    let rows: Vec<carrel.layout.Row> = []
+    let y = full.y
+    let b = app.top_block()
+    let skip = app.view.scroll_row.saturating_sub(app.layout.row_start(b))
+    while y < full.bottom() && b.raw.to_u64() < app.doc.block_count() {
+        // A block folded away has no rows.
+        if app.layout.height(b) > 0 {
+            let span = app.block_span_x(b)
+            let area = term.Rect.new(span.x, full.y, span.w, full.height)
+            draw_marks_beside(app, theme, b, area, skip, y, mut buf, mut painted.targets)
+            draw_refusal(app, theme, b, area, skip, y, mut buf)
+            draw_copy(app, theme, b, area, skip, y, mut buf, mut painted.targets)
+            y = if art_of(app, b, area) is .Some(art) { draw_art(app, theme, b, art, area, skip, y, mut buf) }
+                else if pictures.has(b) { draw_picture(app, b, area, skip, y, mut pictures, mut buf, mut painted.targets) }
+                else { draw_text_block(app, theme, mut words, mut tokens, mut highlighter, b, area, full, skip, y, mut rows, mut buf, mut painted) }
+            skip = 0
+        }
+        b = carrel_core.BlockIdx { raw: b.raw + 1 }
+    }
+}
+
+/// The lines a block is drawn as in place of its source: a diagram, or a
+/// formula in the form that fits.
+priv fn art_of(app: carrel.app.App, b: carrel_core.BlockIdx, area: term.Rect) -> Option<Vec<str>> {
+    if app.show_rendered && app.diagram_art.get_view(b) is .Some(art) { return .Some(art.to_owned()) }
+    math_lines(app, b, carrel.layout.less16(area.width, app.doc.node_for_block(b).indent))
+}
+
+/// `App.math_form` says which form, as it does for the block's height.
+fn math_lines(app: carrel.app.App, b: carrel_core.BlockIdx, avail: u16) -> Option<Vec<str>> {
+    let art = app.math_art.get_view(b)?
+    match app.math_form(b, avail) {
+        .Display => .Some(art.display.rows.clone()),
+        .Inline => .Some(art.inline.rows.clone()),
+        .Source => .None,
+    }
+}
+
+/// Where a block that is one piece starts in its area, past its indent.
+priv fn piece_x(area: term.Rect, indent: u16) -> u16 { area.x + std.num.min(indent, carrel.layout.less16(area.width, 1)) }
+
+/// The row after `y` by `rows`, no lower than the area.
+priv fn below(area: term.Rect, y: u16, rows: u32) -> u16 {
+    std.num.min(carrel.layout.plus16(y, cells(rows.to_u64())), area.bottom())
+}
+
+/// The lines of art from line `skip` on. Returns the row the next block starts
+/// on.
+priv fn draw_art(
+    app: carrel.app.App, theme: carrel.theme.Theme, b: carrel_core.BlockIdx, art: [str], area: term.Rect, skip: u32,
+    top: u16, mut buf: term.Buffer,
+) -> u16 {
+    let indent = app.doc.node_for_block(b).indent
+    let y = top
+    for i in skip.to_u64()..std.num.max(art.len, skip.to_u64()) {
+        if y >= area.bottom() { break }
+        put(mut buf, piece_x(area, indent), y, art[i], carrel.layout.less16(area.width, indent), theme.marker())
+        y += 1
+    }
+    below(area, y, app.layout.height(b).saturating_sub(std.num.max(art.len.to_u32(), skip)))
+}
+
+/// A picture that has arrived, in what shows of its block. Scrolled partly off,
+/// it is cut at the bottom and not at the top. The gap stays blank.
+priv fn draw_picture(
+    app: carrel.app.App, b: carrel_core.BlockIdx, area: term.Rect, skip: u32, y: u16, mut pictures: images.Pictures,
+    mut buf: term.Buffer, mut targets: carrel.Targets,
+) -> u16 {
+    let indent = app.doc.node_for_block(b).indent
+    let left = carrel.layout.less16(area.bottom(), y)
+    let seen = std.num.min(app.layout.content_height(app.doc, b).saturating_sub(skip), left.to_u32()).to_u16()
+    if seen > 0 {
+        let r = term.Rect.new(piece_x(area, indent), y, carrel.layout.less16(area.width, indent), seen)
+        let _ = pictures.paint(b, r, mut buf)
+        targets.push(.Do(.ImageOpen(.Some(b))), zone_of(r), Z_DOC)
+    }
+    below(area, y, app.layout.height(b).saturating_sub(skip))
+}
+
+/// A block of text, row by row, and what stands around it.
+priv fn draw_text_block(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter, b: carrel_core.BlockIdx, area: term.Rect, full: term.Rect,
+    skip: u32, top: u16, mut rows: Vec<carrel.layout.Row>, mut buf: term.Buffer, mut painted: Painted,
+) -> u16 needs { carrel_state.Disk } {
+    let node = app.doc.node_for_block(b)
+    // Only the rows that can show: a huge paragraph is never wrapped whole.
+    let want = carrel.layout.less16(area.bottom(), top).to_u32()
+    let base = app.layout.rows_window(app.doc, mut words, b, skip, want, mut rows)
+    let content = app.layout.content_height(app.doc, b)
+    let y = top
+    for i in (skip - base).to_u64()..rows.len() {
+        if y >= area.bottom() { break }
+        let last = i + base.to_u64() == content.saturating_sub(1).to_u64()
+        draw_row(app, theme, mut tokens, mut highlighter, rows[i], last, area, y, mut buf, mut painted)
+        y += 1
+    }
+    if y == top { return y }
+    let seen = Seen { top: top, skip: skip, end: y }
+    if node.kind is .Image(_) {
+        // A press only opens the viewer, which names the file and asks. The alt
+        // text is the document's own words, and no press on them consents.
+        if app.image_outside.contains(b) { draw_show_outside(app, theme, mut words, b, area, seen, mut buf) }
+        painted.targets.push(.Do(.ImageOpen(.Some(b))), carrel.Zone.new(area.x, top, area.width, y - top), Z_DOC)
+    }
+    draw_fold_ellipsis(app, theme, mut words, b, area, seen, mut buf)
+    // With the spotlight on, all blocks but the one in the middle are dimmed,
+    // text and decoration alike.
+    if app.focus {
+        let middle = full.y + full.height / 2
+        if middle < top || middle >= y {
+            buf.set_style(term.Rect.new(area.x, top, area.width, y - top), term.Style.new().add(term.DIM))
+        }
+    }
+    y
+}
+
+/// The rows of a block that were painted: from `top` to before `end` on the
+/// screen, `skip` more being above it.
+@derive(Copy)
+priv struct Seen { top: u16, skip: u32, end: u16 }
+
+/// Where row `i` of the block is, if it was painted.
+priv fn Seen.row(s: Seen, i: u64) -> Option<u16> {
+    if i < s.skip.to_u64() { return .None }
+    let y = s.top.to_u64() + i - s.skip.to_u64()
+    if y < s.end.to_u64() { .Some(y.to_u16()) } else { .None }
+}
+
+/// The `<details>` whose summary is in this block, by number. A block has one
+/// at most.
+priv fn details_in(app: carrel.app.App, node: carrel_core.Node) -> Option<u32> {
+    for i in 0..app.doc.details.len() {
+        let at = app.doc.details[i].summary.start
+        if at >= node.doc.start && at < node.doc.end { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+priv fn heading_folded(app: carrel.app.App, node: carrel_core.Node) -> bool {
+    node.kind is .Heading(_) && app.folded.contains(node.id)
+}
+
+/// The `…` after a folded heading or summary, on the last row its words are on.
+/// In no text, so neither search nor a selection sees it.
+priv fn draw_fold_ellipsis(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, b: carrel_core.BlockIdx,
+    area: term.Rect, seen: Seen, mut buf: term.Buffer,
+) {
+    let node = app.doc.node_for_block(b)
+    let ends: Vec<u32> = []
+    if heading_folded(app, node) { ends.push(node.doc.end) }
+    if details_in(app, node) is .Some(i) && app.folded_details.contains(i) {
+        // After the summary's own words, which others may follow in the block.
+        ends.push(app.doc.details[i.to_u64()].summary.end)
+    }
+    if ends.is_empty() { return }
+    let rows: Vec<carrel.layout.Row> = []
+    app.layout.rows_for(app.doc, mut words, b, mut rows)
+    for end in ends {
+        let at = rows.len()
+        while at > 0 && !(rows[at - 1].doc.start < end && end <= rows[at - 1].doc.end) { at -= 1 }
+        if at == 0 { continue }
+        let r = rows[at - 1]
+        let .Some(y) = seen.row(at - 1) else { continue }
+        let after = after_text(area, r.indent, carrel_core.text.cut(app.doc.text, carrel_core.Span { start: r.doc.start, end: end }))
+        if after < area.right() { put(mut buf, after, y, "…", 1, theme.dim()) }
+    }
+}
+
+/// A cell past the end of `text`, put at `indent`.
+priv fn after_text(area: term.Rect, indent: u16, text: view str) -> u16 {
+    carrel.layout.plus16(carrel.layout.plus16(area.x + indent, carrel_core.layout.display_width(text)), 1)
+}
+
+/// After the alt text of an image that the folder rule refused, that it can be
+/// shown, in the longer words when there is room, or the shorter, or none.
+priv fn draw_show_outside(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, b: carrel_core.BlockIdx,
+    area: term.Rect, seen: Seen, mut buf: term.Buffer,
+) {
+    let rows: Vec<carrel.layout.Row> = []
+    app.layout.rows_for(app.doc, mut words, b, mut rows)
+    let last = app.layout.content_height(app.doc, b).saturating_sub(1).to_u64()
+    if last >= rows.len() { return }
+    let .Some(y) = seen.row(last) else { return }
+    let r = rows[last]
+    let after = after_text(area, r.indent, carrel.trim_end(carrel_core.text.cut(app.doc.text, r.doc)))
+    let room = carrel.layout.less16(area.right(), after)
+    for label in [carrel.images.SHOW_OUTSIDE, carrel.images.SHOW_OUTSIDE_SHORT] {
+        if carrel_core.layout.display_width(label) <= room {
+            put(mut buf, after, y, label, room, theme.button())
+            return
+        }
+    }
+}
+
+/// The row after a block's last, if it shows: the gap, which the layout keeps
+/// and nothing else paints, so that what stands there covers no text.
+priv fn gap_row(app: carrel.app.App, b: carrel_core.BlockIdx, area: term.Rect, skip: u32, y: u16) -> Option<u16> {
+    let rows = app.layout.content_height(app.doc, b).saturating_sub(skip)
+    let at = carrel.layout.plus16(y, cells(rows.to_u64()))
+    if at >= area.y && at < area.bottom() { .Some(at) } else { .None }
+}
+
+/// Why a diagram is still source, when a limit is why. Without it, one refused
+/// for its size looks like one with a mistake in it. Not while the reader has
+/// the drawings off, for then all of them are text.
+priv fn draw_refusal(
+    app: carrel.app.App, theme: carrel.theme.Theme, b: carrel_core.BlockIdx, area: term.Rect, skip: u32, y: u16,
+    mut buf: term.Buffer,
+) {
+    if !app.show_rendered { return }
+    let .Some(refused) = app.diagram_refused.lookup(b) else { return }
+    let .Some(why) = refused.caption() else { return }
+    let .Some(at) = gap_row(app, b, area, skip, y) else { return }
+    let x = area.x + std.num.min(app.doc.node_for_block(b).indent, area.width)
+    // A cell short of `[copy]`.
+    put(mut buf, x, at, why, carrel.layout.less16(area.right(), carrel.layout.plus16(x, 7)), theme.dim())
+}
+
+/// The button under a code block that copies it. Every one has it, dim, for a
+/// reader who does not know `y`; the one the cursor is on wears it plainly.
+priv fn draw_copy(
+    app: carrel.app.App, theme: carrel.theme.Theme, b: carrel_core.BlockIdx, area: term.Rect, skip: u32, y: u16,
+    mut buf: term.Buffer, mut targets: carrel.Targets,
+) {
+    let here = app.code_focus == Option.Some(b)
+    if !here && !(app.doc.node_for_block(b).kind is .CodeBlock(_)) { return }
+    let .Some(at) = gap_row(app, b, area, skip, y) else { return }
+    let label = if here { "[copy]" } else { "copy" }
+    let w = label.len().to_u16()
+    let x = carrel.layout.less16(area.right(), w)
+    if x <= area.x { return }
+    put(mut buf, x, at, label, w, if here { theme.button() } else { theme.dim() })
+    targets.push(.Do(if here { .YankBlock } else { .YankBlockAt(b) }), carrel.Zone.new(x, at, w, 1), Z_CHROME)
+}
+
+/// The marks left of a block. There are two cells for them on a row: the
+/// **state** column beside the text, and the **fold** column before that.
+///
+/// A bar runs down the state column of every row: `▎` for a block the last
+/// reload changed, `┃` for the code cursor. The first row also has the dot of a
+/// bookmark in the state column, and the fold marker in its own.
+///
+/// Where a mark and a bar want one cell the mark is cut into the bar, reversed.
+/// Where there is one cell only, the fold marker goes into the state column, but
+/// not over a bookmark: nothing else says that a block is bookmarked, and the
+/// `…` still says that it is folded. With no margin nothing is painted.
+priv fn draw_marks_beside(
+    app: carrel.app.App, theme: carrel.theme.Theme, b: carrel_core.BlockIdx, area: term.Rect, skip: u32, y: u16,
+    mut buf: term.Buffer, mut targets: carrel.Targets,
+) {
+    if area.x == 0 || y >= area.bottom() { return }
+    let state_x = area.x - 1
+    let node = app.doc.node_for_block(b)
+    let at = app.changed[..].partition_point({ c => c.raw < b.raw })
+    let changed = at < app.changed.len() && app.changed[at] == b
+    let focused = app.code_focus == Option.Some(b)
+    let bar = if changed { theme.lamp() } else { theme.marker() }
+    if changed || focused {
+        let style = if changed && focused { carrel.theme.bar_cut(bar) } else { bar }
+        let rows = app.layout.content_height(app.doc, b).saturating_sub(skip)
+        for yy in y..below(area, y, rows) { put(mut buf, state_x, yy, if focused { "┃" } else { "▎" }, 1, style) }
+    }
+    if skip > 0 { return }
+    let bookmarked = false
+    for m in app.marks { if m == node.doc.start { bookmarked = true } }
+    let barred = changed || focused
+    if bookmarked { put(mut buf, state_x, y, "▪", 1, if barred { carrel.theme.bar_cut(bar) } else { theme.lamp() }) }
+    let .Some((glyph, folds)) = fold_mark(app, node) else { return }
+    if area.x < 2 && bookmarked { return }
+    let x = if area.x >= 2 { area.x - 2 } else { state_x }
+    put(mut buf, x, y, glyph, 1, if x == state_x && barred { carrel.theme.bar_cut(bar) } else { theme.dim() })
+    targets.push(.Do(.FoldAt(folds)), carrel.Zone.new(x, y, 1, 1), Z_CHROME)
+}
+
+/// A block's fold marker, and the byte that a click on it folds.
+priv fn fold_mark(app: carrel.app.App, node: carrel_core.Node) -> Option<(str, u32)> {
+    if details_in(app, node) is .Some(i) {
+        return .Some((if app.folded_details.contains(i) { "▸" } else { "▾" }, app.doc.details[i.to_u64()].summary.start))
+    }
+    if heading_folded(app, node) { .Some(("▸", node.doc.start)) } else { .None }
+}
+
+/// The headings, in the columns `App.gutter_w` keeps for them, those that hold
+/// the place being read lit.
+fn draw_margin_outline(app: carrel.app.App, theme: carrel.theme.Theme, area: term.Rect, mut buf: term.Buffer) {
+    let g = app.gutter_w()
+    if g == 0 { return }
+    let rows = app.margin_rows()
+    let first = carrel.app.margin_first(rows, area.height.to_u64())
+    let room = carrel.layout.less16(g, 2)
+    for i in first..std.num.min(rows.len(), first + area.height.to_u64()) {
+        let y = area.y + (i - first).to_u16()
+        let row = rows[i]
+        if row.here { put(mut buf, carrel.app.PAD_LEFT, y, "▸", 1, theme.lamp()) }
+        let pad = 2 * std.num.min(carrel.layout.less16(row.level.to_u16(), 1), 3)
+        // Cut with an ellipsis, as the status row cuts.
+        let label = carrel.status.shorten(app.doc.block_text(row.block).to_owned(), carrel.layout.less16(room, pad))
+        let text = "${std.text.repeat(" ", pad.to_u64())}$label"
+        put(mut buf, carrel.app.PAD_LEFT + 1, y, text, room, if row.here { theme.selected() } else { theme.dim() })
+    }
+}
+
+/// The bar at the right edge. `keys.thumb_geometry` is what the pointer drags
+/// by, too. In the track are a dot where a match is and a notch where a section
+/// starts.
+fn draw_scrollbar(app: carrel.app.App, theme: carrel.theme.Theme, area: term.Rect, mut buf: term.Buffer) {
+    let total = app.layout.total_rows()
+    let (top, len) = carrel.keys.thumb_geometry(area.height, total, app.view.scroll_row)
+    let ticks = Vec.filled(area.height.to_u64(), false)
+    if app.matches is .Some(m) && area.height > 0 && total > 1 {
+        for r in m.ranges {
+            // The row is guessed from how far into its block the match is, which
+            // is as close as a track of forty cells can show.
+            let b = app.doc.block_at_doc(carrel_core.DocByte { raw: r.start })
+            let doc = app.doc.node_for_block(b).doc
+            let bytes = std.num.max(doc.end.saturating_sub(doc.start), 1).to_u64()
+            let rows = app.layout.content_height(app.doc, b).saturating_sub(1).to_u64()
+            let row = app.layout.row_start(b).to_u64() + r.start.saturating_sub(doc.start).to_u64() * rows / bytes
+            let cell = row * (area.height - 1).to_u64() / (total - 1).to_u64()
+            if cell < ticks.len() { ticks[cell] = true }
+        }
+    }
+    let notches = section_notches(app, area.height)
+    for dy in 0..area.height {
+        let i = dy.to_u64()
+        let y = area.y + dy
+        if dy >= top && dy < carrel.layout.plus16(top, len) { put(mut buf, area.x, y, "█", 1, theme.marker()) }
+        else if ticks[i] { put(mut buf, area.x, y, "·", 1, theme.lamp()) }
+        else { put(mut buf, area.x, y, if notches[i] { "┤" } else { "│" }, 1, theme.dim()) }
+    }
+}
+
+/// The cells of the track where a section starts. A track that is all notches
+/// says nothing, so they are for the first two levels, or the first alone, or
+/// for none, whichever takes a third of it at most.
+priv fn section_notches(app: carrel.app.App, height: u16) -> Vec<bool> {
+    let out = Vec.filled(height.to_u64(), false)
+    let total = app.layout.total_rows()
+    if height < 3 || total <= height.to_u32() { return out }
+    // By level: the rows of the headings that no fold hides.
+    let first: Vec<u32> = []
+    let second: Vec<u32> = []
+    for b in app.headings() {
+        if app.layout.height(b) == 0 { continue }
+        if app.doc.node_for_block(b).kind is .Heading(level) {
+            if level == 1 { first.push(app.layout.row_start(b)) }
+            if level == 2 { second.push(app.layout.row_start(b)) }
+        }
+    }
+    let budget = height.to_u64() / 3
+    if first.len() + second.len() > budget { second.clear() }
+    if first.len() + second.len() > budget { return out }
+    first.append_move(move second)
+    for row in first {
+        let cell = row.to_u64() * (height - 1).to_u64() / (total - 1).to_u64()
+        if cell < out.len() { out[cell] = true }
+    }
+    out
+}
