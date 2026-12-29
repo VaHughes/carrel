@@ -1,0 +1,64 @@
+/// The structures that cross to C by address, as GLib, GDK, GSK and Graphene
+/// lay them out on 64-bit machines. tools/layout_check.c has a C compiler
+/// confirm each size and offset.
+namespace gtk
+
+/// Some object, record or context of the C libraries. It can be made in this
+/// package only, so no other can hand C an address of its own.
+@repr(transparent) @derive(Copy, Eq)
+pub struct Obj { priv raw: u64 }
+
+/// A color, each part from 0 to 1.
+@repr(C) @derive(Copy, Eq)
+pub struct Rgba { pub red: f32, pub green: f32, pub blue: f32, pub alpha: f32 }
+
+@repr(C) @derive(Copy, Eq)
+pub struct Point { pub x: f32, pub y: f32 }
+
+@repr(C) @derive(Copy, Eq)
+pub struct Size { pub w: f32, pub h: f32 }
+
+@repr(C) @derive(Copy, Eq)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// `GskRoundedRect`: the corners go clockwise from the top left.
+@repr(C) @derive(Copy)
+pub struct Rounded { pub bounds: Rect, pub a: Size, pub b: Size, pub c: Size, pub d: Size }
+
+/// `GValue`.
+@repr(C) @derive(Copy)
+pub struct Value { priv kind: u64 = 0, priv a: u64 = 0, priv b: u64 = 0 }
+
+/// `G_TYPE_BOOLEAN`, `G_TYPE_INT` and `G_TYPE_STRING`, which GObject fixes.
+const TYPE_BOOLEAN: u64 = 20
+const TYPE_INT: u64 = 24
+const TYPE_STRING: u64 = 64
+
+/// `GTypeQuery`.
+@repr(C) @derive(Copy)
+pub struct TypeQuery { priv kind: u64 = 0, priv name: u64 = 0, priv class_size: u32 = 0, priv instance_size: u32 = 0 }
+
+/// `GError`.
+@repr(C) @derive(Copy)
+pub struct RawError { priv domain: u32 = 0, priv code: i32 = 0, priv message: u64 = 0 }
+
+/// `#rrggbb` as a color; black when it is not one.
+pub fn rgba(hex: str) -> Rgba {
+    if hex.len() != 7 { return Rgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 } }
+    Rgba { red: channel(hex, 1), green: channel(hex, 3), blue: channel(hex, 5), alpha: 1.0 }
+}
+
+priv fn channel(hex: str, at: u64) -> f32 {
+    (digit(hex.byte(at)) * 16.0 + digit(hex.byte(at + 1))) / 255.0
+}
+
+priv fn digit(b: u8) -> f32 {
+    let n: u8 = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { 0 }
+    n.to_f32()
+}
+
+/// `r` with every corner rounded by `by`.
+pub fn rounded(r: Rect, by: f32) -> Rounded {
+    let s = Size { w: by, h: by }
+    Rounded { bounds: r, a: s, b: s, c: s, d: s }
+}

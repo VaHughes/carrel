@@ -1,0 +1,104 @@
+/// What lies around the windows: dialogs, the clipboard and watched files.
+namespace gtk
+
+/// What a file dialog offers: a name, and the patterns and types it takes.
+pub struct Filter { pub name: str, pub patterns: Vec<str> = [], pub types: Vec<str> = [] }
+
+/// Let a file (`Chosen`) be picked. It starts in `folder`, if given.
+pub fn Ui.pick_file(ui: Ui, parent: Id<Window>, title: str, folder: Option<Vec<u8>>, filters: [Filter], tag: u32) needs { Toolkit } {
+    provide { std.mem.Arena } {
+        let d = file_dialog(title, folder)
+        let store = C.g_list_store_new(C.gtk_file_filter_get_type())
+        for i in 0..filters.len() {
+            let f = filters[i]
+            let one = C.gtk_file_filter_new()
+            C.gtk_file_filter_set_name(one, .Some(cstr(f.name)))
+            for p in f.patterns { C.gtk_file_filter_add_pattern(one, cstr(p)) }
+            for t in f.types { C.gtk_file_filter_add_mime_type(one, cstr(t)) }
+            C.g_list_store_append(store, one)
+            if i == 0 { C.gtk_file_dialog_set_default_filter(d, .Some(one)) }
+            C.g_object_unref(one)
+        }
+        if !filters.is_empty() { C.gtk_file_dialog_set_filters(d, .Some(store)) }
+        C.g_object_unref(store)
+        // The call holds the dialog until it answers.
+        C.gtk_file_dialog_open(d, .Some(ui.of(parent)), .None, Own.opened(), ui.hook_of(parent, tag))
+        C.g_object_unref(d)
+    }
+}
+
+/// Let a folder (`Chosen`) be picked.
+pub fn Ui.pick_folder(ui: Ui, parent: Id<Window>, title: str, folder: Option<Vec<u8>>, tag: u32) needs { Toolkit } {
+    provide { std.mem.Arena } {
+        let d = file_dialog(title, folder)
+        C.gtk_file_dialog_select_folder(d, .Some(ui.of(parent)), .None, Own.folder(), ui.hook_of(parent, tag))
+        C.g_object_unref(d)
+    }
+}
+
+priv fn file_dialog(title: str, folder: Option<Vec<u8>>) -> Obj needs { Toolkit, std.mem.Arena } {
+    let d = C.gtk_file_dialog_new()
+    C.gtk_file_dialog_set_title(d, cstr(title))
+    if folder is .Some(path) {
+        let f = C.g_file_new_for_path(cpath(path))
+        C.gtk_file_dialog_set_initial_folder(d, .Some(f))
+        C.g_object_unref(f)
+    }
+    d
+}
+
+priv fn Ui.hook_of<T>(ui: Ui, id: Id<T>, tag: u32) -> u64 { ui.hook(Scope { n: ui.slots[id.at.to_u64()].scope }, tag) }
+
+/// Ask a question; `Pressed` brings the answer. The first button is the safe
+/// one: Escape and Enter both mean it.
+pub fn Ui.ask(ui: Ui, parent: Id<Window>, question: str, detail: str, buttons: [str], tag: u32) needs { Toolkit } {
+    provide { std.mem.Arena } {
+        // The one constructor is variadic; the words are a property.
+        let d = Own.alert_new(c"%s", cstr(question))
+        C.gtk_alert_dialog_set_detail(d, cstr(detail))
+        C.gtk_alert_dialog_set_modal(d, 1)
+        let words: Vec<u64> = []
+        for b in buttons { words.push(cstr(b).as_ptr()) }
+        words.push(0)
+        C.gtk_alert_dialog_set_buttons(d, words)
+        C.gtk_alert_dialog_set_cancel_button(d, 0)
+        C.gtk_alert_dialog_set_default_button(d, 0)
+        C.gtk_alert_dialog_choose(d, .Some(ui.of(parent)), .None, Own.pressed(), ui.hook_of(parent, tag))
+        C.g_object_unref(d)
+    }
+}
+
+/// Put `text` on the clipboard.
+pub fn Ui.set_clipboard(_ui: Ui, text: str) needs { Toolkit } {
+    let .Some(d) = C.gdk_display_get_default() else { return }
+    provide { std.mem.Arena } { C.gdk_clipboard_set_text(C.gdk_display_get_clipboard(d), cstr(text)) }
+}
+/// Ask for the text on the clipboard; `Pasted` brings it.
+pub fn Ui.paste(ui: Ui, s: Scope, tag: u32) needs { Toolkit } {
+    let .Some(d) = C.gdk_display_get_default() else { return }
+    C.gdk_clipboard_read_text_async(C.gdk_display_get_clipboard(d), .None, Own.pasted(), ui.hook(s, tag))
+}
+
+/// A file being watched.
+@derive(Copy) pub struct Watch {}
+/// Have a `Changed` whenever the file at `path` changes, however it is saved.
+/// `.None` when it cannot be watched.
+pub fn Ui.watch(mut ui: Ui, s: Scope, path: [u8], tag: u32) -> Option<Id<Watch>> needs { Toolkit } {
+    provide { std.mem.Arena } {
+        let f = C.g_file_new_for_path(cpath(path))
+        let error: u64 = 0
+        let m = C.g_file_monitor_file(f, FILE_MONITOR_FLAGS_WATCH_MOVES, .None, mut error)
+        C.g_object_unref(f)
+        let _ = failure(error)
+        let .Some(m) = m else { return .None }
+        let id: Id<Watch> = ui.adopt(s, m)
+        ui.hear(id, c"changed", Own.changed().raw(), tag)
+        .Some(id)
+    }
+}
+pub fn Ui.unwatch(mut ui: Ui, id: Id<Watch>) needs { Toolkit } {
+    let o = ui.of(id)
+    for h in ui.slots[id.at.to_u64()].handlers { C.g_signal_handler_disconnect(o, h) }
+    let _ = C.g_file_monitor_cancel(o)
+    ui.let_go(id)
+}

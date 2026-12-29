@@ -1,0 +1,109 @@
+/// Carrel's desktop reader in Blood: a proof of its riskiest parts.
+///
+///     carrel_gtk [FILE...]
+///
+/// Fonts and icons are looked for in `$CARREL_GTK_DATA`, or in
+/// `share/carrel-gtk` beside the program's `bin`.
+namespace carrel_gtk
+
+priv const APP_ID: str = "org.carrel.Reader"
+
+/// Where the fonts and icons are.
+priv fn data_dir() -> Option<Vec<u8>> needs { carrel_state.Disk, std.sys.Env } {
+    if std.sys.Env.var_bytes("CARREL_GTK_DATA") is .Some(d) { return .Some(d.view_of().to_vec()) }
+    let exe = (try carrel_state.read_link("/proc/self/exe")).ok()?
+    let up = carrel_state.path.parent(carrel_state.path.parent(exe)?)?
+    .Some(carrel_state.path.join(up, "share/carrel-gtk"))
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Stdio } {
+    provide { gtk.Linked, carrel_state.RealDisk, std.sys.Threads.Live } { run() }
+}
+
+priv fn run() -> u8 needs { Desktop, std.sys.Env } {
+    let data = data_dir()
+    let faces = ""
+    if data is .Some(d) {
+        // Before GTK starts: a font added after the first text is laid out is
+        // not found.
+        let fonts = carrel_state.path.join(d, "fonts")
+        let all = true
+        for f in FONT_FILES { if !gtk.add_font(carrel_state.path.join(fonts, f)) { all = false } }
+        if all { faces = font_faces(fonts) }
+    }
+    let ui = match try gtk.open(APP_ID) {
+        .Ok(ui) => move ui,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("carrel-gtk: ${e.why}")
+            return 1
+        }
+    }
+    if data is .Some(d) { ui.add_icons(carrel_state.path.join(d, "icons")) }
+    let config = carrel_state.config.config_dir()
+    let lamp: Option<str> = match config { .Some(d) => carrel_state.config.load_gtk_in(d, "lamp"), .None => .None }
+    let zoom: Option<str> = match config { .Some(d) => carrel_state.config.load_gtk_in(d, "zoom"), .None => .None }
+    let size = std.num.parse_u64(zoom ?? "100") ?? 100
+    let all = ui.scope()
+    let style = ui.style(all)
+    let lit = match lamp { .Some(v) => v == "on", .None => gtk.desktop_is_dark(ui) }
+    let a = App {
+        ui: move ui,
+        crew: Crew.new(),
+        style,
+        lit,
+        zoom: if size < 60 || size > 250 { 100 } else { size.to_i32() },
+        faces,
+        home: match std.sys.Env.var_bytes("HOME") { .Some(h) => Option<Vec<u8>>.Some(h.view_of().to_vec()), .None => Option<Vec<u8>>.None },
+        config,
+        state: carrel_state.state.state_dir(),
+        debug: std.sys.Env.var("CARREL_GTK_DEBUG").is_some(),
+    }
+    a.ui.dress(style, window_css(a.lit))
+
+    let readers: Vec<Reader> = []
+    let args = std.os.args_bytes()
+    if args.is_empty() { readers.push(Reader.new(mut a)) }
+    let here = carrel_state.canonicalize(".") ?? []
+    for file in args {
+        let r = Reader.new(mut a)
+        r.open(mut a, carrel_state.path.join(here, file.view_of()), .Choose)
+        readers.push(r)
+    }
+    loop {
+        let events = a.ui.next(true)
+        for e in move events {
+            let lit = a.lit
+            for i in 0..readers.len() {
+                if readers[i].has(e.scope) {
+                    readers[i].hear(mut a, e)
+                    break
+                }
+            }
+            if lit != a.lit {
+                a.ui.dress(a.style, window_css(a.lit))
+                for i in 0..readers.len() { if !readers[i].gone { readers[i].relight(mut a) } }
+            }
+            readers.retain({ r => !r.gone })
+        }
+        loop {
+            let .Some(x) = a.crew.next() else { break }
+            let gtk_scope = x.scope
+            let request = x.request
+            for i in 0..readers.len() {
+                if readers[i].scope == gtk_scope {
+                    readers[i].answer(mut a, request, x.done)
+                    break
+                }
+            }
+        }
+        if readers.is_empty() { break }
+    }
+    let App { ui, crew, debug, .. } = move a
+    // What was to be remembered is written before the program ends.
+    crew.end()
+    ui.end(all)
+    let left = ui.close()
+    if debug { std.sys.Stdio.eprintln("carrel-gtk: ended with $left kept") }
+    0
+}

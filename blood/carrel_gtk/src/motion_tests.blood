@@ -1,0 +1,52 @@
+/// The Rust reader's own tests of its springs, and of a motion turned midway.
+namespace carrel_gtk
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { a - b < by && b - a < by }
+
+test "a spring starts where it is and arrives" {
+    for feel in [QUICK, PAGE, LIGHT, PLAY] {
+        let s = Spring { to: 1.0, x: -1.0, v: 3.0, feel }
+        let (at, speed) = s.at(0.0)
+        assert near(at, 0.0, 0.000000001) && near(speed, 3.0, 0.000000001)
+        let (at, speed) = s.at(3.0)
+        assert near(at, 1.0, 0.001) && near(speed, 0.0, 0.02)
+    }
+}
+
+test "the speed is the slope of the place" {
+    for feel in [QUICK, PAGE, PLAY] {
+        let s = Spring { to: 2.0, x: -2.0, v: -1.0, feel }
+        for t in [0.01f64, 0.1, 0.25] {
+            let slope = (s.at(t + 0.000001).0 - s.at(t - 0.000001).0) / 0.000002
+            assert near(slope, s.at(t).1, 0.001)
+        }
+    }
+}
+
+priv fn furthest(feel: Feel) -> f64 {
+    let s = Spring { to: 1.0, x: -1.0, feel }
+    let most = 0.0
+    for i in 0..400 {
+        let at = s.at(i.to_f64() / 200.0).0
+        if at > most { most = at }
+    }
+    most
+}
+
+test "a firm spring does not pass its mark and a loose one does" {
+    assert furthest(QUICK) <= 1.000000001
+    assert furthest(PAGE) < 1.01
+    assert furthest(PLAY) > 1.1
+}
+
+test "a motion turned midway carries on from where it is" {
+    let m = Motion.new(0.0)
+    m.go(1.0, PAGE)
+    let last = 0.0
+    for i in 0..6 { last = m.frame(1_000_000 + i.to_i64() * 16_000) }
+    assert last > 0.0 && last < 1.0 && m.running
+    m.go(0.0, PAGE)
+    assert near(m.frame(1_096_000), last, 0.1)
+    for i in 0..200 { let _ = m.frame(1_096_000 + i.to_i64() * 16_000) }
+    assert !m.running && m.value() == 0.0
+}

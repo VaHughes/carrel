@@ -1,0 +1,207 @@
+/// A web view that shows only pages the program made.
+///
+/// Three things keep a page from doing anything of its own. The page's
+/// content policy is the program's to write. The program's script lives in a
+/// world of its own, and scripts in the page's markup are off. And every
+/// navigation is refused but the one the program has just asked for, which
+/// the `Gate` lets through once.
+namespace gtk
+
+@derive(Copy) pub struct Web {}
+impl Widget for Web {}
+
+/// What a web view may load. It is decided here, inside WebKit's question,
+/// from what is in this box and in the question alone.
+pub struct Gate {
+    priv queue: u64,
+    priv scope: u32,
+    priv tag: u32,
+    /// The page asked for and not yet begun.
+    priv expect: Option<str> = .None,
+    /// The page asked for last.
+    priv page: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub enum Verdict {
+    Allow,
+    Refuse,
+    /// Refused too, but the program hears of the click.
+    Within { page: str, name: str },
+}
+
+/// Who wants to go somewhere: no person and no link, so perhaps the program;
+/// someone or something in the page; or anyone, but to a window of its own.
+@derive(Copy, Eq, Show)
+pub enum Asker { Plain, Page, NewWindow }
+
+/// Whether to go to `uri`, with the page `now` in view. An allowed load uses
+/// up `expect`.
+pub fn decide(mut expect: Option<str>, page: Option<str>, now: str, uri: str, asker: Asker) -> Verdict {
+    if asker is .NewWindow { return .Refuse }
+    let (base, name) = match (try uri.find("#")).ok() {
+        .Some(at) => (uri[..at].clone(), Option<str>.Some(uri[at + 1..].clone())),
+        .None => (uri.clone(), Option<str>.None),
+    }
+    let here = match (try now.find("#")).ok() { .Some(at) => now[..at].clone(), .None => now.clone() }
+    if name is .Some(name) {
+        if base == here && (page ?? "") == base { return .Within { page: base, name } }
+        return .Refuse
+    }
+    if asker is .Plain && expect == .Some(base) {
+        expect = .None
+        return .Allow
+    }
+    .Refuse
+}
+
+/// The view, showing nothing. `script` runs in the world `world` when a page
+/// has loaded, and what it posts to `messageHandlers.<world>` comes as
+/// `Message`. All of a view's events have the one `tag`.
+pub fn Ui.web(mut ui: Ui, s: Scope, world: str, script: str, tag: u32) -> Id<Web> needs { Toolkit } {
+    provide { std.mem.Arena } {
+        let view = C.webkit_web_view_new()
+        let settings = C.webkit_web_view_get_settings(view)
+        C.webkit_settings_set_enable_javascript(settings, 1)
+        C.webkit_settings_set_enable_javascript_markup(settings, 0)
+        C.webkit_settings_set_enable_developer_extras(settings, 0)
+        let id: Id<Web> = ui.keep(s, view)
+
+        let manager = C.g_object_ref(C.webkit_web_view_get_user_content_manager(view))
+        let own = C.webkit_user_script_new_for_world(cstr(script), USER_CONTENT_INJECTED_FRAMES_TOP_FRAME, USER_SCRIPT_INJECTION_TIME_END, cstr(world), .None, .None)
+        C.webkit_user_content_manager_add_script(manager, own)
+        C.webkit_user_script_unref(own)
+        let manager: Id<Controller> = ui.adopt(s, manager)
+        // Connected before it is registered, as WebKit asks.
+        ui.hear(manager, cstr("script-message-received::$world"), Own.message().raw(), tag)
+        let _ = C.webkit_user_content_manager_register_script_message_handler(ui.of(manager), cstr(world), .Some(cstr(world)))
+
+        let gate = std.hot.box_new<Gate>(Gate { queue: ui.queue, scope: s.n, tag })
+        let h = C.g_signal_connect_data(view, c"decide-policy", Own.policy().raw(), gate, Own.ungate(), CONNECT_FLAGS_DEFAULT)
+        ui.slots[id.at.to_u64()].handlers.push(h)
+        ui.slots[id.at.to_u64()].gate = gate
+        ui.hear(id, c"load-changed", Own.loaded().raw(), tag)
+        ui.hear(id, c"context-menu", Own.menu().raw(), tag)
+        ui.hear(id, c"mouse-target-changed", Own.hover().raw(), tag)
+        id
+    }
+}
+
+/// Show `html` as the page `uri`, which may read the files its content policy
+/// allows. `Loaded` follows.
+pub fn Ui.load(ui: Ui, id: Id<Web>, html: str, uri: str) needs { Toolkit } {
+    let view = ui.of(id)
+    let _ = std.hot.try_with_box_mut<Gate, ()>(ui.slots[id.at.to_u64()].gate, { g =>
+        g.expect = .Some(uri.clone())
+        g.page = .Some(uri.clone())
+    })
+    provide { std.mem.Arena } { C.webkit_web_view_load_html(view, cstr(html), .Some(cstr(uri))) }
+}
+
+/// Run `script` in the world `world` of the page in view; `Answer` with `tag`
+/// brings what its last expression was.
+pub fn Ui.run_script(ui: Ui, id: Id<Web>, world: str, script: str, tag: u32) needs { Toolkit } {
+    let view = ui.of(id)
+    let hook = ui.hook(Scope { n: ui.slots[id.at.to_u64()].scope }, tag)
+    provide { std.mem.Arena } {
+        C.webkit_web_view_evaluate_javascript(view, cstr(script), -1, .Some(cstr(world)), .None, .None, Own.answer(), hook)
+    }
+}
+
+pub fn Ui.stop_loading(ui: Ui, id: Id<Web>) needs { Toolkit } { C.webkit_web_view_stop_loading(ui.of(id)) }
+
+/// The page in view, or nothing.
+pub fn Ui.address(ui: Ui, id: Id<Web>) -> str needs { Toolkit } { lent(C.webkit_web_view_get_uri(ui.of(id))) }
+pub fn Ui.zoom(ui: Ui, id: Id<Web>, level: f64) needs { Toolkit } { C.webkit_web_view_set_zoom_level(ui.of(id), level) }
+/// What is behind the page before it is drawn.
+pub fn Ui.paper(ui: Ui, id: Id<Web>, color: Rgba) needs { Toolkit } { C.webkit_web_view_set_background_color(ui.of(id), color) }
+/// Whether scripts run at all, whether those in the markup do, and whether
+/// the inspector can be opened.
+pub fn Ui.web_settings(ui: Ui, id: Id<Web>) -> (bool, bool, bool) needs { Toolkit } {
+    let s = C.webkit_web_view_get_settings(ui.of(id))
+    (C.webkit_settings_get_enable_javascript(s) != 0, C.webkit_settings_get_enable_javascript_markup(s) != 0, C.webkit_settings_get_enable_developer_extras(s) != 0)
+}
+
+// ---- what WebKit calls
+
+@c_fn("blood_gtk_ungate")
+pub fn on_ungate(data: u64, _closure: Obj) { let _ = std.hot.try_box_drop<Gate>(data) }
+
+@c_fn("blood_gtk_policy")
+pub fn on_policy(view: Obj, decision: Obj, kind: i32, data: u64) -> i32 {
+    // An answer from a server; WebKit's own rule is to show or refuse it.
+    if kind == POLICY_DECISION_TYPE_RESPONSE { return 0 }
+    provide { Linked } {
+        let action = C.webkit_navigation_policy_decision_get_navigation_action(decision)
+        let uri = lent(C.webkit_uri_request_get_uri(C.webkit_navigation_action_get_request(action)))
+        let plain = C.webkit_navigation_action_is_user_gesture(action) == 0 && C.webkit_navigation_action_get_navigation_type(action) == NAVIGATION_TYPE_OTHER
+        let now = lent(C.webkit_web_view_get_uri(view))
+        let asker: Asker = if kind != POLICY_DECISION_TYPE_NAVIGATION_ACTION { .NewWindow } else if plain { .Plain } else { .Page }
+        let told = std.hot.try_with_box_mut<Gate, (Verdict, Line)>(data, { g =>
+            let v = decide(mut g.expect, g.page, now, uri, asker)
+            (v, Line { queue: g.queue, scope: g.scope, tag: g.tag, serial: 0 })
+        })
+        if told is .Some((v, l)) {
+            match v {
+                .Allow => { return 0 }
+                .Within { page, name } => put(l, .Fragment { page, name })
+                .Refuse => {}
+            }
+        }
+        C.webkit_policy_decision_ignore(decision)
+        1
+    }
+}
+
+@c_fn("blood_gtk_loaded")
+pub fn on_loaded(view: Obj, event: i32, data: u64) {
+    if event != LOAD_EVENT_FINISHED { return }
+    provide { Linked } { post(data, .Loaded { page: lent(C.webkit_web_view_get_uri(view)) }) }
+}
+
+@c_fn("blood_gtk_message")
+pub fn on_message(_manager: Obj, value: Obj, data: u64) {
+    provide { Linked } { post(data, .Message { json: given(C.jsc_value_to_json(value, 0)) }) }
+}
+
+/// Only what reads: copying and selecting. An empty menu is not shown.
+@c_fn("blood_gtk_menu")
+pub fn on_menu(_view: Obj, menu: Obj, _hit: Obj, _data: u64) -> i32 {
+    provide { Linked } {
+        let n = C.webkit_context_menu_get_n_items(menu)
+        loop (i = n) {
+            if i == 0 { break }
+            let item = C.webkit_context_menu_get_item_at_position(menu, i - 1)
+            let what = C.webkit_context_menu_item_get_stock_action(item)
+            if what != CONTEXT_MENU_ACTION_COPY && what != CONTEXT_MENU_ACTION_SELECT_ALL { C.webkit_context_menu_remove(menu, item) }
+            continue(i - 1)
+        }
+        flag(C.webkit_context_menu_get_n_items(menu) == 0)
+    }
+}
+
+@c_fn("blood_gtk_hover")
+pub fn on_hover(_view: Obj, hit: Obj, _keys: u32, data: u64) {
+    provide { Linked } {
+        let uri = lent(C.webkit_hit_test_result_get_link_uri(hit))
+        post(data, .Hover { uri: if uri.is_empty() { .None } else { .Some(uri) } })
+    }
+}
+
+@c_fn("blood_gtk_answer")
+pub fn on_answer(view: Option<Obj>, result: Obj, data: u64) {
+    provide { Linked } {
+        let .Some(v) = view else { on_unhook_1(data); return }
+        let error: u64 = 0
+        let value = C.webkit_web_view_evaluate_javascript_finish(v, result, mut error)
+        let answer: Result<str, str> = match value {
+            .Some(value) => {
+                let json = given(C.jsc_value_to_json(value, 0))
+                C.g_object_unref(value)
+                .Ok(json)
+            }
+            .None => .Err(failure(error).1),
+        }
+        once(data, .Answer { value: answer })
+    }
+}

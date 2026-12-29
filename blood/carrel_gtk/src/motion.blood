@@ -1,0 +1,94 @@
+/// Springs. Everything here that moves by hand (CSS moves the rest) moves on
+/// one of these: it can be sent somewhere else halfway and carries on from
+/// where it is, at the speed it has, and it costs nothing once it stops.
+namespace carrel_gtk
+
+/// How a movement feels: roughly how long it takes, in seconds, and how
+/// firmly it stops (1 without overshoot, less for a bounce).
+@derive(Copy, Eq, Show)
+pub struct Feel { pub response: f64, pub damping: f64 }
+
+/// Panels and lists: gone before it is noticed.
+pub const QUICK: Feel = Feel { response: 0.24, damping: 1.0 }
+/// A page crossing the window.
+pub const PAGE: Feel = Feel { response: 0.34, damping: 0.92 }
+/// The light spreading from the lamp.
+pub const LIGHT: Feel = Feel { response: 0.62, damping: 1.0 }
+/// Things with some play in them: the lamp, a ribbon.
+pub const PLAY: Feel = Feel { response: 0.5, damping: 0.42 }
+
+/// A damped spring, solved exactly, so its place depends on the time and
+/// never on how many frames were drawn on the way.
+@derive(Copy)
+pub struct Spring {
+    pub to: f64,
+    /// Displacement from `to`, and speed, at time zero.
+    pub x: f64 = 0.0,
+    pub v: f64 = 0.0,
+    pub feel: Feel = QUICK,
+}
+
+/// Place and speed `t` seconds on.
+pub fn Spring.at(s: Spring, t: f64) -> (f64, f64) {
+    let w = 2.0 * std.f64.PI / s.feel.response
+    let z = if s.feel.damping < 0.05 { 0.05 } else if s.feel.damping > 1.0 { 1.0 } else { s.feel.damping }
+    let decay = std.f64.exp(-z * w * t)
+    if z >= 1.0 {
+        let c = s.v + w * s.x
+        return (s.to + (s.x + c * t) * decay, (c - w * (s.x + c * t)) * decay)
+    }
+    let wd = w * std.f64.sqrt(1.0 - z * z)
+    let c = (s.v + z * w * s.x) / wd
+    let sin = std.f64.sin(wd * t)
+    let cos = std.f64.cos(wd * t)
+    (
+        s.to + decay * (s.x * cos + c * sin),
+        decay * ((c * wd - z * w * s.x) * cos - (s.x * wd + z * w * c) * sin),
+    )
+}
+
+/// One moving number.
+pub struct Motion {
+    priv spring: Spring,
+    /// The frame time the spring's time zero was at; unset until the first
+    /// frame, since a clock that was asleep still reads its last frame.
+    priv since: Option<i64> = .None,
+    priv now: f64,
+    priv speed: f64 = 0.0,
+    pub running: bool = false,
+}
+
+pub fn Motion.new(at: f64) -> Motion { Motion { spring: Spring { to: at }, now: at } }
+pub fn Motion.value(m: Motion) -> f64 { m.now }
+pub fn Motion.target(m: Motion) -> f64 { m.spring.to }
+
+/// Be at `at`, still, now.
+pub fn Motion.jump(mut m: Motion, at: f64) { m = Motion.new(at) }
+
+/// Move to `to` from here, at the speed there is.
+pub fn Motion.go(mut m: Motion, to: f64, feel: Feel) {
+    m.spring = Spring { to, x: m.now - to, v: m.speed, feel }
+    m.since = .None
+    m.running = true
+}
+
+/// The place at frame time `frame`, in microseconds. `running` is off with
+/// the last one.
+pub fn Motion.frame(mut m: Motion, frame: i64) -> f64 {
+    if !m.running { return m.now }
+    // A frame's worth of head start: the first frame moves.
+    let since = m.since ?? frame - 8_000
+    m.since = .Some(since)
+    let t = (frame - since).to_f64() / 1000000.0
+    let (at, speed) = m.spring.at(t)
+    let off = if at > m.spring.to { at - m.spring.to } else { m.spring.to - at }
+    let fast = if speed < 0.0 { -speed } else { speed }
+    if off < 0.0008 && fast < 0.02 || t > 4.0 { m.jump(m.spring.to) } else {
+        m.now = at
+        m.speed = speed
+    }
+    m.now
+}
+
+/// `a` to `b` as `t` goes from 0 to 1.
+pub fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }

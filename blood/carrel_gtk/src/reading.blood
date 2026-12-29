@@ -1,0 +1,275 @@
+/// What the reader says and decides about a document, apart from any window.
+namespace carrel_gtk
+
+/// A document's file and its page.
+pub struct Opened { pub path: Vec<u8>, pub root: Vec<u8>, pub page: Page }
+
+/// The largest file that is read.
+pub const MAX_BYTES: u64 = 16 * 1024 * 1024
+/// The most matches that are painted at once.
+pub const MAX_PAINTED: u64 = 20_000
+
+/// Read `path` and make its page. Images load only from inside `root`: a
+/// document is untrusted, and where it points is not its to choose.
+pub fn open_document(path: [u8], root: [u8]) -> Opened needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let file = carrel_state.store.open_regular(path)?
+    defer file.close()
+    if file.len > MAX_BYTES { fail too_large() }
+    let bytes = carrel_state.read_past(file.fd, MAX_BYTES)?
+    if bytes.len() > MAX_BYTES { fail too_large() }
+    let src = carrel_state.text.decode_document(bytes)?.text
+    let dir = carrel_state.path.parent_or_dot(path)
+    let page = page_of(src, { url => image_source(dir, root, url) })
+    Opened { path: path.to_vec(), root: root.to_vec(), page }
+}
+priv fn too_large() -> carrel_state.Fault { carrel_state.fault(.FileTooLarge, "it is larger than 16 MiB") }
+
+/// The address an image may load from, or nothing: a regular file inside
+/// `root`, links followed. A root that has gone lets nothing in.
+pub fn image_source(dir: [u8], root: [u8], url: str) -> Option<str> needs { carrel_state.Disk } {
+    let real_root = (try carrel_state.canonicalize(root)).ok()?
+    let named = carrel_state.links.local_image(.Some(dir.to_vec()), url)?
+    let path = (try carrel_state.canonicalize(named)).ok()?
+    if carrel_state.path.starts_with(path, real_root) && carrel_state.is_file(path) { .Some(file_uri(path)) } else { .None }
+}
+
+/// The folder a document opened from outside is read in: its git work tree
+/// when it is in one, else its own folder; in the home folder itself, the
+/// file alone.
+pub fn folder_of(path: [u8], home: Option<Vec<u8>>) -> Vec<u8> needs { carrel_state.Disk } {
+    let dir = carrel_state.path.parent_or_dot(path)
+    let dir = carrel_state.canonicalize(dir) ?? dir
+    let own = match home { .Some(h) => Option<Vec<u8>>.Some(carrel_state.canonicalize(h) ?? h.clone()), .None => Option<Vec<u8>>.None }
+    loop (up = Option<Vec<u8>>.Some(dir.clone())) {
+        let .Some(d) = up else { break }
+        if same(own, d) { break }
+        if carrel_state.exists(carrel_state.path.join(d, ".git")) { return d }
+        continue(carrel_state.path.parent(d))
+    }
+    if same(own, dir) { return carrel_state.path.join(dir, carrel_state.path.file_name(path) ?? []) }
+    dir
+}
+
+priv fn same(a: Option<Vec<u8>>, b: [u8]) -> bool {
+    match a { .Some(p) => carrel_state.path.eq(p, b), .None => false }
+}
+
+/// A `file://` URI for an absolute path, every byte outside the unreserved
+/// set and `/` percent-encoded.
+pub fn file_uri(path: [u8]) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = "file://"
+    for b in path {
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '/' || b == '-' || b == '.' || b == '_' || b == '~'
+        if plain && b < 128 { out.push_byte(b) } else {
+            out.push("%")
+            out.push(hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
+            out.push(hex[(b & 15).to_u64()..(b & 15).to_u64() + 1])
+        }
+    }
+    out
+}
+
+/// The whole HTML document: a policy that allows nothing to run or load but
+/// local images, fonts and this style sheet, then the page.
+pub fn document_html(p: Page, faces: str, dark: bool) -> str {
+    let class = if dark { " class=\"dark\"" } else { "" }
+    let body = if p.html.is_empty() { "<p class=\"empty\" data-empty=\"This document is empty.\"></p>" } else { p.html }
+    "<!doctype html><html$class><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src file:; font-src file:; style-src 'unsafe-inline'\"><style>$faces$PAGE_STYLE</style></head><body>$body</body></html>"
+}
+
+/// A path for a message: one line, no control characters.
+pub fn shown(path: [u8]) -> str { carrel_state.clip.line(std.text.from_utf8_lossy(path)) }
+
+/// What a click on a link does. A reader does not spawn programs: a web
+/// address is copied, never opened.
+@derive(Eq, Show)
+pub enum LinkAction {
+    Copy(str),
+    /// Scroll to this byte of the document being read.
+    Jump(u32),
+    /// Open this file. `outside` says it lies outside the folder being read,
+    /// which asks first.
+    Open { path: Vec<u8>, fragment: Option<str>, outside: bool },
+    /// Nothing to go to; the reason.
+    Nowhere(str),
+}
+
+/// A heading's name in a link, near enough to GitHub's until the core's own
+/// rule is ported.
+priv fn slug(title: str) -> str {
+    let out = ""
+    for c in title.lower().chars() {
+        if c == ' ' || c == '-' { out.push("-") } else if (c >= 0x80 || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') || c == '_' { out.push_char(c) }
+    }
+    out
+}
+pub fn fragment_target(p: Page, name: str) -> Option<u32> {
+    let want = (carrel_state.links.percent_decoded(name) ?? name).lower()
+    for h in p.headings { if slug(h.title) == want { return .Some(h.at) } }
+    .None
+}
+pub fn no_heading(name: str) -> str { "No heading #${carrel_state.clip.line(name)} in this document." }
+
+/// What the link `id` of `o` does.
+pub fn link_action(o: Opened, id: u64) -> LinkAction needs { carrel_state.Disk } {
+    if id >= o.page.links.len() { return .Nowhere("That link is no longer in the document.") }
+    let dest = o.page.links[id].clone()
+    if carrel_state.links.has_scheme(dest) {
+        return match carrel_state.links.copyable_url(dest) {
+            .Some(url) => LinkAction.Copy(url),
+            .None => LinkAction.Nowhere("That link is too long to copy."),
+        }
+    }
+    let at = std.text.find_byte_in(dest, 0, dest.len(), '#')
+    let bare = dest[..at].clone()
+    let fragment: Option<str> = if at + 1 < dest.len() { .Some(dest[at + 1..].clone()) } else { .None }
+    if bare.is_empty() {
+        let .Some(f) = fragment else { return .Nowhere("That link points nowhere.") }
+        return match fragment_target(o.page, f) { .Some(at) => LinkAction.Jump(at), .None => LinkAction.Nowhere(no_heading(f)) }
+    }
+    let path = carrel_state.links.resolve_local(carrel_state.path.parent_or_dot(o.path), bare)
+    if carrel_state.is_dir(path) { return .Nowhere("${shown(path)} is a folder; Carrel opens files.") }
+    if !carrel_state.is_file(path) { return .Nowhere("${shown(path)} does not exist.") }
+    // Resolved, so the question about an outside file names where it is.
+    let real = carrel_state.canonicalize(path) ?? path
+    if carrel_state.path.eq(real, carrel_state.canonicalize(o.path) ?? o.path) {
+        let .Some(f) = fragment else { return .Jump(0) }
+        return match fragment_target(o.page, f) { .Some(at) => LinkAction.Jump(at), .None => LinkAction.Nowhere(no_heading(f)) }
+    }
+    let outside = carrel_state.links.escapes_root(o.root, real)
+    .Open { path: real, fragment, outside }
+}
+
+/// The status line after a link's address was copied. Only a web address is
+/// worth a browser: anything else is copied as it is, and the reader is not
+/// told to go and run it.
+pub fn copied_note(url: str) -> str {
+    let shown = carrel_state.clip.line(url)
+    let lower = std.text.ascii_lower_str(url.trim_start())
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        "Copied $shown — paste it into your browser to open it."
+    } else {
+        "Copied $shown."
+    }
+}
+
+/// Where link `id` goes, as the status line says it on hover.
+pub fn link_destination(p: Page, id: u64) -> Option<str> {
+    if id >= p.links.len() { return .None }
+    let shown = carrel_state.clip.line(p.links[id])
+    .Some(if carrel_state.links.has_scheme(p.links[id]) { "$shown — click to copy" } else { shown })
+}
+
+/// The status line for a document that would not open: its name and why.
+pub fn cannot_open(path: [u8], e: carrel_state.Fault) -> str {
+    let why = carrel_state.text.open_failure_reason(e).replace("carrel reads", "Carrel reads")
+    "Could not open ${shown(carrel_state.path.file_name(path) ?? path.to_vec())}: $why."
+}
+
+/// The outline row of the section `at` is in: the last heading at or before.
+pub fn section_row(headings: [Heading], at: u32) -> Option<u64> {
+    let n: u64 = 0
+    while n < headings.len && headings[n].at <= at { n += 1 }
+    if n == 0 { .None } else { .Some(n - 1) }
+}
+
+/// The idle status line: how far, and how long is left.
+pub fn progress(words: u32, permille: u16) -> str {
+    let left = match carrel_state.text.minutes_left(words.to_u64(), permille.to_f64() / 1000.0) {
+        .Some(n) => " · $n min left",
+        .None => if permille >= 1000 { " · the end" } else { "" },
+    }
+    "${permille / 10}%$left"
+}
+
+/// The reading position after the page reports where its top is. A report
+/// with no text position keeps the one before: only a page scrolled to the
+/// very top means the start.
+pub fn top_after(previous: u32, reported: Option<u32>, permille: u16) -> u32 {
+    reported ?? if permille == 0 { 0 } else { previous }
+}
+
+/// What was found, and which of it is current.
+pub struct Matches { pub all: Vec<Seg> = [], pub current: u64 = 0 }
+
+/// The match to begin at: the one at `keep` if given, else the first at or
+/// below the top of the view, and round to the first again.
+pub fn begin_at(all: [Seg], top: u32, keep: Option<u32>) -> u64 {
+    if all.is_empty() { return 0 }
+    let from = keep ?? top
+    let n: u64 = 0
+    while n < all.len && all[n].start < from { n += 1 }
+    if n < all.len { n } else if keep.is_some() { all.len - 1 } else { 0 }
+}
+pub fn Matches.step(mut m: Matches, forward: bool) {
+    let n = m.all.len()
+    if n == 0 { return }
+    m.current = if forward { (m.current + 1) % n } else { (m.current + n - 1) % n }
+}
+pub fn Matches.count(m: Matches) -> str {
+    if m.all.is_empty() { "No matches" } else { "${m.current + 1} of ${m.all.len()}" }
+}
+priv fn quad(r: Reach) -> str { "[${r.from.seg},${r.from.off},${r.to.seg},${r.to.off}]" }
+priv fn Matches.here(m: Matches, p: Page) -> str {
+    if m.current >= m.all.len() { return "null" }
+    match reach_of(p, m.all[m.current]) { .Some(r) => quad(r), .None => "null" }
+}
+/// The page script's call that paints what was found.
+pub fn mark_script(p: Page, m: Matches) -> str {
+    let out = "carrel.mark(["
+    if m.all.len() <= MAX_PAINTED {
+        let first = true
+        for hit in m.all {
+            if reach_of(p, hit) is .Some(r) {
+                if !first { out.push(",") }
+                first = false
+                out.push(quad(r))
+            }
+        }
+    }
+    out.push("], ${m.here(p)})")
+    out
+}
+pub fn current_script(p: Page, m: Matches) -> str { "carrel.current(${m.here(p)})" }
+
+pub fn list_of(ns: [u32]) -> str {
+    let out = "["
+    for i in 0..ns.len {
+        if i > 0 { out.push(",") }
+        out.push("${ns[i]}")
+    }
+    out.push("]")
+    out
+}
+
+/// What the page script posts, and what it answers when asked for its place.
+@derive(Copy, Eq, Show)
+pub enum Report {
+    /// The place at the top of the view, if there is text there.
+    Top { at: Option<Point>, permille: u16 },
+    Far { permille: u16 },
+    Painted,
+}
+/// Read a report strictly; one of another page, or of no known shape, is
+/// nothing.
+pub fn report_of(json: str, page_id: u32) -> Option<Report> {
+    let raw = (try std.json.decode<RawReport>(json)).ok()?
+    if raw.pageId != page_id.to_f64() { return .None }
+    let far = raw.permille ?? 0.0
+    let permille: u16 = if far >= 1000.0 { 1000 } else if far > 0.0 { far.to_u16() } else { 0 }
+    match raw.kind {
+        "painted" => .Some(.Painted),
+        "far" => .Some(.Far { permille }),
+        "top" => {
+            let at: Option<Point> = match raw.at {
+                .Some(p) => if p.len() == 2 { .Some(Point { seg: p[0], off: p[1] }) } else { .None },
+                .None => .None,
+            }
+            .Some(.Top { at, permille })
+        }
+        _ => .None,
+    }
+}
+@derive(std.Json)
+priv struct RawReport { kind: str, pageId: f64, at: Option<Vec<u32>> = .None, permille: Option<f64> = .None }

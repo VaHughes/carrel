@@ -1,0 +1,85 @@
+/// Work done off the first thread: reading and preparing documents, and
+/// writing down what is to be remembered. A worker never touches a window. It
+/// puts its answer in a channel and wakes the first thread.
+namespace carrel_gtk
+
+pub enum Job {
+    /// Read `path`, in `root` or in the folder it belongs to.
+    Open { path: Vec<u8>, root: Option<Vec<u8>>, home: Option<Vec<u8>> },
+    /// Note in `dir` that `path` was opened.
+    Viewed { dir: Vec<u8>, path: Vec<u8> },
+    /// Keep a setting of the desktop reader in `dir`.
+    Setting { dir: Vec<u8>, name: str, value: str },
+}
+
+pub enum Done {
+    Opened { path: Vec<u8>, result: Result<Opened, carrel_state.Fault> },
+    /// Something could not be written down.
+    Unkept { why: str },
+    Kept,
+}
+
+/// An answer, and for which window and request it is.
+pub struct Answer { pub scope: gtk.Scope, pub request: u32, pub done: Done }
+
+priv linear struct Order { priv job: Job, priv scope: gtk.Scope, priv request: u32, priv to: std.sync.Sink<Answer> }
+
+/// The jobs under way. `end` waits for them all.
+pub linear struct Crew {
+    priv answers: std.sync.Channel<Answer>,
+    priv threads: Vec<std.sys.Thread<()>>,
+}
+
+pub fn Crew.new() -> Crew { Crew { answers: std.sync.Channel.unbounded<Answer>(), threads: Vec.new() } }
+
+/// Everything a worker may need.
+pub bundle Working = { carrel_state.Disk, gtk.Toolkit }
+
+priv fn work(move o: Order) needs { Working } {
+    let Order { job, scope, request, to } = move o
+    let done: Done = match move job {
+        .Open { path, root, home } => {
+            let real = root ?? folder_of(path, home)
+            Done.Opened { path: path.clone(), result: try open_document(path, real) }
+        }
+        .Viewed { dir, path } => match try carrel_state.state.note_viewed_in(dir, path) {
+            .Ok(_) => Done.Kept,
+            .Err(e) => Done.Unkept { why: "could not note the document as viewed: ${e.text}" },
+        },
+        .Setting { dir, name, value } => match try carrel_state.config.save_gtk_in(dir, name, value) {
+            .Ok(_) => Done.Kept,
+            .Err(e) => Done.Unkept { why: "could not remember $name: ${e.text}" },
+        },
+    }
+    let _ = to.send(Answer { scope, request, done })
+    to.release()
+    gtk.wake()
+}
+
+pub fn Crew.begin(mut c: Crew, scope: gtk.Scope, request: u32, move job: Job) needs { Working, std.sys.Threads } {
+    let order = Order { job, scope, request, to: c.answers.sink() }
+    match std.sys.Thread.spawn(move order, { move o => work(move o) }) {
+        .Ok(t) => c.threads.push(move t),
+        .Err(e) => {
+            // No thread to be had: do it here, late rather than never.
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            work(move arg)
+        }
+    }
+}
+
+/// The next answer, if there is one. Threads that have ended are let go.
+pub fn Crew.next(mut c: Crew) -> Option<Answer> {
+    let still: Vec<std.sys.Thread<()>> = Vec.new()
+    let all = std.mem.replace(mut c.threads, Vec.new())
+    for t in move all { if t.is_finished() { t.join() } else { still.push(move t) } }
+    let old = std.mem.replace(mut c.threads, move still)
+    for t in move old { t.join() }
+    match c.answers.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None }
+}
+
+pub fn Crew.end(move c: Crew) {
+    let Crew { answers, threads } = move c
+    for t in move threads { t.join() }
+    answers.release()
+}

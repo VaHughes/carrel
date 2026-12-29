@@ -1,0 +1,39 @@
+namespace carrel_gtk
+
+priv fn part_of(hex: str, i: u64) -> f64 {
+    let c = std.num.parse_u64_radix(hex[i..i + 2], 16) ?? 0
+    let c = c.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+priv fn light(hex: str) -> f64 { 0.2126 * part_of(hex, 1) + 0.7152 * part_of(hex, 3) + 0.0722 * part_of(hex, 5) }
+priv fn contrast(a: str, b: str) -> f64 {
+    let x = light(a)
+    let y = light(b)
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+test "text reads against everything it is printed on" {
+    for lit in [false, true] {
+        for (text, on) in [
+            ("ink", "room"), ("ink", "paper"), ("dim", "room"), ("dim", "paper"), ("cream", "deep"),
+            ("ongreen", "green"), ("ontomato", "tomato"), ("mark", "paper"),
+        ] {
+            assert contrast(ink_hex(text, lit), ink_hex(on, lit)) >= 4.5
+        }
+        for on in ["room", "paper"] { assert contrast(ink_hex("focus", lit), ink_hex(on, lit)) >= 3.0 }
+    }
+}
+
+test "the style sheet uses only inks there are" {
+    let parts = WINDOW_STYLE.split("@")
+    for i in 1..parts.len() {
+        let name = ""
+        for c in parts[i].chars() {
+            if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') { break }
+            name.push_char(c)
+        }
+        let known = name == "keyframes"
+        for (n, _, _) in INKS { if n == name { known = true } }
+        assert known
+    }
+}
