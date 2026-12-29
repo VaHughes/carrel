@@ -1,10 +1,5 @@
 /// The file list's columns, its order, the preview beside it, and paths pasted
 /// onto it. From tests/home_list.rs.
-///
-/// What needs a drawn frame waits for `render`: "a roomy list says when and how
-/// far and a narrow one only says what", "an empty search prompt does not claim
-/// to be searching", "a search that stopped at its cap says first matching
-/// files", and the parts named at their tests.
 namespace carrel.home
 
 priv fn after(secs: i64) -> carrel_state.scan.Time { carrel_state.scan.Time { secs: secs, nanos: 0 } }
@@ -153,15 +148,32 @@ test "a wide window splits and a narrow one does not" {
     }
 }
 
-/// That it is shown, only while its document is highlighted, and what stands
-/// there for a file that cannot be read, wait for `render`.
-test "the preview shows the highlighted document and only that one (what is drawn waits)" {
+/// Give the list the preview of `name`, as the loop does.
+priv fn with_preview(mut r: carrel.fixture.Rig, name: str, text: Option<str>, width: u16) {
+    for e in r.app.home.entries.clone() {
+        if carrel_state.path.strip_prefix(e.path, r.app.home.root) == .Some(bytes(name)) {
+            let lines: Vec<str> = if text is .Some(t) { preview_lines(t, width) } else { [] }
+            r.app.home.preview = .Some(Preview { path: e.path.clone(), mtime: e.mtime, text: text.clone(), lines: lines, width: width })
+        }
+    }
+}
+
+test "the preview shows the highlighted document and only that one" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = shelf(d, 120, 30)?
             let want = r.app.home.preview_wanted(120)
             assert want is .Some(_)
             if want is .Some(e) { assert e.path == carrel.temp.at(d, "sub/c.md") }
+
+            let width = (preview_split(120, true) ?? (0, 0, 2)).2 - 2
+            with_preview(mut r, "sub/c.md", .Some("# Sea\n\nthe third letter\n"), width)
+            assert carrel.frames.shot(mut r).text().contains("the third letter")
+            // It is another document's now, and not shown under this one's name.
+            let _ = r.go(.HomeMove(1))
+            assert !carrel.frames.shot(mut r).text().contains("the third letter")
+            with_preview(mut r, "a.md", .None, width)
+            assert carrel.frames.shot(mut r).text().contains("cannot be previewed")
         }?
     }
 }
@@ -182,15 +194,19 @@ test "nothing is asked for when there is no preview to show" {
 }
 
 /// The list's rows are found by row alone, so the preview has to take its own
-/// clicks, or one there selects the file on that row. That it does waits for
-/// `render`; here is why it must.
-test "a click on the preview is not a click on the list (what is drawn waits)" {
+/// clicks, or one there selects the file on that row.
+test "a click on the preview is not a click on the list" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = shelf(d, 120, 30)?
             assert preview_split(120, true) is .Some(_)
             let (top, _) = list_geometry(120, 30, r.app.hints, r.app.home.resume_shown())
             assert r.app.home.row_at(top, 120, 30, r.app.hints) is .Some(_)
+            let (list, px, _) = preview_split(120, true) ?? (0, 0, 0)
+            let s = carrel.frames.shot(mut r)
+            assert s.click(px + 3, top) == .Some(.Absorb)
+            // The list's own cells are left to the list.
+            assert s.click(list - 3, top) is .None
         }?
     }
 }
@@ -417,9 +433,10 @@ test "turning the preview off while reading reaches the list behind" {
 
 // --- a file that cannot be opened is named ---
 
-/// The status row, which shows the note and then the filter again, waits for
-/// `render`.
-test "enter in the filter on a vanished file says it cannot open it (what is drawn waits)" {
+/// The row over the hints.
+priv fn says(mut r: carrel.fixture.Rig) -> str needs { carrel_state.Disk } { carrel.frames.shot(mut r).line(r.app.rows - 2) }
+
+test "enter in the filter on a vanished file says it cannot open it" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = shelf(d, 80, 12)?
@@ -430,16 +447,17 @@ test "enter in the filter on a vanished file says it cannot open it (what is dra
             let _ = r.go(.HomeOpen)
             assert r.app.is_home()
             assert (r.app.home.note ?? "").contains("cannot open a.md")
+            assert says(mut r).contains("cannot open a.md")
             // The next edit is the reader moving on.
             let _ = r.go(.HomeKey(.Backspace))
+            assert says(mut r).contains("filter: a")
             assert r.app.home.note is .None
             assert r.app.home.filter == "a"
         }?
     }
 }
 
-/// That the name is still there in a row of 60 cells waits for `render`.
-test "the cannot open note keeps the name of the file (what is drawn waits)" {
+test "the cannot open note keeps the name of the file" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let deep = carrel.temp.at(d, "a-folder-with-a-long-name/and-another-long-one/and-a-third")
@@ -448,14 +466,12 @@ test "the cannot open note keeps the name of the file (what is drawn waits)" {
             carrel_state.remove(carrel.temp.at(deep, "sub/c.md"))?
             // Newest first: c.md is selected.
             let _ = r.go(.HomeOpen)
-            assert (r.app.home.note ?? "").contains("cannot open sub/c.md")
+            assert says(mut r).contains("cannot open sub/c.md")
         }?
     }
 }
 
-/// The status row, which shows the note and then the query again, waits for
-/// `render`.
-test "enter on a search hit that vanished says it cannot open it (what is drawn waits)" {
+test "enter on a search hit that vanished says it cannot open it" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = shelf(d, 80, 12)?
@@ -467,10 +483,63 @@ test "enter on a search hit that vanished says it cannot open it (what is drawn 
             })
             carrel_state.remove(carrel.temp.at(d, "a.md"))?
             let _ = r.go(.HomeOpen)
-            assert (r.app.home.note ?? "").contains("cannot open a.md")
+            assert says(mut r).contains("cannot open a.md")
             let _ = r.go(.HomeKey(.Backspace))
             assert r.app.home.note is .None
+            assert says(mut r).contains("search:")
             assert r.app.home.mode == .Search
+        }?
+    }
+}
+
+test "a search that stopped at its cap says so" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 12)?
+            let _ = r.go(.HomeSearchMode)
+            typed(mut r, "l")
+            r.app.home.grep_done = true
+            r.app.home.grep_capped = false
+            assert says(mut r).contains("0 files")
+            r.app.home.grep_capped = true
+            assert says(mut r).contains("first 0 matching files")
+            // The short count says it too.
+            r.app.on_resize(mut r.words, 16, 12)
+            assert says(mut r).contains("0+")
+        }?
+    }
+}
+
+test "an empty search prompt does not claim to be searching" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 16)?
+            let _ = r.go(.HomeSearchMode)
+            let text = carrel.frames.shot(mut r).text()
+            assert text.contains("search:") && !text.contains("searching")
+            // What is typed is searched for until the search is done.
+            typed(mut r, "x")
+            assert carrel.frames.shot(mut r).text().contains("searching")
+            let _ = r.go(.HomeKey(.Backspace))
+            assert !carrel.frames.shot(mut r).text().contains("searching")
+        }?
+    }
+}
+
+test "a roomy list says when and how far and a narrow one only says what" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            r.app.home.set_reading([(carrel.temp.at(d, "a.md"), Reading { permille: 420, rank: 0 })])
+            let s = carrel.frames.shot(mut r)
+            let row = s.line(s.row_of("a.md") ?? 0)
+            assert row.contains("42%") && row.ends_with("ago")
+            // What was not read has no progress.
+            assert !s.line(s.row_of("b.md") ?? 0).contains("%")
+            r.app.on_resize(mut r.words, 40, 30)
+            let narrow = carrel.frames.shot(mut r)
+            let row = narrow.line(narrow.row_of("a.md") ?? 0)
+            assert row.contains("a.md") && !row.contains("ago") && !row.contains("%")
         }?
     }
 }
