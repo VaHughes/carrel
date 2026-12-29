@@ -22,37 +22,20 @@ HERE = Path(__file__).resolve()
 RUST = HERE.parents[3] / "frontends" / "carrel-gtk"
 
 
-def outside():
-    binary, folder = (Path(p).resolve() for p in sys.argv[1:3])
-    shots = [str(Path(sys.argv[3]).resolve())] if len(sys.argv) > 3 else []
-    env = {"PATH": "/usr/bin", "LANG": "C.UTF-8", "HOME": str(folder / "home"), "CARREL_WINDOW_TEST": "1",
-           "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo", "LIBGL_ALWAYS_SOFTWARE": "1", "GTK_A11Y": "none",
-           "GSETTINGS_BACKEND": "memory", "GDK_DEBUG": "no-portals", "NO_AT_BRIDGE": "1", "GIO_USE_VFS": "local"}
-    for name, sub in (("CONFIG_HOME", "config"), ("STATE_HOME", "state"), ("CACHE_HOME", "cache"),
-                      ("DATA_HOME", "data"), ("RUNTIME_DIR", "run")):
-        env["XDG_" + name] = str(folder / sub)
-        (folder / sub).mkdir(parents=True, exist_ok=True)
-    (folder / "home").mkdir(exist_ok=True)
-    (folder / "run").chmod(0o700)
-    icons = folder / "assets" / "icons" / "hicolor" / "scalable" / "actions"
-    shutil.copytree(RUST / "icons", icons, dirs_exist_ok=True)
-    shutil.copytree(RUST / "fonts", folder / "assets" / "fonts", dirs_exist_ok=True)
-    env["CARREL_GTK_DATA"] = str(folder / "assets")
-    env["CARREL_GTK_DEBUG"] = "1"
-    # A core limit of 1 keeps a crash from being dumped and announced.
-    return subprocess.call(["prlimit", "--core=1:1", "timeout", "-k", "5", "240", "dbus-run-session", "--",
-                            "xvfb-run", "-a", "-s", "-screen 0 1280x900x24",
-                            sys.executable, "-I", str(HERE), str(binary), str(folder), *shots], env=env)
+sys.path.insert(0, str(HERE.parents[2] / "gtk" / "tools"))
+import headless  # noqa: E402
 
-
-if "CARREL_WINDOW_TEST" not in os.environ:
-    sys.exit(outside())
+FOLDER = Path(sys.argv[2]).resolve()
+if headless.MARK not in os.environ:
+    shutil.copytree(RUST / "icons", FOLDER / "assets/icons/hicolor/scalable/actions", dirs_exist_ok=True)
+    shutil.copytree(RUST / "fonts", FOLDER / "assets/fonts", dirs_exist_ok=True)
+headless.enter(FOLDER, 900, CARREL_GTK_DATA=str(FOLDER / "assets"), CARREL_GTK_DEBUG="1")
 
 from Xlib import X, XK, display, error  # noqa: E402
 from Xlib.ext import xtest  # noqa: E402
 
-BINARY, FOLDER = Path(sys.argv[1]), Path(sys.argv[2])
-SHOTS = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+BINARY = Path(sys.argv[1]).resolve()
+SHOTS = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
 
 
 def wait_for(predicate, what, seconds=20):
@@ -163,9 +146,10 @@ class App:
     def end(self):
         code = self.p.wait(timeout=20)
         assert code == 0, f"ended with {code}"
-        wrong = [line for line in self.log.read_text().splitlines()
-                 if any(w in line for w in ("CRITICAL", "WARNING", "panic", "trap"))]
+        wrong = headless.complaints(self.log.read_text())
         assert not wrong, wrong
+        # Every widget, handler and file watch was let go.
+        assert self.said("ended with 0 kept") == 1, self.log.read_text()[-300:]
 
     def stop(self):
         if self.p.poll() is None:
@@ -179,39 +163,225 @@ def shot(name):
         subprocess.run(["import", "-window", "root", str(SHOTS / f"{name}.png")], check=True, timeout=20)
 
 
-def reading(screen):
+def documents():
     folder = FOLDER / "docs"
-    folder.mkdir(exist_ok=True)
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
     long = "".join(f"## Part {i}\n\nThe reader keeps the place. Needle {i} is here.\n\n" * 3 for i in range(1, 12))
     first = folder / "first.md"
     first.write_text("# First document\n\n[Second](second.md#deep) and [the web](https://example.org/page) and "
                      "[outside](../outside.md) and [gone](nowhere.md)\n\n" + long)
     (folder / "second.md").write_text("# Second\n\n" + "Words.\n\n" * 80 + "## Deep\n\nHere.\n\n" + "More.\n\n" * 80)
+    (folder / "typed.md").write_text("# Typed\n\nOpened by name.\n")
+    (folder / "blob.md").write_bytes(b"\0\1\2")
     (FOLDER / "outside.md").write_text("# Outside\n\nNot in the folder.\n")
-    app = App(screen, "reading", first)
+    return folder, first
+
+
+# Where the links of first.md are, in the first window at its first size.
+SECOND, WEB, OUTSIDE, GONE = (400, 195), (506, 195), (612, 195), (705, 195)
+
+
+def reading(screen, app, folder, first):
+    main = app.window("first.md — Carrel")
+    app.wait("ready: true")
+    time.sleep(0.8)
+    shot("1-first")
+
+    # A URL is copied and nothing is opened; the program lives to answer.
+    screen.click(*WEB)
+    app.wait("Copied https://example.org/page")
+    assert screen.clipboard() == "https://example.org/page"
+    shot("2-copied")
+    screen.click(*GONE)
+    app.wait("nowhere.md")
+
+    # A link to another document lands on its heading, and Back returns.
+    screen.click(*SECOND)
+    app.window("second.md — Carrel")
+    app.wait("ready: true", 2)
+    time.sleep(0.8)
+    shot("3-second")
+    screen.keys("Alt_L", "Left")
+    app.window("first.md — Carrel")
+    app.wait("ready: true", 3)
+    time.sleep(0.6)
+
+    # Out of the folder only by leave: Escape stays, Open goes.
+    screen.click(*OUTSIDE)
+    time.sleep(0.8)
+    shot("4-outside")
+    screen.keys("Escape")
+    time.sleep(0.5)
+    assert screen.window("first.md — Carrel") and not screen.window("outside.md — Carrel")
+    screen.focus(main)
+    screen.click(*OUTSIDE)
+    time.sleep(0.8)
+    screen.keys("Tab")
+    screen.keys("Return")
+    app.window("outside.md — Carrel")
+    app.wait("ready: true", 4)
+    screen.keys("Alt_L", "Left")
+    app.window("first.md — Carrel")
+    app.wait("ready: true", 5)
+    time.sleep(0.6)
+
+    # Find, by the same marks as the terminal's.
+    screen.keys("Control_L", "f")
+    time.sleep(0.4)
+    screen.word("needle 5")
+    time.sleep(0.8)
+    shot("5-find")
+    screen.keys("Return")
+    screen.keys("Shift_L", "Return")
+    screen.keys("Escape")
+    time.sleep(0.3)
+    screen.keys("slash")
+    time.sleep(0.4)
+    screen.word("a/b")
+    time.sleep(0.4)
+    shot("6-slash")
+    screen.keys("Escape")
+
+    # The outline moves the page; the drawer goes, returns and is dragged.
+    before = app.said("top=")
+    screen.click(60, 700)
+    wait_for(lambda: app.said("top=") > before, "the outline to move the page")
+    screen.drag(303, 400, 420)
+    time.sleep(0.5)
+    shot("7-dragged")
+    screen.keys("F9")
+    time.sleep(0.8)
+    shot("8-no-sidebar")
+    screen.keys("F9")
+    time.sleep(0.6)
+
+    # Lamp and size, both remembered.
+    screen.keys("Control_L", "l")
+    screen.keys("Control_L", "equal")
+    time.sleep(0.8)
+    shot("9-dark-larger")
+    config = FOLDER / "config" / "carrel"
+    said = wait_for(lambda: "".join(f.read_text() for f in config.rglob("*") if f.is_file()), "a config file")
+    print("config:", said.split())
+    screen.keys("Control_L", "0")
+    screen.keys("Control_L", "l")
+
+    # The keys, in a window of their own.
+    screen.keys("F1")
+    app.window("Keyboard shortcuts")
+    time.sleep(0.4)
+    shot("10-keys")
+    screen.keys("Escape")
+    wait_for(lambda: not screen.window("Keyboard shortcuts"), "the shortcuts to close")
+    screen.focus(main)
+
+    # Live reload: written in place, then replaced; deleted, then back.
+    text = first.read_text()
+    n = app.said("Reloaded — the file changed")
+    first.write_text(text.replace("First document", "Changed document"))
+    app.wait("Reloaded — the file changed", n + 1)
+    time.sleep(0.6)
+    new = folder / "new.tmp"
+    new.write_text(text.replace("First document", "Replaced document"))
+    new.replace(first)
+    app.wait("Reloaded — the file changed", n + 2)
+    time.sleep(0.6)
+    shot("11-replaced")
+    first.unlink()
+    app.wait("was deleted or moved")
+    first.write_text(text)
+    app.wait("Reloaded — the file changed", n + 3)
+    time.sleep(0.6)
+
+    # The context menu has two items and no more.
+    screen.click(600, 500, 3)
+    time.sleep(0.6)
+    shot("12-menu")
+    screen.keys("Escape")
+
+    # The file dialog: left, then used.
+    screen.keys("Control_L", "o")
+    app.window("Open a document")
+    time.sleep(0.8)
+    shot("13-dialog")
+    screen.keys("Escape")
+    wait_for(lambda: not screen.window("Open a document"), "the dialog to close")
+    screen.focus(main)
+    screen.keys("Control_L", "o")
+    app.window("Open a document")
+    time.sleep(0.5)
+    screen.keys("Control_L", "l")
+    screen.word("typed.md")
+    time.sleep(0.5)
+    screen.keys("Return")
+    app.window("typed.md — Carrel")
+    time.sleep(0.8)
+    shot("14-chosen")
+    screen.keys("Control_L", "w")
+
+
+def together(screen, app, folder):
+    """Two windows; one closes and the other goes on. Files that will not open say so."""
+    app.window("second.md — Carrel")
+    app.window("typed.md — Carrel")
+    app.wait("ready: true", 2)
+    app.wait("Could not open blob.md: this is not text")
+    app.wait("Could not open none.md: there is no such file")
+    app.window("second.md — Carrel")
+    screen.keys("Control_L", "w")
+    wait_for(lambda: not screen.window("second.md — Carrel"), "one window to close")
+    app.window("typed.md — Carrel")
+    n = app.said("Reloaded.")
+    screen.keys("Control_L", "r")
+    app.wait("Reloaded.", n + 1)
+    shot("15-other")
+    screen.keys("Control_L", "w")
+    for _ in range(2):
+        w = wait_for(lambda: screen.window("Carrel"), "an empty window")
+        n = app.said("closed at")
+        screen.focus(w)
+        screen.keys("Control_L", "q")
+        app.wait("closed at", n + 1)
+
+
+def hostile(screen, app):
+    app.window("hostile.md — Carrel")
+    app.wait("ready: true")
+    time.sleep(1)
+    shot("16-hostile")
+    screen.keys("Control_L", "w")
+
+
+def churn(screen, app, folder, rounds):
+    """Two documents by turns, each loaded while the last may still be on its way."""
+    app.window("first.md — Carrel")
+    app.wait("ready: true")
+    sizes = []
+    first = folder / "first.md"
+    text = first.read_text()
+    for i in range(rounds):
+        n = app.said("ready: ")
+        first.write_text(text + f"\nRound {i}\n")
+        screen.keys("Control_L", "r")
+        if i % 3 == 0:
+            screen.keys("Control_L", "r")
+        app.wait("ready: ", n + 1)
+        if i % 20 == 19:
+            sizes.append(int(Path(f"/proc/{app.p.pid}/statm").read_text().split()[1]) * 4 // 1024)
+    print("churn: MiB after each 20 documents:", sizes)
+    screen.keys("Control_L", "w")
+
+
+def run(screen, name, files, drive):
+    app = App(screen, name, *files)
     try:
-        app.window("first.md — Carrel")
-        app.wait("ready: true")
-        time.sleep(0.8)
-        shot("1-first")
-        # Every link on the first line, found by hovering.
-        screen.keys("Control_L", "f")
-        time.sleep(0.4)
-        screen.word("needle 5")
-        time.sleep(0.8)
-        shot("2-find")
-        screen.keys("Return")
-        screen.keys("Shift_L", "Return")
-        screen.keys("Escape")
-        # A slash in the page opens find; the box keeps what was typed.
-        screen.keys("slash")
-        time.sleep(0.4)
-        shot("3-slash")
-        screen.keys("Escape")
-        yield app
+        drive(app)
+        app.end()
+        print(f"ok {name}", flush=True)
     except BaseException:
-        shot("failed")
-        print(app.log.read_text(), file=sys.stderr)
+        shot(f"failed-{name}")
+        print(app.log.read_text()[-4000:], file=sys.stderr)
         raise
     finally:
         app.stop()
@@ -219,11 +389,16 @@ def reading(screen):
 
 def main():
     screen = Screen()
-    for app in reading(screen):
-        screen.keys("Control_L", "w")
-        app.wait("ended with")
-        app.end()
-        print(app.log.read_text())
+    folder, first = documents()
+    run(screen, "reading", [first], lambda app: reading(screen, app, folder, first))
+    run(screen, "together", [folder / n for n in ("second.md", "typed.md", "blob.md", "none.md")],
+        lambda app: together(screen, app, folder))
+    bad = folder / "hostile.md"
+    bad.write_text("# Hostile\n\n<script>document.title='ran'</script>\n\n<meta http-equiv=refresh content='0;url=https://example.org'>\n\n"
+                   "<img src=x onerror=alert(1)>\n\n![remote](https://example.org/a.png)\n\n![up](../../secret.png)\n\n"
+                   "[js](javascript:alert(1)) <iframe src='file:///etc/passwd'></iframe>\n")
+    run(screen, "hostile", [bad], lambda app: hostile(screen, app))
+    run(screen, "churn", [first], lambda app: churn(screen, app, folder, 100))
 
 
 main()

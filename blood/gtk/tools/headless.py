@@ -37,6 +37,8 @@ def enter(folder, seconds, **more):
 
 def complaints(log):
     """The lines in which GTK, WebKit or Blood said something was wrong. The
-    private session has no accessibility bus, which WebKit mentions."""
+    private session has no accessibility bus, which WebKit's web process (2 in
+    its own sandbox) mentions, when it starts and at times when it ends."""
     return [line for line in log.splitlines()
-            if any(w in line for w in ("CRITICAL", "WARNING", "blood failure", "Sanitizer")) and "atspi" not in line and "a11y" not in line]
+            if any(w in line for w in ("CRITICAL", "WARNING", "blood failure", "blood trap", "Sanitizer")) and "a11y" not in line
+            and not ("(process:2): GLib-GIO-CRITICAL" in line and line.endswith("The connection is closed"))]

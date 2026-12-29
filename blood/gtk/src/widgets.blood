@@ -206,6 +206,8 @@ pub fn Ui.ask_close(ui: Ui, id: Id<Window>) needs { Toolkit } { C.gtk_window_clo
 /// Take the window off the screen, and end the scope it is in.
 pub fn Ui.destroy(mut ui: Ui, id: Id<Window>) needs { Toolkit } {
     let s = Scope { n: ui.slots[id.at.to_u64()].scope }
+    // Before the window: a question over it is never answered once it has gone.
+    ui.call_off(s)
     C.gtk_window_destroy(ui.of(id))
     ui.end(s)
 }

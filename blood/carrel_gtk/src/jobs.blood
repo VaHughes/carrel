@@ -27,10 +27,17 @@ priv linear struct Order { priv job: Job, priv scope: gtk.Scope, priv request: u
 /// The jobs under way. `end` waits for them all.
 pub linear struct Crew {
     priv answers: std.sync.Channel<Answer>,
+    /// Never sent to. A channel closes for good when its last sink goes, and
+    /// the workers' go with them.
+    priv open: std.sync.Sink<Answer>,
     priv threads: Vec<std.sys.Thread<()>>,
 }
 
-pub fn Crew.new() -> Crew { Crew { answers: std.sync.Channel.unbounded<Answer>(), threads: Vec.new() } }
+pub fn Crew.new() -> Crew {
+    let answers = std.sync.Channel.unbounded<Answer>()
+    let open = answers.sink()
+    Crew { answers, open, threads: Vec.new() }
+}
 
 /// Everything a worker may need.
 pub bundle Working = { carrel_state.Disk, gtk.Toolkit }
@@ -51,13 +58,15 @@ priv fn work(move o: Order) needs { Working } {
             .Err(e) => Done.Unkept { why: "could not remember $name: ${e.text}" },
         },
     }
-    let _ = to.send(Answer { scope, request, done })
+    // The crew outlives its workers and never closes the channel.
+    let sent = to.send(Answer { scope, request, done }).is_ok()
+    assert sent
     to.release()
     gtk.wake()
 }
 
 pub fn Crew.begin(mut c: Crew, scope: gtk.Scope, request: u32, move job: Job) needs { Working, std.sys.Threads } {
-    let order = Order { job, scope, request, to: c.answers.sink() }
+    let order = Order { job, scope, request, to: c.open.share() }
     match std.sys.Thread.spawn(move order, { move o => work(move o) }) {
         .Ok(t) => c.threads.push(move t),
         .Err(e) => {
@@ -79,7 +88,8 @@ pub fn Crew.next(mut c: Crew) -> Option<Answer> {
 }
 
 pub fn Crew.end(move c: Crew) {
-    let Crew { answers, threads } = move c
+    let Crew { answers, open, threads } = move c
     for t in move threads { t.join() }
+    open.release()
     answers.release()
 }

@@ -18,6 +18,8 @@ pub struct NoDisplay { pub why: str }
 /// Events of a scope that has ended are dropped.
 @derive(Copy, Eq, Show)
 pub struct Scope { priv n: u32 }
+/// No scope: no event is ever of it.
+pub fn Scope.none() -> Scope { Scope { n: 0 } }
 
 /// An object of the kind `T` that a `Ui` keeps.
 @derive(Copy, Eq)
@@ -40,11 +42,16 @@ pub linear struct Ui {
     /// Scopes that have not ended.
     priv scopes: Vec<u32>,
     priv last_scope: u32,
+    /// What calls off the questions of a scope that has asked any.
+    priv asking: Vec<Asking>,
     priv last_timer: u32,
     /// Timers that have not fired: GLib's number, the scope and the tag.
     priv timers: Vec<Timer>,
     priv stage_type: u64,
 }
+
+@derive(Copy)
+priv struct Asking { scope: u32, cancel: Obj }
 
 @derive(Copy)
 priv struct Timer { source: u32, scope: u32, tag: u32, serial: u32 }
@@ -120,6 +127,7 @@ pub fn open(app_id: str) -> Ui needs { Toolkit } fails { NoDisplay } {
             free: [],
             scopes: [],
             last_scope: 0,
+            asking: [],
             last_timer: 0,
             timers: [],
             stage_type: 0,
@@ -161,9 +169,28 @@ pub fn Ui.count(ui: Ui, s: Scope) -> u64 {
     n
 }
 
-/// End `s`: cancel its timers, disconnect its handlers and let its objects
+/// What calls off, when `s` ends, whatever is asked with it.
+fn Ui.cancel_of(mut ui: Ui, s: Scope) -> Obj needs { Toolkit } {
+    for a in ui.asking { if a.scope == s.n { return a.cancel } }
+    let cancel = C.g_cancellable_new()
+    ui.asking.push(Asking { scope: s.n, cancel })
+    cancel
+}
+
+/// Call off what `s` has asked and not been told: each is answered now or
+/// soon, which frees what it holds.
+fn Ui.call_off(mut ui: Ui, s: Scope) needs { Toolkit } {
+    let .Some(at) = ui.asking.find_index({ a => a.scope == s.n }) else { return }
+    let Asking { cancel, .. } = ui.asking[at]
+    let _ = ui.asking.remove(at) ?? Asking { scope: 0, cancel }
+    C.g_cancellable_cancel(.Some(cancel))
+    C.g_object_unref(cancel)
+}
+
+/// End `s`: call off its questions, cancel its timers, disconnect its handlers and let its objects
 /// go. Its events that are still queued will not be seen.
 pub fn Ui.end(mut ui: Ui, s: Scope) needs { Toolkit } {
+    ui.call_off(s)
     let open: Vec<u32> = []
     for n in ui.scopes { if n != s.n { open.push(n) } }
     ui.scopes = open

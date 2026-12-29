@@ -5,7 +5,7 @@ namespace gtk
 pub struct Filter { pub name: str, pub patterns: Vec<str> = [], pub types: Vec<str> = [] }
 
 /// Let a file (`Chosen`) be picked. It starts in `folder`, if given.
-pub fn Ui.pick_file(ui: Ui, parent: Id<Window>, title: str, folder: Option<Vec<u8>>, filters: [Filter], tag: u32) needs { Toolkit } {
+pub fn Ui.pick_file(mut ui: Ui, parent: Id<Window>, title: str, folder: Option<Vec<u8>>, filters: [Filter], tag: u32) needs { Toolkit } {
     provide { std.mem.Arena } {
         let d = file_dialog(title, folder)
         let store = C.g_list_store_new(C.gtk_file_filter_get_type())
@@ -22,16 +22,16 @@ pub fn Ui.pick_file(ui: Ui, parent: Id<Window>, title: str, folder: Option<Vec<u
         if !filters.is_empty() { C.gtk_file_dialog_set_filters(d, .Some(store)) }
         C.g_object_unref(store)
         // The call holds the dialog until it answers.
-        C.gtk_file_dialog_open(d, .Some(ui.of(parent)), .None, Own.opened(), ui.hook_of(parent, tag))
+        C.gtk_file_dialog_open(d, .Some(ui.of(parent)), .Some(ui.cancel_of(ui.scope_of(parent))), Own.opened(), ui.hook_of(parent, tag))
         C.g_object_unref(d)
     }
 }
 
 /// Let a folder (`Chosen`) be picked.
-pub fn Ui.pick_folder(ui: Ui, parent: Id<Window>, title: str, folder: Option<Vec<u8>>, tag: u32) needs { Toolkit } {
+pub fn Ui.pick_folder(mut ui: Ui, parent: Id<Window>, title: str, folder: Option<Vec<u8>>, tag: u32) needs { Toolkit } {
     provide { std.mem.Arena } {
         let d = file_dialog(title, folder)
-        C.gtk_file_dialog_select_folder(d, .Some(ui.of(parent)), .None, Own.folder(), ui.hook_of(parent, tag))
+        C.gtk_file_dialog_select_folder(d, .Some(ui.of(parent)), .Some(ui.cancel_of(ui.scope_of(parent))), Own.folder(), ui.hook_of(parent, tag))
         C.g_object_unref(d)
     }
 }
@@ -47,11 +47,12 @@ priv fn file_dialog(title: str, folder: Option<Vec<u8>>) -> Obj needs { Toolkit,
     d
 }
 
-priv fn Ui.hook_of<T>(ui: Ui, id: Id<T>, tag: u32) -> u64 { ui.hook(Scope { n: ui.slots[id.at.to_u64()].scope }, tag) }
+priv fn Ui.scope_of<T>(ui: Ui, id: Id<T>) -> Scope { Scope { n: ui.slots[id.at.to_u64()].scope } }
+priv fn Ui.hook_of<T>(ui: Ui, id: Id<T>, tag: u32) -> u64 { ui.hook(ui.scope_of(id), tag) }
 
 /// Ask a question; `Pressed` brings the answer. The first button is the safe
 /// one: Escape and Enter both mean it.
-pub fn Ui.ask(ui: Ui, parent: Id<Window>, question: str, detail: str, buttons: [str], tag: u32) needs { Toolkit } {
+pub fn Ui.ask(mut ui: Ui, parent: Id<Window>, question: str, detail: str, buttons: [str], tag: u32) needs { Toolkit } {
     provide { std.mem.Arena } {
         // The one constructor is variadic; the words are a property.
         let d = Own.alert_new(c"%s", cstr(question))
@@ -63,7 +64,7 @@ pub fn Ui.ask(ui: Ui, parent: Id<Window>, question: str, detail: str, buttons: [
         C.gtk_alert_dialog_set_buttons(d, words)
         C.gtk_alert_dialog_set_cancel_button(d, 0)
         C.gtk_alert_dialog_set_default_button(d, 0)
-        C.gtk_alert_dialog_choose(d, .Some(ui.of(parent)), .None, Own.pressed(), ui.hook_of(parent, tag))
+        C.gtk_alert_dialog_choose(d, .Some(ui.of(parent)), .Some(ui.cancel_of(ui.scope_of(parent))), Own.pressed(), ui.hook_of(parent, tag))
         C.g_object_unref(d)
     }
 }
@@ -74,9 +75,9 @@ pub fn Ui.set_clipboard(_ui: Ui, text: str) needs { Toolkit } {
     provide { std.mem.Arena } { C.gdk_clipboard_set_text(C.gdk_display_get_clipboard(d), cstr(text)) }
 }
 /// Ask for the text on the clipboard; `Pasted` brings it.
-pub fn Ui.paste(ui: Ui, s: Scope, tag: u32) needs { Toolkit } {
+pub fn Ui.paste(mut ui: Ui, s: Scope, tag: u32) needs { Toolkit } {
     let .Some(d) = C.gdk_display_get_default() else { return }
-    C.gdk_clipboard_read_text_async(C.gdk_display_get_clipboard(d), .None, Own.pasted(), ui.hook(s, tag))
+    C.gdk_clipboard_read_text_async(C.gdk_display_get_clipboard(d), .Some(ui.cancel_of(s)), Own.pasted(), ui.hook(s, tag))
 }
 
 /// A file being watched.
