@@ -137,6 +137,23 @@ Blood is pre-alpha. This port is written against 0.0.25.
   fancy-regex do not agree on nested classes, `&&`, or where to give up.
 - `blood test NAME` runs what matches; with no name it runs the workspace. A
   case stops at 30 s of wall time, which a busy machine can use up.
+- A `std.sync.Channel` closes for good when its last `Sink` goes, and a later
+  `send` or `try_recv` says so only in its result. Whoever owns a channel whose
+  senders come and go keeps a sink too (`carrel_gtk.Crew`).
+- C calls back only into a `@c_fn` function without `needs`; it may open the
+  `ffi` layer itself. Its address comes from a `@c_symbol` in an extern service.
+- C keeps a Blood value by number: `std.hot.box_new` and, in the destroy notify,
+  `try_box_drop`. A closure, or a struct holding one, cannot be put there: keep
+  data and interpret it.
+- In an extern service a pointer that may be NULL is an `Option`; a NULL for a
+  plain type traps. `mut x: T` is `T *`, `s: S` of a `@repr(C)` struct is
+  `const S *`, and `...name: T` is the variadic part.
+- `std.Unsafe` opens only in `main`, a test or a `@c_fn`. A library that must
+  copy raw memory binds `memcpy` over a `@repr(C)` struct instead.
+- Threads need `std.sys.Threads.Live` provided by name, which brings the clock.
+  Provide nothing inside a thread's closure: mark the service `shareable`.
+- A method named `copy` on a linear struct is refused as `not_built_yet`.
+- `blood build --asan` works, C libraries and all.
 
 ## Shared state (`state/`)
 
@@ -282,6 +299,45 @@ out gives the terminal back.
   in the repo: it prints `ParseState::parse_line`'s operations, `highlight`'s
   tokens and fancy-regex's groups.
 
+## The desktop reader
+
+`carrel_gtk` stands on `gtk`, our own bindings to GTK 4 and WebKitGTK 6. Blood's
+`ui` packages draw their own windows and have no web view. The one third-party
+binding, `blood-gtk`, has no WebKit, wants Blood 0.0.26 and 150 KB of C, and
+drops events past 1,024.
+
+- `gtk/tools/symbols.txt` names each C function used; `gen_bindings.py` writes
+  `raw.blood` from the installed GIR files. There is no C of our own.
+  `layout_check.c` has a C compiler confirm what is declared by hand.
+- `Obj`, a C address, can be made in `gtk` only. A program holds `Id`s, which
+  carry the turn of their slot: one used after its object went is a trap, never
+  a read of freed memory.
+- A `Scope` is a window and all in it. Ending it disconnects handlers, stops
+  timers, calls off dialogs and drops the references. Dialogs come first and
+  are waited for: GTK destroys one twice if its window goes before its answer.
+- No code of the program runs inside a C callback. Callbacks put an `Event` in a
+  queue and `Ui.next` hands them over. What must be answered at once is data the
+  callback reads: the `Gate` of a web view, `KeyRule`s, layouts (`Plan`) and
+  drawings (`Stroke`, `Layer`).
+- `gtk.decide` is the whole navigation policy, and it is pure. It allows the one
+  load the program just asked for, once, and refuses the rest.
+- Only `gtk.wake` may be called off the first thread. The compiler does not hold
+  a worker to that: `Ui` is not `shareable`, but a worker given `gtk.Toolkit`
+  could call the raw functions that take no `Obj`.
+- `page.blood` stands in for the core's document, HTML and search. When
+  `document` lands, drop it, and take `Place`s for the reload and for the
+  positions file, neither of which it can give.
+- Fonts and icons are read from `$CARREL_GTK_DATA` or `share/carrel-gtk`. The
+  Rust carries them inside; a base64 constant of all the fonts builds in 2 s.
+
+Two programs try it, on an X server and a D-Bus session of their own:
+`gtk/tools/probe/probe.py FOLDER [ROUNDS]` (what a page can reach, what is left
+of windows made and thrown away, a stale handle) and
+`carrel_gtk/tools/window.py BINARY FOLDER [SHOTS]` (the reader, by keys and
+clicks). `tools/headless.py` is what keeps them off the real desktop. Both
+run on X11. On Wayland it was tried once by hand, under a headless `sway`:
+reload, find, the drawer, a link and the clipboard work; no pointer was tried.
+
 ## Ledger
 
 | Rust | Blood | State |
@@ -311,7 +367,8 @@ out gives the terminal back.
 | `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
-| `carrel-gtk` | | to do |
+| `carrel-gtk`: window, page, find, links, dialogs, reload, outline, lamp, zoom, keys, `motion`, `look` | `gtk/`, `carrel_gtk/` | proven on a stand-in document; see "The desktop reader" |
+| `carrel-gtk`: home page, folder tree (`room`, `desk`, `tree`, `library`), menus, `positions`, light from the lamp, card motion | | to do |
 | packaging, CI | | to do |
 
 ## The document (`core/src/document*.blood`)

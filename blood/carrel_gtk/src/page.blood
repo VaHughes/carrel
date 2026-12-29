@@ -1,0 +1,288 @@
+/// A document as the web view shows it, and the map between the two.
+///
+/// This stands in for the core's document and its page writer, which another
+/// branch is porting: it goes straight from CommonMark events to HTML, without
+/// the flattening rules, tables' alignment, math or highlighting. Its promises
+/// to the reader are the same. No markup of the document gets through: every
+/// character of it is escaped, raw HTML is shown as text or left out, a link
+/// is a number and an image a file of our own choosing. And `segments` lists
+/// the page's text nodes in order, so that a place in `text` can be found in
+/// the page and back.
+namespace carrel_gtk
+
+@derive(Copy, Eq, Show)
+pub struct Seg { pub start: u32, pub end: u32 }
+@derive(Eq, Show)
+pub struct Heading { pub level: u8, pub title: str, pub at: u32 }
+
+@derive(Show)
+pub struct Page {
+    /// What is read, without markup: positions are bytes in it.
+    pub text: str = "",
+    pub html: str = "",
+    pub segments: Vec<Seg> = [],
+    /// How long each segment is as the page counts, in UTF-16 units.
+    pub units: Vec<u32> = [],
+    pub headings: Vec<Heading> = [],
+    pub links: Vec<str> = [],
+    pub words: u32 = 0,
+}
+
+/// How a link's address looks in the page: no address at all, but a number
+/// the reader knows.
+pub fn link_href(id: u64) -> str { "#carrel-link-$id" }
+/// The link a fragment names, if it is one.
+pub fn link_of_fragment(name: str) -> Option<u64> {
+    if !name.starts_with("carrel-link-") { return .None }
+    let digits = name[12..]
+    // A number as this program writes it: no sign, no leading zero.
+    let n = (try std.num.parse_u64(digits)).ok()?
+    if "$n" == digits { .Some(n) } else { .None }
+}
+
+pub fn escape(s: str, mut out: str) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push("&amp;"),
+            '<' => out.push("&lt;"),
+            '>' => out.push("&gt;"),
+            '"' => out.push("&quot;"),
+            '\'' => out.push("&#39;"),
+            _ => out.push_char(c),
+        }
+    }
+}
+
+pub fn units_of(s: str) -> u32 {
+    let n: u32 = 0
+    for c in s.chars() { n += if c >= 0x10000 { 2 } else { 1 } }
+    n
+}
+
+priv struct Writer { page: Page, open: bool }
+
+/// Text of the document: one text node, or more of the last one.
+priv fn Writer.text(mut w: Writer, raw: str) {
+    // What HTML would change on its way in is changed here first.
+    let s = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\0", "\u{FFFD}")
+    if s.is_empty() { return }
+    let from = w.page.text.len().to_u32()
+    w.page.text.push(s)
+    let to = w.page.text.len().to_u32()
+    escape(s, mut w.page.html)
+    if w.open { w.page.segments[w.page.segments.len() - 1].end = to } else { w.page.segments.push(Seg { start: from, end: to }) }
+    w.open = true
+}
+priv fn Writer.tag(mut w: Writer, s: str) {
+    w.page.html.push(s)
+    w.open = false
+}
+/// The gap between two blocks, which is in no text node.
+priv fn Writer.gap(mut w: Writer) {
+    if !w.page.text.is_empty() && !w.page.text.ends_with("\n\n") { w.page.text.push("\n\n") }
+    w.open = false
+}
+
+/// `image` answers what an image's address may load, if anything.
+pub fn page_of(src: str, image: str -> Option<str>) -> Page {
+    let options = cmark.Options { tables: true, footnotes: true, strikethrough: true, tasklists: true, smart_punctuation: true, yaml_metadata: true, gfm: true }
+    let parsed = cmark.parse(src, options)
+    let w = Writer { page: Page {}, open: false }
+    let heading: u64 = 0
+    let head = false
+    // Inside front matter, which is not shown.
+    let hidden = false
+    for e in parsed.events {
+        match e.event {
+            .Start(tag) => match tag {
+                .Paragraph => w.tag("<p>"),
+                .Heading(level) => {
+                    heading = w.page.text.len()
+                    w.tag("<h$level>")
+                }
+                .BlockQuote(_) => w.tag("<blockquote>"),
+                .CodeBlock(_) => w.tag("<pre><code>"),
+                .List(first) => w.tag(match first { .Some(n) => "<ol start=\"$n\">", .None => "<ul>" }),
+                .Item => w.tag("<li>"),
+                .FootnoteDefinition(_) => w.tag("<div>"),
+                .Table(_) => w.tag("<table>"),
+                .TableHead => {
+                    head = true
+                    w.tag("<thead><tr>")
+                }
+                .TableRow => w.tag("<tr>"),
+                .TableCell => w.tag(if head { "<th>" } else { "<td>" }),
+                .Emphasis => w.tag("<em>"),
+                .Strong => w.tag("<strong>"),
+                .Strikethrough => w.tag("<s>"),
+                .Link(l) => {
+                    w.tag("<a href=\"${link_href(w.page.links.len())}\">")
+                    let dest = l.dest.of(src).to_owned()
+                    w.page.links.push(if l.link_type is .Email { "mailto:$dest" } else { dest })
+                }
+                .Image(l) => {
+                    w.tag("<figure>")
+                    if image(l.dest.of(src).to_owned()) is .Some(uri) {
+                        w.tag("<img src=\"")
+                        escape(uri, mut w.page.html)
+                        w.tag("\" alt=\"\">")
+                    }
+                    w.tag("<figcaption>")
+                }
+                .MetadataBlock(_) => { hidden = true }
+                _ => {}
+            },
+            .End(tag) => match tag {
+                .Paragraph => { w.tag("</p>"); w.gap() }
+                .Heading(level) => {
+                    let title = carrel_state.clip.line(w.page.text[heading..])
+                    w.page.headings.push(Heading { level, title, at: heading.to_u32() })
+                    w.tag("</h$level>")
+                    w.gap()
+                }
+                .BlockQuote(_) => w.tag("</blockquote>"),
+                .CodeBlock => { w.tag("</code></pre>"); w.gap() }
+                .List(ordered) => { w.tag(if ordered { "</ol>" } else { "</ul>" }); w.gap() }
+                .Item => { w.tag("</li>"); if !w.page.text.ends_with("\n") { w.page.text.push("\n") } }
+                .FootnoteDefinition => w.tag("</div>"),
+                .Table => { w.tag("</tbody></table>"); w.gap() }
+                .TableHead => {
+                    head = false
+                    w.tag("</tr></thead><tbody>")
+                }
+                .TableRow => { w.tag("</tr>"); w.page.text.push("\n") }
+                .TableCell => { w.tag(if head { "</th>" } else { "</td>" }); w.page.text.push("\t") }
+                .Emphasis => w.tag("</em>"),
+                .Strong => w.tag("</strong>"),
+                .Strikethrough => w.tag("</s>"),
+                .Link => w.tag("</a>"),
+                .Image => w.tag("</figcaption></figure>"),
+                .MetadataBlock(_) => { hidden = false }
+                _ => {}
+            },
+            .Text(p) => { if !hidden { w.text(p.of(src).to_owned()) } }
+            .Code(p) => { w.tag("<code>"); w.text(p.of(src).to_owned()); w.tag("</code>") }
+            .InlineMath(p) => w.text(p.of(src).to_owned()),
+            .DisplayMath(p) => w.text(p.of(src).to_owned()),
+            .Html(p) => { w.tag("<pre>"); w.text(p.of(src).to_owned()); w.tag("</pre>"); w.gap() }
+            .InlineHtml(p) => w.text(p.of(src).to_owned()),
+            .FootnoteReference(p) => w.text("[${p.of(src)}]"),
+            .SoftBreak => w.text(" "),
+            .HardBreak => w.text("\n"),
+            .Rule => { w.tag("<hr>"); w.gap() }
+            .TaskListMarker(done) => w.text(if done { "☑ " } else { "☐ " }),
+        }
+    }
+    let page = w.page
+    // A line break right after <pre> is dropped by the page's parser, so the
+    // writer never begins a node with one there: see `pre_safe`.
+    page.html = pre_safe(page.html)
+    for s in page.segments { page.units.push(units_of(page.text[s.start.to_u64()..s.end.to_u64()])) }
+    page.words = count_words(page.text)
+    page
+}
+
+/// HTML drops one line break after `<pre>`: write a second for it to drop.
+priv fn pre_safe(html: str) -> str { html.replace("<pre>\n", "<pre>\n\n").replace("<pre><code>\n", "<pre><code>\n") }
+
+priv fn count_words(s: str) -> u32 {
+    let n: u32 = 0
+    let within = false
+    for b in std.bytes.of_str(s) {
+        let gap = b == 32 || b >= 9 && b <= 13
+        if !gap && !within { n += 1 }
+        within = !gap
+    }
+    n
+}
+
+// ---- places in the page
+
+/// A page position: text node `seg`, `off` UTF-16 units into it.
+@derive(Copy, Eq, Show)
+pub struct Point { pub seg: u32, pub off: u32 }
+/// From one position to another.
+@derive(Copy, Eq, Show)
+pub struct Reach { pub from: Point, pub to: Point }
+
+/// The first segment for which `past` is false; it is true up to there.
+priv fn first_not(p: Page, past: Seg -> bool) -> u64 {
+    let lo: u64 = 0
+    let hi = p.segments.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if past(p.segments[mid]) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+/// The start of the character `at` is in.
+priv fn whole(s: str, at: u32) -> u64 {
+    let i = at.to_u64()
+    if i > s.len() { i = s.len() }
+    while i > 0 && i < s.len() && s.byte(i) & 0xC0 == 0x80 { i -= 1 }
+    i
+}
+priv fn units_between(p: Page, from: u32, to: u32) -> u32 {
+    let a = whole(p.text, from)
+    let b = whole(p.text, to)
+    if a >= b { 0 } else { units_of(p.text[a..b]) }
+}
+
+/// Byte `at` as a page position, moved on to the next text the page shows.
+pub fn point_of(p: Page, at: u32) -> Option<Point> {
+    let i = first_not(p, { s => s.end <= at })
+    if i >= p.segments.len() { return .None }
+    let s = p.segments[i]
+    .Some(Point { seg: i.to_u32(), off: units_between(p, s.start, if at > s.start { at } else { s.start }) })
+}
+
+/// A page position back to its byte. One past a node's end, or inside a
+/// character of two units, is the nearest before it.
+pub fn byte_of(p: Page, at: Point) -> Option<u32> {
+    if at.seg.to_u64() >= p.segments.len() { return .None }
+    let s = p.segments[at.seg.to_u64()]
+    let byte = s.start.to_u64()
+    let units: u32 = 0
+    for c in p.text[byte..s.end.to_u64()].chars() {
+        let next = units + if c >= 0x10000 { 2 } else { 1 }
+        if next > at.off { return .Some(byte.to_u32()) }
+        units = next
+        byte += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    .Some(s.end)
+}
+
+/// A search hit in the page. The start moves on and the end back to text the
+/// page shows; a hit wholly in a gap is nowhere.
+pub fn reach_of(p: Page, hit: Seg) -> Option<Reach> {
+    let first = first_not(p, { s => s.end <= hit.start })
+    let after = first_not(p, { s => s.start < hit.end })
+    if after == 0 || first > after - 1 { return .None }
+    let last = after - 1
+    let a = p.segments[first]
+    let z = p.segments[last]
+    let start = if hit.start > a.start { hit.start } else { a.start }
+    let end = if hit.end < z.end { hit.end } else { z.end }
+    .Some(Reach {
+        from: Point { seg: first.to_u32(), off: units_between(p, a.start, start) },
+        to: Point { seg: last.to_u32(), off: units_between(p, z.start, end) },
+    })
+}
+
+/// Every place `query` is found, small letters standing for either: a stand-in
+/// for the core's search.
+pub fn find_all(p: Page, query: str) -> Vec<Seg> {
+    let out: Vec<Seg> = []
+    if query.is_empty() { return out }
+    let hay = std.text.ascii_lower_str(p.text)
+    let needle = std.text.ascii_lower_str(query)
+    let exact = needle != query
+    let within = if exact { p.text } else { hay }
+    let want = if exact { query } else { needle }
+    loop (from: u64 = 0) {
+        let .Some(at) = (try within.find_from(want, from)).ok() else { break }
+        out.push(Seg { start: at.to_u32(), end: (at + want.len()).to_u32() })
+        continue(at + want.len())
+    }
+    out
+}

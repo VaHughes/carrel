@@ -1,0 +1,376 @@
+/// Widgets the program draws and lays out itself.
+///
+/// GTK asks for a drawing or a layout in the middle of its own work, when the
+/// program cannot be spoken to. So the program hands over a description, and
+/// GTK's question is answered from that alone. A new description means a new
+/// drawing.
+namespace gtk
+
+/// A length in a widget: so many pixels, and so much of its width and height.
+@derive(Copy, Eq, Show)
+pub struct Len { pub px: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0 }
+pub fn px(v: f64) -> Len { Len { px: v } }
+pub fn Len.in_(l: Len, w: f64, h: f64) -> f64 { l.px + l.w * w + l.h * h }
+
+/// One stroke of a flat drawing, as cairo names them.
+@derive(Copy)
+pub enum Stroke {
+    Ink(Rgba),
+    Begin,
+    Move { x: Len, y: Len },
+    Line { x: Len, y: Len },
+    Curve { x1: Len, y1: Len, x2: Len, y2: Len, x: Len, y: Len },
+    Box { x: Len, y: Len, w: Len, h: Len },
+    Arc { x: Len, y: Len, radius: f64, from_: f64, to: f64 },
+    Close,
+    Fill,
+    /// Round ends and corners.
+    Draw { width: f64 },
+    Push,
+    Pop,
+    Shift { x: Len, y: Len },
+    Turn { by: f64 },
+    Scale { x: f64, y: f64 },
+}
+
+/// Part of a stage.
+pub struct Part { pub x: Len = Len {}, pub y: Len = Len {}, pub w: Len = Len { w: 1.0 }, pub h: Len = Len { h: 1.0 } }
+priv fn Part.in_(p: Part, w: f64, h: f64) -> Rect {
+    let wide = p.w.in_(w, h)
+    let high = p.h.in_(w, h)
+    Rect { x: p.x.in_(w, h).to_f32(), y: p.y.in_(w, h).to_f32(), w: if wide < 0.0 { 0.0 } else { wide.to_f32() }, h: if high < 0.0 { 0.0 } else { high.to_f32() } }
+}
+
+/// One layer of a stage.
+pub enum Layer {
+    /// The `n`th child as GTK has placed it, moved, and as strong as given.
+    Child { n: u64, dx: Len, dy: Len, opacity: f64 },
+    /// The `n`th picture the program took, over the whole of `at`.
+    Picture { n: u64, at: Part, opacity: f64 },
+    Flat { at: Part, ink: Rgba },
+    Shadow { at: Part, round: f32, ink: Rgba, dx: f32, dy: f32, blur: f32 },
+    Frame { at: Part, round: f32, ink: Rgba, width: f32 },
+    /// All until the matching `End` is cut to this.
+    Clip { at: Part, round: f32 },
+    End,
+}
+
+priv struct Drawing { strokes: Vec<Stroke> }
+priv struct Scene { layers: Vec<Layer>, pictures: Vec<Obj> }
+
+// ---- flat drawings
+
+@derive(Copy) pub struct Canvas {}
+impl Widget for Canvas {}
+
+pub fn Ui.canvas(mut ui: Ui, s: Scope, width: i32, height: i32) -> Id<Canvas> needs { Toolkit } {
+    let o = C.gtk_drawing_area_new()
+    C.gtk_drawing_area_set_content_width(o, width)
+    C.gtk_drawing_area_set_content_height(o, height)
+    let id: Id<Canvas> = ui.keep(s, o)
+    let data = std.hot.box_new<Drawing>(Drawing { strokes: [] })
+    // The box goes with the draw function, which goes with the widget.
+    C.g_object_set_data_full(o, c"blood-art", data, Own.undraw())
+    C.gtk_drawing_area_set_draw_func(o, Own.draw(), data, Own.forget())
+    id
+}
+/// Draw this from now on.
+pub fn Ui.paint(ui: Ui, id: Id<Canvas>, strokes: [Stroke]) needs { Toolkit } {
+    let o = ui.of(id)
+    let _ = std.hot.try_with_box_mut<Drawing, ()>(C.g_object_get_data(o, c"blood-art"), { d => d.strokes = strokes.to_vec() })
+    C.gtk_widget_queue_draw(o)
+}
+
+@c_fn("blood_gtk_undraw")
+pub fn on_undraw(data: u64) { let _ = std.hot.try_box_drop<Drawing>(data) }
+@c_fn("blood_gtk_forget")
+pub fn on_forget(_data: u64) {}
+
+@c_fn("blood_gtk_draw")
+pub fn on_draw(_area: Obj, cr: Obj, wide: i32, high: i32, data: u64) {
+    let .Some(all) = std.hot.try_with_box<Drawing, Vec<Stroke>>(data, { d => d.strokes.clone() }) else { return }
+    let w = wide.to_f64()
+    let h = high.to_f64()
+    provide { Linked } {
+        let deep: u64 = 0
+        for s in all {
+            match s {
+                .Ink(c) => Own.cairo_set_source_rgba(cr, c.red.to_f64(), c.green.to_f64(), c.blue.to_f64(), c.alpha.to_f64()),
+                .Begin => Own.cairo_new_path(cr),
+                .Move { x, y } => Own.cairo_move_to(cr, x.in_(w, h), y.in_(w, h)),
+                .Line { x, y } => Own.cairo_line_to(cr, x.in_(w, h), y.in_(w, h)),
+                .Curve { x1, y1, x2, y2, x, y } => Own.cairo_curve_to(cr, x1.in_(w, h), y1.in_(w, h), x2.in_(w, h), y2.in_(w, h), x.in_(w, h), y.in_(w, h)),
+                .Box { x, y, w: across, h: down } => Own.cairo_rectangle(cr, x.in_(w, h), y.in_(w, h), across.in_(w, h), down.in_(w, h)),
+                .Arc { x, y, radius, from_, to } => Own.cairo_arc(cr, x.in_(w, h), y.in_(w, h), radius, from_, to),
+                .Close => Own.cairo_close_path(cr),
+                .Fill => Own.cairo_fill_preserve(cr),
+                .Draw { width } => {
+                    Own.cairo_set_line_cap(cr, 1)
+                    Own.cairo_set_line_join(cr, 1)
+                    Own.cairo_set_line_width(cr, width)
+                    Own.cairo_stroke_preserve(cr)
+                }
+                .Push => { deep += 1; Own.cairo_save(cr) }
+                .Pop => { if deep > 0 { deep -= 1; Own.cairo_restore(cr) } }
+                .Shift { x, y } => Own.cairo_translate(cr, x.in_(w, h), y.in_(w, h)),
+                .Turn { by } => Own.cairo_rotate(cr, by),
+                .Scale { x, y } => { if x != 0.0 && y != 0.0 { Own.cairo_scale(cr, x, y) } }
+            }
+        }
+        for _ in 0..deep { Own.cairo_restore(cr) }
+    }
+}
+
+// ---- a stage: a widget that decides how its children are drawn
+
+/// A picture of a widget, as it was.
+@derive(Copy) pub struct Picture {}
+@derive(Copy) pub struct Stage {}
+impl Widget for Stage {}
+
+/// A box whose children are drawn as its layers say: at first, not at all. It is a class of its own,
+/// `BloodGtkStage`, made from GtkBox with one method changed.
+pub fn Ui.stage(mut ui: Ui, s: Scope) -> Id<Stage> needs { Toolkit } {
+    if ui.stage_type == 0 {
+        let q = TypeQuery {}
+        C.g_type_query(C.gtk_box_get_type(), mut q)
+        ui.stage_type = C.g_type_register_static_simple(q.kind, c"BloodGtkStage", q.class_size, Own.stage_class(), q.instance_size, Own.stage_init(), 0)
+    }
+    let o = C.g_object_new_with_properties(ui.stage_type, 0, [], [])
+    let id: Id<Stage> = ui.keep(s, o)
+    C.g_object_set_data_full(o, c"blood-scene", std.hot.box_new<Scene>(Scene { layers: [], pictures: [] }), Own.unstage())
+    id
+}
+pub fn Ui.put_on<T: Widget>(ui: Ui, id: Id<Stage>, child: Id<T>) needs { Toolkit } { C.gtk_box_append(ui.of(id), ui.of(child)) }
+/// Take a picture of a widget as it is drawn now.
+pub fn Ui.picture<T: Widget>(mut ui: Ui, s: Scope, id: Id<T>) -> Id<Picture> needs { Toolkit } {
+    let live = C.gtk_widget_paintable_new(.Some(ui.of(id)))
+    let still = C.gdk_paintable_get_current_image(live)
+    C.g_object_unref(live)
+    ui.adopt(s, still)
+}
+/// Draw the stage so from now on.
+pub fn Ui.set_scene(ui: Ui, id: Id<Stage>, layers: [Layer], pictures: [Id<Picture>]) needs { Toolkit } {
+    let o = ui.of(id)
+    let held: Vec<Obj> = []
+    for p in pictures { held.push(C.g_object_ref(ui.of(p))) }
+    let old = std.hot.try_with_box_mut<Scene, Vec<Obj>>(C.g_object_get_data(o, c"blood-scene"), { d =>
+        d.layers = layers.to_vec()
+        let old = d.pictures.clone()
+        d.pictures = held.clone()
+        old
+    })
+    for p in old ?? [] { C.g_object_unref(p) }
+    C.gtk_widget_queue_draw(o)
+}
+
+@c_fn("blood_gtk_unstage")
+pub fn on_unstage(data: u64) {
+    let .Some(d) = std.hot.try_box_into_inner<Scene>(data) else { return }
+    provide { Linked } { for p in d.pictures { C.g_object_unref(p) } }
+}
+@c_fn("blood_gtk_stage_init")
+pub fn on_stage_init(_o: Obj, _class: Obj) {}
+/// Runs once, while GObject makes the class: put our `snapshot` in place of
+/// the parent's. The one write to memory that is not our own.
+@c_fn("blood_gtk_stage_class")
+pub fn on_stage_class(class: Obj, _data: u64) {
+    provide { Linked } { let _ = Own.word_to(class.raw + WIDGET_CLASS_SNAPSHOT, Word { raw: Own.snapshot().raw() }, 8) }
+}
+
+@c_fn("blood_gtk_snapshot")
+pub fn on_snapshot(widget: Obj, snapshot: Obj) {
+    provide { Linked } {
+        let w = C.gtk_widget_get_width(widget).to_f64()
+        let h = C.gtk_widget_get_height(widget).to_f64()
+        let .Some((all, pictures)) = std.hot.try_with_box<Scene, (Vec<Layer>, Vec<Obj>)>(C.g_object_get_data(widget, c"blood-scene"), { d =>
+            (d.layers.clone(), d.pictures.clone())
+        }) else { return }
+        let children = children_of(widget)
+        let deep: u64 = 0
+        for l in all {
+            match l {
+                .Child { n, dx, dy, opacity } => {
+                    if n >= children.len() { continue }
+                    C.gtk_snapshot_save(snapshot)
+                    C.gtk_snapshot_translate(snapshot, Point { x: dx.in_(w, h).to_f32(), y: dy.in_(w, h).to_f32() })
+                    if opacity < 1.0 { C.gtk_snapshot_push_opacity(snapshot, opacity) }
+                    C.gtk_widget_snapshot_child(widget, children[n], snapshot)
+                    if opacity < 1.0 { C.gtk_snapshot_pop(snapshot) }
+                    C.gtk_snapshot_restore(snapshot)
+                }
+                .Picture { n, at, opacity } => {
+                    if n >= pictures.len() { continue }
+                    let to = at.in_(w, h)
+                    C.gtk_snapshot_save(snapshot)
+                    C.gtk_snapshot_translate(snapshot, Point { x: to.x, y: to.y })
+                    if opacity < 1.0 { C.gtk_snapshot_push_opacity(snapshot, opacity) }
+                    C.gdk_paintable_snapshot(pictures[n], snapshot, to.w.to_f64(), to.h.to_f64())
+                    if opacity < 1.0 { C.gtk_snapshot_pop(snapshot) }
+                    C.gtk_snapshot_restore(snapshot)
+                }
+                .Flat { at, ink } => C.gtk_snapshot_append_color(snapshot, ink, at.in_(w, h)),
+                .Shadow { at, round, ink, dx, dy, blur } => C.gtk_snapshot_append_outset_shadow(snapshot, rounded(at.in_(w, h), round), ink, dx, dy, 0.0, blur),
+                .Frame { at, round, ink, width } => C.gtk_snapshot_append_border(snapshot, rounded(at.in_(w, h), round), [width, width, width, width], [ink, ink, ink, ink]),
+                .Clip { at, round } => { deep += 1; C.gtk_snapshot_push_rounded_clip(snapshot, rounded(at.in_(w, h), round)) }
+                .End => { if deep > 0 { deep -= 1; C.gtk_snapshot_pop(snapshot) } }
+            }
+        }
+        for _ in 0..deep { C.gtk_snapshot_pop(snapshot) }
+    }
+}
+
+priv fn children_of(widget: Obj) -> Vec<Obj> needs { Toolkit } {
+    let out: Vec<Obj> = []
+    loop (next = C.gtk_widget_get_first_child(widget)) {
+        let .Some(c) = next else { break }
+        out.push(c)
+        continue(C.gtk_widget_get_next_sibling(c))
+    }
+    out
+}
+
+// ---- layouts GTK has not
+
+/// How small and how large something would be.
+@derive(Copy, Eq, Show)
+pub struct Wish { pub least: i32, pub likes: i32 }
+/// Where a child goes. One with no width is not shown.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
+@derive(Copy, Eq, Show)
+pub enum Plan {
+    /// A room, a drawer that slides in from the left, and the handle between
+    /// them, in this order. The drawer is `width` wide and `share` of it is
+    /// out. A split narrower than `narrow` has its drawer lie over the room.
+    Split { width: i32, share: f64, shown: bool, narrow: i32, handle: i32, least: i32 },
+    /// One child, of whose height only `share` is let show.
+    Fold { share: f64 },
+    /// One child in the middle, no wider than `widest`.
+    Column { widest: i32 },
+}
+
+/// How large the layout wants to be; `children` are its children's wishes the
+/// same way, asked at `room_for(plan, for_size)`.
+pub fn wish(plan: Plan, children: [Wish], across: bool) -> Wish {
+    if children.is_empty() { return Wish { least: 0, likes: 0 } }
+    let c = children[0]
+    match plan {
+        .Split { least, .. } => {
+            if across { return Wish { least: larger(c.least, least + 60), likes: larger(c.likes, least + 60) } }
+            let d = if children.len() > 1 { children[1].least } else { 0 }
+            Wish { least: larger(c.least, d), likes: larger(c.likes, d) }
+        }
+        .Fold { share } => if across { c } else { Wish { least: part(c.least, share), likes: part(c.likes, share) } },
+        .Column { widest } => if across { Wish { least: c.least, likes: larger(smaller(c.likes, widest), c.least) } } else { c },
+    }
+}
+
+/// The width a child is asked its height at; -1 is for any.
+pub fn room_for(plan: Plan, for_size: i32, across: bool) -> i32 {
+    match plan {
+        .Split { .. } => -1,
+        .Fold { .. } => for_size,
+        .Column { widest } => if across || for_size < 0 { -1 } else { smaller(for_size, widest) },
+    }
+}
+
+/// Where the children go, in a room of `w` by `h`. `across` are the widths
+/// they wish for, `down` the heights at `w`.
+pub fn spots(plan: Plan, w: i32, h: i32, across: [Wish], down: [Wish]) -> Vec<Spot> {
+    let none = Spot { x: 0, y: 0, w: 0, h: 0 }
+    match plan {
+        .Split { width, share, shown, narrow, handle, least } => {
+            if across.len() < 3 { return [] }
+            let wide = larger(smaller(larger(width, least), larger(w - 48, least)), across[1].least)
+            let out = part(wide, share)
+            let room = if w < narrow { Spot { x: 0, y: 0, w, h } } else if shown { Spot { x: out, y: 0, w: w - wide, h } } else { Spot { x: out, y: 0, w, h } }
+            let drawer = if out > 0 || shown { Spot { x: out - wide, y: 0, w: wide, h } } else { none }
+            [room, drawer, if shown { Spot { x: out - handle / 2, y: 0, w: handle, h } } else { none }]
+        }
+        .Fold { share } => {
+            if down.is_empty() { return [] }
+            [Spot { x: 0, y: 0, w, h: if share >= 1.0 { larger(h, down[0].least) } else { down[0].likes } }]
+        }
+        .Column { widest } => {
+            let c = smaller(w, widest)
+            [Spot { x: (w - c) / 2, y: 0, w: c, h }]
+        }
+    }
+}
+priv fn larger(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+priv fn smaller(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+priv fn part(n: i32, share: f64) -> i32 { (n.to_f64() * share).round().to_i32() }
+
+/// A box whose children are placed by `plan`.
+pub fn Ui.laid_out(mut ui: Ui, s: Scope, plan: Plan) -> Id<Box> needs { Toolkit } {
+    let o = C.gtk_box_new(ORIENTATION_HORIZONTAL, 0)
+    C.g_object_set_data_full(o, c"blood-plan", std.hot.box_new<Plan>(plan), Own.unlay())
+    // The widget takes the manager over.
+    C.gtk_widget_set_layout_manager(o, .Some(C.gtk_custom_layout_new(Own.request_mode(), Own.measure(), Own.allocate())))
+    C.gtk_widget_set_overflow(o, OVERFLOW_HIDDEN)
+    ui.keep(s, o)
+}
+/// Lay out so from now on.
+pub fn Ui.lay(ui: Ui, id: Id<Box>, plan: Plan) needs { Toolkit } {
+    let o = ui.of(id)
+    let _ = std.hot.try_with_box_mut<Plan, ()>(C.g_object_get_data(o, c"blood-plan"), { p => p = plan })
+    C.gtk_widget_queue_resize(o)
+}
+priv fn plan_of(widget: Obj) -> Option<Plan> needs { Toolkit } {
+    std.hot.try_with_box<Plan, Plan>(C.g_object_get_data(widget, c"blood-plan"), { p => p })
+}
+
+@c_fn("blood_gtk_unlay")
+pub fn on_unlay(data: u64) { let _ = std.hot.try_box_drop<Plan>(data) }
+/// Heights depend on widths.
+@c_fn("blood_gtk_request_mode")
+pub fn on_request_mode(_widget: Obj) -> i32 { 0 }
+
+priv fn wish_of(child: Obj, across: bool, for_size: i32) -> Wish needs { Toolkit } {
+    let least: i32 = 0
+    let likes: i32 = 0
+    let a: i32 = 0
+    let b: i32 = 0
+    C.gtk_widget_measure(child, if across { ORIENTATION_HORIZONTAL } else { ORIENTATION_VERTICAL }, for_size, mut least, mut likes, mut a, mut b)
+    Wish { least, likes }
+}
+
+@c_fn("blood_gtk_measure")
+pub fn on_measure(widget: Obj, orientation: i32, for_size: i32, mut least: i32, mut likes: i32, mut _b1: i32, mut _b2: i32) {
+    provide { Linked } {
+        let .Some(plan) = plan_of(widget) else { return }
+        let across = orientation == ORIENTATION_HORIZONTAL
+        let wishes: Vec<Wish> = []
+        for c in children_of(widget) { wishes.push(wish_of(c, across, room_for(plan, for_size, across))) }
+        let w = wish(plan, wishes, across)
+        least = w.least
+        likes = w.likes
+    }
+}
+
+@c_fn("blood_gtk_allocate")
+pub fn on_allocate(widget: Obj, w: i32, h: i32, _baseline: i32) {
+    provide { Linked } {
+        let .Some(plan) = plan_of(widget) else { return }
+        let children = children_of(widget)
+        let across: Vec<Wish> = []
+        let down: Vec<Wish> = []
+        for c in children {
+            across.push(wish_of(c, true, -1))
+            down.push(wish_of(c, false, if plan is .Fold { .. } { w } else { -1 }))
+        }
+        let all = spots(plan, w, h, across, down)
+        for i in 0..children.len() {
+            let c = children[i]
+            let s = if i < all.len() { all[i] } else { Spot { x: 0, y: 0, w: 0, h: 0 } }
+            C.gtk_widget_set_child_visible(c, flag(s.w > 0))
+            if s.w <= 0 { continue }
+            // GTK complains of less than a widget needs.
+            let wide = larger(s.w, across[i].least)
+            let high = larger(s.h, wish_of(c, false, wide).least)
+            C.gtk_widget_allocate(c, wide, high, -1, C.gsk_transform_translate(.None, Point { x: s.x.to_f32(), y: s.y.to_f32() }))
+        }
+    }
+}

@@ -1,0 +1,230 @@
+/// Tries the bindings against a real GTK and WebKit, on a private display:
+/// see ../probe.py, which starts it and judges what it prints.
+///
+///     program security HTTP-ADDRESS   what a page and its links can reach
+///     program churn ROUNDS            windows made and thrown away
+///     program stale                   a use of a window that has gone
+///     program answers                 clipboard, dialogs, timers, watches
+namespace probe
+
+bundle All = { gtk.Toolkit, std.sys.Stdio, std.sys.Clock }
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) ?? () }
+
+const SCRIPT: str = "window.probe = { post: (x) => window.webkit.messageHandlers.probe.postMessage(x) };"
+const POLICY: str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src file:; font-src file:; style-src 'unsafe-inline'\">"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let mode = if args.len() > 0 { args[0].clone() } else { "" }
+    let with = if args.len() > 1 { args[1].clone() } else { "" }
+    provide { gtk.Linked } {
+        let ui = match try gtk.open("org.carrel.Probe", "probe") {
+            .Ok(ui) => move ui,
+            .Err(e) => { say("no display: ${e.why}"); return 1 }
+        }
+        match mode {
+            "security" => security(mut ui, with),
+            "churn" => churn(mut ui, std.num.parse_u64(with) ?? 10),
+            "stale" => stale(mut ui),
+            "answers" => answers(mut ui),
+            _ => say("what?"),
+        }
+        say("left ${ui.close()}")
+    }
+    0
+}
+
+/// Take events for `ms`, telling each to `each`; it ends early when `each`
+/// says so.
+fn during(mut ui: gtk.Ui, ms: u64, each: (gtk.Event) -> bool) needs { All } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    let s = ui.scope()
+    loop {
+        if std.sys.Clock.now() >= end { break }
+        ui.after(s, 20, 1)
+        let over = false
+        for e in ui.next(true) { if each(e) { over = true } }
+        if over { break }
+    }
+    ui.end(s)
+}
+
+fn show(e: gtk.Event) -> bool needs { std.sys.Stdio } {
+    if !(e.what is .Time) { say("  ${e.what}") }
+    false
+}
+
+/// Load `html` and wait for it, or for two seconds.
+fn load(mut ui: gtk.Ui, web: gtk.Id<gtk.Web>, html: str, uri: str) needs { All } {
+    ui.load(web, html, uri)
+    let loaded = false
+    during(mut ui, 4000, { e =>
+        if e.what is .Loaded { .. } { loaded = true }
+        loaded
+    })
+    say("loaded $loaded")
+}
+
+/// Run `script` and say what it was, and what happened in the half second
+/// after it.
+fn run(mut ui: gtk.Ui, web: gtk.Id<gtk.Web>, what: str, script: str) needs { All } {
+    say("try $what")
+    ui.run_script(web, "probe", script, 9)
+    during(mut ui, 500, { e => show(e) })
+    say("  at ${ui.address(web)}")
+}
+
+fn security(mut ui: gtk.Ui, http: str) needs { All } {
+    let s = ui.scope()
+    let w = ui.window(s, "probe", 600, 400)
+    let web = ui.web(s, "probe", SCRIPT, 5)
+    ui.fill_window(w, web)
+    ui.present(w)
+    let (scripts, markup, inspector) = ui.web_settings(web)
+    say("settings scripts=$scripts markup=$markup inspector=$inspector")
+    let nasty = "<p id=t>text</p><script>document.title='ran'; probe</script><img src=x onerror=\"document.title='ran'\"><img src=\"$http/img\"><link rel=stylesheet href=\"$http/css\"><iframe src=\"$http/frame\"></iframe><style>@import url($http/import); body { background: url($http/bg) }</style><a id=away href=\"$http/link\">away</a><a id=tab target=_blank href=\"$http/tab\">tab</a><a id=in href=\"#carrel-link-4\">in</a><form id=f action=\"$http/form\"><input name=a></form>"
+    let page = "file:///nowhere/page.md?page="
+
+    // The reader's own policy: nothing of this may be asked for.
+    load(mut ui, web, "<!doctype html><html><head>$POLICY</head><body>$nasty</body></html>", "${page}1")
+    run(mut ui, web, "title", "document.title")
+    run(mut ui, web, "worlds", "typeof window.probe")
+    run(mut ui, web, "link", "document.getElementById('away').click(); 1")
+    run(mut ui, web, "new window", "document.getElementById('tab').click(); 1")
+    run(mut ui, web, "open", "String(window.open('$http/open'))")
+    run(mut ui, web, "form", "document.getElementById('f').submit(); 1")
+    run(mut ui, web, "go", "location.href = '$http/go'; 1")
+    run(mut ui, web, "go to a file", "location.href = 'file:///etc/hostname'; 1")
+    run(mut ui, web, "reload", "location.reload(); 1")
+    run(mut ui, web, "script address", "location.href = 'javascript:document.title=\"ran\"'; 1")
+    run(mut ui, web, "title again", "document.title")
+    run(mut ui, web, "fetch", "fetch('$http/fetch').then(() => probe.post('fetched'), () => probe.post('refused')); 1")
+    run(mut ui, web, "read a file", "fetch('file:///etc/hostname').then(() => probe.post('read'), () => probe.post('refused')); 1")
+    run(mut ui, web, "within", "document.getElementById('in').click(); 1")
+    run(mut ui, web, "message", "probe.post({a: [1, 'é', null]}); 1")
+    run(mut ui, web, "a mistake", "nothing.here")
+
+    // A page that sends itself away.
+    load(mut ui, web, "<!doctype html><html><head><meta http-equiv=refresh content=\"0;url=$http/refresh\"></head><body>x</body></html>", "${page}2")
+    run(mut ui, web, "refresh", "1")
+
+    // The control: with no content policy the images are fetched, so the
+    // server would have seen the others; scripts in the page still do not run.
+    say("control")
+    load(mut ui, web, "<!doctype html><html><head></head><body><script>document.title='ran'</script><img src=\"$http/control\"></body></html>", "${page}3")
+    run(mut ui, web, "title", "document.title")
+    ui.destroy(w)
+}
+
+fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
+    let all = ui.scope()
+    let made: u64 = 0
+    let gone: u64 = 0
+    for i in 0..rounds {
+        let s = ui.scope()
+        let w = ui.window(s, "round $i", 500, 400)
+        let web = ui.web(s, "probe", SCRIPT, 5)
+        let stage = ui.stage(s)
+        let split = ui.laid_out(s, .Split { width: 210, share: 1.0, shown: true, narrow: 100, handle: 8, least: 100 })
+        ui.append(split, web)
+        let list = ui.list(s, "rows")
+        for n in 0..20 {
+            let l = ui.label(s, "row $n")
+            ui.on_gone(l, all, 7)
+            ui.add_row(list, l)
+        }
+        ui.append(split, list)
+        let art = ui.canvas(s, 20, 20)
+        ui.paint(art, [gtk.Stroke.Box { x: gtk.px(0.0), y: gtk.px(0.0), w: gtk.px(9.0), h: gtk.Len { h: 1.0 } }, gtk.Stroke.Fill])
+        ui.append(split, art)
+        ui.put_on(stage, split)
+        ui.set_scene(stage, [gtk.Layer.Child { n: 0, dx: gtk.px(0.0), dy: gtk.px(0.0), opacity: 1.0 }], [])
+        ui.fill_window(w, stage)
+        let entry = ui.search_entry(s, "find", 10)
+        ui.on_key(entry, [gtk.KeyRule { key: gtk.KEY_RETURN }], true, 2)
+        ui.on_close(w, 3)
+        ui.on_drop(w, 3)
+        ui.action(w, "act", ["<Control>j"], 4)
+        ui.on_gone(w, all, 7)
+        ui.on_gone(web, all, 7)
+        ui.on_gone(stage, all, 7)
+        ui.on_gone(split, all, 7)
+        ui.on_gone(art, all, 7)
+        ui.on_gone(entry, all, 7)
+        made += 26
+        let beat = ui.beat(stage, 6)
+        ui.present(w)
+        let watch = ui.watch(s, std.bytes.of_str("/etc/hostname"), 8)
+        // Two rounds of three wait for the page; the third throws it away
+        // while it loads, with a script and a question on their way.
+        for doc in 0..3 {
+            ui.load(web, "<!doctype html><html><head>$POLICY</head><body><p>document $doc</p></body></html>", "file:///nowhere/$i?page=$doc")
+            if i % 3 != 2 {
+                let loaded = false
+                during(mut ui, 4000, { e =>
+                    if e.what is .Fired && e.tag == 7 { gone += 1 }
+                    if e.what is .Loaded { .. } { loaded = true }
+                    loaded
+                })
+                if !loaded { say("round $i did not load") }
+                let p = ui.picture(s, split)
+                ui.set_scene(stage, [gtk.Layer.Child { n: 0, dx: gtk.px(0.0), dy: gtk.px(0.0), opacity: 0.5 }, gtk.Layer.Picture { n: 0, at: gtk.Part {}, opacity: 0.5 }], [p])
+                ui.let_go(p)
+            }
+            ui.run_script(web, "probe", "probe.post($doc); document.title", 9)
+        }
+        ui.after(s, 1, 1)
+        // Asked and left: a question, a file or a folder, some with time to
+        // come up first.
+        if i % 3 == 2 { ui.ask(w, "Question?", "Detail.", ["No", "Yes"], 10) }
+        if i % 5 == 1 { ui.pick_file(w, "File", .None, [], 10) }
+        if i % 5 == 3 { ui.pick_folder(w, "Folder", .None, 10) }
+        if i % 7 == 2 { ui.paste(s, 10) }
+        if i % 2 == 1 { during(mut ui, 300, { e =>
+            if e.what is .Fired && e.tag == 7 { gone += 1 }
+            false
+        }) }
+        if i % 2 == 0 { ui.still(stage, beat) }
+        if i % 4 == 0 { if watch is .Some(x) { ui.unwatch(x) } }
+        ui.destroy(w)
+        during(mut ui, 30, { e =>
+            if e.what is .Fired && e.tag == 7 { gone += 1 }
+            false
+        })
+        if (i + 1) % 25 == 0 { say("round ${i + 1} gone $gone of $made") }
+    }
+    during(mut ui, 1500, { e =>
+        if e.what is .Fired && e.tag == 7 { gone += 1 }
+        false
+    })
+    say("made $made gone $gone")
+    ui.end(all)
+}
+
+fn stale(mut ui: gtk.Ui) needs { All } {
+    let s = ui.scope()
+    let w = ui.window(s, "gone", 300, 200)
+    ui.destroy(w)
+    // Its place is taken again, by another kind of thing.
+    let _ = ui.scope()
+    say("has ${ui.has(w)}")
+    ui.title(w, "a name for nothing")
+    say("not reached")
+}
+
+fn answers(mut ui: gtk.Ui) needs { All } {
+    let s = ui.scope()
+    let w = ui.window(s, "answers", 300, 200)
+    ui.present(w)
+    ui.set_clipboard("two\nlines, é and 🦀")
+    ui.paste(s, 1)
+    ui.after(s, 50, 2)
+    ui.after(s, 10_000, 3)
+    ui.stop(s, 3)
+    during(mut ui, 600, { e =>
+        if e.scope == s { say("${e.tag} ${e.what}") }
+        false
+    })
+    ui.destroy(w)
+}

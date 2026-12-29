@@ -1,0 +1,147 @@
+/// The functions C calls. Each reads what it was handed, puts an event in the
+/// queue and answers; none keeps an address, and none runs the program's code.
+/// They run on the first thread, where GTK makes every call of this kind.
+namespace gtk
+
+@c_fn("blood_gtk_unhook")
+pub fn on_unhook(data: u64, _closure: Obj) { let _ = std.hot.try_box_drop<Hook>(data) }
+
+@c_fn("blood_gtk_unhook_1")
+pub fn on_unhook_1(data: u64) { let _ = std.hot.try_box_drop<Hook>(data) }
+
+@c_fn("blood_gtk_fired")
+pub fn on_fired(_o: Obj, data: u64) { post(data, .Fired) }
+
+@c_fn("blood_gtk_gone")
+pub fn on_object_gone(data: u64) { once(data, .Fired) }
+
+/// `notify::x` and an action's `activate` bring one thing more.
+@c_fn("blood_gtk_fired_3")
+pub fn on_fired_3(_o: Obj, _with: Option<Obj>, data: u64) { post(data, .Fired) }
+
+@c_fn("blood_gtk_row")
+pub fn on_row(_list: Obj, row: Obj, data: u64) {
+    provide { Linked } { post(data, .Row { at: C.gtk_list_box_row_get_index(row) }) }
+}
+
+/// Always held back: the program destroys the window when it is ready.
+@c_fn("blood_gtk_close")
+pub fn on_close(_window: Obj, data: u64) -> i32 {
+    post(data, .CloseAsked)
+    1
+}
+
+/// Whether one of `rules` takes `key`.
+pub fn takes(rules: [KeyRule], key: u32, state: u32) -> bool {
+    for r in rules {
+        if r.key == key && state & r.with == r.with && state & r.without == 0 { return true }
+    }
+    false
+}
+
+@c_fn("blood_gtk_key")
+pub fn on_key(_c: Obj, key: u32, _code: u32, state: u32, data: u64) -> i32 {
+    let taken = std.hot.try_with_box<Hook, bool>(data, { h => takes(h.keys, key, state) }) ?? false
+    if !taken { return 0 }
+    post(data, .Key { key })
+    1
+}
+
+@c_fn("blood_gtk_drop")
+pub fn on_drop(_target: Obj, value: Value, _x: f64, _y: f64, data: u64) -> i32 {
+    provide { Linked } {
+        let .Some(file) = C.g_value_get_object(value) else { return 0 }
+        let .Some(path) = given_path(C.g_file_get_path(file)) else { return 0 }
+        post(data, .Dropped { path })
+        1
+    }
+}
+
+@c_fn("blood_gtk_drag")
+pub fn on_drag(gesture: Obj, dx: f64, _dy: f64, data: u64) {
+    provide { Linked } {
+        let x: f64 = 0.0
+        let y: f64 = 0.0
+        if C.gtk_gesture_drag_get_start_point(gesture, mut x, mut y) == 0 { return }
+        post(data, .Dragged { start_x: x, dx })
+    }
+}
+
+@c_fn("blood_gtk_time")
+pub fn on_time(data: u64) -> i32 {
+    post(data, .Time)
+    0
+}
+
+/// Runs until the program lets the widget's motion end (`Ui.still`).
+@c_fn("blood_gtk_tick")
+pub fn on_tick(_widget: Obj, clock: Obj, data: u64) -> i32 {
+    provide { Linked } { post(data, .Frame { at: C.gdk_frame_clock_get_frame_time(clock) }) }
+    1
+}
+
+@c_fn("blood_gtk_changed")
+pub fn on_changed(_monitor: Obj, _file: Obj, _other: Option<Obj>, event: i32, data: u64) {
+    post(data, .Changed { gone: event == FILE_MONITOR_EVENT_DELETED || event == FILE_MONITOR_EVENT_MOVED_OUT })
+}
+
+/// The answer of a file dialog. Its hook goes with it: the call that began it
+/// comes back exactly once, cancelled or not.
+fn chosen(file: Option<Obj>, error: u64) -> Choice needs { Toolkit } {
+    let .Some(f) = file else {
+        let (code, why) = failure(error)
+        if code == DIALOG_ERROR_CANCELLED || code == DIALOG_ERROR_DISMISSED { return .Nothing }
+        return .Failed { why }
+    }
+    let path = given_path(C.g_file_get_path(f))
+    C.g_object_unref(f)
+    match path { .Some(path) => .Path { path }, .None => .Elsewhere }
+}
+
+fn once(data: u64, move what: What) {
+    post(data, move what)
+    let _ = std.hot.try_box_drop<Hook>(data)
+}
+
+@c_fn("blood_gtk_opened")
+pub fn on_opened(dialog: Option<Obj>, result: Obj, data: u64) {
+    provide { Linked } {
+        let .Some(d) = dialog else { on_unhook_1(data); return }
+        let error: u64 = 0
+        let file = C.gtk_file_dialog_open_finish(d, result, mut error)
+        once(data, .Chosen { choice: chosen(file, error) })
+    }
+}
+
+@c_fn("blood_gtk_folder")
+pub fn on_folder(dialog: Option<Obj>, result: Obj, data: u64) {
+    provide { Linked } {
+        let .Some(d) = dialog else { on_unhook_1(data); return }
+        let error: u64 = 0
+        let file = C.gtk_file_dialog_select_folder_finish(d, result, mut error)
+        once(data, .Chosen { choice: chosen(file, error) })
+    }
+}
+
+@c_fn("blood_gtk_pressed")
+pub fn on_pressed(dialog: Option<Obj>, result: Obj, data: u64) {
+    provide { Linked } {
+        let .Some(d) = dialog else { on_unhook_1(data); return }
+        let error: u64 = 0
+        let n = C.gtk_alert_dialog_choose_finish(d, result, mut error)
+        let failed = error != 0
+        let _ = failure(error)
+        once(data, .Pressed { button: if failed || n < 0 { .None } else { .Some(n) } })
+    }
+}
+
+@c_fn("blood_gtk_pasted")
+pub fn on_pasted(clipboard: Option<Obj>, result: Obj, data: u64) {
+    provide { Linked } {
+        let .Some(c) = clipboard else { on_unhook_1(data); return }
+        let error: u64 = 0
+        let text = C.gdk_clipboard_read_text_finish(c, result, mut error)
+        let _ = failure(error)
+        once(data, .Pasted { text: if text.is_some() { .Some(given(text)) } else { .None } })
+    }
+}
