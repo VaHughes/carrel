@@ -1,9 +1,14 @@
-/// The Rust reader's own tests of what needs no window, as far as the stand-in
-/// for the core's document goes.
+/// The Rust reader's own tests of what needs no window, and a few more.
 namespace carrel_gtk
 
-priv fn page(src: str) -> Page { page_of(src, { _ => .None }) }
-priv fn opened(src: str) -> Opened { Opened { path: std.bytes.of_str("/nowhere/doc.md"), root: std.bytes.of_str("/nowhere"), page: page(src) } }
+/// `src` opened as `/nowhere/doc.md`.
+fn opened(src: str) -> Opened needs { carrel_state.Disk } { opened_at(std.bytes.of_str("/nowhere/doc.md"), src, std.bytes.of_str("/nowhere")) }
+fn opened_at(path: [u8], src: str, root: [u8]) -> Opened needs { carrel_state.Disk } {
+    let pens = carrel_core.highlight.Highlighter.new()
+    open(path, src, root, mut pens)
+}
+/// The document at `path`, read as the program reads it.
+priv fn from_disk(path: [u8], root: [u8]) -> Opened needs { carrel_state.Disk } fails { carrel_state.Fault } { opened_at(path, read(path)?, root) }
 priv fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
 
 priv bundle OnDisk = { std.sys.Fs, std.sys.Env, carrel_state.Disk }
@@ -16,104 +21,220 @@ priv fn in_temp(body: (Vec<u8>) -> () fails E) needs { OnDisk } fails { carrel_s
 priv fn put(path: [u8], text: str) needs { OnDisk } fails { carrel_state.Fault } { carrel_state.store.write_atomic(path, std.bytes.of_str(text))? }
 
 test "the page allows no script and no remote load" {
-    let html = document_html(page("# Hi"), "", false)
-    assert html.contains("content=\"default-src 'none'; img-src file:; font-src file:; style-src 'unsafe-inline'\"")
-    assert !html.contains("script-src") && !html.contains("https:") && !html.contains("http:")
+    provide { carrel_state.RealDisk } {
+        let html = document_html(opened("# Hi"), "", false)
+        assert html.contains("content=\"default-src 'none'; img-src file:; font-src file:; style-src 'unsafe-inline'\"")
+        assert !html.contains("script-src") && !html.contains("https:") && !html.contains("http:")
+    }
 }
 
 test "the page is dark exactly when the window says so" {
-    assert document_html(page("# T"), "", true).starts_with("<!doctype html><html class=\"dark\">")
-    assert document_html(page("# T"), "", false).starts_with("<!doctype html><html><head>")
-    assert !PAGE_STYLE.contains("prefers-color-scheme")
-    assert document_html(page(""), "", false).contains("This document is empty.")
+    provide { carrel_state.RealDisk } {
+        assert document_html(opened("# T"), "", true).starts_with("<!doctype html><html class=\"dark\">")
+        assert document_html(opened("# T"), "", false).starts_with("<!doctype html><html><head>")
+        // The desktop is not asked twice.
+        assert !PAGE_STYLE.contains("prefers-color-scheme")
+    }
 }
 
 test "no markup of the document gets through" {
-    for src in [
-        "<script>alert(1)</script>", "a <img src=x onerror=alert(1)> b", "[x](<\"><script>alert(1)</script>>)",
-        "```\n</code></pre><script>x</script>\n```", "![a\"><script>](b)", "`<b onclick=x>`", "[x](javascript:alert(1))",
-    ] {
-        let html = page(src).html
-        assert !html.contains("<script") && !html.contains("<img") && !html.contains("<b ")
-        assert !html.contains("javascript:")
+    provide { carrel_state.RealDisk } {
+        for src in [
+            "<script>alert(1)</script>", "a <img src=x onerror=alert(1)> b", "[x](<\"><script>alert(1)</script>>)",
+            "```\n</code></pre><script>x</script>\n```", "![a\"><script>](b)", "`<b onclick=x>`", "[x](javascript:alert(1))",
+        ] {
+            let html = opened(src).page.html
+            assert !html.contains("<script") && !html.contains("<img") && !html.contains("<b ")
+            assert !html.contains("javascript:")
+        }
     }
 }
 
+priv fn width_of(c: u32) -> u32 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
 test "bytes and page points round trip" {
-    let p = page("# Café 🦀\n\n- one *två* three\n\n`x\0y` and 猫 too\n")
-    for i in 0..p.segments.len() {
-        let s = p.segments[i]
-        let byte = s.start
-        for c in p.text[s.start.to_u64()..s.end.to_u64()].chars() {
-            let to = point_of(p, byte)
-            assert to is .Some(_)
-            if to is .Some(to) { assert byte_of(p, to) == .Some(byte) }
-            byte += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    provide { carrel_state.RealDisk } {
+        let o = opened("# Café 🦀\n\n- one *två* three\n\n`x\0y` and 猫 too\n")
+        for s in o.page.segments {
+            let byte = s.start
+            for c in o.doc.text[s.start.to_u64()..s.end.to_u64()].chars() {
+                let .Some(p) = point_of(o, byte) else { assert false; return }
+                assert byte_of(o, p) == .Some(byte)
+                byte += width_of(c)
+            }
         }
-        assert byte_of(p, Point { seg: i.to_u32(), off: std.u32.MAX }) == .Some(s.end)
+        // The crab is two units: a place inside it lands on it.
+        let crab = o.doc.text.find("🦀")?.to_u32()
+        let .Some(p) = point_of(o, crab) else { assert false; return }
+        assert byte_of(o, Point { seg: p.seg, off: p.off + 1 }) == .Some(crab)
     }
-    // The crab is two units: a place inside it lands on it.
-    let crab = p.text.find("🦀")?.to_u32()
-    let .Some(to) = point_of(p, crab) else { assert false; return }
-    assert byte_of(p, Point { seg: to.seg, off: to.off + 1 }) == .Some(crab)
-    // And so does a byte inside a character.
-    assert point_of(p, crab + 1) == .Some(to)
+}
+
+test "long runs of wide text round trip across the marks" {
+    provide { carrel_state.RealDisk } {
+        let o = opened("Prefix *${"é😀猫".repeat(900)}* suffix")
+        assert o.page.segments.len() == 3
+        for i in 0..o.page.segments.len() {
+            let s = o.page.segments[i]
+            let units: u32 = 0
+            let byte = s.start
+            for c in o.doc.text[s.start.to_u64()..s.end.to_u64()].chars() {
+                assert point_of(o, byte) == .Some(Point { seg: i.to_u32(), off: units })
+                let wide: u32 = if c >= 0x10000 { 2 } else { 1 }
+                for inside in 0u32..wide { assert byte_of(o, Point { seg: i.to_u32(), off: units + inside }) == .Some(byte) }
+                units += wide
+                byte += width_of(c)
+            }
+            assert o.utf16[i] == units
+            assert byte_of(o, Point { seg: i.to_u32(), off: std.u32.MAX }) == .Some(s.end)
+        }
+    }
+}
+
+test "a byte inside a character lands on its start" {
+    provide { carrel_state.RealDisk } {
+        // Back keeps a bare byte; the document may have changed under it.
+        let o = opened("aé and more")
+        assert point_of(o, 2) == .Some(Point { seg: 0, off: 1 })
+        assert point_of(o, 3) == .Some(Point { seg: 0, off: 2 })
+    }
 }
 
 test "a hit spanning blocks is one reach and one in a gap is none" {
-    let p = page("alpha beta\n\ngamma delta\n")
-    let hit = Seg { start: p.text.find("beta")?.to_u32(), end: p.text.find("gamma")?.to_u32() + 5 }
-    assert reach_of(p, hit) == .Some(Reach { from: Point { seg: 0, off: 6 }, to: Point { seg: 1, off: 5 } })
-    assert reach_of(p, Seg { start: p.segments[0].end, end: p.segments[1].start }) is .None
+    provide { carrel_state.RealDisk } {
+        let o = opened("alpha beta\n\ngamma delta\n")
+        let hit = carrel_core.Span { start: o.doc.text.find("beta")?.to_u32(), end: o.doc.text.find("gamma")?.to_u32() + 5 }
+        assert reach_of(o, hit) == .Some(Reach { from: Point { seg: 0, off: 6 }, to: Point { seg: 1, off: 5 } })
+        // What parts the two paragraphs is in no node.
+        assert reach_of(o, carrel_core.Span { start: o.page.segments[0].end, end: o.page.segments[1].start }) is .None
+    }
+}
+
+test "hits map inside tables, code and styles" {
+    provide { carrel_state.RealDisk } {
+        let o = opened("| name | note |\n|---|---|\n| **bold** cell | x |\n\n```\nlet needle = 1;\n```\n")
+        for needle in ["bold", "cell", "needle"] {
+            let m = find(o, needle, 0, .None)
+            assert m.len() == 1
+            let .Some(r) = reach_of(o, m.ranges[0]) else { assert false; return }
+            assert r.from.seg == r.to.seg
+            // All plain letters: a unit is a byte.
+            let start = o.page.segments[r.from.seg.to_u64()].start
+            assert o.doc.text[(start + r.from.off).to_u64()..(start + r.to.off).to_u64()] == needle
+        }
+    }
 }
 
 test "search is blind to case until a capital is typed" {
-    let p = page("Needle needle NEEDLE")
-    assert find_all(p, "needle").len() == 3 && find_all(p, "Needle").len() == 1 && find_all(p, "").len() == 0
+    provide { carrel_state.RealDisk } {
+        let o = opened("Needle needle NEEDLE")
+        assert find(o, "needle", 0, .None).len() == 3 && find(o, "Needle", 0, .None).len() == 1 && find(o, "", 0, .None).is_empty()
+    }
 }
 
-test "matches step around and a search begins at the view" {
-    let all = [Seg { start: 5, end: 6 }, Seg { start: 10, end: 11 }, Seg { start: 20, end: 21 }]
-    assert begin_at(all, 7, .None) == 1 && begin_at(all, 30, .None) == 0
-    assert begin_at(all, 0, .Some(10)) == 1 && begin_at(all, 0, .Some(99)) == 2
-    let m = Matches { all: all.to_vec(), current: 0 }
-    m.step(false)
-    assert m.count() == "3 of 3"
-    m.step(true)
-    assert m.count() == "1 of 3"
-    let none = Matches {}
-    none.step(true)
-    assert none.count() == "No matches"
+test "a search begins at the view, a reload stays, and stepping goes round" {
+    provide { carrel_state.RealDisk } {
+        let o = opened("one two one two one")
+        assert find(o, "one", 0, .None).current == .Some(0) && find(o, "one", 1, .None).current == .Some(1)
+        assert find(o, "one", 18, .None).current == .Some(0)
+        assert find(o, "one", 0, .Some(carrel_core.Span { start: 8, end: 11 })).current == .Some(1)
+        assert find(o, "one", 0, .Some(carrel_core.Span { start: 99, end: 102 })).current == .Some(2)
+        let m = find(o, "one", 0, .None)
+        let _ = m.step(false)
+        assert count_of(m) == "3 of 3"
+        let _ = m.step(true)
+        assert count_of(m) == "1 of 3"
+        let none = find(o, "three", 0, .None)
+        assert none.step(true) is .None && count_of(none) == "No matches"
+    }
 }
 
-test "the script that marks names nodes and units" {
-    let p = page("é needle")
-    let m = Matches { all: find_all(p, "needle") }
-    assert mark_script(p, m) == "carrel.mark([[0,2,0,8]], [0,2,0,8])"
-    assert mark_script(p, Matches {}) == "carrel.mark([], null)" && current_script(p, Matches {}) == "carrel.current(null)"
+test "the mark call lists every mapped hit and the current one" {
+    provide { carrel_state.RealDisk } {
+        let o = opened("one two one")
+        let m = find(o, "one", 0, .None)
+        m.current = .Some(1)
+        assert mark_script(o, m, true) == "carrel.mark([[0,0,0,3],[0,8,0,11]], [0,8,0,11])"
+        assert mark_script(o, m, false) == "carrel.mark([], null)"
+        assert current_script(o, m) == "carrel.current([0,8,0,11])"
+        let e = opened("é needle")
+        assert mark_script(e, find(e, "needle", 0, .None), true) == "carrel.mark([[0,2,0,8]], [0,2,0,8])"
+    }
+}
+
+test "past the paint limit only the current hit is painted" {
+    provide { carrel_state.RealDisk } {
+        let o = opened("a ".repeat(MAX_PAINTED + 1))
+        let m = find(o, "a", 0, .None)
+        m.current = .Some(3)
+        assert mark_script(o, m, true) == "carrel.mark([], [0,6,0,7])"
+    }
 }
 
 test "links copy, jump, open or say why not" {
     provide { Real } {
         in_temp { base =>
             let dir = at(base, "docs")
-            carrel_state.make_dirs(at(dir, "sub"))?
+            carrel_state.make_dirs(dir)?
             put(at(dir, "other.md"), "# x")?
+            put(at(dir, "Note.md"), "# n")?
             put(at(base, "outside.md"), "o")?
             let here = at(dir, "doc.md")
-            put(here, "# Setup\n\n[web](<https://example.org/a b>) [mail](mailto:a@b.c) [top](#setup) [gone](#nope) [other](other.md#x) [missing](absent.md) [up](../outside.md) [d](sub/) [me](doc.md#setup) [js](javascript:alert(1))")?
-            let o = open_document(here, dir)?
+            put(here, "# Setup\n\n[web](<https://example.org/a b>) [mail](mailto:a@b.c) [top](#setup) [gone](#nope) [other](other.md#x) [[Note]] [missing](absent.md) [up](../outside.md) [js](javascript:alert(1)) [no](#)")?
+            let o = from_disk(here, dir)?
             assert link_action(o, 0) == .Copy("https://example.org/a b")
             assert link_action(o, 1) == .Copy("mailto:a@b.c")
             assert link_action(o, 2) == .Jump(0)
             assert link_action(o, 3) == .Nowhere("No heading #nope in this document.")
             assert link_action(o, 4) == .Open { path: at(dir, "other.md"), fragment: .Some("x"), outside: false }
-            assert link_action(o, 5) is .Nowhere(_)
-            assert link_action(o, 6) == .Open { path: at(base, "outside.md"), fragment: .None, outside: true }
-            assert link_action(o, 7) is .Nowhere(_)
-            assert link_action(o, 8) == .Jump(0)
-            assert link_action(o, 9) == .Copy("javascript:alert(1)")
+            assert link_action(o, 5) == .Open { path: at(dir, "Note.md"), fragment: .None, outside: false }
+            assert link_action(o, 6) == .Nowhere("${shown(at(dir, "absent.md"))} does not exist.")
+            // Where it really goes, not by way of `docs/..`.
+            assert link_action(o, 7) == .Open { path: at(base, "outside.md"), fragment: .None, outside: true }
+            assert link_action(o, 8) == .Copy("javascript:alert(1)")
+            assert link_action(o, 9) == .Nowhere("That link points nowhere.")
             assert link_action(o, 99) is .Nowhere(_)
+        }?
+    }
+}
+
+test "links to a folder and to this page say what they are" {
+    provide { Real } {
+        in_temp { dir =>
+            carrel_state.make_dirs(at(dir, "docs"))?
+            let here = at(dir, "doc.md")
+            put(here, "# Top\n\n[d](docs/) [me](doc.md#top) [bad](<#a\u{202e}b>) [all](doc.md)\n")?
+            let o = from_disk(here, dir)?
+            assert link_action(o, 0) == .Nowhere("${shown(at(dir, "docs"))} is a folder; Carrel opens files.") || link_action(o, 0) == .Nowhere("${shown(at(dir, "docs/"))} is a folder; Carrel opens files.")
+            // No reload of the same page.
+            assert link_action(o, 1) == .Jump(0) && link_action(o, 3) == .Jump(0)
+            let .Nowhere(why) = link_action(o, 2) else { assert false; return }
+            assert !why.contains("\u{202e}")
+        }?
+    }
+}
+
+test "links follow the terminal reader's rules" {
+    provide { Real } {
+        in_temp { base =>
+            let root = at(base, "root")
+            carrel_state.make_dirs(at(root, "a"))?
+            carrel_state.make_dirs(at(root, "b"))?
+            put(at(root, "b/Shared.md"), "# s")?
+            let here = at(root, "a/doc.md")
+            put(here, "# Café\n\n[[../b/Shared]] [[../../far]] [[nobody]] [c](#caf%C3%A9) [esc](https://e.org/&#27;[2Jx) [long](https://e.org/${"x".repeat(carrel_state.links.MAX_URL)})")?
+            let o = from_disk(here, root)?
+            // A note elsewhere in the folder being read, not only beside this one.
+            let .Open { path, outside: false, .. } = link_action(o, 0) else { assert false; return }
+            assert carrel_state.path.eq(path, at(root, "b/Shared.md"))
+            // A name leading out of the folder is asked about, never looked
+            // for: nothing is there, and the question comes all the same.
+            assert link_action(o, 1) == .Open { path: at(base, "far.md"), fragment: .None, outside: true }
+            assert link_action(o, 2) == .Nowhere("No note named nobody beside this document.")
+            assert link_action(o, 3) == .Jump(0)
+            // What reaches the clipboard is what the terminal would copy.
+            assert link_action(o, 4) == .Copy("https://e.org/[2Jx")
+            assert link_action(o, 5) == .Nowhere("That link is too long to copy.")
         }?
     }
 }
@@ -127,36 +248,94 @@ test "images load from inside the folder only" {
             put(at(base, "far.png"), "png")?
             let here = at(dir, "doc.md")
             put(here, "![cat](cat%20one.png)\n\n![far](../far.png)\n\n![web](https://x.org/a.png)\n\n![abs](/etc/hostname)")?
-            let html = open_document(here, dir)?.page.html
-            assert html.contains("<img src=\"${file_uri(at(dir, "cat one.png"))}\"") && html.split("<img").len() == 2
+            let html = from_disk(here, dir)?.page.html
+            let uri = file_uri(at(dir, "cat one.png"))
+            assert uri.ends_with("cat%20one.png")
+            assert html.contains("<img src=\"$uri\"") && html.split("<img").len() == 2
+            assert image_source(dir, dir, "cat%20one.png") == .Some(uri)
             // A root that has gone lets nothing in.
             assert image_source(dir, at(base, "renamed-away"), "cat%20one.png") is .None
         }?
     }
 }
 
-test "a document is read in its git folder, else its own, and at home alone" {
+test "an image with a query loads as it does on GitHub" {
     provide { Real } {
-        in_temp { base =>
-            carrel_state.make_dirs(at(base, "repo/.git"))?
-            carrel_state.make_dirs(at(base, "repo/docs"))?
-            assert folder_of(at(base, "repo/docs/a.md"), .None) == at(base, "repo")
-            assert folder_of(at(base, "loose.md"), .Some(base.clone())) == at(base, "loose.md")
-            assert folder_of(at(base, "repo/docs/a.md"), .Some(at(base, "repo"))) == at(base, "repo/docs")
+        in_temp { dir =>
+            put(at(dir, "pic.png"), "png")?
+            let html = opened_at(at(dir, "doc.md"), "![p](pic.png?raw=true)", dir).page.html
+            assert html.contains("<img src=\"${file_uri(at(dir, "pic.png"))}\"")
         }?
     }
 }
 
-test "empty, binary and missing files have distinct results" {
+test "a document in a repository is read within the whole work tree" {
+    provide { Real } {
+        in_temp { base =>
+            carrel_state.make_dirs(at(base, "repo/.git"))?
+            carrel_state.make_dirs(at(base, "repo/docs"))?
+            carrel_state.make_dirs(at(base, "loose"))?
+            assert folder_of(at(base, "repo/docs/guide.md"), .None) == at(base, "repo")
+            assert folder_of(at(base, "loose/a.md"), .None) == at(base, "loose")
+        }?
+    }
+}
+
+test "a loose file in the home folder does not open the whole home folder" {
+    provide { Real } {
+        in_temp { home =>
+            assert folder_of(at(home, "loose.md"), .Some(home.clone())) == at(home, "loose.md")
+            carrel_state.make_dirs(at(home, ".git"))?
+            carrel_state.make_dirs(at(home, "docs"))?
+            assert folder_of(at(home, "docs/a.md"), .Some(home.clone())) == at(home, "docs")
+        }?
+    }
+}
+
+test "empty, binary and oversized files have distinct results" {
     provide { Real } {
         in_temp { dir =>
-            put(at(dir, "blob.md"), "\0\u{1}")?
-            let .Err(e) = try open_document(at(dir, "blob.md"), dir) else { assert false; return }
-            assert cannot_open(at(dir, "blob.md"), e).starts_with("Could not open blob.md: this is not text")
-            assert cannot_open(at(dir, "blob.md"), e).contains("Carrel reads")
-            let .Err(e) = try open_document(at(dir, "gone.md"), dir) else { assert false; return }
-            assert cannot_open(at(dir, "gone.md"), e) == "Could not open gone.md: there is no such file."
+            let page = at(dir, "page.md")
+            put(page, "")?
+            assert document_html(from_disk(page, dir)?, "", false).contains("This document is empty.")
+            carrel_state.store.write_atomic(page, [0u8, 1])?
+            let .Err(e) = try read(page) else { assert false; return }
+            assert e.kind is .InvalidData
+            put(page, "a".repeat(MAX_BYTES + 1))?
+            let .Err(e) = try read(page) else { assert false; return }
+            assert cannot_open(page, e) == "Could not open page.md: the desktop reader opens documents up to 16 MiB."
+            // Small enough on the disk, and too large once read: every bad
+            // byte is three as text.
+            put(page, "")?
+            let bytes = std.bytes.of_str("aaaaaaaa".repeat(MAX_BYTES / 8 - 1))
+            for _ in 0..8 { bytes.push(0xFF) }
+            carrel_state.store.write_atomic(page, bytes)?
+            let .Err(e) = try read(page) else { assert false; return }
+            assert e.text.contains("16 MiB")
+            assert (try read(dir)).is_err()
         }?
+    }
+}
+
+test "a file that will not open is named and explained" {
+    provide { Real } {
+        in_temp { dir =>
+            assert cannot_open(std.bytes.of_str("/a/long/scratch/path/missing.md"), carrel_state.os_fault(2)) == "Could not open missing.md: there is no such file."
+            let blob = at(dir, "blob.md")
+            carrel_state.store.write_atomic(blob, [0xffu8, 0xfe, 0x00, 0x9f, 0x92, 0x96, 0xff])?
+            let .Err(e) = try read(blob) else { assert false; return }
+            let note = cannot_open(blob, e)
+            assert note.starts_with("Could not open blob.md: this is not text") && note.contains("Carrel reads") && !note.contains("os error")
+        }?
+    }
+}
+
+test "a patch is read as a diff and a note that quotes one is not" {
+    provide { carrel_state.RealDisk } {
+        let src = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+        for (name, n) in [("a.diff", 1u64), ("a.PATCH", 1), ("a.md", 0)] {
+            assert opened_at(std.bytes.of_str("/x/$name"), src, std.bytes.of_str("/x")).headings.len() == n
+        }
     }
 }
 
@@ -168,10 +347,12 @@ test "only a web address is sent to a browser" {
 }
 
 test "hover names the destination on one line" {
-    let p = page("[a](https://x.org/&#27;[31m) [b](notes.md)")
-    let a = link_destination(p, 0) ?? ""
-    assert !a.contains("\u{1b}") && a.ends_with("click to copy")
-    assert link_destination(p, 1) == .Some("notes.md")
+    provide { carrel_state.RealDisk } {
+        let o = opened("[a](https://x.org/\u{1b}[31m) [b](notes.md)")
+        let a = link_destination(o, 0) ?? ""
+        assert !a.contains("\u{1b}") && a.ends_with("click to copy")
+        assert link_destination(o, 1) == .Some("notes.md")
+    }
 }
 
 test "progress rounds as the terminal does" {
@@ -186,10 +367,17 @@ test "a report with no text under the probe keeps the place" {
 }
 
 test "the outline lists headings and finds the section of a byte" {
-    let p = page("# One\n\ntext\n\n## Two\n\nmore\n")
-    assert p.headings.len() == 2 && p.headings[0].title == "One" && p.headings[1].level == 2
-    assert section_row(p.headings, p.text.find("more")?.to_u32()) == .Some(1)
-    assert section_row(p.headings, 0) == .Some(0) && section_row([], 5) is .None
+    provide { carrel_state.RealDisk } {
+        let o = opened("# One\n\ntext\n\n## Two\n\nmore\n")
+        assert o.headings.len() == 2 && o.headings[0].title == "One" && o.headings[0].level == 1
+        assert o.headings[1].title == "Two" && o.headings[1].level == 2
+        assert section_row(o.headings, o.doc.text.find("more")?.to_u32()) == .Some(1)
+        assert section_row(o.headings, 0) == .Some(0) && section_row([], 5) is .None
+    }
+}
+
+test "words are counted between spaces of any kind" {
+    for (text, n) in [("", 0u32), ("one", 1), ("  one\ttwo\n", 2), ("one\u{a0}two\u{3000}three", 3), ("猫 é", 2)] { assert words_in(text) == n }
 }
 
 test "a report is read strictly" {
@@ -201,11 +389,6 @@ test "a report is read strictly" {
         "{\"kind\":\"painted\",\"pageId\":4}", "{\"kind\":\"open\",\"pageId\":3}", "{\"pageId\":3}", "null", "", "[]",
         "{\"kind\":\"top\",\"pageId\":3,\"at\":[-1,0],\"permille\":0}", "{\"kind\":\"painted\",\"pageId\":\"3\"}",
     ] { assert report_of(no, 3) is .None }
-}
-
-test "a link fragment round trips" {
-    assert link_of_fragment(link_href(7)[1..]) == .Some(7)
-    for no in ["setup", "carrel-link-x", "carrel-link-", "carrel-link-+7", "carrel-link-07", "carrel-link-99999999999999999999999"] { assert link_of_fragment(no) is .None }
 }
 
 test "every action has a name of its own and every key one action" {

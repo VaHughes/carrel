@@ -58,6 +58,10 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
         config,
         state: carrel_state.state.state_dir(),
         debug: std.sys.Env.var("CARREL_GTK_DEBUG").is_some(),
+        all,
+        writer: Writer {},
+        waiting: false,
+        pens: .None,
     }
     a.ui.dress(style, window_css(a.lit))
 
@@ -73,6 +77,10 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
     loop {
         let events = a.ui.next(true)
         for e in move events {
+            if e.scope == all {
+                if e.tag == T_SAVE { a.save_now() }
+                continue
+            }
             let lit = a.lit
             for i in 0..readers.len() {
                 if readers[i].has(e.scope) {
@@ -88,16 +96,20 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
         }
         loop {
             let .Some(x) = a.crew.next() else { break }
-            let gtk_scope = x.scope
+            let scope = x.scope
             let request = x.request
+            a.heed(x.done)
+            if x.pens is .Some(_) { a.pens = std.mem.replace(mut x.pens, Option<carrel_core.highlight.Highlighter>.None) }
             for i in 0..readers.len() {
-                if readers[i].scope == gtk_scope {
+                if readers[i].scope == scope {
                     readers[i].answer(mut a, request, x.done)
                     break
                 }
             }
         }
-        if readers.is_empty() { break }
+        // The last places are written before the program ends.
+        if readers.is_empty() && a.writer.is_idle() { break }
+        if readers.is_empty() { a.save_now() }
     }
     let App { ui, crew, debug, .. } = move a
     // What was to be remembered is written before the program ends.
@@ -106,4 +118,17 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
     let left = ui.close()
     if debug { std.sys.Stdio.eprintln("carrel-gtk: ended with $left kept") }
     0
+}
+
+/// What an answer means for the program, whatever its window makes of it.
+priv fn App.heed(mut a: App, done: Done) needs { Desktop } {
+    match done {
+        .Placed { path, failed } => {
+            a.writer.done()
+            if failed is .Some(why) { std.sys.Stdio.eprintln("carrel-gtk: ${unsaved(path, why)}") }
+            a.save_now()
+        }
+        .Unkept { why } => std.sys.Stdio.eprintln("carrel-gtk: $why"),
+        _ => {}
+    }
 }
