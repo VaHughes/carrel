@@ -1,0 +1,138 @@
+/// The tests of the Rust `diff` module that need no parsed `Document`. What
+/// the others can say without one is in `diff_goldens_tests.blood`.
+namespace carrel_core.diff
+
+const SHOW: str = "commit 4f2a1bcd9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b\nAuthor: Someone <s@example.com>\nDate:   Thu Aug 21 09:00:00 2026 -0400\n\n    Anchor the selection to its path\n\ndiff --git a/crates/carrel/src/home.rs b/crates/carrel/src/home.rs\nindex 1111111..2222222 100644\n--- a/crates/carrel/src/home.rs\n+++ b/crates/carrel/src/home.rs\n@@ -54,3 +54,4 @@\n     let width = clamp(cols, 10, 60);\n-    let height = old(entries);\n+    let full = min(PICKER_ROWS + 3, rows);\n+    let height = min(wanted + 3, full);\n     let x = centre(cols, width);\n"
+
+test "a git show capture becomes sections and a fence" {
+    assert looks_like_diff(SHOW)
+    let md = markdown(SHOW)
+    assert md.contains("# commit 4f2a1bcd9e8f")
+    assert md.contains("## crates/carrel/src/home.rs  +2 −1")
+    assert md.contains("```diff")
+    // The plumbing is gone; the hunk header and its content are not.
+    assert !md.contains("index 1111111")
+    assert !md.contains("--- a/crates")
+    assert md.contains("@@ -54,3 +54,4 @@")
+    assert md.contains("+    let full = min(")
+    // The commit message survives as prose.
+    assert md.contains("Anchor the selection to its path")
+}
+
+test "the result has the structure the reader needs" {
+    assert headings(SHOW).len() == 2
+    assert markdown(SHOW).contains("\n```diff\n")
+}
+
+test "a diff of a markdown file does not break out of its fence" {
+    let src = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,3 @@\n-```bash\n+```sh\n carrel --version\n-```\n+```\n"
+    let found = fences(src)
+    assert found.len() == 1
+    assert found[0].contains("```sh")
+}
+
+test "git log with no hunks still becomes sections" {
+    let src = "commit aaaaaaabbbbbbbcccccccdddddddeeeeeeefffffff\nAuthor: A <a@example.com>\n\n    First thing\n\ncommit 1111111222222233333334444444555555566666666\nAuthor: B <b@example.com>\n\n    Second thing\n"
+    assert looks_like_diff(src)
+    let md = markdown(src)
+    assert md.contains("# commit aaaaaaabbbbb")
+    assert md.contains("# commit 111111122222")
+    assert md.contains("First thing")
+    assert !md.contains("```")
+}
+
+test "a bare unified diff with no git header still lands in a fence" {
+    let src = "--- old.txt\n+++ new.txt\n@@ -1 +1 @@\n-a\n+b\n"
+    assert looks_like_diff(src)
+    assert fences(src).len() == 1
+}
+
+test "ordinary prose is not a diff" {
+    // Inline code is not a line start, and "to" is not an object name.
+    let prose: [str; 5] = ["# A document\n\nAbout diffs, even.\n", "Use `diff --git` to see it.\n", "commit to the plan\n", "@@ not a hunk header @@\n", ""]
+    for s in prose { assert !looks_like_diff(s) }
+}
+
+test "crlf input survives" {
+    let src = SHOW.replace("\n", "\r\n")
+    assert looks_like_diff(src)
+    assert markdown(src).contains("## crates/carrel/src/home.rs")
+}
+
+/// The `diff --git` line still carries the path when `+++` is `/dev/null`.
+test "a deletion names the file that is going away" {
+    let src = "diff --git a/gone.rs b/gone.rs\ndeleted file mode 100644\n--- a/gone.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+    assert markdown(src).contains("## gone.rs")
+}
+
+/// Git does not quote a path for having a space in it: the separator is ` b/`.
+test "a path with spaces survives the heading" {
+    let src = "diff --git a/my notes.md b/my notes.md\n@@ -1 +1 @@\n-a\n+b\n"
+    assert markdown(src).contains("## my notes.md  +1 −1")
+    // A rename takes the new name, which is the file as it now is.
+    let src = "diff --git a/old name.md b/new name.md\nrename from old name.md\nrename to new name.md\n@@ -1 +1 @@\n-a\n+b\n"
+    assert markdown(src).contains("## new name.md")
+}
+
+test "an empty diff produces nothing alarming" {
+    assert std.text.trim(markdown("")) == ""
+    assert !looks_like_diff("")
+}
+
+/// Hostile pieces of a commit message.
+const FRAGMENTS: [str; 135] = [
+    "#", "# ", "##", "#tag", "-", "- ", "-\t", "*", "* ", "+", "+ ", "1.", "1. ", "2)", "1.\t", "\t", " ",
+    "  ", ">", "> ", "<pre>", "</pre>", "<div>", "<!--", "-->", "<details>", "</details>",
+    "<summary>s</summary>", "```", "~~~", "---", "===", "***", "___", "- - -", "|", "| a | b |", "|---|---|",
+    ":", ": ", "[x]:", "[^a]:", "[x", "]: /u", "[!NOTE]", "$$$$", "\\", "- [ ] ", "&#35;", "&gt;", "<", "x",
+    "word", "\u{a0}", "\u{3000}", "    ", "commit", "diff --git", "@@ -1 +1 @@", "`", "+++ ", "--- ",
+    "Signed-off-by: x", "Author: y", "=", "-=-", "[word", "word]: /u", "Signed-off-by: x <y@z>",
+    "Co-Authored-By: w", "# Conflicts:", "#\t", "--force", "--", "`--x`", "``", "<http://a--b>", "<a@b>",
+    "\\-", "        ", "<b>", "</b>", "<kbd>", "<a x=\"--`\">", "<!DOCTYPE", "<?", "]]>", "<![CDATA[", "<a",
+    "x=\"", "\">", "$$x", "x$$", "<https://a", "[[", "]]", "](", ")", "<script>", "</script>", "<!-->",
+    "https://a", " www.a.b/", "\r", "[[x|]]", "![[", "[word\\]", "\\]", "]:", "/u", "]: word", "&amp;",
+    "&nbsp;", "&lt;", "&#x23;", "&notanentity;", "AT&T;", "&", ";", "!", "<sha>", "Vec<word>", "<word/>",
+    "<Word x=word>", "<!-- word -->", "</", "^", "x^2^", "~", "...", "\"", "'", "http://a", "$$|f$$", "|",
+]
+
+/// Stands in for the parser where a test's claim holds whatever it answers: a
+/// text for each line, a soft break between them.
+priv fn plain_events(text: str) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let line = line_at(text, at)
+        out.push(Seen { mark: .Text, at: Run { start: line.start, end: line.end }, text: text[line.start..line.end].clone() })
+        if line.next > line.end { out.push(Seen { mark: .SoftBreak, at: Run { start: line.end, end: line.next } }) }
+        at = line.next
+    }
+    out
+}
+
+priv fn plainly(src: str) -> str { to_markdown(src, { text => plain_events(text) }, { _ => [] }) }
+
+/// A diffstat under a message is fenced whole, changes nothing of the message
+/// above it, and the commit after is a commit. (That the message itself opens
+/// no fence and no heading is the parser's half, and waits for it.)
+test "a diffstat under any message is fenced and changes nothing else" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let tails: [str; 4] = [
+        "\n f | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+        "---\n f | 2 +-",
+        "\n 2 files changed, 3 insertions(+)",
+        "\n a.rs   | 1 +\n b c.rs | Bin 0 -> 9 bytes\n create mode 100644 b c.rs",
+    ]
+    let next = "commit 1abcdef0123456789abcdef0123456789abcdef\nAuthor: B\n\n    Second\n"
+    for _ in 0..250 {
+        let src = "commit 0abcdef0123456789abcdef0123456789abcdef\nAuthor: A (a at example.com)\n\n"
+        for _ in 0..1 + rng.below(7) {
+            let line = ""
+            for _ in 0..rng.below(5) { line.push(FRAGMENTS[rng.below(FRAGMENTS.len())]) }
+            if is_blank(line) { src.push("\n") } else { src.push("    $line\n") }
+        }
+        let tail = tails[rng.below(tails.len())]
+        let block = if tail.starts_with("\n") { tail[1..].clone() } else { tail.clone() }
+        let with = plainly("$src$tail\n\n$next")
+        assert with == "${plainly(src)}```\n$block\n```\n\n${plainly(next)}"
+    }
+}
