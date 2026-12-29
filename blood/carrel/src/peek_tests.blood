@@ -1,0 +1,187 @@
+/// The tests of `peek.rs`: where a footnote's box is, and what is in it.
+namespace carrel.peek
+
+/// A document with one footnote. Nothing is hyphenated.
+priv fn doc_with(footnote: str) -> carrel.fixture.Rig {
+    let r = carrel.fixture.reader("Body[^n].\n\n[^n]: $footnote\n\nAfter.\n", 80, 24)
+    r.app.hyphenate = false
+    r
+}
+priv fn peek(r: carrel.fixture.Rig, at: (u16, u16)) -> Peek {
+    Peek.new(r.app.doc, at, r.app.doc.footnote_defs()[0].at, "[^n]")
+}
+priv fn rows(n: u16) -> Room { Room { top: 0, end: n } }
+priv fn text_of(r: carrel.fixture.Rig, l: Line) -> str {
+    if l.row is .Some(row) { r.app.doc.text[row.doc.start.to_u64()..row.doc.end.to_u64()].clone() } else { "" }
+}
+priv fn texts(r: carrel.fixture.Rig, v: View) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in v.lines { out.push(text_of(r, l)) }
+    out
+}
+priv fn numbered(n: u64) -> str {
+    let all: Vec<str> = []
+    for i in 0..n { all.push("line $i") }
+    std.text.join(all, "\n\n    ")
+}
+
+test "the box sits under its mark and flips above at the bottom" {
+    let r = doc_with("a short footnote")
+    let z = peek(r, (10, 3)).zone(r.app, mut r.words, 80, rows(24))
+    assert (z.x, z.y) == (10, 4)
+    // One line, two borders and the row of buttons.
+    assert z.h == 1 + 3
+
+    // Pushed in from the right edge, it stops short of the scrollbar's column
+    // and does not paint its border over it.
+    let right = peek(r, (79, 3)).zone(r.app, mut r.words, 80, rows(24))
+    assert right.x + right.w == 79
+
+    // Its last row is the one above the mark.
+    let low = peek(r, (10, 22)).zone(r.app, mut r.words, 80, rows(24))
+    assert low.y + low.h == 22
+}
+
+test "the box never leaves the window" {
+    let r = doc_with("word ".repeat(400))
+    let sizes: [(u16, u16)] = [(80, 24), (30, 10), (12, 5), (4, 3), (1, 1)]
+    for (cols, high) in sizes {
+        let marks: [(u16, u16)] = [(0, 0), (cols - 1, high - 1), (cols / 2, high / 2)]
+        for at in marks {
+            let z = peek(r, at).zone(r.app, mut r.words, cols, rows(high))
+            assert z.x + z.w <= cols
+            assert z.y + z.h <= high
+        }
+    }
+}
+
+/// And not only its first paragraph.
+test "every block of the footnote is in the box" {
+    let r = doc_with(
+        "First paragraph.\n\n    Second paragraph.\n\n    - one\n    - two\n\n    > quoted\n\n    ```\n    code line\n    ```",
+    )
+    let p = peek(r, (0, 0))
+    let v = p.view(r.app, mut r.words, 80, rows(40))
+    assert (v.above, v.below) == (0, 0)
+    let t = texts(r, v)
+    for part in ["First paragraph.", "Second paragraph.", "one", "two", "quoted", "code line"] {
+        let there = false
+        for l in t { if l == part { there = true } }
+        assert there || part == "a row of the box"
+    }
+    for l in t { assert !l.contains("After") }
+    // Blocks keep their blank between them, and only between them.
+    assert t[1] == ""
+    assert t[t.len() - 1] != ""
+    // The painter takes the definition's own inset off: its first row starts at
+    // the box's edge, and the list in it keeps the room of its marker.
+    let inset = p.inset(r.app.doc)
+    assert v.lines[0].row is .Some(_)
+    if v.lines[0].row is .Some(row) { assert row.indent == inset }
+    let item: Option<u16> = .None
+    for l in v.lines { if item is .None && text_of(r, l) == "one" && l.row is .Some(row) { item = .Some(row.indent) } }
+    // The list hangs under its marker.
+    assert (item ?? 0) > inset
+}
+
+/// Rows are made at the box's width, so a narrow window wraps the footnote
+/// narrower and does not cut it.
+test "a narrow box wraps every word in" {
+    let words = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    let r = doc_with(words)
+    let inner = text_width(30)
+    let v = peek(r, (0, 0)).view(r.app, mut r.words, 30, rows(40))
+    let t = texts(r, v)
+    assert t.len() > 1
+    for l in t { assert carrel_core.layout.display_width(l) <= inner }
+    assert std.text.join(t, " ") == words
+}
+
+test "a long footnote scrolls and says how much is left" {
+    let r = doc_with(numbered(500))
+    let p = peek(r, (0, 0))
+    let v = p.view(r.app, mut r.words, 80, rows(40))
+    assert v.lines.len() == MAX_LINES
+    assert v.above == 0
+    assert v.below > 900
+    assert more(v) == .Some("${v.below} more")
+
+    p.scroll(r.app, mut r.words, 1, 80, rows(40))
+    // A blank is never the top row.
+    assert texts(r, p.view(r.app, mut r.words, 80, rows(40)))[0] == "line 1"
+    p.scroll(r.app, mut r.words, -1, 80, rows(40))
+    assert texts(r, p.view(r.app, mut r.words, 80, rows(40)))[0] == "line 0"
+
+    // To the end and no further: the last row is the footnote's last.
+    p.scroll(r.app, mut r.words, 10_000, 80, rows(40))
+    let v = p.view(r.app, mut r.words, 80, rows(40))
+    assert v.below == 0
+    let t = texts(r, v)
+    assert t[t.len() - 1] == "line 499"
+    assert more(v) == .Some("${v.above} above")
+    p.scroll(r.app, mut r.words, -10_000, 80, rows(40))
+    assert p.top == p.def
+}
+
+/// The scroll keys are the box's exactly when it is drawn and has more: never
+/// for a footnote that fits or a box too small to be painted, and still at the
+/// end of a long one, where the count says "above". So whose they are never
+/// changes under the reader.
+test "the box scrolls only when it is drawn and does not fit" {
+    let short = doc_with("a short footnote")
+    assert peek(short, (0, 0)).scrolls(short.app, mut short.words, 80, rows(24)) is .None
+
+    let r = doc_with(numbered(40))
+    let p = peek(r, (0, 0))
+    assert p.scrolls(r.app, mut r.words, 80, rows(24)) == .Some(MAX_LINES)
+    p.scroll(r.app, mut r.words, 10_000, 80, rows(24))
+    // At the end, and still the box's.
+    assert p.view(r.app, mut r.words, 80, rows(24)).below == 0
+    assert p.scrolls(r.app, mut r.words, 80, rows(24)) == .Some(MAX_LINES)
+    // In a window where no box is painted nobody can see it, and it has no keys,
+    // though the footnote is as long as ever.
+    assert !is_drawn(p.zone(r.app, mut r.words, 7, rows(24)))
+    assert p.scrolls(r.app, mut r.words, 7, rows(24)) is .None
+    assert !is_drawn(p.zone(r.app, mut r.words, 80, rows(3)))
+    assert p.scrolls(r.app, mut r.words, 80, rows(3)) is .None
+}
+
+/// The step off a blank always lands, whatever blanks are around it. Made by
+/// hand, because no block wraps to no rows and so no document opens a footnote
+/// with two blanks, on which a search that turned round would go to and fro for
+/// ever. A test that does not end is stopped, and fails.
+test "the step off a blank always lands" {
+    let r = doc_with("x")
+    let some = peek(r, (0, 0)).view(r.app, mut r.words, 80, rows(24)).lines[0]
+    assert some.row is .Some(_)
+    let lines: Vec<Line> = [GAP, GAP, some, GAP, GAP, some, GAP]
+    let cases: [(u64, bool, u64)] = [
+        (0, true, 2),
+        (1, true, 2),
+        (1, false, 2),
+        (4, true, 2),
+        (4, false, 5),
+        (6, false, 5),
+        (99, false, 5),
+        (99, true, 5),
+    ]
+    for (to, back, want) in cases { assert nearest_row(lines, to, back) == .Some(want) }
+    let blanks: Vec<Line> = [GAP, GAP]
+    assert nearest_row(blanks, 0, true) is .None
+    let none: Vec<Line> = []
+    assert nearest_row(none, 3, true) is .None
+}
+
+/// A short window has fewer rows than the box would take, and what is left out
+/// is still counted.
+test "a footnote cut short by the window says so too" {
+    let r = doc_with("word ".repeat(60))
+    let p = peek(r, (0, 0))
+    for high in [10u16, 8, 6, 5] {
+        let v = p.view(r.app, mut r.words, 40, rows(high))
+        let z = p.zone(r.app, mut r.words, 40, rows(high))
+        // Every row is shown.
+        assert v.lines.len() == (z.h - 3).to_u64()
+        assert v.below > 0
+    }
+}

@@ -1,0 +1,205 @@
+/// A peek: a footnote's text, shown where its mark is, so that reading one line
+/// does not mean leaving the sentence.
+///
+/// It is not a pane. Whatever comes next closes it, and happens. Enter goes to
+/// the footnote itself. A footnote longer than the box can be scrolled, and
+/// exactly then the keys that scroll the page are the box's (`Peek.scrolls`):
+/// that goes by its size and never by how far it is scrolled, so one key does
+/// one thing for as long as a box is open.
+///
+/// It shows the whole definition, wrapped by the core at the box's width, so
+/// each row is a slice of the document's text with its links and search hits.
+/// Where it is scrolled to is a byte, as everywhere.
+namespace carrel.peek
+
+/// The most rows of a footnote shown at once.
+pub const MAX_LINES: u64 = 12
+priv const MAX_W: u16 = 64
+
+@derive(Eq, Show)
+pub struct Peek {
+    /// The cell the mark was clicked at.
+    pub at: (u16, u16),
+    /// Where the footnote's text starts.
+    pub def: u32,
+    /// The whole definition.
+    pub span: carrel_core.Span,
+    /// `[^name]`.
+    pub label: str,
+    /// A byte of the first row shown.
+    pub top: u32,
+}
+
+/// A row of the box: of the footnote, or the blank between two of its blocks.
+@derive(Copy, Eq, Show)
+pub struct Line {
+    pub row: Option<carrel.layout.Row>,
+    /// Of a drawn formula, which line. Its rows are all the one empty slice at
+    /// the block's start, as on the page.
+    pub nth: u16,
+}
+
+priv const GAP: Line = Line { row: .None, nth: 0 }
+
+/// Whether the box may start at this row: never at a blank, nor inside a
+/// drawing, whose rows are all at one byte.
+priv fn Line.is_top(l: Line) -> bool { l.row is .Some(_) && l.nth == 0 }
+
+/// The rows of the window that a box may use.
+@derive(Copy, Eq, Show)
+pub struct Room { pub top: u16, pub end: u16 }
+
+/// What the box shows.
+@derive(Eq, Show)
+pub struct View {
+    /// Never empty.
+    pub lines: Vec<Line>,
+    /// The rows there are above these, and below.
+    pub above: u64,
+    pub below: u64,
+}
+
+/// A box for the definition at `def`, opened at cell `at`.
+pub fn Peek.new(doc: carrel_core.Document, at: (u16, u16), def: u32, label: str) -> Peek {
+    let span = doc.footnote_def_range(def) ?? doc.node_for_block(doc.block_at_doc(carrel_core.DocByte { raw: def })).doc
+    Peek { at: at, def: def, span: span, label: label.clone(), top: def }
+}
+
+/// The block that has the label, which the box shows on its border instead.
+pub fn Peek.first_block(p: Peek, doc: carrel_core.Document) -> carrel_core.BlockIdx {
+    doc.block_at_doc(carrel_core.DocByte { raw: p.span.start })
+}
+
+/// How far in the definition is on the page. Taken off every row, so that the
+/// footnote starts at the box's edge and what is nested in it stays so.
+pub fn Peek.inset(p: Peek, doc: carrel_core.Document) -> u16 { doc.node_for_block(p.first_block(doc)).indent }
+
+/// The rows of the footnote for text `inner` cells wide, with a blank between
+/// blocks. It stops at the end of a block once there are `limit`.
+pub fn Peek.rows(p: Peek, app: carrel.app.App, mut words: hyphen.Hyphenators, inner: u16, limit: u64) -> Vec<Line> {
+    let width = carrel.layout.plus16(std.num.max(inner, 1), p.inset(app.doc))
+    let first = p.first_block(app.doc).raw
+    let end = std.num.max(p.span.end.saturating_sub(1), p.span.start)
+    let last = std.num.max(app.doc.block_at_doc(carrel_core.DocByte { raw: end }).raw, first)
+    let h = words.get(app.hyphenation())
+    let out: Vec<Line> = []
+    let rows: Vec<carrel.layout.Row> = []
+    for i in first..last + 1 {
+        if out.len() >= limit { break }
+        if i != first { out.push(GAP) }
+        let b = carrel_core.BlockIdx { raw: i }
+        let node = app.doc.node_for_block(b)
+        // A formula the page draws is drawn here too.
+        if app.math_rows(b, carrel.layout.less16(width, node.indent)) is .Some(n) {
+            let at = carrel_core.Span { start: node.doc.start, end: node.doc.start }
+            for nth in 0..std.num.max(n, 1) {
+                let row = carrel.layout.Row { block: b, doc: at, indent: node.indent, kind: .Decoration }
+                out.push(Line { row: .Some(row), nth: nth.to_u16() })
+            }
+            continue
+        }
+        rows.clear()
+        carrel.layout.rows_in_box(app.doc, h, b, width, mut rows)
+        for r in rows { out.push(Line { row: .Some(r), nth: 0 }) }
+    }
+    out
+}
+
+/// The box's width in a window, which leaves the scrollbar showing.
+pub fn box_width(cols: u16) -> u16 { std.num.max(std.num.min(MAX_W, carrel.layout.less16(cols, 3)), 1) }
+/// The width of the text in it: less its border and a blank on each side.
+pub fn text_width(cols: u16) -> u16 { std.num.max(carrel.layout.less16(box_width(cols), 4), 1) }
+
+/// The top row and the height of a box for `lines` rows of text: under the mark
+/// or, with no room there, above it, and where it fits on neither side, on the
+/// roomier. It never covers the mark.
+priv fn Peek.place(p: Peek, lines: u64, room: Room) -> (u16, u16) {
+    let cy = std.num.clamp(p.at.1, room.top, room.end)
+    let below = carrel.layout.less16(room.end, cy + 1)
+    let above = cy - room.top
+    // The border, and the row of the buttons.
+    let want = std.num.clamp(lines, 1, MAX_LINES).to_u16() + 3
+    if want <= below || want > above && below >= above { return (cy + 1, std.num.min(want, below)) }
+    let h = std.num.min(want, above)
+    (cy - h, h)
+}
+
+priv fn Peek.text_rows(p: Peek, lines: u64, room: Room) -> u64 {
+    let (_, h) = p.place(lines, room)
+    std.num.max(carrel.layout.less16(h, 3), 1).to_u64()
+}
+
+/// The row that `top` is on.
+priv fn Peek.top_index(p: Peek, lines: [Line]) -> u64 {
+    let last: u64 = 0
+    for i in 0..lines.len {
+        if !lines[i].is_top() { continue }
+        last = i
+        if lines[i].row is .Some(r) && (r.doc.end > p.top || r.doc.start >= p.top) { return i }
+    }
+    last
+}
+
+/// What the box shows in a window `cols` wide.
+pub fn Peek.view(p: Peek, app: carrel.app.App, mut words: hyphen.Hyphenators, cols: u16, room: Room) -> View {
+    let all = p.rows(app, mut words, text_width(cols), std.u64.MAX)
+    let n = p.text_rows(all.len(), room)
+    let first = std.num.min(p.top_index(all), all.len().saturating_sub(n))
+    let end = std.num.min(first + n, all.len())
+    let lines: Vec<Line> = []
+    for i in first..end { lines.push(all[i]) }
+    if lines.is_empty() { lines.push(GAP) }
+    View { lines: lines, above: first, below: all.len() - end }
+}
+
+/// Move the text by `delta` rows and never past an end. A row the box cannot
+/// start at is passed over.
+pub fn Peek.scroll(mut p: Peek, app: carrel.app.App, mut words: hyphen.Hyphenators, delta: i32, cols: u16, room: Room) {
+    let all = p.rows(app, mut words, text_width(cols), std.u64.MAX)
+    let max = all.len().saturating_sub(p.text_rows(all.len(), room))
+    let now = std.num.min(p.top_index(all), max)
+    let to = std.num.clamp(now.to_i64() + delta.to_i64(), 0, max.to_i64()).to_u64()
+    if nearest_row(all, to, delta < 0) is .Some(i) && all[i].row is .Some(r) { p.top = r.doc.start }
+}
+
+/// How many rows the box shows, if it is drawn and there are more. The keys, the
+/// hints and the painted arrows all ask this.
+pub fn Peek.scrolls(p: Peek, app: carrel.app.App, mut words: hyphen.Hyphenators, cols: u16, room: Room) -> Option<u64> {
+    if !is_drawn(p.zone(app, mut words, cols, room)) { return .None }
+    let v = p.view(app, mut words, cols, room)
+    if v.above + v.below > 0 { .Some(v.lines.len()) } else { .None }
+}
+
+/// Where the box is in a window `cols` wide.
+pub fn Peek.zone(p: Peek, app: carrel.app.App, mut words: hyphen.Hyphenators, cols: u16, room: Room) -> carrel.Zone {
+    let w = box_width(cols)
+    let lines = p.rows(app, mut words, text_width(cols), MAX_LINES).len()
+    let (y, h) = p.place(lines, room)
+    carrel.Zone.new(std.num.min(p.at.0, carrel.layout.less16(cols, w + 1)), y, w, h)
+}
+
+/// The row nearest `to` that a box may start at: looked for in the direction of
+/// travel first, and then in the other.
+fn nearest_row(lines: [Line], to: u64, back: bool) -> Option<u64> {
+    if lines.len == 0 { return .None }
+    let from = std.num.min(to, lines.len - 1)
+    let behind: Option<u64> = .None
+    for i in 0..from + 1 { if lines[i].is_top() { behind = .Some(i) } }
+    let ahead: Option<u64> = .None
+    for i in from..lines.len {
+        if lines[i].is_top() {
+            ahead = .Some(i)
+            break
+        }
+    }
+    if back && behind is .Some(_) || ahead is .None { behind } else { ahead }
+}
+
+/// What the row of buttons says of the rows not shown.
+pub fn more(v: View) -> Option<str> {
+    if v.below > 0 { return .Some("${v.below} more") }
+    if v.above > 0 { .Some("${v.above} above") } else { .None }
+}
+
+/// Whether a box of this size is painted. One that is not has no keys.
+pub fn is_drawn(z: carrel.Zone) -> bool { z.w >= 8 && z.h >= 4 }

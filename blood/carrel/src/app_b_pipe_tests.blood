@@ -1,0 +1,168 @@
+/// A document that arrives by a pipe: made of a diff, followed to its end, and
+/// returned to. From the tests of `app.rs`.
+namespace carrel.app
+
+priv const B_SRC: str = "# T\n\nalpha beta gamma delta epsilon zeta eta theta iota kappa\n\n- one\n- two\n"
+priv const B_RAW_DIFF: str = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n"
+
+priv fn b_has_heading(doc: carrel_core.Document) -> bool {
+    for n in doc.nodes { if n.kind is .Heading(_) { return true } }
+    false
+}
+
+test "reload from appends without touching the anchor" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin)", B_SRC, 20, 6)
+        let _ = r.go(.Scroll(.Line, 3))
+        let anchor = r.app.view.anchor
+        let rows = r.app.layout.total_rows()
+        r.app.reload_from(mut r.words, "$B_SRC\nappended tail paragraph here\n")
+        assert r.app.view.anchor == anchor
+        assert r.app.layout.total_rows() > rows
+        // More of a pipe is not news to be told.
+        assert r.app.note is .None
+    }
+}
+
+/// The same bytes are a diff in a pipe and prose in a `.md` file.
+test "a pipe is adapted and a markdown file is never sniffed" {
+    assert b_has_heading(adapt(B_RAW_DIFF, true))
+    let doc = adapt(B_RAW_DIFF, false)
+    assert !b_has_heading(doc)
+    for n in doc.nodes { assert !(n.kind is .CodeBlock(_)) }
+}
+
+/// What the rule that a `.md` file is never sniffed is there to prevent.
+test "a markdown document about diffs survives the reader" {
+    let doc = adapt("# On diffs\n\nRun `git show`. Output starts `diff --git a/x b/x`.\n", false)
+    assert doc.text.contains("diff --git a/x b/x")
+}
+
+test "a streamed diff is adapted on every append" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin)", "", 60, 20)
+        r.app.file = .None
+        r.app.diff_ok = true
+        // Half a diff arrives, and then the rest.
+        r.app.reload_from(mut r.words, "diff --git a/x.rs b/x.rs\n@@ -1 +1 @@\n-old\n")
+        let first = r.app.doc.block_count()
+        r.app.reload_from(mut r.words, B_RAW_DIFF)
+        assert r.app.doc.block_count() >= first
+        assert b_has_heading(r.app.doc)
+    }
+}
+
+priv fn b_streaming_app() -> carrel.fixture.Rig {
+    let text = "a line\n\n".repeat(60)
+    let r = carrel.fixture.named("(stdin)", text, 40, 10)
+    r.app.file = .None
+    r.app.streaming = true
+    r.app.piped = .Some(move text)
+    r
+}
+
+test "following pins the view to the end as the document grows" {
+    provide { carrel_state.RealDisk } {
+        let r = b_streaming_app()
+        let _ = r.go(.FollowToggle)
+        assert r.app.following
+        // It goes to the end at once.
+        let end = r.app.layout.max_scroll(r.app.text_h())
+        assert r.app.view.scroll_row == end
+
+        // The parse itself follows the end, for a file as for a pipe.
+        r.app.reload_from(mut r.words, "a line\n\n".repeat(120))
+        assert r.app.view.scroll_row == r.app.layout.max_scroll(r.app.text_h())
+        assert r.app.view.scroll_row > end
+    }
+}
+
+test "a deliberate move detaches but an incidental one does not" {
+    provide { carrel_state.RealDisk } {
+        let r = b_streaming_app()
+        let _ = r.go(.FollowToggle)
+        assert r.app.following
+        let _ = r.go(.Scroll(.Line, -1))
+        assert !r.app.following
+
+        // Neither another theme nor the hints are a move.
+        let _ = r.go(.FollowToggle)
+        let _ = r.act(.ThemeCycle)
+        assert r.app.following
+        let _ = r.act(.HintsToggle)
+        assert r.app.following
+
+        // Nor is scrolling down: it goes the same way.
+        let _ = r.go(.Scroll(.Line, 1))
+        assert r.app.following
+    }
+}
+
+test "g follows only while the document is still growing" {
+    provide { carrel_state.RealDisk } {
+        let a = b_streaming_app()
+        let _ = a.go(.GoToEnd)
+        assert a.app.following
+
+        let b = b_streaming_app()
+        b.app.streaming = false
+        let _ = b.go(.GoToEnd)
+        assert !b.app.following
+    }
+}
+
+test "reload from keeps matches live across an append" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin)", "needle one\n", 40, 8)
+        let _ = r.go(.SearchOpen(.Forward))
+        for c in "needle".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+        let _ = r.go(.SearchKey(.Accept))
+        assert r.app.matches is .Some(_)
+        if r.app.matches is .Some(m) { assert m.len() == 1 }
+        r.app.reload_from(mut r.words, "needle one\n\nand a second needle\n")
+        assert r.app.matches is .Some(_)
+        if r.app.matches is .Some(m) { assert m.len() == 2 }
+    }
+}
+
+test "a pathless document resolves links from the working directory" {
+    let r = carrel.fixture.named("(stdin)", "x", 20, 6)
+    assert carrel_state.path.eq(r.app.doc_dir(), ".")
+    r.app.file = .Some(std.bytes.of_str("/tmp/notes/n.md"))
+    assert carrel_state.path.eq(r.app.doc_dir(), "/tmp/notes")
+}
+
+test "following a link out of a piped document and back again" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let t = carrel.temp.at(d, "t.md")
+            carrel.temp.put(t, "# Target doc\n")?
+            let to = std.text.from_utf8_lossy(t)
+            let src = "intro\n\n[go]($to)\n"
+            let r = carrel.fixture.named("(stdin)", src, 40, 8)
+            r.app.piped = .Some(src.clone())
+
+            let _ = r.go(.LinkStep(1))
+            assert r.app.selected_link is .Some(_)
+            let _ = r.go(.LinkFollow)
+            assert r.app.doc.text.contains("Target doc")
+            assert r.app.file == Option.Some(t.clone())
+
+            let _ = r.go(.Back)
+            assert r.app.doc.text.contains("intro")
+            // A document without a path again.
+            assert r.app.file is .None
+            assert r.app.path == "(stdin)"
+        }?
+    }
+}
+
+test "a piped document reports itself as stdin with no mtime" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("", "hello world\n", 40, 10)
+        let name = ""
+        for row in r.app.info_rows() { if row.label == "document" { name = row.value.clone() } }
+        assert name == "(stdin)"
+        assert r.app.mtime is .None
+    }
+}

@@ -1,0 +1,145 @@
+/// The outline, folding, and the heading bar. From the tests of `app.rs`.
+namespace carrel.app
+
+priv fn b_selected(app: App) -> Option<u64> { if app.outline is .Some(o) { .Some(o.selected) } else { .None } }
+priv fn b_block_with(app: App, byte: u32) -> carrel_core.BlockIdx { app.doc.block_at_doc(carrel_core.DocByte { raw: byte }) }
+
+/// The mark beside a heading must fold what the heading does, or it lies about
+/// what it is for.
+test "the fold marker folds exactly what the heading row folds" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", "# One\n\nbody\n\n# Two\n\nmore\n", 40, 20)
+        let head = r.app.doc.node_for_block(carrel_core.BlockIdx { raw: 0 }).doc.start
+        assert r.go(.FoldAt(head)) == .Redraw
+        assert r.app.folded.len() == 1
+        // The same byte unfolds it again.
+        let _ = r.go(.FoldAt(head))
+        assert r.app.folded.is_empty()
+    }
+}
+
+test "a fold marker click on nothing foldable is inert" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", "just a paragraph\n", 40, 10)
+        assert r.go(.FoldAt(2)) == .Idle
+    }
+}
+
+/// A click on a row says which row it means, so it selects and opens at once:
+/// the row under the pointer, and not the one the keyboard was on.
+test "clicking an outline row jumps to that row not the selected one" {
+    provide { carrel_state.RealDisk } {
+        // Tall sections and a short window: where all fits on the screen the
+        // view cannot move, and "did it jump?" has no answer.
+        let filler = "para\n\n".repeat(20)
+        let r = carrel.fixture.named("f.md", "# Alpha\n\n$filler# Beta\n\n$filler# Gamma\n\n$filler", 60, 8)
+        let _ = r.go(.OutlineToggle)
+        assert b_selected(r.app) == Option.Some(0)
+
+        assert r.go(.OutlineJumpAt(2)) == .Redraw
+        assert r.app.outline is .None
+        assert r.app.doc.block_text(b_block_with(r.app, r.app.view.anchor)).contains("Gamma")
+    }
+}
+
+test "the outline picker ranks fuzzy matches best first" {
+    provide { carrel_state.RealDisk } {
+        // Both headings have r, s and t in order. The tight one ranks first.
+        let r = carrel.fixture.named("o.md", "# Results\n\nx\n\n# Rust\n\ny\n", 40, 10)
+        let _ = r.go(.OutlineToggle)
+        for c in "rst".chars() { let _ = r.go(.OutlineKey(.Char(c))) }
+        let found = r.app.outline_matches()
+        assert found.len() == 2
+        assert r.app.doc.block_text(found[0]) == "Rust"
+    }
+}
+
+/// With the blank row above a heading on top the reader is still in the section
+/// above, as the heading bar says. The outline selected the heading below.
+test "the outline preselects the section a gap row is in" {
+    provide { carrel_state.RealDisk } {
+        let tail = "more\n\n".repeat(40)
+        let r = carrel.fixture.reader("# One\n\nfirst body\n\n# Two\n\nsecond body\n\n$tail", 60, 20)
+        let body = carrel_core.BlockIdx { raw: 1 }
+        let gap = r.app.layout.row_start(body) + r.app.layout.content_height(r.app.doc, body)
+        let h = r.app.text_h()
+        r.app.view.scroll_to(r.app.doc, r.app.layout, mut r.words, gap, h)
+        // The gap under the body is on top.
+        assert r.app.top_block() == body
+        let _ = r.go(.OutlineToggle)
+        assert b_selected(r.app) == Option.Some(0)
+    }
+}
+
+/// Folding all from inside a subsection folds both levels, and the reader
+/// belongs on the outer heading, the one still on the page.
+test "collapse all from a subsection lands on the heading still shown" {
+    provide { carrel_state.RealDisk } {
+        let src = ""
+        for n in 0..40u64 {
+            src.push("# S$n\n\nintro\n\n## S$n sub\n\n")
+            for l in 0..6u64 { src.push("S$n body $l\n\n") }
+        }
+        let r = carrel.fixture.reader(src, 60, 20)
+        r.app.view.set_anchor(r.byte_of("S20 body 3"))
+        r.app.relayout(mut r.words)
+        let _ = r.go(.FoldAll)
+        // The anchor is on a row that is shown.
+        assert r.app.layout.height(b_block_with(r.app, r.app.view.anchor)) > 0
+        assert r.app.top_block() == b_block_with(r.app, r.byte_of("S20"))
+    }
+}
+
+test "za outside any section notes instead of folding" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", "plain text, no headings anywhere\n", 40, 6)
+        let _ = r.go(.FoldToggle)
+        assert r.app.folded.is_empty()
+        assert r.app.note is .Some(_)
+    }
+}
+
+test "toggling the breadcrumb relayouts and persists only when injected" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { cfg =>
+            let r = carrel.fixture.named("x.md", "# H\n\nbody\n", 40, 12)
+            r.app.config_dir = .Some(cfg.clone())
+            let tall = r.app.text_h()
+            let _ = r.act(.BreadcrumbToggle)
+            assert !r.app.breadcrumb
+            // The bar's row comes back to the text.
+            assert r.app.text_h() == tall + 1
+            assert carrel_state.config.load_all_in(cfg).breadcrumb == Option.Some(false)
+            let _ = r.act(.BreadcrumbToggle)
+            assert r.app.text_h() == tall
+            assert carrel_state.config.load_all_in(cfg).breadcrumb == Option.Some(true)
+        }?
+    }
+}
+
+test "the band costs one text row and moves the top edge" {
+    let a = carrel.fixture.named("x.md", "# H\n\nbody\n", 40, 12)
+    assert a.app.band()
+    // The trail and the rule under it.
+    assert a.app.text_y() == 2
+
+    let b = carrel.fixture.named("x.md", "no headings here\n", 40, 12)
+    assert !b.app.band()
+    assert b.app.text_y() == PAD_TOP
+    // It takes the place of the blank row and adds one more.
+    assert a.app.text_h() + 1 == b.app.text_h()
+}
+
+/// With the bar and without it, the first text row must give the same byte. An
+/// offset of one row here shows in no frame.
+test "clicks map through the top edge in both band states" {
+    let r = carrel.fixture.named("x.md", "# H\n\nabcdef\n", 40, 12)
+    let x = r.app.text_x_now()
+    let with_band = r.app.doc_span_at(mut r.words, x, r.app.text_y())
+    assert with_band is .Some(_)
+    r.app.breadcrumb = false
+    let without = r.app.doc_span_at(mut r.words, x, r.app.text_y())
+    assert with_band == without
+    // The trail's own row is not text.
+    assert r.app.doc_span_at(mut r.words, x, 0) is .None
+}

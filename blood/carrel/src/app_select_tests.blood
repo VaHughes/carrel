@@ -1,0 +1,192 @@
+/// Selecting with the pointer, and what is copied.
+namespace carrel.app
+
+priv fn chosen(app: App) -> Option<str> {
+    if app.selection is .Some(s) { .Some(app.doc.text[s.start.to_u64()..s.end.to_u64()].clone()) } else { .None }
+}
+
+priv fn bytes_from(start: u32, n: u32) -> Option<carrel_core.Span> { .Some(carrel_core.Span { start: start, end: start + n }) }
+
+/// Press on the byte `from`, and drag to the byte `to`.
+priv fn drag(mut r: carrel.fixture.Rig, from: u32, to: u32) needs { carrel_state.Disk } {
+    let _ = r.go(.SelectAnchor((from, from + 1)))
+    let _ = r.go(.SelectDrag((to, to + 1)))
+}
+
+test "drag selection grows copies on release and notes the size" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let alpha = r.byte_of("alpha")
+        let _ = r.go(.SelectAnchor((alpha, alpha + 1)))
+        // A press alone selects nothing.
+        assert r.app.selection is .None
+        let _ = r.go(.SelectDrag((alpha + 4, alpha + 5)))
+        assert r.app.selection == bytes_from(alpha, 5)
+        let _ = r.go(.SelectRelease)
+        assert take_clip(mut r) == Option.Some("alpha")
+        assert r.app.note == Option.Some("copied 5 characters")
+        // It is still painted after the release.
+        assert r.app.selection == bytes_from(alpha, 5)
+    }
+}
+
+test "dragging backwards selects the same range" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let alpha = r.byte_of("alpha")
+        drag(mut r, alpha + 4, alpha)
+        assert r.app.selection == bytes_from(alpha, 5)
+    }
+}
+
+test "a new press replaces the selection and esc clears it" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let alpha = r.byte_of("alpha")
+        drag(mut r, alpha, alpha + 4)
+        let _ = r.go(.SelectRelease)
+        assert r.app.selection is .Some(_)
+        let _ = r.go(.SelectAnchor((alpha, alpha + 1)))
+        assert r.app.selection is .None
+        let _ = r.go(.Dismiss)
+        drag(mut r, alpha, alpha + 1)
+        assert r.app.selection is .Some(_)
+        let _ = r.go(.Dismiss)
+        assert r.app.selection is .None
+    }
+}
+
+test "double click selects the word under the pointer" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let beta = r.byte_of("beta")
+        let _ = r.go(.SelectWord(beta + 2))
+        assert r.app.selection == bytes_from(beta, 4)
+        let _ = r.go(.SelectRelease)
+        assert take_clip(mut r) == Option.Some("beta")
+    }
+}
+
+/// A word is what the reader sees as letters, and an accent typed as its own
+/// character belongs to the letter under it. Walked a character at a time, `café`
+/// spelled e + U+0301 was two words with the accent in neither: a double click
+/// copied `cafe` or `s`.
+test "double click takes the whole word through a combining mark" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("un cafe\u{301}s, de\u{301}\u{302}lta et co\u{AD}ope\u{301}rer-la \u{1F469}\u{200D}\u{1F4BB} fin\n", 80, 10)
+        for word in ["cafe\u{301}s", "de\u{301}\u{302}lta", "co\u{AD}ope\u{301}rer-la"] {
+            let start = r.byte_of(word)
+            // Every byte of the word, the marks' own too, is the word.
+            for i in 0..word.len() {
+                let _ = r.go(.SelectWord(start + i.to_u32()))
+                assert chosen(r.app) == Option.Some(word.clone())
+            }
+        }
+        // Punctuation and an emoji are still not words.
+        for no_word in [",", "\u{1F469}"] {
+            let _ = r.go(.SelectWord(r.byte_of(no_word)))
+            assert r.app.selection is .None
+        }
+        // And a mark with no letter under it is not one either.
+        let lone = carrel.fixture.reader("a \u{301} b\n", 80, 10)
+        assert word_range_at(lone.app.doc.text, lone.byte_of("\u{301}")) is .None
+        // White space is not part of the word before it: a double click on the
+        // space after a word, or on a line's end, selected that word.
+        for text in ["one two\n", "one\ttwo\n", "one\u{a0}two\n", "one \n"] {
+            assert word_range_at(text, 3) is .None
+            assert word_range_at(text, 0) == bytes_from(0, 3)
+        }
+        // The line's end.
+        assert word_range_at("one two\n", 7) is .None
+    }
+}
+
+test "triple click selects the whole block" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("intro\n\n```rust\nfn main() {\n    body();\n}\n```\n", 60, 20)
+        let _ = r.go(.SelectBlock(r.byte_of("body")))
+        let _ = r.go(.SelectRelease)
+        let copied = take_clip(mut r) ?? ""
+        assert copied.contains("fn main()")
+        assert copied.contains("body();")
+        // Only the code block.
+        assert !copied.contains("intro")
+    }
+}
+
+/// The frontmatter card's value column is padding in the text, so that layout,
+/// paint, search and the pointer agree on it, but the author did not write it and
+/// a paste must not have it. Every copy of the card gives the blanks back as they
+/// were written, tabs too, while the selection stays a range of the text.
+test "copying from the frontmatter card copies what the author wrote" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("---\ntitle: Edge cases\nlonger_key:\tx\n---\n\nbody\n", 60, 20)
+        let at = r.byte_of("Edge")
+        // The card is aligned.
+        assert r.app.doc.text.contains("title:      Edge")
+        let _ = r.go(.SelectBlock(at))
+        let sel = r.app.selection
+        assert sel is .Some(_)
+        let _ = r.go(.SelectRelease)
+        assert take_clip(mut r) == Option.Some("title: Edge cases\nlonger_key:\tx\n")
+        assert r.app.selection == sel
+
+        // A drag across the padding takes exactly what the author wrote, and one
+        // that starts inside it no more than that.
+        drag(mut r, r.byte_of("title"), at + 3)
+        let _ = r.go(.SelectRelease)
+        assert take_clip(mut r) == Option.Some("title: Edge")
+        drag(mut r, at - 3, at + 3)
+        let _ = r.go(.SelectRelease)
+        assert take_clip(mut r) == Option.Some(" Edge")
+
+        // To copy as a quote goes through the same door.
+        let _ = r.go(.SelectBlock(at))
+        let _ = r.go(.CopyQuote)
+        assert (take_clip(mut r) ?? "").starts_with("> title: Edge cases\n")
+    }
+}
+
+/// The padding of a table is decided the other way: it has no spelling in the
+/// source, and the aligned grid is the useful paste.
+test "copying a table still copies the aligned grid" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("| a | b |\n|---|---|\n| longer | x |\n", 60, 20)
+        let at = r.byte_of("longer")
+        let _ = r.go(.SelectBlock(at))
+        let _ = r.go(.SelectRelease)
+        assert take_clip(mut r) == Option.Some(r.app.doc.block_text(block_with(r.app, at)).to_owned())
+    }
+}
+
+test "the selection survives a resize bit for bit" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let alpha = r.byte_of("alpha")
+        drag(mut r, alpha, alpha + 4)
+        assert r.app.selection == bytes_from(alpha, 5)
+        r.app.on_resize(mut r.words, 11, 6)
+        assert r.app.selection == bytes_from(alpha, 5)
+    }
+}
+
+test "an oversize selection notes instead of copying" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("x".repeat(200_000), 60, 20)
+        let _ = r.go(.SelectBlock(5))
+        let _ = r.go(.SelectRelease)
+        assert r.app.clipboard is .None
+        assert r.app.note == Option.Some("selection too large to copy")
+    }
+}
+
+test "selection actions are ignored on the home screen" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = empty_listing(d, 40, 10)
+            assert r.go(.SelectAnchor((0, 1))) == .Idle
+            assert r.go(.SelectRelease) == .Idle
+            assert r.app.selection is .None
+        }?
+    }
+}

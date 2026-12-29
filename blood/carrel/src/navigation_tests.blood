@@ -1,0 +1,447 @@
+/// Back, forward, and the trail between documents. From tests/navigation.rs.
+///
+/// There is one model for every kind of place a reader can have come from (a
+/// file, a pipe, a page carrel wrote) and one question that every departure asks
+/// before it leaves, `App.location`. These tests are about the model holding when
+/// the kinds are mixed.
+///
+/// The cells of the status row wait for the painter; what it decides to put there
+/// is asked of `carrel.status`. The two tests of the scroll bar's notches wait.
+namespace carrel.app
+
+/// `a.md` → `b.md` → `c.md`, each linking to the next.
+priv fn trail_chain(dir: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let a = "# A\n\nfirst [to b](b.md)\n"
+    carrel.steps.write(dir, "a.md", a)?
+    carrel.steps.write(dir, "b.md", "# B\n\nsecond [to c](c.md)\n")?
+    carrel.steps.write(dir, "c.md", "# C\n\nthird, the end\n")?
+    carrel.steps.told(dir, "a.md", a, 60, 20)
+}
+
+test "forward returns to where back came from" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            let _ = r.go(.LinkOpen(0))
+            let _ = r.go(.LinkOpen(0))
+            assert carrel.steps.shown_name(r.app) == "c.md"
+
+            let _ = r.go(.Back)
+            let _ = r.go(.Back)
+            assert carrel.steps.shown_name(r.app) == "a.md"
+            assert r.app.future.len() == 2
+
+            let _ = r.go(.Forward)
+            assert carrel.steps.shown_name(r.app) == "b.md"
+            let _ = r.go(.Forward)
+            assert carrel.steps.shown_name(r.app) == "c.md"
+            // Nothing further, and Back works again from here.
+            assert r.go(.Forward) == .Idle
+            assert r.app.history.len() == 2
+        }?
+    }
+}
+
+test "a new departure forgets the way forward" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            let _ = r.go(.LinkOpen(0))
+            let _ = r.go(.Back)
+            assert r.app.future.len() == 1
+            // From `a.md` again, follow the link afresh: a new branch, and the
+            // one not taken is gone.
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.future.is_empty()
+        }?
+    }
+}
+
+test "a name on the trail goes back that far and forward retraces it" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            let _ = r.go(.LinkOpen(0))
+            let _ = r.go(.LinkOpen(0))
+            // Behind are a and b, and here is c. Click `a`, entry 0.
+            let _ = r.go(.BackTo(0))
+            assert carrel.steps.shown_name(r.app) == "a.md"
+            assert r.app.history.is_empty()
+            // Forward goes over every step that this skipped.
+            let _ = r.go(.Forward)
+            let _ = r.go(.Forward)
+            assert carrel.steps.shown_name(r.app) == "c.md"
+            // A segment from a frame the trail has outlived is inert.
+            assert r.go(.BackTo(9)) == .Idle
+            assert carrel.steps.shown_name(r.app) == "c.md"
+        }?
+    }
+}
+
+test "a target that has vanished does not strand the reader" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            let _ = r.go(.LinkOpen(0))
+            carrel_state.remove(carrel.steps.at(d, "a.md"))?
+            let _ = r.go(.Back)
+            // Still on the document that exists.
+            assert carrel.steps.shown_name(r.app) == "b.md"
+            assert carrel.steps.said(r.app).contains("cannot return to")
+            // A Back that went nowhere left nothing ahead.
+            assert r.app.future.is_empty()
+        }?
+    }
+}
+
+test "search results are somewhere to come back to" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            r.app.open_results(mut r.words, d, "third", [carrel.steps.hit(carrel.steps.at(d, "c.md"), 3, "third, the end")], false)
+            assert r.app.path == "search: third"
+
+            let _ = r.go(.LinkOpen(0))
+            assert carrel.steps.shown_name(r.app) == "c.md"
+            // Back is the results, not nowhere.
+            let _ = r.go(.Back)
+            assert r.app.path == "search: third"
+            let _ = r.go(.Forward)
+            assert carrel.steps.shown_name(r.app) == "c.md"
+        }?
+    }
+}
+
+/// Two pages that carrel wrote on one trail, with files between them. Each
+/// `Back` must reopen the page it left, not the most recent one.
+test "two generated pages on one trail stay distinct" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            let c = carrel.steps.hit(carrel.steps.at(d, "c.md"), 3, "third, the end")
+            r.app.open_results(mut r.words, d, "first", [c.clone()], false)
+            let _ = r.go(.LinkOpen(0))
+            // From inside a document, a second page of results.
+            r.app.open_results(mut r.words, d, "second", [c.clone()], false)
+            assert r.app.desks.len() == 2
+            let _ = r.go(.LinkOpen(0))
+
+            let _ = r.go(.Back)
+            assert r.app.path == "search: second"
+            let _ = r.go(.Back)
+            assert r.app.path == "search: first"
+            // Opening the same page again is the same desk, not a third copy.
+            r.app.open_results(mut r.words, d, "second", [c.clone()], false)
+            assert r.app.desks.len() == 2
+        }?
+    }
+}
+
+test "a pipe is a place too" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.steps.write(d, "t.md", "# Target\n")?
+            let src = "piped text\n\n[go](${std.text.from_utf8_lossy(carrel.steps.at(d, "t.md"))})\n"
+            let r = carrel.fixture.named("(stdin)", src, 60, 20)
+            r.app.piped = .Some(src.clone())
+            let _ = r.go(.LinkOpen(0))
+            assert carrel.steps.shown_name(r.app) == "t.md"
+            let _ = r.go(.Back)
+            assert r.app.doc.text.contains("piped text")
+            // Forward out of a pipe works like any other.
+            let _ = r.go(.Forward)
+            assert carrel.steps.shown_name(r.app) == "t.md"
+            // And the pipe is still there.
+            let _ = r.go(.Back)
+            assert r.app.doc.text.contains("piped text")
+        }?
+    }
+}
+
+test "returning to the file list ends the trail" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.steps.write(d, "a.md", "[b](b.md)\n")?
+            carrel.steps.write(d, "b.md", "b\n")?
+            let r = carrel.fixture.at_home(d, [], 60, 20)
+            r.app.library_root = .Some(d.clone())
+            r.app.open_path(mut r.words, carrel.steps.at(d, "a.md"))?
+            let _ = r.go(.LinkOpen(0))
+            let _ = r.go(.Back)
+            assert !r.app.future.is_empty()
+            let _ = r.go(.CloseFile)
+            assert r.app.is_home()
+            assert r.app.history.is_empty() && r.app.future.is_empty() && r.app.desks.is_empty()
+        }?
+    }
+}
+
+/// Pointing at a link says where it goes, before it is followed.
+test "pointing at a link shows its destination on the status row (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            r.app.on_resize(mut r.words, 80, 20)
+            let to_b = r.byte_of("to b")
+            let (x, y) = carrel.steps.cell_of(mut r, to_b)
+            let _ = r.act(.Hover((x, y)))
+            assert r.app.hovered_link(mut r.words) == Option.Some(carrel_core.LinkId { raw: 0 })
+
+            // Off the link, it is gone; and a pane over the link means that the
+            // pointer is on the pane.
+            let _ = r.act(.Hover((x, y + 3)))
+            assert r.app.hovered_link(mut r.words) is .None
+            let _ = r.act(.Hover((x, y)))
+            let _ = r.go(.HelpToggle)
+            assert r.app.hovered_link(mut r.words) is .None
+        }?
+    }
+}
+
+test "the tutorial can return to the document it was opened from" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = trail_chain(dir)?
+            let _ = r.go(.WelcomeOpen)
+            assert r.app.doc.text.contains("Reading in carrel")
+            let _ = r.go(.Back)
+            assert carrel.steps.shown_name(r.app) == "a.md"
+            let _ = r.go(.Forward)
+            assert r.app.doc.text.contains("Reading in carrel")
+            assert r.app.path == "how carrel works"
+        }?
+    }
+}
+
+test "a tutorial heading jump returns within the tutorial even with a background pipe" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin)", "background pipe", 80, 24)
+        r.app.piped = .Some("background pipe")
+        r.app.streaming = true
+        let _ = r.go(.WelcomeOpen)
+        let _ = r.go(.HighlightAdd)
+        assert r.app.notes.entries.len() == 1
+        // The last heading.
+        let headings = r.app.headings()
+        assert !headings.is_empty()
+        let _ = r.go(.OutlineJumpTo(headings[headings.len() - 1]))
+        let _ = r.go(.Back)
+        assert r.app.doc.text.contains("Reading in carrel")
+        // A jump within the page keeps its notes.
+        assert r.app.notes.entries.len() == 1
+        assert !r.app.showing_pipe()
+        let _ = r.go(.Back)
+        assert r.app.showing_pipe()
+        assert r.app.doc.text.contains("background pipe")
+    }
+}
+
+test "opening the tutorial from home does not revive a closed document" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            carrel.steps.write(dir, "closed.md", "closed document")?
+            let r = carrel.fixture.at_home(dir, [], 80, 24)
+            r.app.open_path(mut r.words, carrel.steps.at(dir, "closed.md"))?
+            let _ = r.go(.CloseFile)
+            assert r.app.is_home()
+            assert r.app.location_path() is .None
+            let _ = r.go(.WelcomeOpen)
+            assert r.app.history.is_empty()
+            let _ = r.go(.CloseFile)
+            assert r.app.is_home()
+        }?
+    }
+}
+
+test "a retained page keeps its annotations and bookmarks across back and forward" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = trail_chain(dir)?
+            let _ = r.go(.WelcomeOpen)
+            let _ = r.go(.HighlightAdd)
+            let _ = r.go(.MarkToggle)
+            assert r.app.notes.entries.len() == 1
+            assert r.app.marks.len() == 1
+            let note = r.app.notes.entries[0].clone()
+            let _ = r.go(.Back)
+            assert carrel.steps.shown_name(r.app) == "a.md"
+            // The tutorial's notes and bookmarks do not belong to a.md.
+            assert r.app.notes.entries.is_empty()
+            assert r.app.marks.is_empty()
+            // The page that was kept still owns them.
+            let _ = r.go(.Forward)
+            assert r.app.notes.entries.len() == 1
+            assert r.app.notes.entries[0] == note
+            assert r.app.marks.len() == 1
+            // And opening this same page again keeps them.
+            let _ = r.go(.WelcomeOpen)
+            assert r.app.notes.entries[0] == note
+            assert r.app.marks.len() == 1
+        }?
+    }
+}
+
+test "a pipe keeps its bookmarks and collapsed sections across a link round trip" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            carrel.steps.write(dir, "other.md", "# Other\n\nother document")?
+            let source = "[other](${std.text.from_utf8_lossy(carrel.steps.at(dir, "other.md"))})\n\n# Section\n\nkept paragraph\n"
+            let r = carrel.fixture.named("(stdin)", source, 80, 24)
+            r.app.piped = .Some(source.clone())
+            let _ = r.go(.MarkToggle)
+            let _ = r.go(.FoldAll)
+            assert r.app.marks.len() == 1
+            assert r.app.folded.len() == 1
+            let _ = r.go(.LinkOpen(0))
+            assert carrel.steps.shown_name(r.app) == "other.md"
+            // The pipe's bookmarks stay with the pipe.
+            assert r.app.marks.is_empty()
+            let _ = r.go(.Back)
+            assert r.app.showing_pipe()
+            assert r.app.marks.len() == 1
+            assert r.app.folded.len() == 1
+        }?
+    }
+}
+
+test "back and forward follow their text across a live rewrite" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let source = "# Origin\n\nOpening paragraph.\n\n## Destination\n\n${"A later paragraph.\n\n".repeat(30)}"
+            carrel.steps.write(dir, "live.md", source)?
+            let r = carrel.fixture.named("live.md", "", 70, 10)
+            r.app.open_path(mut r.words, carrel.steps.at(dir, "live.md"))?
+            let _ = r.go(.OutlineJumpTo(carrel.steps.find_block(r.app, "Destination")))
+            assert carrel.steps.block_at(r.app, r.app.view.anchor) == "Destination"
+            r.app.reload_from(mut r.words, "# Inserted before everything\n\n$source")
+            // Back names the text that was visited.
+            let _ = r.go(.Back)
+            assert carrel.steps.block_at(r.app, r.app.view.anchor) == "Origin"
+            r.app.reload_from(mut r.words, "# Another insertion\n\nLonger new introduction.\n\n$source")
+            // And so does Forward.
+            let _ = r.go(.Forward)
+            assert carrel.steps.block_at(r.app, r.app.view.anchor) == "Destination"
+        }?
+    }
+}
+
+test "back follows the old paragraph when the file changed while away" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = trail_chain(dir)?
+            let source = carrel.steps.read(carrel.steps.at(dir, "a.md"))?
+            let _ = r.go(.LinkOpen(0))
+            carrel.steps.write(dir, "a.md", "# Newly inserted\n\n$source")?
+            let _ = r.go(.Back)
+            assert carrel.steps.shown_name(r.app) == "a.md"
+            // The old heading, not whatever moved into byte zero.
+            assert carrel.steps.block_at(r.app, r.app.view.anchor) == "A"
+        }?
+    }
+}
+
+/// Back clamped the view by the height of the document it was leaving. A
+/// document with headings has a heading bar and so fewer text rows than one
+/// without, and Back from one into the end of the other came to rest a row or two
+/// past the last screenful.
+test "back never rests past the last screenful" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { lib =>
+            let src = "[other](other.md)\n\n"
+            for i in 0..40u64 { src.push("Paragraph $i with enough words to wrap across a narrow window more than once.\n\n") }
+            carrel.steps.write(lib, "a.md", src)?
+            carrel.steps.write(lib, "other.md", "# Other\n\ntext\n")?
+            let sizes: [Option<(u16, u16)>; 3] = [.None, .Some((60, 12)), .Some((20, 30))]
+            for resize in sizes {
+                let r = carrel.fixture.at_home(lib, [], 20, 15)
+                r.app.open_path(mut r.words, carrel.steps.at(lib, "a.md"))?
+                let _ = r.go(.GoToEnd)
+                let _ = r.go(.LinkOpen(0))
+                assert r.app.path.contains("other")
+                if resize is .Some(to) { r.app.on_resize(mut r.words, to.0, to.1) }
+                let _ = r.go(.Back)
+                // Still at the end, and not past it.
+                assert r.app.view.scroll_row == r.app.layout.max_scroll(r.app.text_h())
+            }
+        }?
+    }
+}
+
+// --- what the status row decides before it is painted ---
+
+/// A trail with one document behind and one ahead: here is `b.md`.
+priv fn trail_middle(dir: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let r = trail_chain(dir)?
+    r.app.on_resize(mut r.words, cols, rows)
+    let _ = r.go(.LinkOpen(0))
+    let _ = r.go(.LinkOpen(0))
+    let _ = r.go(.Back)
+    r
+}
+
+test "every part of the status row is a button on its own text (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_middle(d, 100, 20)?
+            let name = carrel.steps.shown_name(r.app)
+            assert name == "b.md"
+            let row = carrel.status.row(r.app, mut r.words, name, 97)
+            // The house and both arrows, and the trail before the name.
+            assert row.icons
+            assert carrel.status.icons_width(r.app) == 6
+            assert !r.app.history.is_empty() && !r.app.future.is_empty()
+            assert [(c.text.clone(), c.action) for c in row.trail] == [("a.md", Option.Some(carrel.Action.Do(.BackTo(0))))]
+            // The document's own name follows the trail, and is not a button.
+            assert row.left == "b.md"
+            let buttons = [(c.text.clone(), c.action) for c in row.right if c.action is .Some(_)]
+            assert buttons == [("T theme", Option.Some(carrel.Action.ThemeCycle)), ("q quit", Option.Some(carrel.Action.Do(.CloseFile)))]
+        }?
+    }
+}
+
+test "a document opened on its own shows no arrows and no trail (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            r.app.on_resize(mut r.words, 100, 20)
+            // Nothing to go back to, so nothing offers to: only the house has
+            // room at the head of the row.
+            assert carrel.status.icons_width(r.app) == 2
+            assert carrel.status.trail(r.app).is_empty()
+        }?
+    }
+}
+
+test "the status row never overlaps itself at any width (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for cols in 12..121u16 {
+                let r = trail_middle(d, cols, 20)?
+                // The row's own room: the window less the menu's button.
+                let row = carrel.status.row(r.app, mut r.words, "b.md", cols - 3)
+                assert row.width(carrel.status.icons_width(r.app)) <= cols - 3
+                // No button is over blank cells.
+                for c in row.trail { assert !c.text.trim().is_empty() }
+                for c in row.right { assert !c.text.trim().is_empty() }
+                // The name of the document survives every width with room for it.
+                if cols >= 20 { assert row.left == "b.md" }
+            }
+        }?
+    }
+}
+
+test "the arrows come as a pair and only the live one is a button (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = trail_chain(d)?
+            r.app.on_resize(mut r.words, 100, 20)
+            let _ = r.go(.LinkOpen(0))
+            // Nothing is behind now, and b.md is ahead: room for both arrows.
+            let _ = r.go(.Back)
+            assert carrel.status.icons_width(r.app) == 6
+            assert r.app.history.is_empty()
+            assert r.app.future.len() == 1
+            assert carrel.status.row(r.app, mut r.words, "a.md", 97).trail.is_empty()
+        }?
+    }
+}

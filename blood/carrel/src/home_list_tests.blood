@@ -1,0 +1,547 @@
+/// The tests of `home.rs` that are about the list. Those about the folder
+/// chooser are in `home_picker_tests.blood`.
+namespace carrel.home
+
+priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+priv fn words_of(p: [u8]) -> str { std.text.from_utf8_lossy(p) }
+
+/// `/root/name`, last written at `secs`.
+priv fn wrote(name: str, secs: i64) -> carrel_state.scan.Entry {
+    carrel_state.scan.Entry { path: bytes("/root/$name"), mtime: carrel_state.scan.Time { secs: secs, nanos: 0 } }
+}
+priv fn three_files() -> Vec<carrel_state.scan.Entry> {
+    [wrote("alpha.md", 10), wrote("beta.md", 30), wrote("docs/gamma.md", 20)]
+}
+priv fn listing(move files: Vec<carrel_state.scan.Entry>) -> Home { Home.new(bytes("/root"), move files) }
+priv fn three() -> Home { listing(three_files()) }
+
+/// `n` files, the last one the newest.
+priv fn many(n: u64) -> Vec<carrel_state.scan.Entry> {
+    let out: Vec<carrel_state.scan.Entry> = []
+    for i in 0..n { out.push(wrote("f$i.md", i.to_i64())) }
+    out
+}
+
+/// The paths of the entries, in their order.
+priv fn listed_paths(h: Home) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in h.entries { out.push(words_of(e.path)) }
+    out
+}
+/// The selected file, or nothing.
+priv fn selected_name(h: Home) -> str { words_of(h.selected_path() ?? []) }
+
+priv fn hit(name: str, count: u64, line: str) -> carrel_state.grep.Hit {
+    carrel_state.grep.Hit { path: bytes("/root/$name"), count: count, first_line: line.clone(), matches: [] }
+}
+
+// --- the folders of the list's path ---
+
+priv fn labels(all: [Crumb]) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in all { out.push(c.label.clone()) }
+    out
+}
+
+test "a path becomes one crumb per segment deepest last" {
+    let c = crumbs_in(bytes("/home/ada/Work/carrel"), [])
+    assert labels(c) == ["/", "home", "ada", "Work", "carrel"]
+    // Each one's path is the prefix it names, so that a click goes where the
+    // text says.
+    assert c[0].path == bytes("/")
+    assert c[2].path == bytes("/home/ada")
+    assert c[c.len() - 1].path == bytes("/home/ada/Work/carrel")
+}
+
+test "home collapses to a single tilde" {
+    let home = bytes("/home/ada")
+    let c = crumbs_in(bytes("/home/ada/Work/carrel"), home)
+    assert labels(c) == ["~", "Work", "carrel"]
+    // And it still goes home when clicked.
+    assert c[0].path == home
+    // The home directory itself is one crumb, and not none.
+    let c = crumbs_in(home, home)
+    assert c.len() == 1
+    assert c[0].label == "~"
+}
+
+test "a path outside home keeps its root" {
+    assert labels(crumbs_in(bytes("/etc/nginx"), bytes("/home/ada"))) == ["/", "etc", "nginx"]
+}
+
+/// With `HOME=/` every path would be one `~`.
+test "a home of slash never swallows the filesystem" {
+    assert labels(crumbs_in(bytes("/etc"), bytes("/"))) == ["/", "etc"]
+}
+
+test "the parent is none at the top and never the empty path" {
+    let h = Home.new(bytes("/home/ada/Work"), [])
+    assert h.parent() == Option.Some(bytes("/home/ada"))
+    h.root = bytes("/")
+    assert h.parent() is .None
+    // The parent of `docs` is the empty path, which is no place.
+    h.root = bytes("docs")
+    assert h.parent() is .None
+}
+
+// --- where the list is, and what a click lands on ---
+
+// A window with room for the banner, and the hint row showing.
+priv const COLS: u16 = 100
+priv const ROWS: u16 = 40
+
+priv fn big_row(h: Home, row: u16) -> Option<u64> { h.row_at(row, COLS, ROWS, true) }
+priv fn big_list() -> (u16, u16) { list_geometry(COLS, ROWS, true, 0) }
+
+test "the list starts under the banner and stops above the chrome" {
+    let (top, h) = list_geometry(100, 40, true, 0)
+    // Seven rows of banner and the folder line.
+    assert top == 8
+    // The status and hint rows are below.
+    assert h == 40 - 2 - 8
+    // Without the hints the list has one row more.
+    assert list_geometry(100, 40, false, 0).1 == h + 1
+    // Too small for the banner: the name and the folder line.
+    assert list_geometry(40, 10, true, 0).0 == 2
+}
+
+test "a click on the first row selects the first file" {
+    let h = three()
+    let (top, _) = big_list()
+    assert big_row(h, top) == Option.Some(0u64)
+    assert big_row(h, top + 1) == Option.Some(1u64)
+    assert big_row(h, top + 2) == Option.Some(2u64)
+}
+
+test "clicks off the list are not hits" {
+    let h = three()
+    let (top, height) = big_list()
+    // The banner, the status row, and past the last of three files.
+    assert big_row(h, top - 1) is .None
+    assert big_row(h, top + height) is .None
+    assert big_row(h, top + 3) is .None
+}
+
+test "an empty list has nothing to click" {
+    let h = three()
+    h.filter = "no-such-file"
+    h.refilter()
+    assert big_row(h, big_list().0) is .None
+}
+
+/// Paint starts at the stored first row, and a click has to as well, rather
+/// than take row 0 for item 0.
+test "a scrolled window maps rows to the files actually shown" {
+    let h = listing(many(50))
+    let (top, height) = list_geometry(100, 14, true, 0)
+    let room = height.to_u64()
+    h.selected = h.filtered.len() - 1
+    h.clamp_scroll(room)
+    let first = h.selected - (room - 1)
+    assert h.top == first
+    assert h.row_at(top, 100, 14, true) == Option.Some(first)
+    // At the end, the last row is the selected one.
+    assert h.row_at(top + height - 1, 100, 14, true) == Option.Some(h.selected)
+}
+
+/// Selecting what is on the screen already must move nothing: a click on a file
+/// used to bring it to the bottom row.
+test "clicking a visible file scrolls the list by nothing" {
+    let h = listing(many(50))
+    let (top, height) = list_geometry(100, 14, true, 0)
+    let room = height.to_u64()
+    // Down past a screenful, as the wheel does it.
+    for _ in 0..6u64 {
+        h.move_by(3)
+        h.clamp_scroll(room)
+    }
+    let before = h.top
+    assert before > 0
+
+    let at = h.row_at(top + 2, 100, 14, true)
+    assert at is .Some(_)
+    let clicked = at ?? 0
+    h.select(clicked)
+    h.clamp_scroll(room)
+    assert h.top == before
+    assert h.selected == clicked
+    // The same file is on the same row afterwards.
+    assert h.row_at(top + 2, 100, 14, true) == Option.Some(clicked)
+}
+
+test "the window follows the selection off either edge" {
+    assert window_first(0, 0, 50, 10) == 0
+    assert window_first(0, 9, 50, 10) == 0 // still on the screen
+    assert window_first(0, 10, 50, 10) == 1 // one row down, and no jump
+    assert window_first(20, 15, 50, 10) == 15 // back up to it
+    assert window_first(45, 49, 50, 10) == 40 // never past the end
+    assert window_first(9, 0, 0, 10) == 0 // an empty list
+    assert window_first(9, 3, 50, 0) == 0 // no room at all
+}
+
+test "in search mode a hit owns two rows" {
+    let h = three()
+    h.mode = .Search
+    h.hits = [hit("alpha.md", 2, "a"), hit("beta.md", 1, "b")]
+    let (top, _) = big_list()
+    assert big_row(h, top) == Option.Some(0u64)
+    // The line under the name selects the same hit.
+    assert big_row(h, top + 1) == Option.Some(0u64)
+    assert big_row(h, top + 2) == Option.Some(1u64)
+    assert big_row(h, top + 4) is .None
+}
+
+test "select clamps and respects the mode" {
+    let h = three()
+    h.select(2)
+    assert h.selected == 2
+    h.select(99)
+    assert h.selected == 2
+    h.mode = .Search
+    h.hits = [hit("alpha.md", 1, "")]
+    h.select(0)
+    assert h.hit_selected == 0
+    // The file selected is left alone in a search.
+    assert h.selected == 2
+}
+
+// --- order, filter, selection ---
+
+test "entries are sorted newest first" {
+    assert listed_paths(three()) == ["/root/beta.md", "/root/docs/gamma.md", "/root/alpha.md"]
+}
+
+test "an empty filter shows everything" { assert three().filtered.len() == 3 }
+
+test "filtering is a case insensitive substring on the path" {
+    let h = three()
+    h.filter = "GAM"
+    h.refilter()
+    assert h.filtered.len() == 1
+    assert selected_name(h).ends_with("/gamma.md")
+}
+
+/// The filter matches the path that the row shows, and not the whole one: `alp`
+/// found every file because the letters stood in the folders above.
+test "the filter ignores the root it cannot see" {
+    let files: Vec<carrel_state.scan.Entry> = []
+    for name in ["alpha.md", "beta.md", "sub/gamma.md"] {
+        files.push(carrel_state.scan.Entry { path: bytes("/alps/root/$name"), mtime: carrel_state.scan.EPOCH })
+    }
+    let h = Home.new(bytes("/alps/root"), move files)
+    h.filter = "alp"
+    h.refilter()
+    assert h.filtered.len() == 1
+    // No path shown has an r in it.
+    h.filter = "r"
+    h.refilter()
+    assert h.filtered.len() == 0
+}
+
+test "selection is clamped when the filter shrinks the list" {
+    let h = three()
+    h.move_by(2)
+    assert h.selected == 2
+    h.filter = "beta"
+    h.refilter()
+    assert h.selected == 0
+}
+
+test "movement saturates rather than wrapping" {
+    let h = three()
+    h.move_by(-5)
+    assert h.selected == 0
+    h.move_by(50)
+    assert h.selected == 2
+}
+
+test "selected path is none when nothing matches" {
+    let h = three()
+    h.filter = "zzzz"
+    h.refilter()
+    assert h.selected_path() is .None
+}
+
+// --- a walk arriving ---
+
+test "an entry arriving during a scan joins in sorted order" {
+    let h = three()
+    let _ = h.push(wrote("newest.md", 99))
+    assert listed_paths(h)[0] == "/root/newest.md"
+    assert h.filtered.len() == 4
+}
+
+/// What was kept shows first and the walk refines it, so the list is sorted
+/// again under a selection that is an index. A newer file slid another one under
+/// the highlight, and Enter then opened what nobody chose.
+test "the selection stays on its file while the scan streams" {
+    let h = listing([wrote("a.md", 30), wrote("b.md", 20), wrote("c.md", 10)])
+    h.selected = 1
+    assert selected_name(h) == "/root/b.md"
+    // Two newer files sort above the highlight, and its index follows.
+    let _ = h.push_many([wrote("y.md", 98), wrote("z.md", 99)])
+    assert selected_name(h) == "/root/b.md"
+    assert h.selected == 3
+    // An older file lands below it: nothing moves.
+    let _ = h.push(wrote("old.md", 1))
+    assert selected_name(h) == "/root/b.md"
+    assert h.selected == 3
+}
+
+/// A stale entry above the selection is the case that matters: for a selection
+/// at the end, the clamp alone finds the right row.
+test "finishing a scan keeps the selection on its file" {
+    let h = listing([wrote("gone.md", 50), wrote("b.md", 40), wrote("c.md", 30), wrote("d.md", 20)])
+    h.selected = 2
+    assert selected_name(h) == "/root/c.md"
+    // The walk finds all but the stale one.
+    let _ = h.push_many([wrote("b.md", 40), wrote("c.md", 30), wrote("d.md", 20)])
+    let _ = h.finish_scan(0)
+    assert h.entries.len() == 3
+    assert selected_name(h) == "/root/c.md"
+    assert h.selected == 1
+}
+
+/// This holds even if the selection is not kept on its file: it is there so that
+/// no change can leave it past the end of the list.
+test "a selection whose file vanishes lands somewhere valid" {
+    let h = listing([wrote("kept.md", 30), wrote("gone.md", 20)])
+    h.selected = 1
+    let _ = h.push(wrote("kept.md", 30))
+    // gone.md was not found again.
+    let _ = h.finish_scan(0)
+    assert h.entries.len() == 1
+    assert selected_name(h) == "/root/kept.md"
+}
+
+/// The walk finds again what was kept and is showing.
+test "a duplicate from the cache is not shown twice" {
+    let h = three()
+    let _ = h.push(wrote("alpha.md", 10))
+    assert h.entries.len() == 3
+}
+
+test "finishing a scan drops cached entries the walk did not rediscover" {
+    let h = listing([wrote("stale.md", 1)])
+    let _ = h.push(wrote("real.md", 2))
+    let _ = h.finish_scan(0)
+    assert listed_paths(h) == ["/root/real.md"]
+    assert !h.scanning
+}
+
+/// Three files, and a walk that has found them.
+priv fn walked() -> Home {
+    let h = three()
+    let _ = h.push_many(three_files())
+    let _ = h.finish_scan(0)
+    h
+}
+
+/// A file written while the list is up must arrive on it without a restart.
+test "a rescan surfaces a file created after the first walk" {
+    let h = walked()
+    h.begin_rescan()
+    let _ = h.push_many([wrote("alpha.md", 10), wrote("beta.md", 30), wrote("docs/gamma.md", 20), wrote("brand-new.md", 99)])
+    let _ = h.finish_scan(0)
+    assert h.entries.len() == 4
+    // Newest first, so what was just written is at the top.
+    assert h.entries[0].path == bytes("/root/brand-new.md")
+    // It is in what is painted too, and not only in `entries`.
+    assert h.filtered.len() == 4
+}
+
+/// What the last walk found is forgotten for this. Kept, it would make a deleted
+/// file stay for good.
+test "a rescan drops a file deleted since the first walk" {
+    let h = walked()
+    h.begin_rescan()
+    let _ = h.push_many([wrote("alpha.md", 10), wrote("docs/gamma.md", 20)])
+    let _ = h.finish_scan(0)
+    assert listed_paths(h) == ["/root/docs/gamma.md", "/root/alpha.md"]
+    assert h.filtered.len() == 2
+}
+
+test "a rescan moves a file whose mtime changed" {
+    let h = walked()
+    assert h.entries[0].path == bytes("/root/beta.md")
+    h.begin_rescan()
+    let _ = h.push_many([wrote("alpha.md", 50), wrote("beta.md", 30), wrote("docs/gamma.md", 20)])
+    let _ = h.finish_scan(0)
+    // The file just touched leads the list, and did not arrive twice.
+    assert h.entries[0].path == bytes("/root/alpha.md")
+    assert h.entries.len() == 3
+}
+
+/// The walk is repeated for as long as the list is up. One that finds nothing
+/// must reorder nothing and report no change, or the list of files is written
+/// to disk every few seconds.
+test "a rescan that finds nothing new reports no change" {
+    let h = listing([])
+    let pushed = h.push_many(three_files())
+    let finished = h.finish_scan(0)
+    assert pushed || finished
+
+    h.selected = 2
+    h.begin_rescan()
+    let pushed = h.push_many(three_files())
+    let finished = h.finish_scan(0)
+    assert !pushed && !finished
+    assert h.selected == 2
+    assert h.entries.len() == 3
+
+    // Nor is a kept list that was right already a change.
+    let warm = three()
+    let pushed = warm.push_many(three_files())
+    let finished = warm.finish_scan(0)
+    assert !pushed && !finished
+}
+
+/// `scanning` shows in the status row and in an empty list. A walk on a timer
+/// must blink neither.
+test "a rescan never raises the scanning indicator" {
+    let h = walked()
+    assert !h.scanning
+    h.begin_rescan()
+    assert !h.scanning
+    let _ = h.push(wrote("new.md", 40))
+    assert !h.scanning
+}
+
+test "changing root forgets the previous directory entirely" {
+    let h = three()
+    h.filter = "alpha"
+    h.refilter()
+    let _ = h.push(wrote("alpha.md", 10))
+    h.set_root(bytes("/other"), [wrote("new.md", 5)])
+    assert h.root == bytes("/other")
+    assert h.entries.len() == 1
+    // A stale filter would hide the new folder.
+    assert h.filter.is_empty()
+    // Choosing a folder shows what is there, and starts no filter.
+    assert h.mode == .Normal
+    assert h.scanning
+    // What the old walk found must not count for this one.
+    let _ = h.finish_scan(0)
+    assert h.entries.is_empty()
+}
+
+test "a batch of entries reconciles in one pass" {
+    let h = listing([wrote("cached.md", 5)])
+    let _ = h.push_many(many(1000))
+    assert h.entries.len() == 1001
+    for i in 1..h.entries.len() { assert !(h.entries[i - 1].mtime.cmp(h.entries[i].mtime) is .Less) }
+    // A second batch with one already there doubles nothing.
+    let _ = h.push_many([wrote("f1.md", 1), wrote("new.md", 2000)])
+    assert h.entries.len() == 1002
+    assert h.entries[0].path == bytes("/root/new.md")
+}
+
+/// A walk that died must not cut the list down to what it had reported.
+test "an aborted scan keeps the cached entries" {
+    let h = listing([wrote("a.md", 1), wrote("b.md", 2), wrote("c.md", 3)])
+    let _ = h.push(wrote("a.md", 1))
+    h.abort_scan()
+    assert h.entries.len() == 3
+    assert !h.scanning
+    // And it is said.
+    assert h.note is .Some(_)
+}
+
+// --- titles ---
+
+test "a title replaces the name only when asked and only when known" {
+    let h = three()
+    let e = h.entries[0].clone()
+    let name = h.label_for(e)
+    // Off by default.
+    assert name.contains(".md")
+    h.show_titles = true
+    // No title was read yet, so the name stands.
+    assert h.label_for(e) == name
+    h.cache_titles([(e.clone(), .Some("A Real Title"))])
+    assert h.label_for(e) == "A Real Title"
+    // A file with no title of its own keeps its name.
+    h.cache_titles([(e.clone(), .None)])
+    assert h.label_for(e) == name
+}
+
+test "only the rows on screen are worth reading titles for" {
+    let h = listing(many(500))
+    // Titles are off.
+    assert h.visible_entries(100, 20, true).is_empty()
+    h.show_titles = true
+    let want = h.visible_entries(100, 20, true)
+    assert !want.is_empty()
+    // A screenful, and not the whole list.
+    assert want.len() < 30
+    // Once kept, they are not asked for again.
+    for x in want { h.cache_titles([(x.clone(), .None)]) }
+    assert h.visible_entries(100, 20, true).is_empty()
+}
+
+priv fn undated(name: str) -> carrel_state.scan.Entry {
+    carrel_state.scan.Entry { path: bytes("/root/$name"), mtime: carrel_state.scan.EPOCH }
+}
+
+/// Scrolling through a large folder keeps a title for every row ever painted,
+/// and an edited file adds one more.
+test "the title cache does not grow without bound" {
+    let h = three()
+    for i in 0..TITLE_CACHE_CAP * 2 {
+        h.cache_titles([(undated("f$i.md"), .Some("title $i"))])
+        assert h.titles_kept() <= TITLE_CACHE_CAP
+    }
+    // A batch over the limit is kept all the same: the next frame needs it.
+    let batch: Vec<(carrel_state.scan.Entry, Option<str>)> = []
+    for i in 0..TITLE_CACHE_CAP + 5 { batch.push((undated("g$i.md"), .None)) }
+    h.cache_titles(move batch)
+    assert h.titles_kept() == TITLE_CACHE_CAP + 5
+}
+
+// --- documents to continue ---
+
+test "only a document you are part way through is worth continuing" {
+    let p = bytes("/x/doc.md")
+    // Opened and not read, finished, and an entry of the old format.
+    assert resume_from(p, .Some(0), .Some(1000)) is .None
+    assert resume_from(p, .Some(1000), .Some(1000)) is .None
+    assert resume_from(p, .None, .None) is .None
+
+    let r = resume_from(p, .Some(640), .Some(4000))
+    assert r is .Some(_)
+    if r is .Some(r) {
+        assert r.percent == 64
+        // 36% of 4000 words at 200 a minute.
+        assert r.minutes_left == Option.Some(7u64)
+    }
+    // Under a minute says nothing, and not "0 min left".
+    let r = resume_from(p, .Some(990), .Some(100))
+    assert r is .Some(_)
+    if r is .Some(r) { assert r.minutes_left is .None }
+}
+
+test "the continue band costs rows only when it has something to say" {
+    assert resume_band(0) == 0
+    // A label, two rows and a blank.
+    assert resume_band(2) == 4
+    let (top_without, h_without) = list_geometry(100, 40, true, 0)
+    let (top_with, h_with) = list_geometry(100, 40, true, 2)
+    assert top_with == top_without + 4
+    // The band takes from the list.
+    assert h_with == h_without - 4
+}
+
+test "a click on a continue row resolves to that row" {
+    let h = three()
+    for p in ["/a.md", "/b.md"] {
+        if resume_from(bytes(p), .Some(500), .Some(100)) is .Some(r) { h.resume.push(r.clone()) }
+    }
+    assert h.resume_shown() == 2
+    // Seven rows of banner, the folder line and the band's label come first.
+    assert h.resume_row_at(9, 100, 40) == Option.Some(0u64)
+    assert h.resume_row_at(10, 100, 40) == Option.Some(1u64)
+    assert h.resume_row_at(8, 100, 40) is .None // the label
+    assert h.resume_row_at(11, 100, 40) is .None // past the band
+    // The list starts below it.
+    assert list_geometry(100, 40, true, h.resume_shown()).0 > 10
+}

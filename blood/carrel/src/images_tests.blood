@@ -1,0 +1,83 @@
+/// The tests of `images.rs` that need `App`: which images are asked for as the
+/// folder changes. Any bytes do for a picture.
+namespace carrel.images
+
+priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+priv fn block(n: u32) -> carrel_core.BlockIdx { carrel_core.BlockIdx { raw: n } }
+
+test "no base directory means no relative requests" {
+    provide { carrel_state.RealDisk } {
+        assert images.local_requests(carrel_core.Document.parse("![local](pic.png)\n"), .None).is_empty()
+    }
+}
+
+/// `proj/docs/x.md` with `../assets/y.png`, `local.png` and an absolute path to
+/// `y.png`, read from a file list of `proj/<root>`.
+priv fn reading_x_from(dir: [u8], root: str) -> carrel.fixture.Rig
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let proj = carrel.temp.at(carrel_state.canonicalize(dir)?, "proj")
+    let docs = carrel.temp.at(proj, "docs")
+    let assets = carrel.temp.at(proj, "assets")
+    carrel_state.make_dirs(docs)?
+    carrel_state.make_dirs(assets)?
+    let y = carrel.temp.at(assets, "y.png")
+    carrel.temp.put(y, bytes("y"))?
+    carrel.temp.put(carrel.temp.at(docs, "local.png"), bytes("local"))?
+    let x = carrel.temp.at(docs, "x.md")
+    let absolute = std.text.from_utf8_lossy(y)
+    carrel.temp.put(x, bytes("![up](../assets/y.png)\n\n![local](local.png)\n\n![abs]($absolute)\n"))?
+    let r = carrel.fixture.at_home(if root == "" { proj } else { carrel.temp.at(proj, root) }, [], 80, 24)
+    r.app.open_path(mut r.words, x)?
+    r
+}
+
+priv fn refused_blocks(app: carrel.app.App) -> u64 {
+    let n: u64 = 0
+    for (_, why) in app.image_errors.entries() { if why == images.OUTSIDE_FOLDER { n += 1 } }
+    n
+}
+
+test "moving the file list up replans the same document" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = reading_x_from(dir, "docs")?
+            let before = sync_key(r.app)
+            assert plan(mut r.app, mut r.words).len() == 1
+            assert refused_blocks(r.app) == 2
+            assert r.app.note == .Some(images.outside_note(2))
+            // `q`, Backspace, and Enter on the same file.
+            let x = r.app.file.clone() ?? []
+            let _ = r.go(.CloseFile)
+            let _ = r.go(.HomeUp)
+            r.app.open_path(mut r.words, x)?
+            // Another folder must be planned again.
+            assert sync_key(r.app) != before
+            assert plan(mut r.app, mut r.words).len() == 3
+            assert refused_blocks(r.app) == 0
+        }?
+    }
+}
+
+test "narrowing the root refuses what it used to allow" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = reading_x_from(dir, "")?
+            let before = sync_key(r.app)
+            assert plan(mut r.app, mut r.words).len() == 3
+            r.app.image_dims.insert(block(0), carrel.app.Pixels { w: 2, h: 2 })
+            // The same document planned within less forgets what was loaded
+            // within more.
+            let proj = r.app.home.root.clone()
+            r.app.home.root = carrel_state.path.parent(r.app.file.clone() ?? []) ?? []
+            assert sync_key(r.app) != before
+            assert plan(mut r.app, mut r.words).len() == 1
+            assert refused_blocks(r.app) == 2
+            assert r.app.image_dims.is_empty()
+            // And within more again it forgets the refusals.
+            r.app.home.root = move proj
+            assert plan(mut r.app, mut r.words).len() == 3
+            assert refused_blocks(r.app) == 0
+        }?
+    }
+}
+

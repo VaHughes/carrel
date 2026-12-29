@@ -1,0 +1,62 @@
+/// What a test of the reader or the home screen holds: the app, and what the
+/// loop would lend it.
+namespace carrel.fixture
+
+pub struct Rig {
+    pub app: carrel.app.App,
+    pub words: hyphen.Hyphenators,
+    pub keys: carrel.keys.Keys,
+}
+
+/// The Rust tests' `App::new("t.md", Document::parse(src), cols, rows)`.
+pub fn reader(src: str, cols: u16, rows: u16) -> Rig { named("t.md", src, cols, rows) }
+
+pub fn named(path: str, src: str, cols: u16, rows: u16) -> Rig {
+    let words = hyphen.Hyphenators.new()
+    let app = carrel.app.App.new(path, carrel_core.Document.parse(src), cols, rows, mut words)
+    Rig { app: move app, words: move words, keys: carrel.keys.Keys.new() }
+}
+
+/// The Rust tests' `App::new_home(Home::new(root, entries), cols, rows)`.
+pub fn at_home(root: [u8], move entries: Vec<carrel_state.scan.Entry>, cols: u16, rows: u16) -> Rig {
+    let words = hyphen.Hyphenators.new()
+    let app = carrel.app.App.new_home(root, move entries, cols, rows, mut words)
+    Rig { app: move app, words: move words, keys: carrel.keys.Keys.new() }
+}
+
+/// `update(&mut app, action)`.
+pub fn Rig.act(mut r: Rig, action: carrel.Action) -> carrel.app.Outcome needs { carrel_state.Disk } {
+    carrel.app.update(mut r.app, mut r.words, action)
+}
+
+/// `update` with an action both readers share.
+pub fn Rig.go(mut r: Rig, i: carrel_state.intent.Intent) -> carrel.app.Outcome needs { carrel_state.Disk } { r.act(.Do(i)) }
+
+/// What a key means now, by the dispatcher the loops use.
+pub fn Rig.means(mut r: Rig, k: carrel.keys.Press) -> Option<carrel.Action> {
+    carrel.dispatch.key_action(mut r.keys, r.app, mut r.words, k)
+}
+
+/// Press a key and do what it means.
+pub fn Rig.press(mut r: Rig, k: carrel.keys.Press) -> carrel.app.Outcome needs { carrel_state.Disk } {
+    match r.means(k) {
+        .Some(a) => r.act(a),
+        .None => .Idle,
+    }
+}
+
+/// Press each character of `s`.
+pub fn Rig.type_in(mut r: Rig, s: str) needs { carrel_state.Disk } {
+    for c in s.chars() { let _ = r.press(carrel.keys.Press.plain(.Char(c))) }
+}
+
+/// Where `needle` first stands in the document.
+pub fn Rig.byte_of(r: Rig, needle: str) -> u32 {
+    match try r.app.doc.text.find(needle) {
+        .Ok(at) => at.to_u32(),
+        .Err(_) => {
+            assert "in the document" == needle
+            0
+        },
+    }
+}

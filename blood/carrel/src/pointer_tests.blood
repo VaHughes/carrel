@@ -1,0 +1,62 @@
+/// Where text is on the screen, for the tests that point at it. They look for
+/// it with what hit-testing maps, and so follow the geometry.
+namespace carrel.pointer
+
+/// The cell that shows the cluster starting at `byte`.
+pub fn cell_of(mut r: carrel.fixture.Rig, byte: u32) -> (u16, u16) {
+    for row in 0..r.app.rows {
+        for col in 0..r.app.cols {
+            if r.app.doc_span_at(mut r.words, col, row) is .Some(s) && s.0 == byte { return (col, row) }
+        }
+    }
+    assert "byte $byte" == "on screen"
+    (0, 0)
+}
+
+/// Whether there is text under a cell.
+pub fn on_text(mut r: carrel.fixture.Rig, col: u16, row: u16) -> bool { r.app.doc_span_at(mut r.words, col, row) is .Some(_) }
+
+/// The row under the text.
+pub fn status_row(app: carrel.app.App) -> u16 { app.text_y() + app.text_h() }
+
+/// Take what was copied.
+pub fn copied(mut r: carrel.fixture.Rig) -> Option<str> {
+    let out: Option<str> = match r.app.clipboard { .Some(c) => .Some(c.as_str().to_owned()), .None => .None }
+    r.app.clipboard = .None
+    out
+}
+
+/// The span of the row on top of the window.
+///
+/// That the anchor did not change would prove nothing: `restore` never writes
+/// it. What has to hold is that the row with the anchor in it is the one on top.
+/// After a reflow the anchor is usually inside its row, which starts earlier at
+/// the new width.
+pub fn top_row(mut r: carrel.fixture.Rig) -> carrel_core.Span {
+    let row = r.app.view.scroll_row
+    let b = r.app.layout.block_at_row(row)
+    let rows: Vec<carrel.layout.Row> = []
+    r.app.layout.rows_for(r.app.doc, mut r.words, b, mut rows)
+    let sub = (row - r.app.layout.row_start(b)).to_u64()
+    let span = if sub < rows.len() { rows[sub].doc } else { carrel_core.Span { start: 0, end: 0 } }
+    // The gap under a block is named by the separator after it and not by a
+    // byte of its own, empty, span; see `carrel.view.row_anchor`.
+    if carrel.view.row_anchor(r.app.doc, r.app.layout, mut r.words, row) is .Some(at) && at != span.start {
+        return carrel_core.Span { start: at, end: at }
+    }
+    span
+}
+
+pub fn holds(s: carrel_core.Span, at: u32) -> bool { at >= s.start && at < s.end }
+
+pub fn block(i: u64) -> carrel_core.BlockIdx { carrel_core.BlockIdx { raw: i.to_u32() } }
+
+/// The rows of block `i`.
+pub fn rows_of(mut r: carrel.fixture.Rig, i: u64) -> Vec<carrel.layout.Row> {
+    let rows: Vec<carrel.layout.Row> = []
+    r.app.layout.rows_for(r.app.doc, mut r.words, block(i), mut rows)
+    rows
+}
+
+/// The text of a row.
+pub fn text_of(app: carrel.app.App, row: carrel.layout.Row) -> str { app.doc.text[row.doc.start.to_u64()..row.doc.end.to_u64()].clone() }

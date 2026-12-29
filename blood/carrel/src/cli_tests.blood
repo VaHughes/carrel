@@ -89,14 +89,14 @@ test "a broken symlink name is not reinterpreted as another file" {
                 carrel.temp.link("missing.md", link)?
                 assert split_target(link) == whole(link)
                 let text = std.text.from_utf8_lossy(link)
-                assert pasted_path(text, d) == .Some(text)
-                assert pasted_path(name, d) == .Some(name.clone())
+                assert pasted_path(text, d, "/home/me") == .Some(text)
+                assert pasted_path(name, d, "/home/me") == .Some(name.clone())
             }
         }?
     }
 }
 
-priv fn pasted(text: str) -> str needs { carrel_state.Disk, std.sys.Env } { pasted_path(text, "/nowhere") ?? "(none)" }
+priv fn pasted(text: str) -> str needs { carrel_state.Disk } { pasted_path(text, "/nowhere", "/home/me") ?? "(none)" }
 
 test "a pasted path is read however it was handed over" {
     provide { carrel_state.RealDisk, std.sys.SystemEnv } {
@@ -167,17 +167,17 @@ test "a bare name is a path when it is in the folder being listed" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let _ = touch(d, "LICENSE")?
-            assert pasted_path("LICENSE", d) == .Some("LICENSE")
-            assert pasted_path("NOTICE", d) is .None
+            assert pasted_path("LICENSE", d, "/home/me") == .Some("LICENSE")
+            assert pasted_path("NOTICE", d, "/home/me") is .None
         }?
     }
 }
 
 /// Pasted alone and with its folder, `name` is itself.
 priv fn is_itself(name: str, dir: [u8]) needs { carrel.temp.TestNeeds } {
-    assert pasted_path(name, dir) == .Some(name.clone())
+    assert pasted_path(name, dir, "/home/me") == .Some(name.clone())
     let text = std.text.from_utf8_lossy(carrel.temp.at(dir, name))
-    assert pasted_path(text, dir) == .Some(text)
+    assert pasted_path(text, dir, "/home/me") == .Some(text)
 }
 
 test "a pasted existing name keeps literal backslashes and quotes" {
@@ -203,7 +203,7 @@ test "literal spaces at the ends of existing names are not discarded" {
                 is_itself(name, d)
             }
             let _ = touch(d, "plain.md")?
-            assert pasted_path("  plain.md  ", d) == .Some("plain.md")
+            assert pasted_path("  plain.md  ", d, "/home/me") == .Some("plain.md")
         }?
     }
 }

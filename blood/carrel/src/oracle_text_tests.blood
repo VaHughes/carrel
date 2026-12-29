@@ -83,7 +83,7 @@ priv fn say_names(mut o: str, src: str, mut dice: Dice) needs { TextNeeds } {
         2 => "file:///etc/passwd$a",
         _ => "$a/etc/passwd$b",
     }
-    if !pasted.contains("\0") { quoted(mut o, carrel.cli.pasted_path(pasted, "/etc") ?? "") }
+    if !pasted.contains("\0") { quoted(mut o, carrel.cli.pasted_path(pasted, "/etc", "/home/me") ?? "") }
     o.push("\n")
 }
 

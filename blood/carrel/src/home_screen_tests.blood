@@ -1,0 +1,599 @@
+/// From the file list to a document and back, across the seams that matter to a
+/// person. From tests/home.rs.
+///
+/// What needs a drawn frame waits for `render`: "every path segment target
+/// covers its own label", "a long path elides from the shallow end", and the
+/// parts named at their tests.
+namespace carrel.home
+
+priv fn write(dir: [u8], name: str, text: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(carrel.temp.at(dir, std.bytes.of_str(name)), std.bytes.of_str(text))?
+}
+priv fn mkdir(dir: [u8], name: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(carrel.temp.at(dir, std.bytes.of_str(name)))?
+}
+
+/// The list of what is in `dir`, walked already.
+priv fn walked_list(dir: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let found = carrel_state.scan.walk_blocking(dir)
+    carrel.fixture.at_home(dir, found.entries.clone(), cols, rows)
+}
+
+test "filter then open then read" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write(d, "alpha.md", "# Alpha\n\nfirst document")?
+            write(d, "beta.md", "# Beta\n\nsecond document")?
+            let r = walked_list(d, 60, 16)
+            assert r.app.home.entries.len() == 2
+            typed(mut r, "beta")
+            assert r.app.home.filtered.len() == 1
+            assert r.go(.HomeOpen) == .Redraw
+
+            // In the reader, with the right document, and it scrolls.
+            assert !r.app.is_home()
+            assert r.app.doc.text.contains("second document")
+            assert r.app.path == "beta.md"
+            assert r.go(.Scroll(.Line, 1)) == .Redraw
+        }?
+    }
+}
+
+test "a scan that finds nothing leaves a usable home screen" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = carrel.fixture.at_home(d, [], 60, 16)
+            assert r.go(.HomeOpen) == .Idle
+            assert r.app.is_home()
+            assert r.go(.Quit) == .Quit
+        }?
+    }
+}
+
+/// What was kept shows first and the walk finds the same files again. Each must
+/// be there once, and a deleted one not at all.
+test "the live walk reconciles with the cache" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            write(d, "real.md", "# real")?
+            // Kept: one file too many, and one missing.
+            let stale = carrel_state.scan.Entry { path: carrel.temp.at(d, "deleted.md"), mtime: carrel_state.scan.EPOCH }
+            let r = carrel.fixture.at_home(d, [move stale], 60, 16)
+            assert r.app.home.entries.len() == 1
+
+            let walk = carrel_state.scan.spawn(d)?
+            while walk.next() is .Some(m) {
+                match m {
+                    .Found { entry } => { let _ = r.app.home.push(entry.clone()) },
+                    .Done { unreadable, .. } => { let _ = r.app.home.finish_scan(unreadable) },
+                }
+            }
+            walk.end()
+
+            assert !r.app.home.scanning
+            assert shown_names(r.app.home) == ["real.md"]
+            assert r.app.home.entries.len() == 1
+        }?
+    }
+}
+
+// --- the folder chooser ---
+
+/// The chooser as `d` leaves it: looking at the folder carrel was started in,
+/// with nothing typed. That folder is set, as the program sets it; without it
+/// the list's own root would be used, and not the way a reader comes.
+priv fn chooser(d: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.at_home(d, [], 60, 16)
+    r.app.launch_dir = .Some(d.to_vec())
+    let _ = r.go(.HomeKey(.Cancel)) // letters are commands
+    let _ = r.go(.PickerOpen)
+    assert r.app.home.mode == .Picker
+    r
+}
+priv fn highlighted(r: carrel.fixture.Rig) -> Vec<u8> {
+    r.app.home.picker.roots.get_cloned(r.app.home.picker.selected) ?? []
+}
+
+/// It opens on somewhere, and not on an empty line that waits for a path.
+test "the picker opens browsing where carrel was run from" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            mkdir(d, "live")?
+            mkdir(d, "archive")?
+            let r = chooser(d)
+            let p = r.app.home.picker.clone()
+            assert p.typed.is_empty()
+            assert p.browsing == d
+            // The folder above, this one, and what is in it.
+            assert p.roots.len() >= 4
+            assert Option.Some(p.roots[0].clone()) == carrel_state.path.parent(d)
+            assert p.roots[1] == d
+            assert p.roots[2] == carrel.temp.at(d, "archive")
+            assert p.roots[3] == carrel.temp.at(d, "live")
+            // And the highlight is on here.
+            assert highlighted(r) == d
+        }?
+    }
+}
+
+/// With a folder saved in the config, the chooser opened on that one and not on
+/// the one the command had just been typed in, and Enter went there.
+test "the launch directory beats the saved root the screen opens on" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { launched_in => carrel.temp.in_temp { saved_root =>
+            mkdir(launched_in, "notes")?
+            let r = carrel.fixture.at_home(saved_root, [], 60, 16)
+            r.app.launch_dir = .Some(launched_in.clone())
+            let _ = r.go(.HomeKey(.Cancel))
+            let _ = r.go(.PickerOpen)
+            assert r.app.home.picker.browsing == launched_in
+            assert r.app.home.picker.roots.contains(launched_in)
+            // The highlight is on it, so Enter alone lists where you are.
+            assert highlighted(r) == launched_in
+            let _ = r.go(.PickerChoose)
+            assert r.app.home.root == launched_in
+        }? }?
+    }
+}
+
+test "the home screen opens in normal mode with the menu" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d => assert carrel.fixture.at_home(d, [], 60, 16).app.home.mode == .Normal }?
+    }
+}
+
+test "canceling the picker returns to the menu it was opened from" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = chooser(d)
+            let _ = r.go(.PickerCancel)
+            assert r.app.home.mode == .Normal
+        }?
+    }
+}
+
+/// The picker looks for letters in the whole path, and a temporary folder has any
+/// letter in its name but `é`.
+test "typing a word filters and erasing it restores the neighborhood" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for sub in ["zéphyrine", "zéphyrion", "plain"] { mkdir(d, sub)? }
+            let r = chooser(d)
+            typed(mut r, "zéph")
+            let roots = r.app.home.picker.roots.clone()
+            roots.sort_by({ a, b => carrel_state.path.cmp(a, b) })
+            assert roots == [carrel.temp.at(d, "zéphyrine"), carrel.temp.at(d, "zéphyrion")]
+            for _ in "zéph".chars() { let _ = r.go(.HomeKey(.Backspace)) }
+            assert r.app.home.picker.typed == ""
+            assert r.app.home.picker.roots.contains(carrel.temp.at(d, "plain"))
+        }?
+    }
+}
+
+/// With a `/` in it, what is typed is a path, and leads anywhere.
+test "typing a path completes it and choosing it changes the root" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d => carrel.temp.in_temp { target =>
+            write(target, "x.md", "# x")?
+            let r = chooser(d)
+            typed(mut r, words_of(target))
+            assert r.app.home.picker.typed == words_of(target)
+            assert r.app.home.picker.roots == [target.clone()]
+            // It must not reach the filter behind.
+            assert r.app.home.filter.is_empty()
+
+            assert r.go(.PickerChoose) == .Redraw
+            assert r.app.home.root == target
+            // No config folder was given, so the choice is kept nowhere: this
+            // test once wrote its own folder into the developer's config.
+            assert r.app.config_dir is .None
+        }? }?
+    }
+}
+
+/// It went into the filter once, and the next key hid files.
+test "choosing a directory lands in the menu not the filter" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d => carrel.temp.in_temp { target =>
+            write(target, "x.md", "# x")?
+            let r = chooser(d)
+            typed(mut r, words_of(target))
+            let _ = r.go(.PickerChoose)
+            assert r.app.home.root == target
+            assert r.app.home.mode == .Normal
+        }? }?
+    }
+}
+
+test "escape clears the filter before it closes the picker" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = chooser(d)
+            typed(mut r, "z")
+            let _ = r.go(.HomeKey(.Cancel))
+            assert r.app.home.picker.typed.is_empty()
+            assert r.app.home.mode == .Picker
+            let _ = r.go(.HomeKey(.Cancel))
+            assert r.app.home.mode == .Normal
+        }?
+    }
+}
+
+/// What was typed must not take the choice over from the highlight. It did, and
+/// then nothing could be chosen but the path given up on, until Escape.
+test "enter follows the highlight not the typed filter" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for sub in ["zéphyrine", "zéphyrion"] { mkdir(d, sub)? }
+            let r = chooser(d)
+            typed(mut r, "zéph")
+            let _ = r.go(.HomeMove(1))
+            let expected = r.app.home.picker.roots[1].clone()
+            assert carrel_state.path.starts_with(expected, d)
+            assert r.go(.PickerChoose) == .Redraw
+            assert r.app.home.root == expected
+        }?
+    }
+}
+
+test "a typed path that is not a directory is refused out loud" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = chooser(d)
+            let before = r.app.home.root.clone()
+            // Nothing matches, so Enter takes what was typed, and must say what
+            // is wrong with it.
+            typed(mut r, "/no/such/place")
+            assert r.app.home.picker.roots.is_empty()
+            assert r.go(.PickerChoose) == .Redraw
+            assert r.app.home.root == before
+            assert r.app.home.mode == .Picker
+            assert r.app.home.note is .Some(_)
+
+            // All erased, it is not the path "" and no such complaint: the
+            // folders are back, and Enter takes the highlighted one.
+            for _ in 0.."/no/such/place".len() { let _ = r.go(.HomeKey(.Backspace)) }
+            let expected = highlighted(r)
+            assert !expected.is_empty()
+            assert r.go(.PickerChoose) == .Redraw
+            assert r.app.home.root == expected
+        }?
+    }
+}
+
+/// The list's root does not move until Enter says so.
+test "descend and climb browse without choosing" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            mkdir(d, "live/inner")?
+            let live = carrel.temp.at(d, "live")
+            let r = chooser(d)
+            let at: Option<u64> = .None
+            for i in 0..r.app.home.picker.roots.len() { if r.app.home.picker.roots[i] == live { at = .Some(i) } }
+            assert at is .Some(_)
+            let _ = r.go(.PickerSelect(at ?? 0))
+            let _ = r.go(.PickerDescend)
+            assert r.app.home.picker.browsing == live
+            assert r.app.home.root == d
+            assert r.app.home.mode == .Picker
+            assert r.app.home.picker.roots.contains(carrel.temp.at(live, "inner"))
+
+            let _ = r.go(.PickerUp)
+            assert r.app.home.picker.browsing == d
+            assert r.app.home.root == d
+        }?
+    }
+}
+
+test "backspace on an empty filter climbs" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = chooser(d)
+            let _ = r.go(.HomeKey(.Backspace))
+            assert Option.Some(r.app.home.picker.browsing.clone()) == carrel_state.path.parent(d)
+            assert r.app.home.mode == .Picker
+        }?
+    }
+}
+
+test "choosing a root persists into the injected config dir only" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d => carrel.temp.in_temp { cfg =>
+            let r = chooser(d)
+            r.app.config_dir = .Some(cfg.clone())
+            // The highlight is on here, so choosing at once lists it.
+            assert highlighted(r) == d
+            let _ = r.go(.PickerChoose)
+            assert r.app.home.root == d
+            assert carrel_state.config.load_all_in(cfg).root == Option.Some(d.clone())
+        }? }?
+    }
+}
+
+test "picker keys never leak into the filter behind the overlay" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = chooser(d)
+            typed(mut r, "z")
+            assert r.app.home.filter.is_empty()
+            assert r.app.home.picker.typed == "z"
+        }?
+    }
+}
+
+test "opening a file clears pending key prefixes" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("a\nb\nc\nd\ne\nf\ng\nh", 20, 4)
+        // One `g` on the list is the start of `gg`.
+        assert r.keys.map_home(carrel.keys.Press.plain(.Char('g')), .Normal) is .None
+        r.keys.reset()
+        // Forgotten, the reader's first `j` scrolls and is not swallowed.
+        let action = r.keys.map(carrel.keys.Press.plain(.Char('j')), false)
+        assert action is .Some(_)
+        assert r.act(action ?? .Absorb) == .Redraw
+    }
+}
+
+// --- links ---
+
+/// Reading a.md of `d`, which links to b.md and to the web.
+priv fn linked(d: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let src = "# A\n\nsee [the notes](b.md) or [the site](https://example.com/x)\n\nfiller\n"
+    write(d, "a.md", src)?
+    write(d, "b.md", "# B\n\narrived")?
+    let r = carrel.fixture.named("a.md", src, 40, 10)
+    r.app.file = .Some(carrel.temp.at(d, "a.md"))
+    r
+}
+priv fn link_no(n: u32) -> Option<carrel_core.LinkId> { .Some(carrel_core.LinkId { raw: n }) }
+
+test "tab cycles links in document order and wraps" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = linked(d)?
+            let _ = r.go(.LinkStep(1))
+            assert r.app.selected_link == link_no(0)
+            let _ = r.go(.LinkStep(1))
+            assert r.app.selected_link == link_no(1)
+            let _ = r.go(.LinkStep(1))
+            assert r.app.selected_link == link_no(0)
+            let _ = r.go(.LinkStep(-1))
+            assert r.app.selected_link == link_no(1)
+        }?
+    }
+}
+
+test "following a relative link opens it and back returns to the anchor" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = linked(d)?
+            let _ = r.go(.LinkStep(1))
+            let before = r.app.view.anchor
+            assert r.go(.LinkFollow) == .Redraw
+            assert r.app.doc.text.contains("arrived")
+            assert r.app.history.len() == 1
+
+            assert r.go(.Back) == .Redraw
+            assert r.app.doc.text.contains("filler")
+            assert r.app.view.anchor == before
+            assert r.app.history.is_empty()
+        }?
+    }
+}
+
+/// The reader does not move and starts no program.
+test "an external link is copied and leaves the reader where it is" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = linked(d)?
+            let _ = r.go(.LinkStep(1))
+            let _ = r.go(.LinkStep(1))
+            let _ = r.go(.LinkFollow)
+            assert r.app.doc.text.contains("filler")
+            assert r.app.clipboard == Option.Some(carrel.app.Clip.line("https://example.com/x"))
+            if r.app.clipboard is .Some(c) { assert c.as_str() == "https://example.com/x" }
+            assert r.app.note == Option.Some("copied the link")
+            // There is nothing to go back to.
+            assert r.app.history.is_empty()
+        }?
+    }
+}
+
+test "a missing target leaves a note and stays put" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write(d, "a.md", "[gone](missing.md)")?
+            let r = carrel.fixture.named("a.md", "[gone](missing.md)", 40, 10)
+            r.app.file = .Some(carrel.temp.at(d, "a.md"))
+            let _ = r.go(.LinkStep(1))
+            let _ = r.go(.LinkFollow)
+            assert r.app.doc.text.contains("gone")
+            assert (r.app.note ?? "").contains("missing.md")
+            assert r.app.history.is_empty()
+        }?
+    }
+}
+
+test "back with empty history is a no op" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = linked(d)?
+            assert r.go(.Back) == .Idle
+        }?
+    }
+}
+
+test "escape clears the link selection" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = linked(d)?
+            let _ = r.go(.LinkStep(1))
+            assert r.app.selected_link is .Some(_)
+            let _ = r.go(.Dismiss)
+            assert r.app.selected_link is .None
+        }?
+    }
+}
+
+// --- closing a document ---
+
+test "q returns to the home screen with state intact" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write(d, "alpha.md", "# A\n\nbody")?
+            write(d, "beta.md", "# B")?
+            let r = walked_list(d, 60, 16)
+            typed(mut r, "alpha")
+            let _ = r.go(.HomeOpen)
+            assert !r.app.is_home()
+            // The list waits behind the document.
+            assert r.app.has_home
+
+            assert r.go(.CloseFile) == .Redraw
+            assert r.app.is_home()
+            assert r.app.home.filter == "alpha"
+            assert r.app.home.entries.len() == 2
+        }?
+    }
+}
+
+test "q quits when the file was opened directly" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T", 40, 10)
+        assert r.go(.CloseFile) == .Quit
+    }
+}
+
+// --- the results of a search ---
+
+/// Search, read what was found as a document, follow a match to its line, and
+/// come back to the list.
+test "results read as a document and each match jumps to its line" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write(d, "doc.md", "first\nthe needle sits here\nlast\n")?
+            let f = carrel.temp.at(d, "doc.md")
+            let r = walked_list(d, 60, 20)
+            r.app.library_root = .Some(d.clone())
+            let _ = r.go(.HomeSearchMode)
+            typed(mut r, "needle")
+            // The loop hands these over as they come.
+            r.app.home.hits.push(carrel_state.grep.Hit {
+                path: f.clone(),
+                count: 1,
+                first_line: "the needle sits here",
+                matches: [carrel_state.grep.HitLine { lineno: 2, line: "the needle sits here" }],
+            })
+            let _ = r.go(.HomeOpenResults)
+            assert !r.app.is_home()
+            // A section for each file.
+            assert r.app.doc.text.contains("doc.md — 1 match")
+
+            // The first link is the first match, and opens the file.
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.file == Option.Some(f.clone())
+
+            let _ = r.go(.CloseFile)
+            assert r.app.is_home()
+            assert r.app.home.query == "needle"
+            assert r.app.home.hits.len() == 1
+        }?
+    }
+}
+
+// --- what a click lands on ---
+
+/// That the name painted on a row is that of the file a click there opens waits
+/// for `render`. Here each file has one row that finds it, in a window with the
+/// banner and in one too small for it, where the list starts elsewhere.
+test "clicking a row resolves to the file painted on it (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for n in ["alpha.md", "beta.md", "gamma.md", "delta.md"] { write(d, n, "# x")? }
+            let sizes: Vec<(u16, u16)> = [(100, 40), (40, 12)]
+            for size in sizes {
+                let r = walked_list(d, size.0, size.1)
+                let found: Vec<u64> = []
+                for row in 0..size.1 {
+                    if r.app.home.row_at(row, size.0, size.1, r.app.hints) is .Some(i) { found.push(i) }
+                }
+                assert found == [0u64, 1, 2, 3]
+            }
+        }?
+    }
+}
+
+/// What each row paints waits for `render`. Here every folder that shows has a
+/// row, and the rows under the chooser are left alone. One folder is deeper than
+/// the box is wide, and must still be found.
+test "clicking a picker row resolves to the directory painted on it (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write(d, "a.md", "# a")?
+            let r = walked_list(d, 80, 24)
+            let _ = r.go(.PickerOpen)
+            // Only the folder above and this one are kept of what is really
+            // there, or the machine decides whether the long one shows.
+            r.app.home.picker.roots.truncate(2)
+            r.app.home.picker.roots.push(bytes("/builddir/build/BUILD/carrel-2026.8.17-build/carrel-2026.8.17/crates/carrel"))
+            let rows = r.app.pane_rows()
+            assert rows < 24
+            let found: Vec<u64> = []
+            for row in 0..rows {
+                if r.app.home.picker_row_at(40, row, 80, rows) is .Some(i) { found.push(i) }
+            }
+            let visible = r.app.home.picker_view(80, rows).2
+            assert found.len() == std.num.min(r.app.home.picker.roots.len(), visible)
+            assert found.len() > 0
+            for i in 0..found.len() { assert found[i] == i }
+        }?
+    }
+}
+
+// --- the filter, and the places ---
+
+test "a filter ranks fuzzily instead of substring order" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write(d, "unread-note.md", "# U")?
+            write(d, "readme.md", "# R")?
+            // `read` is in both, and the one it starts comes first.
+            let r = walked_list(d, 60, 16)
+            typed(mut r, "read")
+            assert shown_names(r.app.home) == ["readme.md", "unread-note.md"]
+            // Letters that stand apart find their file too.
+            let r = walked_list(d, 60, 16)
+            typed(mut r, "udn")
+            assert shown_names(r.app.home) == ["unread-note.md"]
+        }?
+    }
+}
+
+/// A folder that is chosen becomes a place, the newest first.
+test "places are listed in the opened dialog and a choice becomes one" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d => carrel.temp.in_temp { fav => carrel.temp.in_temp { cfg =>
+            write(cfg, "config", "place = ${words_of(fav)}\n")?
+            let r = carrel.fixture.at_home(d, [], 60, 16)
+            r.app.config_dir = .Some(cfg.clone())
+            r.app.launch_dir = .Some(d.clone())
+            // As the program does when it starts.
+            r.app.home.places = carrel_state.config.load_all_in(cfg).places.clone()
+            let _ = r.go(.HomeKey(.Cancel))
+            let _ = r.go(.PickerOpen)
+            assert r.app.home.picker.roots.contains(fav)
+
+            let _ = r.go(.PickerCancel)
+            let target = carrel.temp.at(d, "elsewhere")
+            carrel_state.make_dirs(target)?
+            let _ = r.go(.PickerOpen)
+            r.app.home.picker.typed = words_of(target)
+            r.app.home.picker.roots = [target.clone()]
+            r.app.home.picker.selected = 0
+            let _ = r.go(.PickerChoose)
+            let places = carrel_state.config.load_all_in(cfg).places.clone()
+            assert places.len() > 0 && places[0] == target
+            assert places.contains(fav)
+        }? }? }?
+    }
+}

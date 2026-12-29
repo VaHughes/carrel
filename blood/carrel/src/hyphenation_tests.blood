@@ -1,0 +1,316 @@
+/// Narrow windows divide long words to fill their rows, and the hyphen is
+/// painted and never text. The core decides where a word may be divided and
+/// proves that no byte is added or lost; this is what a frontend can get wrong:
+/// the cell kept for the hyphen, what the pointer finds beside it, selections,
+/// resizes, the setting and the document's language. From
+/// tests/hyphenation.rs.
+namespace carrel.app
+
+/// English with words long enough to miss the end of a narrow row.
+priv const ENGLISH: str = "The reader keeps documentation comfortable when the terminal becomes uncomfortably narrow, and that is the situation where an ordinary paragraph with several considerable words would otherwise leave a particularly ragged edge that you have to read around. This paragraph exists so that the hyphenation has something substantial to divide."
+
+/// The same in a language that the English patterns do not know.
+priv const GERMAN: str = "Das Programm zeigt die Dokumentation in einem schmalen Fenster, und die Geschwindigkeit der Verarbeitung ist dabei nicht wichtig. Wir sehen hier einen gewöhnlichen Absatz mit mehreren beträchtlichen Wörtern, der sonst einen besonders unruhigen Rand hinterlassen würde."
+
+/// Without the heading bar, so that the text starts on a known row.
+priv fn no_bar(cols: u16, rows: u16, src: str) -> carrel.fixture.Rig {
+    let r = carrel.fixture.reader(src, cols, rows)
+    r.app.breadcrumb = false
+    r.app.on_resize(mut r.words, cols, rows)
+    r
+}
+
+priv struct Line { row: carrel.layout.Row, hyphen: bool, split: bool }
+/// The rows of text of block `i`.
+priv fn lines_of(mut r: carrel.fixture.Rig, i: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for row in carrel.pointer.rows_of(mut r, i) {
+        if row.kind is .Text { hyphen, split, .. } { out.push(Line { row: row, hyphen: hyphen, split: split }) }
+    }
+    out
+}
+priv fn divisions(mut r: carrel.fixture.Rig, i: u64) -> u64 {
+    let n: u64 = 0
+    for l in lines_of(mut r, i) { if l.hyphen { n += 1 } }
+    n
+}
+priv fn spans_of(mut r: carrel.fixture.Rig) -> Vec<carrel_core.Span> {
+    let out: Vec<carrel_core.Span> = []
+    for l in lines_of(mut r, 0) { out.push(l.row.doc) }
+    out
+}
+/// The column after a row's text.
+priv fn end_col(app: App, row: carrel.layout.Row) -> u16 {
+    text_x(app.cols, app.max_width, 0) + row.indent + carrel_core.layout.display_width(carrel.pointer.text_of(app, row))
+}
+/// The word around a division at `at`: from after the blank before it.
+priv fn word_start(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && std.bytes.of_str(text)[i - 1] != ' ' { i -= 1 }
+    i
+}
+/// Up to a blank, a comma or a period.
+priv fn word_end(text: str, at: u64) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let i = at
+    while i < text.len() && bytes[i] != ' ' && bytes[i] != ',' && bytes[i] != '.' { i += 1 }
+    i
+}
+
+test "a narrow window divides words and paints each hyphen in its own cell (what is drawn waits)" {
+    let r = no_bar(36, 40, ENGLISH)
+    let lines = lines_of(mut r, 0)
+    // The text does get divided.
+    assert divisions(mut r, 0) >= 2
+    let right = text_x(36, r.app.max_width, 0) + r.app.text_w()
+    for i in 0..lines.len() {
+        if !lines[i].hyphen { continue }
+        let row = lines[i].row
+        // The hyphen has a cell inside the column.
+        assert end_col(r.app, row) < right
+        // A division is inside a word, and the next row goes on at the next byte.
+        assert row.doc.end == lines[i + 1].row.doc.start
+        let last = std.bytes.of_str(r.app.doc.text)[row.doc.end.to_u64() - 1]
+        assert last >= 'a' && last <= 'z'
+    }
+}
+
+test "a comfortable window is never hyphenated" {
+    for cols in [80u16, 100, 200] {
+        let r = no_bar(cols, 40, ENGLISH)
+        assert divisions(mut r, 0) == 0
+    }
+}
+
+test "the preference turns it off and the rows are the plain ones" {
+    let r = no_bar(36, 40, ENGLISH)
+    assert divisions(mut r, 0) > 0
+    let on = spans_of(mut r)
+
+    r.app.hyphenate = false
+    r.app.relayout(mut r.words)
+    assert divisions(mut r, 0) == 0
+    let off = spans_of(mut r)
+    assert on != off
+    // Off is what the core's plain `wrap` makes, byte for byte.
+    let plain: Vec<carrel_core.Span> = []
+    let _ = carrel_core.layout.wrap(r.app.doc, carrel.pointer.block(0), r.app.text_w(), { g => carrel_core.layout.cluster_width(g) }, { row => plain.push(row.doc) })
+    assert off == plain
+}
+
+test "a document that does not read as english is left alone" {
+    let r = no_bar(36, 40, GERMAN)
+    assert divisions(mut r, 0) == 0
+}
+
+test "a declared language decides in both directions" {
+    // Too short and too bare of small words to be taken for English by itself.
+    let bare = "Documentation considerations accumulate substantially whenever international organizations communicate complicated requirements."
+    let r = no_bar(36, 60, bare)
+    assert divisions(mut r, 0) == 0
+    // With a declaration, the author has said what it is.
+    let r = no_bar(36, 60, "---\nlang: en\n---\n\n$bare")
+    assert divisions(mut r, 1) > 0
+    // And English that says it is in a language with no patterns here is left
+    // alone, and not divided as the English it looks like.
+    let r = no_bar(36, 60, ENGLISH)
+    assert divisions(mut r, 0) > 0
+    for lang in ["sv", "xx"] {
+        let r = no_bar(36, 60, "---\nlang: $lang\n---\n\n$ENGLISH")
+        assert divisions(mut r, 1) == 0
+    }
+}
+
+/// A run that no line-break rule divides, wider than any row here.
+priv const LONG_HASH: str = "3f2a9c4e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39"
+
+test "a run cut for width ends each row in a dim mark that is not text (what is drawn waits)" {
+    let r = no_bar(20, 30, "The commit $LONG_HASH landed today.")
+    let right = text_x(20, r.app.max_width, 0) + r.app.text_w()
+    let cut: u64 = 0
+    for l in lines_of(mut r, 0) {
+        if !l.split { continue }
+        cut += 1
+        // The mark has a cell inside the column.
+        assert end_col(r.app, l.row) < right
+    }
+    assert cut >= 2
+}
+
+test "a german page that says so is divided by german patterns" {
+    // Undeclared, German is never guessed at.
+    let r = no_bar(36, 60, GERMAN)
+    assert r.app.hyphenation() == .Off
+    assert divisions(mut r, 0) == 0
+    // Declared, it is divided, capitalized nouns too, and only where its
+    // patterns allow.
+    let r = no_bar(36, 60, "---\nlang: de-DE\n---\n\n$GERMAN")
+    assert r.app.hyphenation() == .German
+    assert divisions(mut r, 1) > 0
+    let german = hyphen.Hyphenator.new(.German)
+    for l in lines_of(mut r, 1) {
+        if !l.hyphen { continue }
+        let end = l.row.doc.end.to_u64()
+        let from = word_start(r.app.doc.text, end)
+        let word = r.app.doc.text[from..word_end(r.app.doc.text, end)].clone()
+        assert german.division_points(word).contains(end - from)
+    }
+}
+
+/// A hyphen's cell is painted and has no byte behind it. If the pointer took it
+/// for content, every click right of it would be a character late.
+test "the pointer lands on the character painted under it (what is drawn waits)" {
+    for cols in [24u16, 30, 36, 44, 60] {
+        let r = no_bar(cols, 60, ENGLISH)
+        assert divisions(mut r, 0) > 0
+        let x = text_x(cols, r.app.max_width, 0)
+        let checked: u64 = 0
+        let y = r.app.text_y()
+        for l in lines_of(mut r, 0) {
+            let end = end_col(r.app, l.row)
+            for col in x..x + r.app.text_w() {
+                let got = r.app.doc_span_at(mut r.words, col, y)
+                if got is .Some(s) {
+                    if col >= end {
+                        // The hyphen and the blanks after it are nothing, never a
+                        // letter.
+                        assert s.0 == s.1
+                    } else {
+                        // English here is one byte and one cell to a letter.
+                        assert s.0 == l.row.doc.start + (col - x - l.row.indent).to_u32() && s.1 == s.0 + 1
+                        checked += 1
+                    }
+                }
+            }
+            y += 1
+        }
+        assert checked > 40
+    }
+}
+
+test "selecting a divided word selects its letters and not its hyphen (what is drawn waits)" {
+    let r = no_bar(36, 40, ENGLISH)
+    let found = false
+    for l in lines_of(mut r, 0) {
+        if !l.hyphen { continue }
+        found = true
+        // The text holds the word whole.
+        let at = l.row.doc.end.to_u64()
+        let word = r.app.doc.text[word_start(r.app.doc.text, at)..word_end(r.app.doc.text, at)].clone()
+        assert !word.contains("-") && word.len() > 4
+        // So does what is copied.
+        r.app.selection = .Some(carrel_core.Span { start: word_start(r.app.doc.text, at).to_u32(), end: word_end(r.app.doc.text, at).to_u32() })
+        r.app.copy_selection()
+        assert carrel.pointer.copied(mut r) == .Some(word)
+    }
+    assert found
+}
+
+test "a search finds a word whether or not it is divided" {
+    // A match is a range of a text that holds no hyphen, so the same word is
+    // found at a width that divides it and at one that does not.
+    let r = no_bar(36, 40, ENGLISH)
+    let at: Option<u64> = .None
+    for l in lines_of(mut r, 0) { if l.hyphen && at is .None { at = .Some(l.row.doc.end.to_u64()) } }
+    assert at is .Some(_)
+    let split = at ?? 0
+    let (from, to) = (word_start(r.app.doc.text, split), word_end(r.app.doc.text, split))
+    let word = r.app.doc.text[from..to].clone()
+    let hit = r.app.doc.search(word, true)
+    assert hit.ranges[0] == carrel_core.Span { start: from.to_u32(), end: to.to_u32() }
+    assert no_bar(120, 40, ENGLISH).app.doc.search(word, true).ranges == hit.ranges
+}
+
+test "the settings pane changes it and writes it down" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = no_bar(36, 40, ENGLISH)
+            r.app.config_dir = .Some(d.clone())
+            assert divisions(mut r, 0) > 0
+
+            let _ = r.go(.SettingsToggle)
+            let rows = settings_rows(r.app)
+            let at: Option<u64> = .None
+            for i in 0..rows.len() { if rows[i].key == .Hyphenate { at = .Some(i) } }
+            assert at is .Some(_)
+            let i = at ?? 0
+            assert rows[i].value == "on"
+            let _ = r.act(.SettingsPickAt(i.to_u32()))
+
+            assert !r.app.hyphenate
+            assert settings_rows(r.app)[i].value == "off"
+            // The page wrapped again at once.
+            assert divisions(mut r, 0) == 0
+            assert carrel_state.config.load_all_in(d).hyphenate == .Some(false)
+        }?
+    }
+}
+
+test "plain and rendered output never carry a hyphen that is not in the text" {
+    provide { carrel_state.RealDisk } {
+        // Output that leaves the window is text that someone will read, search or
+        // paste.
+        let doc = carrel_core.Document.parse(ENGLISH)
+        assert !ENGLISH.contains("-")
+        for out in [carrel.plain.render(doc, 36), carrel.ansi.render_with(doc, 36, true), carrel.ansi.render_with(doc, 36, false)] {
+            assert !out.contains("-")
+            // Nor was a word divided in silence: each is whole on some line.
+            for word in ENGLISH.split_whitespace() { assert out.contains(word) }
+        }
+    }
+}
+
+/// The resize rule over prose that gets divided. The row after a divided one
+/// starts inside a word, so the anchor can be there, and must come back to it.
+test "the reader does not move on resize when words are divided" {
+    provide { carrel_state.RealDisk } {
+        let src = "$ENGLISH\n\n$ENGLISH\n\n- $ENGLISH\n"
+        let rng = std.rand.seeded(4)
+        for _ in 0..256u64 {
+            let scroll = rng.below(30).to_i32()
+            let w1 = between(mut rng, 12, 120)
+            let w2 = between(mut rng, 12, 120)
+            let h = between(mut rng, 6, 40)
+            let r = carrel.fixture.reader(src, w1, h)
+            let _ = r.go(.Scroll(.Line, scroll))
+            let before = r.app.view.anchor
+            assert carrel.pointer.top_row(mut r).start == before
+            r.app.on_resize(mut r.words, w2, h)
+            assert r.app.view.anchor == before
+            assert carrel.pointer.top_row(mut r).start <= before
+            r.app.on_resize(mut r.words, w1, h)
+            assert carrel.pointer.top_row(mut r).start == before
+        }
+    }
+}
+
+/// Every way a document arrives must wrap it the same way: those that open one
+/// must not leave plain rows until the first resize.
+test "a document opened later is hyphenated like one opened first" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let path = carrel.temp.at(d, "prose.md")
+            carrel.temp.put(path, std.bytes.of_str(ENGLISH))?
+            let opened = no_bar(36, 40, "x")
+            opened.app.open_path(mut opened.words, path)?
+            assert divisions(mut opened, 0) > 0
+            let first = no_bar(36, 40, ENGLISH)
+            let want = spans_of(mut first)
+            assert spans_of(mut opened) == want
+
+            // A reload and a growing pipe.
+            let piped = carrel.fixture.named("(stdin)", "x", 36, 40)
+            piped.app.breadcrumb = false
+            piped.app.on_resize(mut piped.words, 36, 40)
+            piped.app.reload_from(mut piped.words, ENGLISH)
+            assert spans_of(mut piped) == want
+
+            // The built-in document is English too.
+            let welcome = carrel.fixture.reader("x", 36, 40)
+            welcome.app.open_welcome(mut welcome.words)
+            let any: u64 = 0
+            for i in 0..welcome.app.doc.block_count() { any += divisions(mut welcome, i) }
+            assert any > 0
+        }?
+    }
+}

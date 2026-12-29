@@ -1,0 +1,277 @@
+/// What an action does to the file list.
+namespace carrel.app
+
+priv const TOP_FOLDER: str = "already at the top folder"
+
+/// Every action of the file list, and then one clamp of its scrolling, which so
+/// cannot be forgotten by one of them.
+fn App.home_update(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Outcome needs { carrel_state.Disk } {
+    let height = app.home_list_height()
+    let out = if action is .Do(i) { app.home_intent(mut words, i) } else { .Idle }
+    if app.is_home() {
+        app.home.clamp_scroll(height.to_u64())
+        app.home.clamp_picker_scroll(app.cols, app.pane_rows())
+    }
+    out
+}
+
+/// The rows the list has.
+fn App.home_list_height(app: App) -> u16 {
+    let (_, height) = carrel.home.list_geometry(app.cols, app.rows, app.hints, app.home.resume_shown())
+    height
+}
+
+/// List another folder, showing what is known of it until the loop has walked
+/// it. The loop walks whatever `home.root` has become.
+fn App.list_folder(mut app: App, root: [u8]) needs { carrel_state.Disk } {
+    let cached: Vec<carrel_state.scan.Entry> = []
+    if app.cache_dir is .Some(dir) { cached = carrel_state.scan.load_cache_in(dir, root) }
+    app.home.set_root(root, move cached)
+}
+
+/// Go to a folder. It does not become the one carrel opens with: choosing does
+/// that, and walking about does not.
+fn App.go_to_root(mut app: App, root: [u8]) needs { carrel_state.Disk } {
+    if carrel_state.is_dir(root) { app.list_folder(root) } else {
+        app.home.note = .Some("not a folder: ${std.text.from_utf8_lossy(root)}")
+    }
+}
+
+/// Open a file of the list, or say in the list why it will not open.
+fn App.open_from_home(mut app: App, mut words: hyphen.Hyphenators, path: [u8]) -> bool needs { carrel_state.Disk } {
+    match try app.open_path(mut words, path) {
+        .Ok(_) => true,
+        .Err(e) => {
+            app.home.note = .Some(cannot_open_note(app.home.root, path, e))
+            false
+        },
+    }
+}
+
+fn App.home_intent(mut app: App, mut words: hyphen.Hyphenators, i: carrel_state.intent.Intent) -> Outcome
+    needs { carrel_state.Disk } {
+    match i {
+        .Quit => return .Quit,
+        .HelpToggle => app.help = .Some(Help {}),
+        .HomeOpen => {
+            if app.home.mode is .Search {
+                // With what was searched for as the search in it, at its first
+                // match.
+                if app.home.hit_selected >= app.home.hits.len() { return .Idle }
+                let path = app.home.hits[app.home.hit_selected].path.clone()
+                let query = app.home.query.clone()
+                if !app.open_from_home(mut words, path) { return .Redraw }
+                app.matches = .Some(app.doc.search(query, true))
+                return update(mut app, mut words, .Do(.MatchStep(1)))
+            }
+            let .Some(path) = app.home.selected_path() else { return .Idle }
+            let _ = app.open_from_home(mut words, path)
+        },
+        .HomeResume(at) => {
+            if at >= app.home.resume.len() { return .Idle }
+            let path = app.home.resume[at].path.clone()
+            let _ = app.open_from_home(mut words, path)
+        },
+        .HomeOpenResults => {
+            if !(app.home.mode is .Search) { return .Idle }
+            if app.home.hits.is_empty() {
+                app.home.note = .Some("no results — type to search")
+                return .Redraw
+            }
+            let root = app.home.root.clone()
+            let query = app.home.query.clone()
+            let hits = app.home.hits.clone()
+            app.open_results(mut words, root, query, hits, app.home.grep_capped)
+        },
+        .HomeUp => {
+            let .Some(up) = app.home.parent() else {
+                app.home.note = .Some(TOP_FOLDER)
+                return .Redraw
+            }
+            app.go_to_root(up)
+        },
+        .HomeCrumb(at) => {
+            let crumbs = carrel.home.crumbs_in(app.home.root, app.user_home)
+            // The one we are in would only scan it again and go to the top.
+            if at >= crumbs.len() || crumbs[at].path == app.home.root { return .Idle }
+            app.go_to_root(crumbs[at].path)
+        },
+        .HomeSort => {
+            app.home.cycle_sort()
+            let sort = app.home.sort
+            app.home.note = .Some("sorted ${sort.label()}")
+            if app.config_dir is .Some(dir) { app.keep_setting(try carrel_state.config.save_sort_in(dir, sort.name())) }
+        },
+        .HomeSelect(at) => app.home.select(at),
+        .HomeMove(n) => match app.home.mode {
+            .Search => app.home.hit_selected = carrel.home.stepped(app.home.hit_selected, n, app.home.hits.len()),
+            .Picker => {
+                app.home.picker.selected = carrel.home.stepped(app.home.picker.selected, n, app.home.picker.roots.len())
+            },
+            .Filter | .Normal => app.home.move_by(n),
+        },
+        .HomePage(n) => {
+            let page = std.num.max(app.home_list_height(), 1).to_i32()
+            app.home.move_by(if n < 0 { -page } else { page })
+        },
+        .HomeGo(.First) => app.home.go_first(),
+        .HomeGo(.Last) => app.home.go_last(),
+        .HomeNormalMode | .PickerCancel => app.home.mode = .Normal,
+        .HomeFilterMode => app.home.mode = .Filter,
+        .HomeSearchMode => {
+            app.home.mode = .Search
+            app.home.query = ""
+            app.forget_hits()
+        },
+        .HomeKey(k) => return match app.home.mode {
+            .Search => app.query_key(k),
+            .Picker => app.picker_key(k),
+            .Filter | .Normal => app.filter_key(k),
+        },
+        .PickerOpen => {
+            // On the folder carrel was started in, which is where they are, and
+            // not on the last one that was read.
+            let start = app.launch_dir ?? app.home.root
+            app.home.picker.browsing = if carrel_state.is_dir(start) { start.clone() } else { app.home.root.clone() }
+            app.home.picker.typed = ""
+            app.home.picker.selected = 0
+            app.home.picker.top = 0
+            app.relist_picker()
+            app.home.mode = .Picker
+        },
+        .PickerSelect(at) => app.home.picker.selected = std.num.min(at, app.home.picker.roots.len().saturating_sub(1)),
+        .PickerDescend => {
+            if !(app.home.mode is .Picker) || !app.home.picker_descend(app.cwd, app.user_home) { return .Idle }
+        },
+        .PickerUp => if !(app.home.mode is .Picker) || !app.home.picker_up(app.cwd, app.user_home) { return .Idle },
+        .PickerChoose => return app.choose_folder(),
+        // The rest were answered in `update`, or are about a page.
+        _ => return .Idle,
+    }
+    .Redraw
+}
+
+fn App.relist_picker(mut app: App) needs { carrel_state.Disk } { app.home.relist_picker(app.cwd, app.user_home) }
+
+/// The highlighted folder, or what was typed when nothing matched it, becomes
+/// the one that is listed, now and from now on, and a place to come back to.
+fn App.choose_folder(mut app: App) -> Outcome needs { carrel_state.Disk } {
+    let typed = carrel_core.text.trimmed(app.home.picker.typed).clone()
+    let chosen: Vec<u8> = []
+    if app.home.picker.selected < app.home.picker.roots.len() {
+        chosen = app.home.picker.roots[app.home.picker.selected].clone()
+    } else {
+        if typed.is_empty() { return .Idle }
+        chosen = carrel.home.expand_typed_in(typed, app.user_home)
+    }
+    // Whole and plain. Kept as `sub/leaf` it was a folder that had gone, once
+    // carrel was started somewhere else.
+    let root = carrel_state.wiki.fold_lexically(carrel_state.path.join(app.cwd, chosen))
+    if !carrel_state.is_dir(root) {
+        app.home.note = .Some("not a folder: ${std.text.from_utf8_lossy(root)}")
+        return .Redraw
+    }
+    let failed: Option<carrel_state.Fault> = .None
+    if app.config_dir is .Some(dir) {
+        match try remember_folder(dir, root) {
+            .Ok(_) => {},
+            .Err(e) => failed = .Some(e),
+        }
+    }
+    app.home.places.retain({ p => p != root })
+    let _ = try app.home.places.insert(0, root.clone())
+    app.home.places.truncate(carrel_state.config.PLACE_CAP)
+    app.list_folder(root)
+    // It holds for this run all the same.
+    if failed is .Some(e) { app.home.note = .Some("could not remember that folder: ${e.text}") }
+    .Redraw
+}
+
+priv fn remember_folder(dir: [u8], root: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.config.save_root_in(dir, root)?
+    carrel_state.config.add_place_in(dir, root)?
+}
+
+/// Forget what a search of the files found. The loop starts another when the
+/// query has changed.
+fn App.forget_hits(mut app: App) {
+    app.home.hits = []
+    app.home.hit_selected = 0
+    app.home.grep_done = false
+    app.home.grep_capped = false
+}
+
+/// Whether `k` changes what is typed, and so puts a note away.
+priv fn edits(k: carrel_state.intent.SearchKey) -> bool { !(k is .Accept | .Recall(_)) }
+
+/// In all three inputs Escape clears what was typed, and only then leaves.
+fn App.query_key(mut app: App, k: carrel_state.intent.SearchKey) -> Outcome {
+    if !edits(k) { return .Idle }
+    app.home.note = .None
+    match k {
+        .Char(c) => app.home.query.push_char(c),
+        .Cancel => {
+            if app.home.query.is_empty() {
+                app.home.mode = .Normal
+            } else {
+                app.home.query = ""
+                app.home.hit_selected = 0
+            }
+            app.home.hits = []
+            return .Redraw
+        },
+        _ => erase_input(mut app.home.query, k, false),
+    }
+    app.forget_hits()
+    .Redraw
+}
+
+fn App.filter_key(mut app: App, k: carrel_state.intent.SearchKey) -> Outcome {
+    if !edits(k) { return .Idle }
+    app.home.note = .None
+    match k {
+        .Char(c) => app.home.filter.push_char(c),
+        .Cancel => {
+            if app.home.filter.is_empty() {
+                app.home.mode = .Normal
+                return .Redraw
+            }
+            app.home.filter = ""
+        },
+        _ => erase_input(mut app.home.filter, k, false),
+    }
+    app.home.refilter()
+    .Redraw
+}
+
+/// Typing in the folder chooser is its own, and never reaches the filter under
+/// it.
+fn App.picker_key(mut app: App, k: carrel_state.intent.SearchKey) -> Outcome needs { carrel_state.Disk } {
+    let empty = app.home.picker.typed.is_empty()
+    match k {
+        .Char(c) => app.home.picker.typed.push_char(c),
+        .Accept | .Recall(_) => return .Idle,
+        .Cancel => {
+            if empty {
+                app.home.mode = .Normal
+                return .Redraw
+            }
+            app.home.picker.typed = ""
+        },
+        // With nothing to erase, Backspace goes up a folder. The two others only
+        // ever edit.
+        .Backspace => {
+            if empty {
+                if !app.home.picker_up(app.cwd, app.user_home) { app.home.note = .Some(TOP_FOLDER) }
+                return .Redraw
+            }
+            erase_input(mut app.home.picker.typed, k, true)
+        },
+        .DeleteWord | .Clear => {
+            if empty { return .Idle }
+            erase_input(mut app.home.picker.typed, k, true)
+        },
+    }
+    app.relist_picker()
+    .Redraw
+}

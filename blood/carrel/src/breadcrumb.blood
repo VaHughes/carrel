@@ -1,0 +1,56 @@
+/// What the heading bar says: the sections the top of the page is in, cut to
+/// fit.
+namespace carrel.breadcrumb
+
+/// Between two sections. Paint and the arithmetic here must agree on its cost.
+pub const SEP: str = " ▸ "
+/// In place of the outer sections there was no room for.
+pub const ELLIPSIS: str = "… ▸ "
+
+@derive(Eq, Show)
+pub struct Segment { pub heading: carrel_core.NodeId, pub text: str }
+
+/// No segments: the bar is there, for its height must not change while
+/// scrolling, and the page is above the first heading.
+@derive(Eq, Show)
+pub struct Crumb {
+    /// Outermost first.
+    pub segments: Vec<Segment>,
+    /// Outer ones were dropped, and `ELLIPSIS` leads.
+    pub elided: bool,
+}
+
+/// The bar for the top row, in `width` cells; `None` when there is no bar.
+pub fn of(app: carrel.app.App, width: u16) -> Option<Crumb> {
+    if !app.band() { return .None }
+    let top = app.top_block()
+    let segments: Vec<Segment> = []
+    if top.raw.to_u64() >= app.doc.block_count() { return .Some(Crumb { segments: segments, elided: false }) }
+    let node = app.doc.node_for_block(top)
+    // A heading that shows right under the bar is not said twice. When only the
+    // blank row under it shows, it is off the page, and is said.
+    let shows = app.view.scroll_row < app.layout.row_start(top) + app.layout.content_height(app.doc, top)
+    for id in app.doc.section_path(node.doc.start) {
+        if id == node.id && shows { continue }
+        let n = app.doc.node(id)
+        segments.push(Segment { heading: id, text: app.doc.text[n.doc.start.to_u64()..n.doc.end.to_u64()].clone() })
+    }
+    // The outermost goes first: the nearest section is the one a lost reader
+    // needs.
+    let elided = false
+    while segments.len() > 1 && cells(segments, elided) > width.to_u32() {
+        let _ = try segments.remove(0)
+        elided = true
+    }
+    .Some(Crumb { segments: segments, elided: elided })
+}
+
+priv fn cells(segments: [Segment], elided: bool) -> u32 {
+    let sep = carrel_core.layout.display_width(SEP).to_u32()
+    let all = if elided { carrel_core.layout.display_width(ELLIPSIS).to_u32() } else { 0 }
+    for i in 0..segments.len {
+        if i > 0 { all += sep }
+        all += carrel_core.layout.display_width(segments[i].text).to_u32()
+    }
+    all
+}

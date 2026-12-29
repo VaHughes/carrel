@@ -1,0 +1,152 @@
+/// Collapsed sections that stay collapsed: across closing the document, and
+/// across the file being rewritten under the reader. From tests/folds.rs.
+namespace carrel.app
+
+priv const SRC: str = "# Plan\n\nintro\n\n## Setup\n\nsetup body\n\n## Rollout\n\nrollout body\n\n<details>\n<summary>The fine print</summary>\n\nhidden words\n\n</details>\n\n## Setup\n\nthe second setup\n"
+
+/// PLAN.md in `dir`, opened with its state kept in `state`.
+priv fn opened(dir: [u8], state: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let r = carrel.fixture.named("x", "x", 80, 30)
+    r.app.state_dir = .Some(state.to_vec())
+    r.app.open_path(mut r.words, carrel.temp.at(dir, "PLAN.md"))?
+    r
+}
+
+priv fn reader(dir: [u8], state: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(carrel.temp.at(dir, "PLAN.md"), std.bytes.of_str(SRC))?
+    opened(dir, state)?
+}
+
+priv fn folded_titles(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in app.doc.nodes {
+        if app.folded.contains(n.id) { out.push(app.doc.text[n.doc.start.to_u64()..n.doc.end.to_u64()].clone()) }
+    }
+    out
+}
+
+/// Where the `nth` heading of level 2 starts.
+priv fn heading(app: App, nth: u64) -> u32 {
+    let at: Vec<u32> = []
+    for n in app.doc.nodes { if n.kind is .Heading(2) { at.push(n.doc.start) } }
+    at[nth]
+}
+
+/// Run `body` with a folder for the document and one for the state.
+priv fn in_two(body: (Vec<u8>, Vec<u8>) -> () fails E) needs { carrel.temp.TestNeeds } fails { carrel_state.Fault, std.sys.IoError, E } {
+    carrel.temp.in_temp { d => carrel.temp.in_temp { s => body(d.clone(), s)? }? }?
+}
+
+test "a document reopens with the sections it was left with" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let r = reader(d, state)?
+            // The SECOND `## Setup`, to prove two headings of one name are told apart.
+            let _ = r.go(.FoldAt(heading(r.app, 2)))
+            let _ = r.go(.FoldAt(heading(r.app, 1)))
+            assert r.app.fold_keys() == ["h:rollout", "h:setup-1"]
+            let rows = r.app.layout.total_rows()
+            // Saves, as leaving any document does.
+            let _ = r.go(.CloseFile)
+
+            let again = reader(d, state)?
+            assert folded_titles(again.app) == ["Rollout", "Setup"]
+            let first = heading(again.app, 0)
+            // The first Setup was never collapsed.
+            for n in again.app.doc.nodes { assert n.doc.start != first || !again.app.folded.contains(n.id) }
+            // And it is laid out that way.
+            assert again.app.layout.total_rows() == rows
+        }?
+    }
+}
+
+test "expanding everything forgets the document" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let r = reader(d, state)?
+            let _ = r.go(.FoldAll)
+            let _ = r.go(.CloseFile)
+            assert carrel_state.exists(carrel.temp.at(state, "folds"))
+
+            let r = reader(d, state)?
+            assert !r.app.folded.is_empty()
+            // The <details> too.
+            assert r.app.folded_details.len() == 1
+            let _ = r.go(.UnfoldAll)
+            let _ = r.go(.CloseFile)
+            let again = reader(d, state)?
+            assert again.app.folded.is_empty() && again.app.folded_details.is_empty()
+        }?
+    }
+}
+
+test "a section that was renamed comes back expanded and the rest stay" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let r = reader(d, state)?
+            let _ = r.go(.FoldAll)
+            let _ = r.go(.CloseFile)
+
+            carrel.temp.put(carrel.temp.at(d, "PLAN.md"), std.bytes.of_str(SRC.replace("## Rollout", "## Shipping")))?
+            let r = opened(d, state)?
+            let titles = folded_titles(r.app)
+            assert !titles.contains("Shipping")
+            assert titles.contains("Plan") && titles.contains("Setup")
+        }?
+    }
+}
+
+/// The agent appends a line to the plan. Every section the reader had closed
+/// used to spring open.
+test "a reload keeps what was collapsed" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let r = reader(d, state)?
+            let _ = r.go(.FoldAt(heading(r.app, 0)))
+            let _ = r.go(.FoldAt(heading(r.app, 1)))
+            let before = folded_titles(r.app)
+            assert before == ["Setup", "Rollout"]
+
+            let more = "A new opening line.\n\n$SRC\nAnd a new last one.\n"
+            carrel.temp.put(carrel.temp.at(d, "PLAN.md"), std.bytes.of_str(more))?
+            r.app.reload(mut r.words)?
+            // Still collapsed, by name, and laid out collapsed.
+            assert folded_titles(r.app) == before
+            let setup = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("setup body") })
+            assert r.app.layout.height(setup) == 0
+        }?
+    }
+}
+
+test "a pipe and a generated page remember nothing" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { state =>
+            let r = carrel.fixture.named("(stdin)", SRC, 80, 30)
+            r.app.state_dir = .Some(state.clone())
+            let _ = r.go(.FoldAll)
+            let _ = r.go(.CloseFile)
+            // No file, no key to save under.
+            assert !carrel_state.exists(carrel.temp.at(state, "folds"))
+        }?
+    }
+}
+
+/// Folding your own section pulls the view to its heading, from the gap row
+/// too. The gap row under a block is anchored at the separator after it, which
+/// asked about the block below the gap, not the one it belongs to.
+test "folding from the gap under a paragraph keeps its heading on top" {
+    provide { carrel_state.RealDisk } {
+        let long = "word ".repeat(200)
+        let r = carrel.fixture.named("f.md", "# Intro\n\nfirst\n\n## A\n\n$long\n\n## B\n\n$long\n\n## C\n\n$long\n", 60, 24)
+        let a = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("A\n") })
+        let p = carrel_core.BlockIdx { raw: a.raw + 1 }
+        let gap = r.app.layout.row_start(p) + r.app.layout.content_height(r.app.doc, p)
+        let _ = r.act(.ScrollTo(gap))
+        // The gap under A's paragraph is on top.
+        assert r.app.view.scroll_row == gap
+        let _ = r.go(.FoldToggle)
+        // A's own section folded, and its heading is the top row.
+        assert folded_titles(r.app) == ["A"]
+        assert r.app.view.scroll_row == r.app.layout.row_start(a)
+    }
+}

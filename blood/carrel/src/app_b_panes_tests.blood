@@ -1,0 +1,334 @@
+/// The information card, and the rule that at most one thing stands over the
+/// page. From the tests of `app.rs`.
+namespace carrel.app
+
+/// A target of a frame that no longer describes the pane does nothing: it
+/// neither ends the program nor opens the wrong row.
+test "a pane row click past the end is inert" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", "# One\n\nbody\n", 60, 20)
+        let _ = r.go(.OutlineToggle)
+        assert r.go(.OutlineJumpAt(99)) == .Idle
+        // The outline stays open.
+        assert r.app.outline is .Some(_)
+        assert r.go(.MarkListJumpAt(0)) == .Idle
+        assert r.go(.BacklinksOpenAt(0)) == .Idle
+        assert r.go(.ForwardOpenAt(0)) == .Idle
+    }
+}
+
+/// A click that a pane swallowed changes nothing at all.
+test "an absorbed click does nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", "# One\n\nbody\n", 60, 20)
+        let before = r.app.view.anchor
+        assert r.act(.Absorb) == .Idle
+        assert r.app.view.anchor == before
+        assert r.app.selection is .None
+    }
+}
+
+priv fn b_info_of(app: App, label: str) -> str needs { carrel_state.Disk } {
+    for row in app.info_rows() { if row.label == label { return row.value.clone() } }
+    "no such row"
+}
+
+test "the info card toggles and counts the document" {
+    provide { carrel_state.RealDisk } {
+        let src = "# Title\n\npara one[^a]\n\n```rust\nlet x;\n```\n\n| t |\n|---|\n| c |\n\n[^a]: note\n"
+        let r = carrel.fixture.named("stats.md", src, 40, 10)
+        assert !r.app.info
+        let _ = r.go(.InfoToggle)
+        assert r.app.info
+        assert b_info_of(r.app, "document") == "stats.md"
+        assert b_info_of(r.app, "headings") == "1"
+        assert b_info_of(r.app, "code blocks") == "1"
+        assert b_info_of(r.app, "tables") == "1"
+        assert b_info_of(r.app, "footnotes") == "1 refs · 1 notes"
+        assert b_info_of(r.app, "bookmarks") == "0"
+        let _ = r.go(.InfoToggle)
+        assert !r.app.info
+    }
+}
+
+test "epoch formats as a civil date" {
+    assert format_epoch(0) == "1970-01-01 00:00 UTC"
+    // Seconds are never shown.
+    assert format_epoch(59) == "1970-01-01 00:00 UTC"
+    assert format_epoch(86_400 * 19_000 + 3_600) == "2022-01-08 01:00 UTC"
+}
+
+/// Everything modal that is up, joined by `+`, read off the fields and NOT
+/// through `App.pane`: what that one forgets still shows here as a second
+/// thing on the screen.
+priv fn b_open_panes(a: App) -> str {
+    let v: Vec<str> = []
+    if a.lightbox is .Some(_) { v.push("lightbox") }
+    if a.notes.pane is .Some(_) || a.notes.draft is .Some(_) { v.push("notes") }
+    if a.menu is .Some(_) { v.push("menu") }
+    if a.help is .Some(_) { v.push("help") }
+    if a.settings is .Some(_) { v.push("settings") }
+    if a.outline is .Some(_) { v.push("outline") }
+    if a.mark_list is .Some(_) { v.push("bookmarks") }
+    if a.backlinks is .Some(_) { v.push("backlinks") }
+    if a.forward is .Some(_) { v.push("forward") }
+    if a.info { v.push("info") }
+    if a.peek is .Some(_) { v.push("peek") }
+    if a.prompt is .Some(_) { v.push("search") }
+    if a.is_home() && a.home.mode is .Picker { v.push("picker") }
+    let out = ""
+    for name in v {
+        if !out.is_empty() { out.push("+") }
+        out.push(name)
+    }
+    out
+}
+
+priv const B_MODAL_DOC: str = "# One\n\nSee [two](two.md) and a note[^n].\n\n![alt](pic.png)\n\n## Two\n\nMore text.\n\n[^n]: the note\n"
+/// The same with the picture first, where Enter opens it.
+priv const B_IMAGE_FIRST: str = "![alt](pic.png)\n\n# One\n\nSee [two](two.md) and a note[^n].\n\n## Two\n\n[^n]: the note\n"
+
+/// A reader with something to show in every pane: headings, a link, an image, a
+/// footnote, a bookmark, and a file on the disk to find links to.
+priv fn b_reader_of(dir: [u8], src: str) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let file = carrel.temp.at(dir, "one.md")
+    carrel.temp.put(file, std.bytes.of_str(src))?
+    let r = carrel.fixture.named(std.text.from_utf8_lossy(file), src, 80, 24)
+    r.app.file = .Some(move file)
+    let _ = r.go(.MarkToggle)
+    r.app.note = .None
+    r
+}
+priv fn b_modal_reader(dir: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    b_reader_of(dir, B_MODAL_DOC)?
+}
+
+/// Put a file list of `dir` behind the document.
+priv fn b_with_list(mut r: carrel.fixture.Rig, dir: [u8]) {
+    r.app.home = carrel.home.Home.new(dir, [])
+    r.app.has_home = true
+}
+
+/// A way to put something modal on the screen, and what `open_panes` calls it.
+@derive(Eq, Show)
+priv struct BOpener { name: str, act: carrel.Action }
+priv fn b_opener(name: str, act: carrel.Action) -> BOpener { BOpener { name: name.clone(), act: act } }
+
+/// Every way there is in the reader, with `mark` a byte of a footnote's mark.
+priv fn b_reader_openers(mark: u32) -> Vec<BOpener> {
+    [
+        b_opener("help", .Do(.HelpToggle)),
+        b_opener("settings", .Do(.SettingsToggle)),
+        b_opener("outline", .Do(.OutlineToggle)),
+        b_opener("bookmarks", .Do(.MarkListToggle)),
+        b_opener("backlinks", .Do(.BacklinksToggle)),
+        b_opener("forward", .Do(.ForwardToggle)),
+        b_opener("info", .Do(.InfoToggle)),
+        b_opener("notes", .Do(.NotesToggle)),
+        b_opener("notes", .Do(.NoteEdit)),
+        b_opener("lightbox", .Do(.ImageOpen(.None))),
+        b_opener("search", .Do(.SearchOpen(.Forward))),
+        b_opener("menu", .MenuOpen { at: (2, 2), byte: .None }),
+        b_opener("peek", .FootnotePeek { at: (2, 2), byte: mark }),
+    ]
+}
+priv fn b_mark_in(r: carrel.fixture.Rig) -> u32 { r.app.doc.footnote_refs()[0].at }
+priv fn b_is_note_edit(a: carrel.Action) -> bool { a is .Do(.NoteEdit) }
+
+/// The information card was painted over the help sheet that had the keys. The
+/// rule it broke is for all: at most one modal thing is up, whatever opens next.
+/// What only opens a pane replaces the one that is up, what also acts on the
+/// page is refused, and nothing is drawn over a note being written. Every opener
+/// is tried against every open pane, so that a new pane has to join.
+test "at most one pane is ever open whatever opens next" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let probe = b_modal_reader(d)?
+            let openers = b_reader_openers(b_mark_in(probe))
+            let tried: u64 = 0
+            let stacked = ""
+            for first in openers {
+                let r = b_modal_reader(d)?
+                let _ = r.act(first.act)
+                assert b_open_panes(r.app) == first.name
+                for second in openers {
+                    if second.name == first.name { continue }
+                    let r = b_modal_reader(d)?
+                    let _ = r.act(first.act)
+                    let _ = r.act(second.act)
+                    // A footnote's box is no pane: whatever comes next closes
+                    // it, and then happens.
+                    let gives_way = first.name == "peek" || (switches(second.act) && !b_is_note_edit(first.act))
+                    let now = b_open_panes(r.app)
+                    if !(if gives_way { now == second.name } else { now == first.name }) { stacked.push("${first.name} and ${second.name}: $now\n") }
+                    tried += 1
+                }
+            }
+            assert tried > 140
+            assert stacked == ""
+        }?
+    }
+}
+
+/// Enter on an image, with no link selected, opens it: so following a link IS an
+/// opener, and `opened_by` must say so or the rule cannot refuse it. With the
+/// information card up it put the image over the card and left that open.
+test "following on an image is an opener the open pane refuses" {
+    provide { carrel.temp.OnDisk } {
+        assert opened_by(.Do(.LinkFollow)) == Option.Some(Opens.Pane(.Lightbox))
+        carrel.temp.in_temp { d =>
+            // With nothing up, the same action opens the image.
+            let r = b_reader_of(d, B_IMAGE_FIRST)?
+            let openers = b_reader_openers(b_mark_in(r))
+            let _ = r.go(.LinkFollow)
+            assert b_open_panes(r.app) == "lightbox"
+
+            let stacked = ""
+            for o in openers {
+                if o.name == "lightbox" || o.name == "peek" { continue }
+                let r = b_reader_of(d, B_IMAGE_FIRST)?
+                let _ = r.act(o.act)
+                assert b_open_panes(r.app) == o.name
+                let _ = r.go(.LinkFollow)
+                let now = b_open_panes(r.app)
+                if now != o.name { stacked.push("${o.name}: $now\n") }
+            }
+            assert stacked == ""
+        }?
+    }
+}
+
+/// Leaving a document, for the file list or for another one, closes every pane
+/// that is about it, and both ways out agree on which those are. The settings
+/// and the help sheet are not about it, and stay. Each way had a list of its
+/// own, and neither was complete.
+test "both ways out of a document close the same panes" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let other = carrel.temp.at(d, "two.md")
+            let probe = b_modal_reader(d)?
+            let openers = b_reader_openers(b_mark_in(probe))
+            carrel.temp.put(other, "# Two\n\ntext\n")?
+            let wrong = ""
+            for o in openers {
+                // A note being written refuses to be left, so it stays too.
+                let note = b_is_note_edit(o.act)
+                let want = if o.name == "help" || o.name == "settings" || note { o.name.clone() } else { "" }
+                for to_list in [true, false] {
+                    let r = b_modal_reader(d)?
+                    b_with_list(mut r, d)
+                    let _ = r.act(o.act)
+                    assert b_open_panes(r.app) == o.name
+                    if note {
+                        // That it refuses has a test of its own.
+                        let _ = r.app.close_file()
+                        let _ = (try r.app.open_path(mut r.words, other)).is_ok()
+                    } else if to_list {
+                        let _ = r.app.close_file()
+                        assert r.app.is_home()
+                    } else {
+                        r.app.open_path(mut r.words, other)?
+                    }
+                    let now = b_open_panes(r.app)
+                    if now != want { wrong.push("${o.name}, to the list $to_list: $now\n") }
+                }
+            }
+            assert wrong == ""
+        }?
+    }
+}
+
+/// Only its own keys end a note being written, to save it or on purpose not to.
+/// No action reaches a way out with one up today; the ways out refuse by
+/// themselves and do not trust every later caller. The draft and the document
+/// stay as they were, and the reader is told why.
+test "a note being written is never left behind" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let other = carrel.temp.at(d, "two.md")
+            carrel.temp.put(other, "# Two\n\ntext\n")?
+            for to_list in [true, false] {
+                let r = b_modal_reader(d)?
+                b_with_list(mut r, d)
+                let _ = r.go(.NoteEdit)
+                for c in "half a thought".chars() { let _ = r.go(.NoteInput(.Char(c))) }
+                let text = r.app.doc.text.clone()
+                if to_list {
+                    assert r.app.close_file() == .Redraw
+                    assert !r.app.is_home()
+                } else {
+                    assert (try r.app.open_path(mut r.words, other)).is_err()
+                }
+                assert r.app.doc.text == text
+                let draft = if r.app.notes.draft is .Some(n) { n.text.clone() } else { "dropped" }
+                assert draft == "half a thought"
+                assert (r.app.note ?? "").contains("note")
+            }
+        }?
+    }
+}
+
+/// The file list's half: each pane gives way to the next, and only one is up.
+test "on the home screen too one pane gives way to the next" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let openers = [
+                b_opener("help", .Do(.HelpToggle)),
+                b_opener("settings", .Do(.SettingsToggle)),
+                b_opener("picker", .Do(.PickerOpen)),
+                b_opener("menu", .MenuOpen { at: (2, 2), byte: .None }),
+            ]
+            let stacked = ""
+            for first in openers {
+                for second in openers {
+                    if first.name == second.name { continue }
+                    let r = carrel.fixture.at_home(d, [], 80, 24)
+                    let _ = r.act(first.act)
+                    assert b_open_panes(r.app) == first.name
+                    let _ = r.act(second.act)
+                    let now = b_open_panes(r.app)
+                    if now != second.name { stacked.push("${first.name} and ${second.name}: $now\n") }
+                }
+            }
+            assert stacked == ""
+        }?
+    }
+}
+
+/// The `⌂` and `q quit` of the status row can be clicked beside a list, and both
+/// leave the document. The pane must not follow: it covered the file list, took
+/// its keys, and described a document that was not open.
+test "going home leaves the documents panes behind" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let openers = [
+                b_opener("info", .Do(.InfoToggle)),
+                b_opener("forward", .Do(.ForwardToggle)),
+                b_opener("backlinks", .Do(.BacklinksToggle)),
+                b_opener("bookmarks", .Do(.MarkListToggle)),
+            ]
+            let ways: [carrel_state.intent.Intent; 2] = [.CloseFile, .GoHome]
+            for o in openers {
+                for leave in ways {
+                    let r = b_modal_reader(d)?
+                    b_with_list(mut r, d)
+                    let _ = r.act(o.act)
+                    assert b_open_panes(r.app) == o.name
+                    let _ = r.go(leave)
+                    assert r.app.is_home()
+                    assert b_open_panes(r.app) == ""
+                }
+            }
+        }?
+    }
+}
+
+/// What makes its own actions can name a byte that an empty document does not
+/// have. The menu opens as the global one.
+test "a menu at a byte of an empty document opens without a panic" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("", 80, 24)
+        let _ = r.act(.MenuOpen { at: (4, 5), byte: .Some(0) })
+        assert r.app.menu is .Some(_)
+    }
+}

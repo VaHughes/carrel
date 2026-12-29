@@ -1,0 +1,262 @@
+/// What is typed and pasted, and searching.
+namespace carrel.app
+
+/// Every cluster of `s` as where it starts, and the end.
+priv fn cluster_starts(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while at < s.len() {
+        out.push(at)
+        at = carrel_core.grapheme.next(s, at)
+    }
+    out.push(s.len())
+    out
+}
+
+/// Where Ctrl-W cuts `before`: back over blanks, and then over a word. In whole
+/// clusters, as Backspace erases.
+///
+/// In a `path` a `/` ends a word too. A path has no blanks, and all of it would
+/// go: `~/notes/drafts/` becomes `~/notes/`, whose folders are then listed.
+pub fn rubout_start(before: str, path: bool) -> u64 {
+    let starts = cluster_starts(before)
+    let i = starts.len() - 1
+    while i > 0 && ends_word(before[starts[i - 1]..starts[i]], path) { i -= 1 }
+    while i > 0 && !ends_word(before[starts[i - 1]..starts[i]], path) { i -= 1 }
+    starts[i]
+}
+
+priv fn ends_word(cluster: str, path: bool) -> bool { carrel_core.text.is_blank(cluster) || path && cluster == "/" }
+
+/// One of the three keys that erase, in an input whose cursor is at its end.
+/// Every such input comes here, so that none of them does one key otherwise.
+fn erase_input(mut input: str, k: carrel_state.intent.SearchKey, path: bool) {
+    match k {
+        .Backspace => {
+            let starts = cluster_starts(input)
+            if starts.len() > 1 { input = input[..starts[starts.len() - 2]].clone() }
+        },
+        .DeleteWord => input = input[..rubout_start(input, path)].clone(),
+        .Clear => input = "",
+        .Char(_) | .Accept | .Cancel | .Recall(_) => {},
+    }
+}
+
+/// Search for what is in the prompt. A phrase that is seen on one line may be
+/// broken over two in the source, so a blank matches any.
+fn App.rerun_search(mut app: App) {
+    let .Some(p) = app.prompt else { return }
+    app.matches = if p.input.is_empty() { .None } else { .Some(app.doc.search(p.input, true)) }
+}
+
+fn App.search_key(mut app: App, mut words: hyphen.Hyphenators, k: carrel_state.intent.SearchKey) -> Outcome
+    needs { carrel_state.Disk } {
+    let .Some(p) = std.Option.take(mut app.prompt) else { return .Idle }
+    match k {
+        .Recall(dir) => {
+            let found = app.search_history.recall(p.input, dir)
+            if found is .None {
+                app.prompt = .Some(move p)
+                return .Idle
+            }
+            p.input = found ?? ""
+        },
+        .Char(c) => {
+            app.search_history.stop_browsing()
+            p.input.push_char(c)
+        },
+        .Backspace | .DeleteWord | .Clear => {
+            app.search_history.stop_browsing()
+            erase_input(mut p.input, k, false)
+        },
+        .Accept => {
+            app.search_history.record(p.input)
+            if app.matches is .Some(m) && !m.ranges.is_empty() {
+                return update(mut app, mut words, .Do(.MatchStep(if p.dir is .Forward { 1 } else { -1 })))
+            }
+            return .Redraw
+        },
+        // Back to where it began.
+        .Cancel => {
+            app.search_history.stop_browsing()
+            app.matches = .None
+            app.view.set_anchor(p.saved)
+            app.restore_view(mut words)
+            return .Redraw
+        },
+    }
+    app.prompt = .Some(move p)
+    app.rerun_search()
+    .Redraw
+}
+
+/// Where the current match starts.
+fn App.match_byte(app: App) -> Option<u32> {
+    let m = app.matches?
+    let i = m.current?
+    if i < m.ranges.len() { .Some(m.ranges[i].start) } else { .None }
+}
+
+/// Go `n` matches on, and say so when that goes round an end. The first step is
+/// onto the first match, or going back onto the last.
+fn App.match_step(mut app: App, mut words: hyphen.Hyphenators, n: i32) -> Outcome {
+    app.following = false
+    let .Some(m) = std.Option.take(mut app.matches) else { return .Idle }
+    let len = m.ranges.len().to_i64()
+    if len == 0 {
+        app.matches = .Some(move m)
+        return .Idle
+    }
+    let at = if n >= 0 { 0 } else { len - 1 }
+    if m.current is .Some(i) {
+        // Less than once round, however large the count.
+        let to = i.to_i64() + n.to_i64() % len
+        at = wrapped(to, len)
+        if to != at { app.note = .Some(if n >= 0 { "wrapped round to the start" } else { "wrapped round to the end" }) }
+    }
+    m.current = .Some(at.to_u64())
+    let byte = m.ranges[at.to_u64()].start
+    app.matches = .Some(move m)
+    let h = app.text_h()
+    app.reveal_byte(mut words, byte, h, .Middle)
+    .Redraw
+}
+
+// --- pasting ---
+
+/// Put a paste into the input that shows, as one edit. A line break in it is
+/// never Enter, and what is pasted over the page is never commands.
+pub fn paste_input(mut app: App, mut words: hyphen.Hyphenators, text: str) -> Outcome needs { carrel_state.Disk } {
+    if app.blocked_pane() is .Some(_) { return .Idle }
+    if app.notes.draft is .Some(_) {
+        carrel.notes.paste(mut app, text)
+        return .Redraw
+    }
+    if app.is_home() { return paste_on_home(mut app, mut words, text) }
+    app.paste_filter(mut words, text)
+}
+
+/// The first line of a paste with anything on it, fit for an input: 256
+/// characters at most, and whole clusters.
+priv fn pasted_line(text: str) -> str {
+    let max: u64 = 256
+    let out = ""
+    let n: u64 = 0
+    let at: u64 = 0
+    // The first line that is not blank.
+    let from: u64 = 0
+    while from < text.len() {
+        let end = std.num.min(std.text.find_byte_in(text, from, text.len(), '\n'), std.text.find_byte_in(text, from, text.len(), '\r'))
+        if !carrel_core.text.is_blank(text[from..end]) {
+            text_head(text[from..end], max + 1, mut out)
+            break
+        }
+        from = end + 1
+    }
+    // The character past the limit was kept to see whether it joins the last.
+    while at < out.len() {
+        let next = carrel_core.grapheme.next(out, at)
+        n += std.text.char_count(out[at..next])
+        if n > max { break }
+        at = next
+    }
+    out[..at].clone()
+}
+
+/// The first `n` characters of `line` that an input can hold.
+priv fn text_head(line: str, n: u64, mut out: str) {
+    let left = n
+    let at: u64 = 0
+    while at < line.len() && left > 0 {
+        let c = carrel_core.text.scalar_at(line, at)
+        at += c.len
+        if c.c != '\t' && carrel.notes.is_control(c.c) { continue }
+        out.push_char(if c.c == '\t' { std.text.Char(' ') } else { std.text.Char(c.c) })
+        left -= 1
+    }
+}
+
+/// `s` without its last character, and that.
+priv struct Split { head: str, last: std.text.Char }
+
+priv fn split_last(s: str) -> Option<Split> {
+    if s.is_empty() { return .None }
+    let at = std.text.floor_char_boundary(s, s.len() - 1)
+    .Some(Split { head: s[..at].clone(), last: std.text.Char(carrel_core.text.scalar_at(s, at).c) })
+}
+
+/// Paste into the search, the help sheet or the outline. The last character goes
+/// the way of a typed one, so that what follows typing follows this, once.
+fn App.paste_filter(mut app: App, mut words: hyphen.Hyphenators, text: str) -> Outcome needs { carrel_state.Disk } {
+    let pane = app.pane()
+    if pane is .None { return .Idle }
+    let .Some(typed) = split_last(pasted_line(text)) else { return .Idle }
+    let key: carrel_state.intent.SearchKey = .Char(typed.last)
+    let action: carrel.Action = match pane {
+        .Some(.Search) => {
+            if std.Option.take(mut app.prompt) is .Some(p) {
+                p.input.push(typed.head)
+                app.prompt = .Some(move p)
+            }
+            .Do(.SearchKey(key))
+        },
+        .Some(.Help) => {
+            if std.Option.take(mut app.help) is .Some(h) {
+                h.filter.push(typed.head)
+                app.help = .Some(move h)
+            }
+            .HelpKey(key)
+        },
+        .Some(.Outline) => {
+            if std.Option.take(mut app.outline) is .Some(o) {
+                o.filter.push(typed.head)
+                app.outline = .Some(move o)
+            }
+            .Do(.OutlineKey(key))
+        },
+        _ => return .Idle,
+    }
+    update(mut app, mut words, action)
+}
+
+/// Text pasted, or a file dropped, onto the file list. Where that takes typing
+/// it is typing. Otherwise it is a path: a document opens, at its line if it
+/// names one, and a folder is listed.
+pub fn paste_on_home(mut app: App, mut words: hyphen.Hyphenators, text: str) -> Outcome needs { carrel_state.Disk } {
+    if app.menu is .Some(_) || app.settings is .Some(_) || app.blocked_pane() is .Some(_) { return .Idle }
+    if app.help is .Some(_) { return app.paste_filter(mut words, text) }
+    if !app.is_home() { return .Idle }
+    if !(app.home.mode is .Normal) {
+        // As one edit: a character at a time narrowed the whole list for each.
+        let .Some(typed) = split_last(pasted_line(text)) else { return .Idle }
+        match app.home.mode {
+            .Search => app.home.query.push(typed.head),
+            .Picker => app.home.picker.typed.push(typed.head),
+            .Filter | .Normal => app.home.filter.push(typed.head),
+        }
+        return update(mut app, mut words, .Do(.HomeKey(.Char(typed.last))))
+    }
+    let root = app.home.root.clone()
+    let .Some(pasted) = carrel.cli.pasted_path(text, root, app.user_home) else {
+        app.set_note("that does not look like a file or a folder")
+        return .Redraw
+    }
+    let path = std.bytes.of_str(pasted)
+    // A bare name is one in the folder that is listed. Folded, so that `..` is
+    // the folder above and not a name in the path.
+    if !carrel_state.path.is_absolute(path) {
+        path = std.bytes.of_str(std.text.from_utf8_lossy(carrel_state.wiki.fold_lexically(carrel_state.path.join(root, path))))
+    }
+    let to = carrel.cli.split_target(path)
+    if carrel_state.is_dir(to.path) {
+        app.list_folder(to.path)
+        return .Redraw
+    }
+    match try app.open_path(mut words, to.path) {
+        .Ok(_) => if to.start is .Some(start) { app.start_at(mut words, start) },
+        .Err(e) => app.set_note(
+            "cannot open ${std.text.from_utf8_lossy(to.path)}: ${carrel_state.text.open_failure_reason(e)}",
+        ),
+    }
+    .Redraw
+}

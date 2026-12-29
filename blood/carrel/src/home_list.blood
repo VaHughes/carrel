@@ -1,0 +1,182 @@
+/// Where the file list and the folder chooser are on the screen, and what a
+/// row of the list says.
+///
+/// Paint draws from these and a click is looked up with them, so each place is
+/// worked out in one function only.
+namespace carrel.home
+
+/// The lamp's width, and the smallest window that shows it.
+pub const SPLASH_W: u16 = 19
+pub const BANNER_MIN_COLS: u16 = 25
+pub const BANNER_MIN_ROWS: u16 = 17
+
+/// Rows of heading above the list's folder line. They give way to files in a
+/// short window.
+pub fn header_rows(cols: u16, rows: u16) -> u16 {
+    if cols >= BANNER_MIN_COLS && rows >= BANNER_MIN_ROWS { 7 } else if rows >= 6 { 1 } else { 0 }
+}
+
+/// How many documents to continue are shown. Their number keys work even when
+/// there is no room for them.
+pub fn visible_resume(cols: u16, rows: u16, resume: u16) -> u16 {
+    if cols >= 32 && rows >= 12 { resume } else { 0 }
+}
+
+/// Rows the documents to continue take: a label, one each, and a blank.
+pub fn resume_band(resume: u16) -> u16 { if resume == 0 { 0 } else { carrel.layout.plus16(resume, 2) } }
+
+/// The file list's first row and its height.
+pub fn list_geometry(cols: u16, rows: u16, hints: bool, resume: u16) -> (u16, u16) {
+    let top = header_rows(cols, rows) + 1 + resume_band(visible_resume(cols, rows, resume))
+    let bottom = carrel.app.pane_rows_of(rows, hints)
+    (top, carrel.layout.less16(bottom, top))
+}
+
+/// The most folders the chooser shows at once.
+pub const PICKER_ROWS: u16 = 12
+
+/// The chooser's box. It hangs from a fixed top edge, taken from its full
+/// height, so the line being typed on stays put as the matches come and go.
+///
+/// `screen_rows` is the height a pane may use (`carrel.app.pane_rows_of`), and
+/// paint and every lookup must pass the same.
+pub fn picker_geometry(cols: u16, screen_rows: u16, entries: u16) -> carrel.Zone {
+    let width = if cols < 60 || screen_rows < 16 { cols } else {
+        std.num.clamp(carrel.layout.less16(cols, 8), 10, 60)
+    }
+    let full = std.num.min(PICKER_ROWS + 3, screen_rows)
+    // One row at least, for saying that no folder matches.
+    let height = std.num.min(carrel.layout.plus16(std.num.max(entries, 1), 3), full)
+    carrel.Zone.new(
+        carrel.layout.less16(cols, width) / 2,
+        carrel.layout.less16(screen_rows, full) / 2,
+        width,
+        height,
+    )
+}
+
+/// The folders that fit a box of this height, under its title and input and
+/// over a blank row.
+pub fn picker_visible(height: u16) -> u16 { carrel.layout.less16(height, 3) }
+
+/// The first item shown of `len` in a window of `height`: where the list was
+/// left, moved only as far as brings the selection into it. So a click never
+/// scrolls the list under the pointer.
+pub fn window_first(top: u64, selected: u64, len: u64, height: u64) -> u64 {
+    if height == 0 || len == 0 { return 0 }
+    let t = std.num.min(top, len.saturating_sub(height))
+    if selected < t { selected } else if selected >= t + height { selected + 1 - height } else { t }
+}
+
+/// A document to go on reading.
+pub struct Resume {
+    pub path: Vec<u8>,
+    /// What the status row said when it was left. It is in the state file, so
+    /// that showing these reads no document.
+    pub percent: u16,
+    pub minutes_left: Option<u64>,
+}
+
+/// How many documents are offered to continue.
+pub const RESUME_ROWS: u64 = 3
+
+/// The row for a remembered position, if it is one to continue: 0% was opened
+/// and not read, and 100% is finished.
+pub fn resume_from(path: [u8], permille: Option<u16>, words: Option<u32>) -> Option<Resume> {
+    let p = permille?
+    if p < 10 || p > 990 { return .None }
+    let left = carrel_state.text.minutes_left((words ?? 0).to_u64(), p.to_f64() / 1000.0)
+    .Some(Resume { path: path.to_vec(), percent: p / 10, minutes_left: left.map({ move m => m.to_u64() }) })
+}
+
+/// The order of the list while nothing is typed.
+@derive(Copy, Eq, Show)
+pub enum Sort {
+    /// Last written first.
+    Newest,
+    /// By path, so that a folder's documents stand together.
+    Name,
+    /// Last read first; then the unread, last written first.
+    Read,
+}
+
+pub fn Sort.next(s: Sort) -> Sort { match s { .Newest => .Name, .Name => .Read, .Read => .Newest } }
+
+/// The word in the config file.
+pub fn Sort.name(s: Sort) -> str { match s { .Newest => "newest", .Name => "name", .Read => "read" } }
+
+pub fn Sort.label(s: Sort) -> str {
+    match s { .Newest => "newest first", .Name => "by name", .Read => "recently read first" }
+}
+
+pub fn sort_from_name(s: str) -> Option<Sort> {
+    let name = std.text.ascii_lower_str(carrel_state.record.trim(s).to_owned())
+    match name {
+        "newest" => .Some(.Newest),
+        "name" => .Some(.Name),
+        "read" => .Some(.Read),
+        _ => .None,
+    }
+}
+
+/// What is remembered of a document in the list.
+@derive(Copy, Eq, Show)
+pub struct Reading {
+    pub permille: u16,
+    /// 0 for the one read last, counting up.
+    pub rank: u32,
+}
+
+/// How long before `now` something was, as a person says it. What is in the
+/// future, by a clock that was wrong, was just now.
+pub fn ago(now: carrel_state.scan.Time, then: carrel_state.scan.Time) -> str {
+    let secs = now.secs - then.secs - (if now.nanos < then.nanos { 1 } else { 0 })
+    if secs < 60 { return "just now" }
+    if secs < 3_600 { return "${secs / 60} min ago" }
+    if secs < 86_400 { return "${secs / 3_600} h ago" }
+    if secs < 604_800 { return "${secs / 86_400} d ago" }
+    if secs < 2_629_800 { return "${secs / 604_800} wk ago" }
+    if secs < 31_557_600 { return "${secs / 2_629_800} mo ago" }
+    "${secs / 31_557_600} y ago"
+}
+
+/// How far a document was read, for its row: nothing before 1%, `read` at 99%.
+pub fn progress_label(permille: u16) -> str {
+    if permille < 10 { "" } else if permille >= 990 { "read" } else { "${permille / 10}%" }
+}
+
+/// The narrowest window whose rows also say when and how far.
+pub const META_MIN_COLS: u16 = 50
+/// The cells of those two columns: how far, a gap, when.
+pub const META_W: u16 = 16
+
+/// The narrowest window that shows a preview beside the list.
+pub const PREVIEW_MIN_COLS: u16 = 100
+
+/// The list's width, and the preview's first column and width; `None` when
+/// there is no room for both.
+pub fn preview_split(cols: u16, wanted: bool) -> Option<(u16, u16, u16)> {
+    if !wanted || cols < PREVIEW_MIN_COLS { return .None }
+    let list = std.num.max(cols.to_u32() * 2 / 5, 56).to_u16()
+    .Some((list, list + 2, cols - list - 3))
+}
+
+/// A preview's text laid out as plain rows of `width` cells.
+pub fn preview_lines(text: str, width: u16) -> Vec<str> {
+    let doc = carrel_core.Document.parse(text)
+    let out: Vec<str> = []
+    for l in carrel_state.record.text_lines(carrel.plain.render(doc, std.num.max(width, 8))) { out.push(l.to_owned()) }
+    out
+}
+
+/// The head of the selected document.
+@derive(Eq, Show)
+pub struct Preview {
+    pub path: Vec<u8>,
+    pub mtime: carrel_state.scan.Time,
+    /// `None` when it could not be read.
+    pub text: Option<str>,
+    /// `text` laid out for `width` cells.
+    pub lines: Vec<str>,
+    pub width: u16,
+}

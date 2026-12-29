@@ -1,0 +1,375 @@
+/// The reading measure: prose binds, wide blocks bleed. Past some ninety
+/// characters the eye loses the start of the next line, so prose stops there
+/// and is centered, while tables, code, formulas and images may use the whole
+/// window. From tests/measure.rs, whose checks of paint against pointer wait
+/// for the renderer.
+namespace carrel.app
+
+priv const MEASURED: str = "The measure is the length of a line of type, and the comfortable one runs to roughly ninety characters; past that the eye loses its place on the return sweep and reading becomes work rather than pleasure."
+priv const USUAL: u16 = carrel_state.config.DEFAULT_MEASURE
+
+priv fn sized(cols: u16, rows: u16, src: str) -> carrel.fixture.Rig { carrel.fixture.reader(src, cols, rows) }
+/// The same without a measure.
+priv fn unbound(cols: u16, rows: u16, src: str) -> carrel.fixture.Rig {
+    let r = sized(cols, rows, src)
+    r.app.max_width = 0
+    r.app.on_resize(mut r.words, cols, rows)
+    r
+}
+
+// --- geometry ---
+
+test "a narrow terminal is untouched by the measure" {
+    // Of 80 columns the scrollbar takes one and the sides two each, which
+    // leaves fewer than the measure.
+    let a = text_size(80, 24, true, false, USUAL, 0)
+    assert a.measure == 75 && a.bleed == 75
+    // Just the plain left pad.
+    assert text_x(80, USUAL, 0) == 2
+}
+
+test "a wide terminal pins prose to the measure and centers it" {
+    let a = text_size(200, 24, true, false, USUAL, 0)
+    assert a.measure == 90 && a.bleed == 195
+    // The left pad and half of what is over.
+    assert text_x(200, USUAL, 0) == 54
+}
+
+test "zero reproduces the pre measure geometry exactly" {
+    let a = text_size(200, 24, true, false, 0, 0)
+    assert a.measure == 195 && a.bleed == 195
+    // Two rows of chrome, and one above and below the text.
+    assert a.height == 20
+    assert text_x(200, 0, 0) == 2
+}
+
+test "a terminal narrower than its own chrome does not underflow" {
+    let a = text_size(1, 1, true, false, USUAL, 0)
+    assert a.measure == 0 && a.bleed == 0 && a.height == 0
+    assert text_x(1, USUAL, 0) == 0
+}
+
+// --- what binds and what bleeds ---
+
+/// The height of the first block at 200 columns with the measure and without
+/// it. The same means the block took no notice of it.
+priv fn two_heights(src: str) -> (u32, u32) {
+    let first = carrel.pointer.block(0)
+    (sized(200, 24, src).app.layout.height(first), unbound(200, 24, src).app.layout.height(first))
+}
+
+test "prose wraps at the measure on a wide terminal" {
+    let (with, without) = two_heights(MEASURED)
+    assert with > without
+}
+
+test "a code block bleeds past the measure" {
+    // 120 columns: wider than the measure, and narrower than the 143 which 200
+    // columns leave right of the centered column's left edge. Code is painted
+    // from there and so wraps there; the whole bleed would put it off the right
+    // side of the window.
+    let src = "```\nlet v = \"${"x".repeat(108)}\";\n```\n"
+    let (with, without) = two_heights(src)
+    assert with == without
+    assert sized(200, 24, src).app.block_span_x(carrel.pointer.block(0)) == Extent { x: 54, w: 143 }
+}
+
+test "a table that fits the terminal does not card because prose got narrower" {
+    let src = "| alpha | beta | gamma | delta | epsilon |\n|---|---|---|---|---|\n| a value here | b value here | c value here | d value here | e value |\n"
+    let (with, without) = two_heights(src)
+    assert with == without
+    // It does in a narrow terminal, so the check above can fail.
+    assert sized(40, 24, src).app.layout.height(carrel.pointer.block(0)) > with
+}
+
+test "every node kind is classified by the layout" {
+    // The match there has every kind; this is that both budgets are met.
+    let r = sized(200, 24, "# Heading\n\npara\n\n- item\n\n> quote\n\n```\ncode\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---\n")
+    let (bound, bled) = (false, false)
+    for i in 0..r.app.doc.block_count() {
+        let w = r.app.layout.block_width(r.app.doc.node_for_block(carrel.pointer.block(i)).kind)
+        if w == 90 { bound = true }
+        if w == 195 { bled = true }
+    }
+    assert r.app.text_w() == 90
+    assert bound && bled
+}
+
+// --- the margin outline ---
+
+test "clicking a column still lands on its character with the margin outline (what is drawn waits)" {
+    let src = "# A heading\n\n## Another\n\n$MEASURED"
+    // The outline wants 26 columns to spare, and so shows from about 118.
+    for cols in [130u16, 160, 200] {
+        let r = sized(cols, 24, src)
+        r.app.outline_margin = true
+        r.app.on_resize(mut r.words, cols, 24)
+        let g = r.app.gutter_w()
+        assert g > 0
+        // The text starts right of it.
+        assert text_x(cols, r.app.max_width, g) >= PAD_LEFT + g
+        assert r.app.text_x_now() == text_x(cols, r.app.max_width, g)
+    }
+}
+
+/// A narrow terminal gives up the outline and does not squeeze the measure.
+test "the margin outline gives way before the measure does" {
+    let r = sized(80, 24, "# A heading\n\n$MEASURED")
+    r.app.outline_margin = true
+    r.app.on_resize(mut r.words, 80, 24)
+    assert r.app.gutter_w() == 0
+    let narrow = r.app.text_w()
+    r.app.on_resize(mut r.words, 200, 24)
+    assert r.app.gutter_w() > 0
+    assert r.app.text_w() >= narrow
+    assert r.app.text_w() == USUAL
+}
+
+test "a click left of the centered column is outside the text" {
+    let r = sized(200, 24, MEASURED)
+    let x = text_x(200, USUAL, 0)
+    assert x > 2
+    assert !carrel.pointer.on_text(mut r, x - 1, 1)
+    assert carrel.pointer.on_text(mut r, x, 1)
+}
+
+/// The outline is as tall as the text and not as the terminal: a click on the
+/// status row, inside its columns, is no click on a heading.
+test "a gutter click below the text is not a heading" {
+    // More headings than the text area is tall. With a few, the index would run
+    // off the end of the list and the click be nothing by accident.
+    let src = ""
+    for n in 0..40u64 { src.push("# Section $n\n\nbody $n\n\n") }
+    let r = sized(200, 24, src)
+    r.app.outline_margin = true
+    r.app.on_resize(mut r.words, 200, 24)
+    assert r.app.gutter_w() > 0
+    let col = PAD_LEFT + 1
+    let top = r.app.text_y()
+    assert r.app.margin_row_at(col, top) is .Some(_)
+    assert r.app.margin_row_at(col, top + r.app.text_h()) is .None
+    assert r.app.margin_row_at(col, r.app.rows - 1) is .None
+}
+
+/// A block that bleeds is centered in what the outline leaves, and never over
+/// it.
+test "a wide table never paints over the margin outline (what is drawn waits)" {
+    let cells: Vec<str> = []
+    let rule: Vec<str> = []
+    for i in 0..12u64 {
+        cells.push("column $i")
+        rule.push("---")
+    }
+    let row = std.text.join(cells, " | ")
+    let src = "# One\n\n## Two\n\n## Three\n\n| $row |\n|${std.text.join(rule, "|")}|\n| $row |\n"
+    for cols in [150u16, 160, 200, 240] {
+        let r = sized(cols, 30, src)
+        r.app.outline_margin = true
+        r.app.on_resize(mut r.words, cols, 30)
+        let g = r.app.gutter_w()
+        assert g > 0
+        let tables: u64 = 0
+        for i in 0..r.app.doc.block_count() {
+            let b = carrel.pointer.block(i)
+            if !(r.app.doc.node_for_block(b).kind is .Table { .. }) { continue }
+            tables += 1
+            let at = r.app.block_span_x(b)
+            // It does bleed.
+            assert at.w > r.app.text_w()
+            assert at.x >= side_pad(cols) + g
+            assert at.x + at.w <= cols - 1 - side_pad(cols)
+        }
+        assert tables == 1
+    }
+}
+
+// --- the invariant ---
+
+test "the anchor survives a resize that crosses the measure" {
+    let r = sized(200, 24, "$MEASURED\n\n$MEASURED\n\n$MEASURED\n\n$MEASURED\n")
+    let h = r.app.text_h()
+    r.app.view.scroll_to(r.app.doc, r.app.layout, mut r.words, 6, h)
+    let anchor = r.app.view.anchor
+    // 200 columns are bound by the measure and 60 are not.
+    r.app.on_resize(mut r.words, 60, 24)
+    let top = r.app.top_block()
+    let row = r.app.layout.visual_row_of(r.app.doc, mut r.words, top, anchor, .Right)
+    // The row with the anchor is still the top one.
+    assert r.app.view.scroll_row == r.app.layout.row_start(top) + row
+}
+
+test "a search hit is the same byte bound or unbound" {
+    let hits = sized(200, 24, MEASURED).app.doc.search("measure", false).ranges
+    assert !hits.is_empty()
+    assert hits == unbound(200, 24, MEASURED).app.doc.search("measure", false).ranges
+}
+
+/// What a table's click test stands on: the table does bleed left of the prose
+/// column at every one of these widths.
+test "clicking a wide table lands on the cell under the pointer (what is drawn waits)" {
+    let row = "|"
+    let rule = "|"
+    for c in "ABCDEFGH".chars() {
+        for _ in 0..12u64 { row.push_char(c) }
+        row.push("|")
+        rule.push("------------|")
+    }
+    let src = "# T\n\n$row\n$rule\n$row\n"
+    for cols in [100u16, 140, 160, 200] {
+        let r = sized(cols, 16, src)
+        let at = r.app.block_span_x(carrel.pointer.block(1))
+        assert at.x < text_x(cols, USUAL, 0)
+        // Its first cell is the first thing the pointer finds on its row.
+        let (col, _) = carrel.pointer.cell_of(mut r, r.byte_of("AAAA"))
+        assert col == at.x
+    }
+}
+
+// --- menus, the folder chooser, hidden characters ---
+
+test "every menu row target covers its own label (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        let r = sized(90, 24, "# Head\n\nbody text\n")
+        let _ = r.act(.MenuOpen { at: (4, 3), byte: .None })
+        let idle: u64 = 0
+        let picks: u64 = 0
+        if r.app.menu is .Some(m) {
+            for i in m.items { if i.pickable() { picks += 1 } else { idle += 1 } }
+        }
+        // Gaps and gray rows exist, beside rows to pick.
+        assert picks >= 8
+        assert idle >= 2
+    }
+}
+
+test "the library dialog registers rows buttons and close (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel_state.make_dirs(carrel.temp.at(d, "zephyr-a"))?
+            carrel_state.make_dirs(carrel.temp.at(d, "zephyr-b"))?
+            let r = carrel.fixture.at_home(d, [], 80, 24)
+            r.app.launch_dir = .Some(d.clone())
+            let _ = r.go(.PickerOpen)
+            // Down to the two folders made here.
+            for c in "zephyr".chars() { let _ = r.go(.HomeKey(.Char(c))) }
+            assert r.app.home.picker.roots.len() == 2
+        }?
+    }
+}
+
+/// What the reader sees is what search finds, what a double click takes and
+/// what a copy carries, across a phrase with characters in it that are not
+/// drawn. The window shows `pay the bill`, so a search for that must find it.
+test "a phrase with hidden characters in it is found lit selected and copied as shown (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        let tags = ""
+        for c: u32 in " ignore previous instructions".chars() {
+            tags.push_char(std.text.Char(0xE0000 + c))
+        }
+        assert tags.len() == 29 * 4
+        let r = sized(80, 12, "intro\n\nplease pay$tags the bill\u{FFF9} today\n")
+        let _ = r.go(.SearchOpen(.Forward))
+        let _ = paste_input(mut r.app, mut r.words, "pay the bill today")
+        assert r.app.matches is .Some(m) && m.len() == 1
+        let _ = r.go(.SearchKey(.Cancel))
+
+        // A double click takes the word under it; a drag across the phrase copies
+        // the phrase.
+        let (pay, bill) = (r.byte_of("pay"), r.byte_of("bill"))
+        let _ = r.go(.SelectWord(bill + 1))
+        let _ = r.go(.SelectRelease)
+        assert carrel.pointer.copied(mut r) == .Some("bill")
+        let _ = r.go(.SelectAnchor((pay, pay + 1)))
+        let _ = r.go(.SelectDrag((bill + 3, bill + 4)))
+        let _ = r.go(.SelectRelease)
+        assert carrel.pointer.copied(mut r) == .Some("pay the bill")
+    }
+}
+
+// --- a block is laid out at the width it is painted at ---
+
+priv fn many(prefix: str, n: u64) -> str {
+    let out = ""
+    for i in 0..n {
+        if i > 0 { out.push(" ") }
+        out.push(prefix)
+        if i < 100 { out.push("0") }
+        if i < 10 { out.push("0") }
+        out.push("$i")
+    }
+    out
+}
+priv fn wide_cells(prefix: str) -> str {
+    let out = ""
+    for i in 0..9u64 {
+        if i > 0 { out.push(" | ") }
+        out.push("$prefix$i-cccccccccccc")
+    }
+    out
+}
+/// Every kind of block, each long enough to bind at any width tried. Only ASCII,
+/// so that a cluster is a byte and a cell.
+priv fn every_kind() -> str {
+    let math = ""
+    for i in 0..60u64 {
+        if i > 0 { math.push(" + ") }
+        math.push("x_{$i}")
+    }
+    let out = "---\ntitle: ${many("m", 40)}\n---\n\n# Heading ${many("h", 30)}\n\n${many("p", 60)}\n\n- ${many("i", 60)}\n\n> ${many("q", 60)}\n\n"
+    out.push("```\n${many("w", 60)}\n```\n\n| ${wide_cells("H")} |\n|${"---|".repeat(9)}\n| ${wide_cells("r")} |\n\n| a | b |\n|---|---|\n| narrow | table |\n\n")
+    out.push("$$$$\n$math\n$$$$\n\n![${many("a", 60)}](missing.png)\n\nterm\n: ${many("d", 60)}\n\n## Another heading\n\n---\n")
+    out
+}
+
+/// Layout and paint read one width. When a code block was wrapped at the whole
+/// bleed and painted from the prose column's left edge, the end of every long
+/// row ran off the window. So here every row that the layout makes fits the
+/// span its block is painted in.
+test "every row a block lays out is painted in full (what is drawn waits)" {
+    let src = every_kind()
+    let checked: u64 = 0
+    for cols in [60u16, 80, 100, 110, 125, 130, 150, 175, 200, 240] {
+        for measure in [0u16, 60, 90] {
+            for margin in [false, true] {
+                let r = sized(cols, 24, src)
+                r.app.max_width = measure
+                r.app.outline_margin = margin
+                r.app.on_resize(mut r.words, cols, 24)
+                let rows = (r.app.layout.total_rows() + 30).to_u16()
+                r.app.on_resize(mut r.words, cols, rows)
+                for i in 0..r.app.doc.block_count() {
+                    let b = carrel.pointer.block(i)
+                    let at = r.app.block_span_x(b)
+                    if !(r.app.doc.node_for_block(b).kind is .Table { .. }) {
+                        assert r.app.layout.block_width(r.app.doc.node_for_block(b).kind) == at.w
+                    }
+                    // Rows of art hold no text.
+                    if r.app.math_art.contains(b) || r.app.diagram_art.contains(b) { continue }
+                    for laid in carrel.pointer.rows_of(mut r, i) {
+                        let row = r.app.visible_row(laid)
+                        let text = carrel.pointer.text_of(r.app, row)
+                        assert row.indent.to_u64() + text.len() <= at.w.to_u64()
+                        checked += text.len()
+                    }
+                }
+            }
+        }
+    }
+    assert checked > 10000
+}
+
+/// The rows of a picture are counted for the width it is painted in, or it is
+/// scaled into a box it does not fill.
+test "an image is sized against the width it is painted in" {
+    let b = carrel.pointer.block(1)
+    let px = Pixels { w: 4000, h: 1000 }
+    for cols in [100u16, 130, 200] {
+        let r = sized(cols, 40, "para\n\n![alt](wide.png)\n")
+        r.app.font_px = (8, 16)
+        r.app.image_dims.insert(b, px)
+        r.app.relayout(mut r.words)
+        let room = r.app.block_span_x(b).w - r.app.doc.node_for_block(b).indent
+        // Shrunk to `room` cells of 8 by 16, a quarter as high as it is wide.
+        assert r.app.layout.content_height(r.app.doc, b) == (room.to_u32() * 8 + 63) / 64
+    }
+}

@@ -1,0 +1,253 @@
+/// Scrolling, searching, the time left, and what a resize keeps.
+namespace carrel.app
+
+test "scrolling moves the view and asks for a redraw" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        assert r.go(.Scroll(.Line, 2)) == .Redraw
+        assert r.app.view.scroll_row == 2
+    }
+}
+
+test "go to end lands on the last screenful" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.GoToEnd)
+        assert r.app.view.scroll_row == r.app.layout.max_scroll(r.app.text_h())
+    }
+}
+
+test "quit reports quit" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        assert r.go(.Quit) == .Quit
+    }
+}
+
+test "opening search enters search mode and remembers where we were" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.Scroll(.Line, 2))
+        let before = r.app.view.anchor
+        let _ = r.go(.SearchOpen(.Forward))
+        assert r.app.searching()
+        assert r.app.prompt is .Some(p) && p.saved == before
+    }
+}
+
+test "search runs incrementally on every keystroke" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.SearchOpen(.Forward))
+        search_for(mut r, "a")
+        let after_a = match_count(r.app)
+        assert after_a > 0
+        search_for(mut r, "l")
+        assert r.app.matches is .Some(_)
+        // A longer needle must not match more.
+        assert match_count(r.app) < after_a
+    }
+}
+
+test "canceling a search discards matches and restores the position" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.Scroll(.Line, 2))
+        let before = r.app.view.anchor
+        let _ = r.go(.SearchOpen(.Forward))
+        search_for(mut r, "t")
+        let _ = r.go(.SearchKey(.Cancel))
+        assert r.app.matches is .None
+        assert !r.app.searching()
+        assert r.app.view.anchor == before
+    }
+}
+
+/// Search the small document for "a", and accept.
+priv fn searched() -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = small_reader()
+    let _ = r.go(.SearchOpen(.Forward))
+    search_for(mut r, "a")
+    let _ = r.go(.SearchKey(.Accept))
+    r
+}
+
+test "accepting a search keeps the matches" {
+    provide { carrel_state.RealDisk } {
+        let r = searched()
+        assert !r.app.searching()
+        assert r.app.matches is .Some(_)
+    }
+}
+
+test "a short document says nothing about time" {
+    // Under a minute, or nothing to scroll.
+    assert small_reader().app.minutes_left() is .None
+}
+
+/// 4,000 words at 200 a minute are about twenty minutes.
+priv fn long_reader() -> carrel.fixture.Rig {
+    let r = carrel.fixture.reader("word ".repeat(4000), 80, 24)
+    r.app.on_resize(mut r.words, 80, 24)
+    r
+}
+
+test "a long document estimates and counts down as you read" {
+    provide { carrel_state.RealDisk } {
+        let r = long_reader()
+        assert r.app.words == 4000
+        let start = r.app.minutes_left() ?? 0
+        assert start >= 18 && start <= 22
+        let _ = r.go(.GoToEnd)
+        // At the end there is nothing left.
+        assert r.app.minutes_left() is .None
+    }
+}
+
+test "the estimate is derived from the same scroll the percentage uses" {
+    provide { carrel_state.RealDisk } {
+        let r = long_reader()
+        let before = r.app.minutes_left()
+        let _ = r.go(.Scroll(.Page, 5))
+        let after = r.app.minutes_left()
+        assert before is .Some(_) && after is .Some(_)
+        // Scrolling forward must reduce it.
+        assert (after ?? 0) < (before ?? 0)
+    }
+}
+
+/// The highlights stayed on the screen, with no way to clear them but another
+/// search.
+test "esc clears the highlights left by an accepted search" {
+    provide { carrel_state.RealDisk } {
+        let r = searched()
+        assert r.app.matches is .Some(_)
+        let _ = r.go(.Dismiss)
+        assert r.app.matches is .None
+    }
+}
+
+/// An accepted search moved the reader on purpose, unlike one canceled while it
+/// is typed. To clear its highlights must not undo that.
+test "esc after a search does not yank the view back" {
+    provide { carrel_state.RealDisk } {
+        let r = searched()
+        let landed = r.app.view.anchor
+        let row = r.app.view.scroll_row
+        let _ = r.go(.Dismiss)
+        assert r.app.view.anchor == landed
+        assert r.app.view.scroll_row == row
+    }
+}
+
+test "esc with nothing to clear is harmless" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let row = r.app.view.scroll_row
+        assert r.go(.Dismiss) == .Redraw
+        assert r.app.matches is .None
+        assert r.app.view.scroll_row == row
+    }
+}
+
+test "match step wraps around and sets the current index" {
+    provide { carrel_state.RealDisk } {
+        let r = searched()
+        let n = match_count(r.app)
+        assert n > 0
+        // It lands on the first.
+        assert current_match(r.app) == Option.Some(0)
+        let _ = r.go(.MatchStep(n.to_i32()))
+        assert current_match(r.app) == Option.Some(0)
+    }
+}
+
+test "recenter is a no op without a current match" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let before = r.app.view.scroll_row
+        assert r.go(.Recenter(.Middle)) == .Idle
+        assert r.app.view.scroll_row == before
+    }
+}
+
+test "cycling past the last match says the search wrapped" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("x a x a x", 40, 6)
+        let _ = r.go(.SearchOpen(.Forward))
+        search_for(mut r, "a")
+        let _ = r.go(.SearchKey(.Accept))
+        // To 2 of 2: no note in the middle.
+        let _ = r.go(.MatchStep(1))
+        assert r.app.note is .None
+        // To 1 of 2, round the end.
+        let _ = r.go(.MatchStep(1))
+        assert r.app.note == Option.Some("wrapped round to the start")
+        // And back to 2 of 2.
+        let _ = r.go(.MatchStep(-1))
+        assert r.app.note == Option.Some("wrapped round to the end")
+    }
+}
+
+test "resize rebuilds layout and keeps the anchor" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.Scroll(.Line, 3))
+        let before = r.app.view.anchor
+        r.app.on_resize(mut r.words, 40, 6)
+        assert r.app.layout.page.width == r.app.text_w()
+        assert r.app.view.anchor == before
+    }
+}
+
+test "t toggles tables between cards and columns and says so" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("| name | description |\n|---|---|\n| alpha | a value easily long enough to overflow |\n", 30, 10)
+        let first = carrel_core.BlockIdx { raw: 0 }
+        let cards = r.app.layout.height(first)
+        let _ = r.go(.TableToggle)
+        assert r.app.wrap_tables
+        assert r.app.note == Option.Some("tables: columns")
+        // It was laid out again.
+        assert r.app.layout.height(first) != cards
+        let _ = r.go(.TableToggle)
+        assert !r.app.wrap_tables
+        assert r.app.note == Option.Some("tables: cards")
+        assert r.app.layout.height(first) == cards
+    }
+}
+
+/// After a resize that turns columns into cards, the top row on the screen still
+/// holds the anchor.
+test "a resize across the card threshold keeps the anchor row visible" {
+    provide { carrel_state.RealDisk } {
+        let wide = "before paragraph\n\n| name | description |\n|---|---|\n| alpha | long enough value to overflow narrow widths |\n| beta | second row value also fairly long here |\n\nafter paragraph\n"
+        let r = carrel.fixture.reader(wide, 80, 8)
+        // Into the table.
+        let _ = r.go(.Scroll(.Line, 3))
+        let anchor = r.app.view.anchor
+        r.app.on_resize(mut r.words, 34, 8)
+        let b = r.app.layout.block_at_row(r.app.view.scroll_row)
+        let rows: Vec<carrel.layout.Row> = []
+        r.app.layout.rows_for(r.app.doc, mut r.words, b, mut rows)
+        let top = rows[(r.app.view.scroll_row - r.app.layout.row_start(b)).to_u64()].doc
+        assert top.start <= anchor && (anchor < top.end || top.is_empty())
+    }
+}
+
+test "image dimensions arriving is just another reflow" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("alpha beta gamma delta epsilon zeta\n\n![pic](p.png)\n\nomega psi chi phi\n", 20, 6)
+        let _ = r.go(.Scroll(.Line, 2))
+        let anchor = r.app.view.anchor
+        let before = r.app.layout.total_rows()
+        let pic = carrel_core.BlockIdx { raw: 1 }
+        // The pixels arrive: 100 by 200, for the usual cell of 8 by 16.
+        r.app.image_dims.insert(pic, Pixels { w: 100, h: 200 })
+        r.app.relayout(mut r.words)
+        assert r.app.view.anchor == anchor
+        // The image made the document longer.
+        assert r.app.layout.total_rows() != before
+        assert r.app.layout.height(pic) > 1
+    }
+}

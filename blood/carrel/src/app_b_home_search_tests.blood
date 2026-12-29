@@ -1,0 +1,157 @@
+/// Searching every file from the file list, and reading what was found. From
+/// the tests of `app.rs`.
+namespace carrel.app
+
+priv const B_LINE: str = "the needle sits here"
+
+/// The file list of `dir`, being searched.
+priv fn b_searching_home(dir: [u8], rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.at_home(dir, [], 40, rows)
+    let _ = r.go(.HomeSearchMode)
+    r
+}
+priv fn b_type_query(mut r: carrel.fixture.Rig, s: str) needs { carrel_state.Disk } {
+    for c in s.chars() { let _ = r.go(.HomeKey(.Char(c))) }
+}
+
+/// What the loop's search would report of `path`, its first match on `lineno`.
+priv fn b_hit(path: [u8], count: u64, lineno: u32) -> carrel_state.grep.Hit {
+    let line = carrel_state.grep.HitLine { lineno: lineno, line: B_LINE }
+    carrel_state.grep.Hit { path: path.to_vec(), count: count, first_line: B_LINE, matches: [line] }
+}
+priv fn b_bare_hit(path: [u8], count: u64, line: str) -> carrel_state.grep.Hit {
+    carrel_state.grep.Hit { path: path.to_vec(), count: count, first_line: line.clone(), matches: [] }
+}
+
+test "slash enters content search and esc backs out in two stages" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = b_searching_home(d, 10)
+            assert r.app.home.mode is .Search
+            b_type_query(mut r, "x")
+            assert r.app.home.query == "x"
+            // The first Escape clears the query, and the second leaves.
+            let _ = r.go(.HomeKey(.Cancel))
+            assert r.app.home.query.is_empty()
+            assert r.app.home.mode is .Search
+            let _ = r.go(.HomeKey(.Cancel))
+            assert r.app.home.mode is .Normal
+        }?
+    }
+}
+
+test "tab reads the hits as a document" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "doc.md")
+            carrel.temp.put(f, "# T\n\nthe needle sits here\n")?
+            let r = b_searching_home(d, 12)
+            b_type_query(mut r, "needle")
+            r.app.home.hits.push(b_hit(f, 1, 3))
+            let _ = r.go(.HomeOpenResults)
+            assert !r.app.is_home()
+            // Without a path, as a pipe is.
+            assert r.app.file is .None
+            assert r.app.path == "search: needle"
+            assert r.app.results_root == Option.Some(d.clone())
+            // A section for each file, and a link for each match.
+            assert r.app.doc.text.contains("doc.md")
+            assert !r.app.doc.links.is_empty()
+            // It is read, and not searched.
+            assert r.app.matches is .None
+
+            // And `q` returns to the file list it came from.
+            let _ = r.go(.CloseFile)
+            assert r.app.is_home()
+        }?
+    }
+}
+
+test "tab with no results says so and stays" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = b_searching_home(d, 10)
+            let _ = r.go(.HomeOpenResults)
+            assert r.app.is_home()
+            assert r.app.home.note is .Some(_)
+        }?
+    }
+}
+
+test "following a match link opens its file at its line" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "doc.md")
+            let body = ""
+            for i in 1..=4u64 { body.push("filler line $i\n") }
+            body.push("$B_LINE\n")
+            for i in 1..=40u64 { body.push("trailing filler $i\n") }
+            carrel.temp.put(f, std.bytes.of_str(body))?
+            let r = b_searching_home(d, 12)
+            r.app.library_root = .Some(d.clone())
+            r.app.home.query = "needle"
+            r.app.home.hits.push(b_hit(f, 1, 5))
+            let _ = r.go(.HomeOpenResults)
+            let id: Option<u64> = .None
+            for i in 0..r.app.doc.links.len() {
+                if id is .None && r.app.doc.links[i].dest.contains("#L5") { id = .Some(i) }
+            }
+            assert id is .Some(_)
+            let _ = r.go(.LinkOpen((id ?? 0).to_u32()))
+            assert r.app.file == Option.Some(f.clone())
+            // Line 5 of the FILE. The short lines are one paragraph and wrap
+            // two or three to a row, so the needle is on the second row: the
+            // fifth row is twenty words past the match.
+            let rows: Vec<carrel.layout.Row> = []
+            let block = r.app.top_block()
+            r.app.layout.rows_for(r.app.doc, mut r.words, block, mut rows)
+            let top = rows[(r.app.view.scroll_row - r.app.layout.row_start(block)).to_u64()].doc
+            assert r.app.doc.text[top.start.to_u64()..top.end.to_u64()].contains("needle")
+            // Back is the results again, and not the file list and a second
+            // search.
+            let _ = r.go(.Back)
+            assert r.app.path == "search: needle"
+            assert r.app.file is .None
+        }?
+    }
+}
+
+test "opening a search hit lands on the first match with n ready" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "doc.md")
+            carrel.temp.put(f, "# T\n\nfiller\n\nthe needle sits here\n\nneedle again\n")?
+            let r = b_searching_home(d, 8)
+            b_type_query(mut r, "needle")
+            r.app.home.hits.push(b_bare_hit(f, 2, B_LINE))
+            let _ = r.go(.HomeOpen)
+            assert !r.app.is_home()
+            assert r.app.matches is .Some(_)
+            if r.app.matches is .Some(m) { assert m.len() == 2 && m.current == Option.Some(0) }
+        }?
+    }
+}
+
+test "search hits selection moves and clamps" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = b_searching_home(d, 10)
+            for i in 0..3u64 { r.app.home.hits.push(b_bare_hit(std.bytes.of_str("/x/$i.md"), 1, "")) }
+            let _ = r.go(.HomeMove(10))
+            assert r.app.home.hit_selected == 2
+            let _ = r.go(.HomeMove(-10))
+            assert r.app.home.hit_selected == 0
+        }?
+    }
+}
+
+test "editing the query resets the hits" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = b_searching_home(d, 10)
+            r.app.home.hits.push(b_bare_hit("/x/stale.md", 1, ""))
+            b_type_query(mut r, "q")
+            assert r.app.home.hits.is_empty()
+        }?
+    }
+}

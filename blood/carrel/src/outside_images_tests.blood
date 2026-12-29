@@ -1,0 +1,224 @@
+/// An image outside the folder is refused until the reader, looking at its path,
+/// asks for it. Then that one file shows for this session, and nothing is
+/// written down. From tests/outside_images.rs.
+namespace carrel.images
+
+/// The pictures here are never decoded: a file with a name is enough.
+priv fn some_png(path: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } { carrel.temp.put(path, std.bytes.of_str("not decoded")) ? }
+
+/// `lib/x.md` with two images in `out/` and one beside it, read with `lib` as
+/// the root.
+priv fn three_images(base: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(carrel.temp.at(base, "lib"))?
+    carrel_state.make_dirs(carrel.temp.at(base, "out"))?
+    for name in ["out/y.png", "out/z.png", "lib/in.png"] { some_png(carrel.temp.at(base, std.bytes.of_str(name)))? }
+    carrel.temp.put(carrel.temp.at(base, "lib/x.md"), std.bytes.of_str("![why](../out/y.png)\n\n![zed](../out/z.png)\n\n![inn](in.png)\n"))?
+    let r = carrel.fixture.at_home(carrel.temp.at(base, "lib"), [], 80, 24)
+    r.app.open_path(mut r.words, carrel.temp.at(base, "lib/x.md"))?
+    r
+}
+
+priv fn refused(app: carrel.app.App) -> Vec<carrel_core.BlockIdx> {
+    let out: Vec<carrel_core.BlockIdx> = []
+    for (b, _) in app.image_outside.entries() { out.push(b) }
+    out.sort_by({ a, b => std.Ord.cmp(a, b) })
+    out
+}
+priv fn block_naming(app: carrel.app.App, path: [u8]) -> carrel_core.BlockIdx {
+    for (b, p) in app.image_outside.entries() { if p == path.to_vec() { return b } }
+    assert "a refused image" == "there"
+    carrel_core.BlockIdx { raw: 0 }
+}
+/// What the reader does: open the picture full, which names its path, and
+/// answer.
+priv fn allow(mut r: carrel.fixture.Rig, b: carrel_core.BlockIdx) -> carrel.app.Outcome needs { carrel_state.Disk } {
+    let _ = r.go(.ImageOpen(.Some(b)))
+    r.go(.ImageAllow(b, r.app.image_plan))
+}
+
+test "the lightbox answer shows that image and no other" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { base =>
+            let r = three_images(base)?
+            // Only the one inside.
+            assert plan(mut r.app, mut r.words).len() == 1
+            assert refused(r.app).len() == 2
+            let y = block_naming(r.app, carrel.temp.at(base, "out/y.png"))
+            let z = block_naming(r.app, carrel.temp.at(base, "out/z.png"))
+            let before = sync_key(r.app)
+
+            assert allow(mut r, y) is .Redraw
+            // The answer must bring a new plan.
+            assert sync_key(r.app) != before
+            let load = plan(mut r.app, mut r.words)
+            let wanted = false
+            for q in load { if q.block == y && q.path == carrel.temp.at(base, "out/y.png") { wanted = true } }
+            assert wanted
+            assert load.len() == 2
+            assert refused(r.app) == [z]
+            assert r.app.image_errors.lookup(z) == .Some("outside this folder, so it was not opened")
+            assert !r.app.image_errors.contains(y)
+
+            // A reload of the same file keeps the answer.
+            r.app.reload(mut r.words)?
+            assert plan(mut r.app, mut r.words).len() == 2
+            assert refused(r.app).len() == 1
+
+            // A new session asks again: nothing was written anywhere.
+            let fresh = carrel.fixture.at_home(carrel.temp.at(base, "lib"), [], 80, 24)
+            fresh.app.open_path(mut fresh.words, carrel.temp.at(base, "lib/x.md"))?
+            assert plan(mut fresh.app, mut fresh.words).len() == 1
+            assert refused(fresh.app).len() == 2
+        }?
+    }
+}
+
+/// Only the block that was answered for is planned again: a picture already
+/// there keeps its size, so nothing falls back to its alt text for a moment.
+test "consent plans only the consented block (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { base =>
+            let r = three_images(base)?
+            let inside = plan(mut r.app, mut r.words)[0].block
+            let size = carrel.app.Pixels { w: 4, h: 2 }
+            r.app.image_dims.insert(inside, size)
+            let y = block_naming(r.app, carrel.temp.at(base, "out/y.png"))
+            let z = block_naming(r.app, carrel.temp.at(base, "out/z.png"))
+            let _ = allow(mut r, y)
+            let load = plan_consented(mut r.app)
+            assert load.len() == 1 && load[0].block == y && load[0].path == carrel.temp.at(base, "out/y.png")
+            assert r.app.image_dims.lookup(inside) == .Some(size)
+            assert refused(r.app) == [z]
+            assert !r.app.image_errors.contains(y)
+        }?
+    }
+}
+
+test "consent is to the file a symlink named not to the symlink" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { base =>
+            let r = three_images(base)?
+            let link = carrel.temp.at(base, "out/link.png")
+            carrel.temp.link(carrel.temp.at(base, "out/y.png"), link) ?? ()
+            carrel.temp.put(carrel.temp.at(base, "lib/x.md"), std.bytes.of_str("![l](../out/link.png)\n"))?
+            r.app.reload(mut r.words)?
+            let _ = plan(mut r.app, mut r.words)
+            assert refused(r.app).len() == 1
+            let b = refused(r.app)[0]
+            assert r.app.image_outside.lookup(b) == .Some(carrel.temp.at(base, "out/y.png"))
+            let _ = allow(mut r, b)
+            assert plan(mut r.app, mut r.words).len() == 1
+            // The link swung to another file is another file, and is refused.
+            carrel_state.remove(link)?
+            carrel.temp.link(carrel.temp.at(base, "out/z.png"), link) ?? ()
+            assert plan(mut r.app, mut r.words).is_empty()
+            assert refused(r.app).len() == 1
+        }?
+    }
+}
+
+test "an allow with no question on screen does nothing" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { base =>
+            let r = three_images(base)?
+            let _ = plan(mut r.app, mut r.words)
+            let y = block_naming(r.app, carrel.temp.at(base, "out/y.png"))
+            let z = block_naming(r.app, carrel.temp.at(base, "out/z.png"))
+            let asked = r.app.image_plan
+            // No picture open: a press on the block, or an action made by hand.
+            assert r.go(.ImageAllow(y, asked)) is .Idle
+            // Another picture open.
+            let _ = r.go(.ImageOpen(.Some(z)))
+            assert r.go(.ImageAllow(y, asked)) is .Idle
+            // A block that was never refused.
+            assert r.go(.ImageAllow(carrel_core.BlockIdx { raw: 99 }, asked)) is .Idle
+            assert r.app.image_consent.is_empty()
+        }?
+    }
+}
+
+/// A button painted for one parse and pressed after a reload must not consent
+/// to whatever refused image has that block index now, a file the reader was
+/// never shown.
+test "a stale allow consents to nothing after a reload" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { base =>
+            let r = three_images(base)?
+            let x = carrel.temp.at(base, "lib/x.md")
+            carrel.temp.put(x, std.bytes.of_str("![a cute cat](../out/y.png)\n"))?
+            r.app.reload(mut r.words)?
+            let _ = plan(mut r.app, mut r.words)
+            let shown = refused(r.app)[0]
+            let _ = r.go(.ImageOpen(.Some(shown)))
+            let asked = r.app.image_plan
+            // The file is written again, the loop reloads and plans, and the
+            // reader opens the picture again, before the waiting click arrives.
+            carrel.temp.put(x, std.bytes.of_str("![a cute cat](../out/z.png)\n"))?
+            r.app.reload(mut r.words)?
+            let _ = plan(mut r.app, mut r.words)
+            let _ = r.go(.ImageOpen(.Some(shown)))
+            assert r.app.lightbox == .Some(shown)
+            assert r.go(.ImageAllow(shown, asked)) is .Idle
+            assert !r.app.image_consent.contains(carrel.temp.at(base, "out/z.png"))
+        }?
+    }
+}
+
+/// The alt text is the document's to choose, and a target acts on the press: a
+/// press meant to start a selection must not consent before a file name was on
+/// screen. The block opens the picture, which names the path.
+test "a press on a refused block asks and never consents (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { base =>
+            let r = three_images(base)?
+            let _ = plan(mut r.app, mut r.words)
+            let z = block_naming(r.app, carrel.temp.at(base, "out/z.png"))
+            let _ = r.go(.ImageOpen(.Some(z)))
+            let _ = r.go(.ImageOpen(.Some(z)))
+            assert r.app.image_consent.is_empty()
+            assert r.app.lightbox == .Some(z)
+        }?
+    }
+}
+
+test "the context menu on a refused image opens the question" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { base =>
+            let r = three_images(base)?
+            let _ = plan(mut r.app, mut r.words)
+            let z = block_naming(r.app, carrel.temp.at(base, "out/z.png"))
+            let byte = r.app.doc.node_for_block(z).doc.start
+            let opens: Option<carrel.Action> = .Some(.Do(.ImageOpen(.Some(z))))
+            let rows: u64 = 0
+            for i in carrel.menu.context(r.app, byte) {
+                if i.action == opens {
+                    rows += 1
+                    assert i.enabled
+                }
+                // No row consents before the path is shown.
+                assert !(i.action is .Some(.Do(.ImageAllow(_, _))))
+            }
+            assert rows == 1
+            // The control: an image that is not refused has no such row.
+            let _ = allow(mut r, z)
+            let _ = plan(mut r.app, mut r.words)
+            for i in carrel.menu.context(r.app, byte) { assert i.action != opens }
+        }?
+    }
+}
+
+test "the lightbox over a refused image asks and its show button answers (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { base =>
+            let r = three_images(base)?
+            let _ = plan(mut r.app, mut r.words)
+            let y = block_naming(r.app, carrel.temp.at(base, "out/y.png"))
+            let _ = r.go(.ImageOpen(.Some(y)))
+            assert r.go(.ImageAllow(y, r.app.image_plan)) is .Redraw
+            // It stays open to show it.
+            assert r.app.lightbox == .Some(y)
+            let _ = plan(mut r.app, mut r.words)
+            assert !r.app.image_outside.contains(y)
+        }?
+    }
+}

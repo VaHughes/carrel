@@ -1,0 +1,82 @@
+/// The help sheet.
+namespace carrel.app
+
+test "help opens scrolls and closes without touching the document" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.Scroll(.Line, 2))
+        let row = r.app.view.scroll_row
+        let anchor = r.app.view.anchor
+
+        assert r.go(.HelpToggle) == .Redraw
+        assert r.app.help == Option.Some(Help {})
+        // Arrows scroll the sheet, and not the document.
+        let _ = r.go(.Scroll(.Line, 3))
+        assert r.app.help == Option.Some(Help { scroll: 3, filter: "" })
+        assert r.app.view.scroll_row == row
+
+        let _ = r.go(.HelpToggle)
+        assert r.app.help is .None
+        assert r.app.view.scroll_row == row
+        assert r.app.view.anchor == anchor
+    }
+}
+
+test "typing narrows the sheet and esc backs out in two stages" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.HelpToggle)
+        let _ = r.act(.HelpKey(.Char(char_of("f"))))
+        let _ = r.act(.HelpKey(.Char(char_of("o"))))
+        // What is typed belongs to the filter, and starts at the top again.
+        assert r.app.help == Option.Some(Help { scroll: 0, filter: "fo" })
+        let _ = r.act(.HelpKey(.Backspace))
+        assert r.app.help is .Some(h) && h.filter == "f"
+        // The first Escape clears the filter, not the sheet.
+        let _ = r.act(.HelpKey(.Cancel))
+        assert r.app.help is .Some(h) && h.filter.is_empty()
+        // The second closes.
+        let _ = r.act(.HelpKey(.Cancel))
+        assert r.app.help is .None
+    }
+}
+
+test "q and esc close help rather than acting on the document" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.HelpToggle)
+        // `q` closes the sheet, not the file.
+        assert r.go(.CloseFile) == .Redraw
+        assert r.app.help is .None
+        assert !r.app.is_home()
+
+        let _ = r.go(.HelpToggle)
+        let _ = r.go(.Dismiss)
+        assert r.app.help is .None
+    }
+}
+
+test "other keys are inert while help is up" {
+    provide { carrel_state.RealDisk } {
+        let r = small_reader()
+        let _ = r.go(.HelpToggle)
+        assert r.go(.LinkStep(1)) == .Idle
+        assert r.app.selected_link is .None
+        // What opens another pane is not: it takes the sheet's place.
+        let _ = r.go(.SearchOpen(.Forward))
+        assert r.app.searching() && r.app.help is .None
+    }
+}
+
+test "help works on the home screen too" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = empty_listing(d, 40, 10)
+            assert r.go(.HelpToggle) == .Redraw
+            assert r.app.help == Option.Some(Help {})
+            let _ = r.go(.HelpToggle)
+            assert r.app.help is .None
+            assert r.app.is_home()
+        }?
+    }
+}

@@ -1,0 +1,42 @@
+/// Nesting deeper than the window can indent. From tests/deep_nesting.rs; what is
+/// painted waits for the renderer.
+namespace carrel.app
+
+/// Nesting deeper than the column is drawn in from the left, so that the text
+/// keeps a width to be read at.
+priv fn deep_list() -> str {
+    let s = "# Deep\n\n"
+    for i in 0..300u64 { s.push("${"  ".repeat(i)}- item level $i with some words in it\n") }
+    s
+}
+
+test "every row of a deep block keeps a readable width" {
+    for src in [deep_list(), "${">".repeat(5000)} deep quoted text here\n"] {
+        for cols in [50u16, 80, 24] {
+            let r = carrel.fixture.named("d.md", src, cols, 24)
+            let checked: u64 = 0
+            for i in 0..r.app.doc.block_count() {
+                let room = r.app.layout.block_width(r.app.doc.node_for_block(carrel.pointer.block(i)).kind)
+                for row in carrel.pointer.rows_of(mut r, i) {
+                    if row.is_decoration() { continue }
+                    checked += 1
+                    assert row.indent + carrel.layout.min_text(room) <= room
+                }
+            }
+            assert checked > 0
+        }
+    }
+}
+
+test "the deepest item is readable and says it was drawn in (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        let r = no_bar(50, 24, deep_list())
+        let _ = r.go(.GoToEnd)
+        let at = r.byte_of("item level 299 with")
+        let last = r.app.doc.block_count() - 1
+        assert carrel.pointer.text_of(r.app, carrel.pointer.rows_of(mut r, last)[0]).contains("item level 299 with")
+        // And the pointer finds it.
+        let (x, y) = carrel.pointer.cell_of(mut r, at)
+        assert x + 19 < 50 && y < r.app.rows
+    }
+}

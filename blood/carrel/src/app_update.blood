@@ -1,0 +1,500 @@
+/// `update`: what each action does.
+///
+/// The order of the questions below is the design: what is over the page answers
+/// before the page does, and only one such thing is ever up.
+namespace carrel.app
+
+/// The most rows a drag past the edge scrolls at a time.
+pub const DRAG_SCROLL_MAX: i32 = 3
+
+/// Carry out one action. Nothing here draws. The disk is asked where a document
+/// is opened, a setting is saved, or links are resolved.
+pub fn update(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Outcome needs { carrel_state.Disk } {
+    // A click beside the open pane closes it, and does no more.
+    if action is .PaneClose {
+        let .Some(close) = app.pane_closer() else { return .Idle }
+        return update(mut app, mut words, close)
+    }
+    if app.blocked_pane() is .Some(b) {
+        if action == .Do(.Quit) { return .Quit }
+        if action != b.close {
+            return if closes(action) { update(mut app, mut words, b.close) } else { .Idle }
+        }
+    }
+    // The end of a click that has acted already is not the next thing the reader
+    // did. Taken for one, it cleared the note that its own press had made.
+    if action == .Do(.SelectRelease) && app.sel_anchor is .None && app.selection is .None { return .Idle }
+    if app.refuses(mut words, action) { return .Idle }
+    // A clock, and a pointer that moves, are not the reader doing something.
+    let idle = action is .Hover(_) | .AutoTick | .DragScroll(_)
+    if !idle && !(action is .MenuHover(_)) { app.first_run = false }
+    let second_press = if action is .Do(i) { i is .SelectWord(_) } else { false }
+    if !idle && !second_press { app.click_fold = .None }
+    // Before all else: where the pointer is must not change what anything does.
+    if action is .Hover(at) {
+        app.hover = .Some(at)
+        return .Redraw
+    }
+    app.withdraw_tags(action)
+    if app.peek_update(mut words, action) is .Some(out) { return out }
+    match action {
+        .FootnotePeek { at, byte } => return app.open_peek(mut words, at, byte),
+        .Do(.HomeTags) => {
+            app.request_tags(.None)
+            return .Redraw
+        },
+        .Do(.TagOpen(byte)) => {
+            let .Some(tag) = app.tag_at(byte) else { return .Idle }
+            app.request_tags(.Some(tag))
+            return .Redraw
+        },
+        .Do(.HomeOpenTags) => return app.open_ready_tags(mut words),
+        _ => {},
+    }
+    if app.lightbox is .Some(_) { return app.lightbox_update(action) }
+    if app.notes.pane is .Some(_) || app.notes.draft is .Some(_) {
+        return carrel.notes.update(mut app, mut words, action) ?? .Idle
+    }
+    if action is .MenuOpen { at, byte } {
+        app.open_menu(at, byte)
+        return .Redraw
+    }
+    if app.menu is .Some(_) { return app.menu_update(mut words, action) }
+    // These work whatever is open: to hide the hints must not mean to first back
+    // out of something.
+    match action {
+        .ThemeCycle => {
+            app.theme_cycle = true
+            return .Redraw
+        },
+        .HintsToggle => {
+            app.hints = !app.hints
+            let on = app.hints
+            if app.config_dir is .Some(dir) { app.keep_setting(try carrel_state.config.save_hints_in(dir, on)) }
+            app.relayout(mut words)
+            return .Redraw
+        },
+        .MeasureStep(d) => {
+            app.step_measure(mut words, d)
+            return .Redraw
+        },
+        _ => {},
+    }
+    if app.settings_update(mut words, action) is .Some(out) { return out }
+    if action is .BreadcrumbToggle {
+        app.breadcrumb = !app.breadcrumb
+        let on = app.breadcrumb
+        if app.config_dir is .Some(dir) { app.keep_setting(try carrel_state.config.save_breadcrumb_in(dir, on)) }
+        app.relayout(mut words)
+        return .Redraw
+    }
+    if !app.is_home() {
+        match action {
+            .Do(.InfoToggle) => {
+                app.info = !app.info
+                app.info_scroll = 0
+                app.count_info_links()
+                return .Redraw
+            },
+            .Do(.FocusToggle) => {
+                app.focus = !app.focus
+                return .Redraw
+            },
+            .Do(.AutoToggle) => {
+                app.auto_read = !app.auto_read
+                if app.auto_read { app.following = false }
+                app.note = .Some(if app.auto_read { "auto-read on — scroll to stop it" } else { "auto-read off" })
+                return .Redraw
+            },
+            _ => {},
+        }
+    }
+    if app.help is .Some(_) { return app.help_update(mut words, action) }
+    if app.outline is .Some(_) { return app.outline_update(mut words, action) }
+    if app.scroll_info(action) { return .Redraw }
+    if app.is_home() { return app.home_update(mut words, action) }
+    app.reader_update(mut words, action)
+}
+
+/// What closes a pane that has no room to show itself: whatever the pane's own
+/// Escape, `q` and key send.
+priv fn closes(action: carrel.Action) -> bool {
+    match action {
+        .HelpKey(.Cancel) => true,
+        .Do(i) => match i {
+            .Dismiss | .CloseFile | .Back | .NotesToggle => true,
+            .NoteInput(.Cancel) | .OutlineKey(.Cancel) | .HomeKey(.Cancel) => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `action` would put a second thing over the one that is up. What does
+/// nothing but open a pane is let through once the open one has closed. Refused
+/// are what also acts on the page, which is hidden, and anything over a note
+/// being written.
+fn App.refuses(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> bool needs { carrel_state.Disk } {
+    let .Some(open) = app.pane() else { return false }
+    let .Some(wants) = opened_by(action) else { return false }
+    if wants == .Pane(open) { return false }
+    if !switches(action) { return true }
+    let .Some(close) = app.pane_closer() else { return true }
+    let _ = update(mut app, mut words, close)
+    // What only cleared a filter has not closed the pane.
+    app.pane() is .Some(_)
+}
+
+/// A footnote's box is over the page and is no pane: what comes next closes it,
+/// and happens. `None` hands the action on.
+fn App.peek_update(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Option<Outcome> {
+    let .Some(p) = std.Option.take(mut app.peek) else { return .None }
+    match action {
+        .PeekGo => {
+            app.jump(mut words, p.def)
+            return .Some(.Redraw)
+        },
+        .PeekScroll(delta) => {
+            p.scroll(app, mut words, delta, app.cols, app.peek_room())
+            app.peek = .Some(move p)
+            return .Some(.Redraw)
+        },
+        // The page waits while a footnote is read: its mark would leave.
+        .AutoTick | .DragScroll(_) => {
+            app.peek = .Some(move p)
+            return .Some(.Idle)
+        },
+        .MenuHover(_) => app.peek = .Some(move p),
+        .Do(.Dismiss) => return .Some(.Redraw),
+        _ => {},
+    }
+    .None
+}
+
+// --- menus ---
+
+/// Open the menu for the byte under the pointer, or the global one. The code
+/// cursor and the selected link go there first, so that the rows act on it.
+fn App.open_menu(mut app: App, at: (u16, u16), byte: Option<u32>) {
+    let items = if byte is .Some(b) && b.to_u64() < app.doc.text.len() && app.doc.block_count() > 0 {
+        app.aim_at(b)
+        carrel.menu.context(app, b)
+    } else {
+        carrel.menu.global(app)
+    }
+    app.menu = .Some(carrel.menu.Menu.new(move items, at))
+}
+
+fn App.menu_update(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Outcome needs { carrel_state.Disk } {
+    let rows = app.menu_rows()
+    let .Some(m) = std.Option.take(mut app.menu) else { return .Idle }
+    // A row's own action comes through `update` again: a menu can do nothing
+    // that carrel could not.
+    let chosen: Option<carrel.Action> = .None
+    let out: Outcome = .Redraw
+    match action {
+        .MenuMove(n) => {
+            m.step(n)
+            m.top = m.first(app.cols, rows)
+        },
+        // Every motion of the pointer comes here, so one that changes nothing
+        // must not redraw.
+        .MenuHover(i) => {
+            m.top = m.first(app.cols, rows)
+            let before = m.selected
+            m.hover(i.to_u64())
+            if m.selected == before { out = .Idle }
+        },
+        .MenuClose => return .Redraw,
+        .MenuPick(i) => {
+            chosen = m.item(i.to_u64())
+            out = .Idle
+        },
+        .MenuChoose => {
+            chosen = m.chosen()
+            out = .Idle
+        },
+        .Do(.Quit) => out = .Quit,
+        _ => out = .Idle,
+    }
+    if chosen is .Some(a) { return update(mut app, mut words, a) }
+    app.menu = .Some(move m)
+    out
+}
+
+// --- images ---
+
+fn App.lightbox_update(mut app: App, action: carrel.Action) -> Outcome {
+    let .Do(i) = action else { return .Idle }
+    match i {
+        .Dismiss | .CloseFile | .Back => app.lightbox = .None,
+        .ImageStep(n) => {
+            let blocks = images.image_blocks(app.doc)
+            if blocks.is_empty() { return .Redraw }
+            let at: i64 = 0
+            for k in 0..blocks.len() { if app.lightbox == Option.Some(blocks[k]) { at = k.to_i64() } }
+            app.lightbox = .Some(blocks[wrapped(at + n.to_i64(), blocks.len().to_i64()).to_u64()])
+        },
+        // Yes to an image outside the folder. Only here, where its path is on
+        // the screen, and only for the plan it was asked under: after a reload
+        // this block may be another file.
+        .ImageAllow(b, plan) => {
+            if app.lightbox != Option.Some(b) || plan != app.image_plan { return .Idle }
+            let .Some(path) = app.image_outside.get_cloned(b) else { return .Idle }
+            app.note = .Some("showing ${carrel.plain.shown(path)} for this session")
+            app.image_consent.insert(path)
+        },
+        .Quit => return .Quit,
+        _ => return .Idle,
+    }
+    .Redraw
+}
+
+/// Open an image: the one named, or the next from the top, or the first.
+fn App.open_image(mut app: App, wanted: Option<carrel_core.BlockIdx>) {
+    let blocks = images.image_blocks(app.doc)
+    let found: Option<carrel_core.BlockIdx> = .None
+    if wanted is .Some(b) {
+        if blocks.contains(b) { found = .Some(b) }
+    } else if !blocks.is_empty() {
+        let top = app.top_block()
+        let i = blocks[..].partition_point({ b => b < top })
+        found = .Some(blocks[if i < blocks.len() { i } else { 0 }])
+    }
+    if found is .None {
+        app.note = .Some("No image here")
+        return
+    }
+    app.lightbox = found
+    app.auto_read = false
+    app.following = false
+}
+
+// --- the help sheet, the outline, the card ---
+
+fn App.help_update(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Outcome needs { carrel_state.Disk } {
+    let .Some(h) = std.Option.take(mut app.help) else { return .Idle }
+    let out: Outcome = .Redraw
+    match action {
+        // A click on a row presses its key: the sheet closes, and what the table
+        // says the key does is done, to its very outcome.
+        .HelpRun(i) => {
+            let run: Option<carrel.Action> = .None
+            if app.is_home() {
+                if i.to_u64() < carrel.keymap.HOME_HELP.len { run = carrel.keymap.HOME_HELP[i.to_u64()].runs }
+            } else if i.to_u64() < carrel.keymap.READER_HELP.len {
+                run = carrel.keymap.READER_HELP[i.to_u64()].runs
+            }
+            if run is .Some(a) {
+                // The sheet's own key would only open it again.
+                if a == .Do(.HelpToggle) { return .Redraw }
+                return if update(mut app, mut words, a) is .Quit { .Quit } else { .Redraw }
+            }
+            out = .Idle
+        },
+        .HelpKey(k) => match k {
+            .Char(c) => {
+                h.filter.push_char(c)
+                h.scroll = 0
+            },
+            .Backspace | .DeleteWord | .Clear => erase_input(mut h.filter, k, false),
+            .Accept | .Recall(_) => out = .Idle,
+            // Escape clears what was typed, and only then closes.
+            .Cancel => {
+                if h.filter.is_empty() { return .Redraw }
+                h.filter = ""
+            },
+        },
+        .Do(i) => match i {
+            .HelpToggle | .Dismiss | .CloseFile => return .Redraw,
+            .Scroll(_, n) => {
+                let to = h.scroll.to_i64() + n.to_i64()
+                h.scroll = std.num.clamp(to, 0, 65535).to_u16()
+            },
+            .GoToStart => {
+                app.auto_read = false
+                h.scroll = 0
+            },
+            .Quit => out = .Quit,
+            _ => out = .Idle,
+        },
+        _ => out = .Idle,
+    }
+    app.help = .Some(move h)
+    out
+}
+
+fn App.outline_update(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Outcome needs { carrel_state.Disk } {
+    let .Do(i) = action else { return .Idle }
+    let n = app.outline_matches().len()
+    let .Some(o) = std.Option.take(mut app.outline) else { return .Idle }
+    let out: Outcome = .Redraw
+    let accept = false
+    match i {
+        .OutlineToggle => return .Redraw,
+        .OutlineMove(d) => o.selected = carrel.home.stepped(o.selected, d, n),
+        .OutlineKey(k) => match k {
+            .Char(c) => o.filter.push_char(c),
+            .Backspace | .DeleteWord | .Clear => erase_input(mut o.filter, k, false),
+            .Accept => accept = true,
+            .Recall(_) => out = .Idle,
+            .Cancel => {
+                if o.filter.is_empty() { return .Redraw }
+                o.filter = ""
+                app.outline = .Some(move o)
+                return .Redraw
+            },
+        },
+        .OutlineJumpAt(at) => {
+            if at.to_u64() < n {
+                o.selected = at.to_u64()
+                accept = true
+            } else {
+                out = .Idle
+            }
+        },
+        .OutlineJump => accept = true,
+        .Quit => out = .Quit,
+        _ => out = .Idle,
+    }
+    app.outline = .Some(move o)
+    if accept { return app.outline_jump(mut words) }
+    // What was typed may have left fewer rows.
+    if i is .OutlineKey(_) && out is .Redraw {
+        let last = app.outline_matches().len().saturating_sub(1)
+        if std.Option.take(mut app.outline) is .Some(o2) {
+            o2.selected = std.num.min(o2.selected, last)
+            app.outline = .Some(move o2)
+        }
+    }
+    out
+}
+
+fn App.outline_jump(mut app: App, mut words: hyphen.Hyphenators) -> Outcome {
+    let at = if app.outline is .Some(o) { o.selected } else { return .Idle }
+    let .Some(b) = app.outline_matches().get_cloned(at) else { return .Idle }
+    app.outline = .None
+    app.following = false
+    app.auto_read = false
+    app.jump(mut words, app.doc.node_for_block(b).doc.start)
+    .Redraw
+}
+
+/// Scroll the information card. Its ends are the card's, and never the page's.
+fn App.scroll_info(mut app: App, action: carrel.Action) -> bool needs { carrel_state.Disk } {
+    if app.pane() != Option.Some(Pane.Info) { return false }
+    let .Do(i) = action else { return false }
+    if !(i is .Scroll(_, _) | .GoToStart | .GoToEnd) { return false }
+    let height = carrel.layout.less16(app.info_size().rows, 2).to_u64()
+    let max = app.info_lines().len().saturating_sub(height).to_i64()
+    let at = std.num.min(app.info_scroll.to_i64(), max)
+    let to = match i {
+        .GoToEnd => max,
+        .Scroll(.Line, n) => at + n.to_i64(),
+        .Scroll(.HalfPage, n) => at + n.to_i64() * std.num.max(height / 2, 1).to_i64(),
+        .Scroll(.Page, n) => at + n.to_i64() * std.num.max(height, 1).to_i64(),
+        _ => 0,
+    }
+    app.info_scroll = std.num.clamp(to, 0, max).to_u64()
+    true
+}
+
+// --- settings ---
+
+/// What became of saving a setting. It holds until the program ends either way,
+/// but one that will not come back must not look like one that will. The loop
+/// says so here too, for the theme that it saves itself.
+pub fn App.keep_setting(mut app: App, saved: Result<(), carrel_state.Fault>) {
+    app.setting_unsaved = saved is .Err(_)
+    if saved is .Err(e) { app.set_note("not saved, so only until you quit: ${e.text}") }
+}
+
+/// The settings, and the guide. `None` hands the action on.
+fn App.settings_update(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Option<Outcome>
+    needs { carrel_state.Disk } {
+    match action {
+        .Do(.WelcomeOpen) => {
+            app.push_here()
+            app.open_welcome(mut words)
+            return .Some(.Redraw)
+        },
+        .Do(.SettingsToggle) => {
+            app.settings = if app.settings is .Some(_) { .None } else { Option.Some(0) }
+            return .Some(.Redraw)
+        },
+        _ => {},
+    }
+    let at = app.settings?
+    let n = settings_rows(app).len()
+    match action {
+        .SettingsMove(d) => {
+            app.settings = .Some(carrel.home.stepped(at, d, n))
+            .Some(.Redraw)
+        },
+        .SettingsPickAt(i) => {
+            app.settings = .Some(std.num.min(i.to_u64(), n - 1))
+            .Some(app.adjust_setting(mut words, 1))
+        },
+        .SettingsAdjust(d) => .Some(app.adjust_setting(mut words, d)),
+        _ => .None,
+    }
+}
+
+/// Change the selected setting, and write it down.
+fn App.adjust_setting(mut app: App, mut words: hyphen.Hyphenators, d: i32) -> Outcome needs { carrel_state.Disk } {
+    let rows = settings_rows(app)
+    let at = app.settings ?? rows.len()
+    if at >= rows.len() { return .Idle }
+    match rows[at].key {
+        .Theme => app.theme_cycle = true,
+        .TextWidth => {
+            // Enter only ever goes up, so from the widest it begins again.
+            if d == 1 && app.max_width == 0 { app.max_width = carrel_state.config.MIN_MEASURE - 5 }
+            app.step_measure(mut words, d)
+        },
+        .Hyphenate => {
+            app.hyphenate = !app.hyphenate
+            let on = app.hyphenate
+            if app.config_dir is .Some(dir) { app.keep_setting(try carrel_state.config.save_hyphenate_in(dir, on)) }
+            app.relayout(mut words)
+        },
+        .Hints => return update(mut app, mut words, .HintsToggle),
+        .HeadingBar => return update(mut app, mut words, .BreadcrumbToggle),
+        .OutlineMargin => {
+            app.outline_margin = !app.outline_margin
+            let on = app.outline_margin
+            if app.config_dir is .Some(dir) { app.keep_setting(try carrel_state.config.save_outline_margin_in(dir, on)) }
+            app.relayout(mut words)
+        },
+        .Preview => {
+            app.preview = !app.preview
+            let on = app.preview
+            app.home.show_preview = on
+            if app.config_dir is .Some(dir) { app.keep_setting(try carrel_state.config.save_preview_in(dir, on)) }
+        },
+        .Titles => {
+            app.titles = !app.titles
+            let on = app.titles
+            app.home.show_titles = on
+            if app.config_dir is .Some(dir) { app.keep_setting(try carrel_state.config.save_titles_in(dir, on)) }
+        },
+    }
+    .Redraw
+}
+
+/// Make the reading measure wider or narrower. The font is the terminal's, so
+/// this is what `+` can do. A measure that would fill the window is none at all.
+fn App.step_measure(mut app: App, mut words: hyphen.Hyphenators, d: i32) needs { carrel_state.Disk } {
+    let full = app.bleed_w()
+    let now = if app.max_width == 0 { full } else { app.max_width }
+    if d > 0 {
+        let want = carrel.layout.plus16(now, 5)
+        app.max_width = if want >= full { 0 } else { want }
+    } else {
+        app.max_width = std.num.max(carrel.layout.less16(now, 5), carrel_state.config.MIN_MEASURE)
+    }
+    let width = app.max_width
+    app.note = .Some(if width == 0 { "text width: the whole window" } else { "text width: $width columns" })
+    if app.config_dir is .Some(dir) { app.keep_setting(try carrel_state.config.save_max_width_in(dir, width)) }
+    app.relayout(mut words)
+}

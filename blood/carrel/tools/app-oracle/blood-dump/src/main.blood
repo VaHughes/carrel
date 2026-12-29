@@ -15,6 +15,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         let words = hyphen.Hyphenators.new()
         if a[0] == "time" {
             time(std.text.from_utf8_slice(b)?, mut words)?
+            time_app(std.text.from_utf8_slice(b)?, mut words)?
             return
         }
         let want: Option<u64> = if a.len() > 2 { .Some(std.text.parse_u64(a[2]) ?? 0) } else { .None }
@@ -25,9 +26,20 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             let n = le(b, i)
             if want is .None || want == .Some(k) {
                 let src = std.text.from_utf8_slice(b[i + 8..i + 8 + n])?
-                let said = if a[0] == "text" { carrel.oracle.text(src, mut words) } else { carrel.oracle.layout(src, mut words) }
-                if want is .Some(_) { out.push(said) } else { out.push("${std.text.fmt_hex_u64(carrel.oracle.hash(said), 16)}\n") }
-                if out.len() > 60000 {
+                let said = if a[0] == "app" {
+                    let root = std.sys.Env.var("CASE") ?? "/nowhere"
+                    // This program runs in the folder of the documents, so that one stays.
+                    for d in ["home", "config", "state", "cache"] { let _ = try std.sys.Fs.remove_tree("$root/$d") }
+                    for e in std.sys.Fs.list("$root/docs")? {
+                        if (try std.sys.Fs.remove("$root/docs/${e.name}")) is .Err(_) { std.sys.Fs.remove_tree("$root/docs/${e.name}")? }
+                    }
+                    carrel.oracle.play(src, root, mut words)?
+                } else if a[0] == "text" { carrel.oracle.text(src, mut words) } else { carrel.oracle.layout(src, mut words) }
+                if want is .Some(_) { out.push(said) } else if a[0] == "app" {
+                    out.push("${carrel.oracle.step_hashes(said)}\n")
+                } else { out.push("${std.text.fmt_hex_u64(carrel.oracle.hash(said), 16)}\n") }
+                // A trap must not take the answers before it along.
+                if out.len() > 60000 || a[0] == "app" {
                     std.sys.Stdio.write_out(out)?
                     out.clear()
                 }
@@ -83,3 +95,72 @@ fn time(src: str, mut words: hyphen.Hyphenators) needs { std.sys.Stdio, std.sys.
     o.push("rows of 50 blocks: $best ns\n")
     std.sys.Stdio.write_out(o)?
 }
+
+/// What someone waits for, over one document: the best of 15.
+fn time_app(src: str, mut words: hyphen.Hyphenators) needs { std.sys.Stdio, std.sys.Clock, carrel_state.Disk } fails { std.sys.IoError } {
+    let a = carrel.app.App.new("t.md", carrel_core.Document.parse(src), 80, 40, mut words)
+    let more = "A new first line.\n\n$src\nAnd a new last one.\n"
+    let o = ""
+    for name in [
+        "resize", "a row down", "to the end", "a letter of a search", "the next match", "the next block", "fold a section",
+        "fold all", "a bookmark", "the outline", "reload", "a status row",
+    ] {
+        let best = std.u64.MAX
+        for _ in 0..15 {
+            match name {
+                "resize" => { middle(mut a, mut words); a.on_resize(mut words, 80, 40) },
+                "to the end" => go(mut a, mut words, .GoToStart),
+                "a letter of a search" => {
+                    go(mut a, mut words, .Dismiss)
+                    go(mut a, mut words, .SearchOpen(.Forward))
+                    go(mut a, mut words, .SearchKey(letter('t')))
+                    go(mut a, mut words, .SearchKey(letter('h')))
+                },
+                "the next match" => {},
+                "fold a section" => { go(mut a, mut words, .UnfoldAll); middle(mut a, mut words) },
+                "fold all" => go(mut a, mut words, .UnfoldAll),
+                "the outline" => { let _ = carrel.app.update(mut a, mut words, .PaneClose) },
+                "reload" => { a.reload_from(mut words, src); middle(mut a, mut words) },
+                _ => middle(mut a, mut words),
+            }
+            let t = std.perf.now_ns()
+            match name {
+                "resize" => a.on_resize(mut words, 120, 40),
+                "a row down" => go(mut a, mut words, .Scroll(.Line, 1)),
+                "to the end" => go(mut a, mut words, .GoToEnd),
+                "a letter of a search" => go(mut a, mut words, .SearchKey(letter('e'))),
+                "the next match" => go(mut a, mut words, .MatchStep(1)),
+                "the next block" => go(mut a, mut words, .BlockStep(1)),
+                "fold a section" => go(mut a, mut words, .FoldToggle),
+                "fold all" => go(mut a, mut words, .FoldAll),
+                "a bookmark" => go(mut a, mut words, .MarkToggle),
+                "the outline" => go(mut a, mut words, .OutlineToggle),
+                "reload" => a.reload_from(mut words, more),
+                _ => {
+                    let h = carrel.footer.of(a, mut words)
+                    if h.hints.len() > 99 || a.permille() > 1000 || a.minutes_left() == .Some(0) { o.push(" ") }
+                },
+            }
+            best = std.num.min(best, std.perf.now_ns() - t)
+        }
+        match name {
+            "a letter of a search" => go(mut a, mut words, .SearchKey(.Accept)),
+            "fold all" => go(mut a, mut words, .UnfoldAll),
+            "the outline" => { let _ = carrel.app.update(mut a, mut words, .PaneClose) },
+            _ => {},
+        }
+        o.push("$name: ${std.text.fmt_f64_fixed_ties_even(best.to_f64() / 1000.0, 3)} us\n")
+    }
+    std.sys.Stdio.write_out(o)?
+}
+
+fn go(mut a: carrel.app.App, mut words: hyphen.Hyphenators, i: carrel_state.intent.Intent) needs { carrel_state.Disk } {
+    let _ = carrel.app.update(mut a, mut words, .Do(i))
+}
+
+fn middle(mut a: carrel.app.App, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {
+    let r = a.layout.total_rows() / 2
+    let _ = carrel.app.update(mut a, mut words, .ScrollTo(r))
+}
+
+fn letter(c: u32) -> carrel_state.intent.SearchKey { .Char(std.text.Char(c)) }
