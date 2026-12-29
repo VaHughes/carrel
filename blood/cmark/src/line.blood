@@ -1,0 +1,284 @@
+/// One line of a paragraph, a heading or a table cell.
+namespace cmark
+
+/// Reads the line at `start` into the tree, up to its end or, in a table, to
+/// the pipe that ends the cell.
+fn FirstPass.parse_line(mut p: FirstPass, text: str, start: u64, mode: TableMode) -> Line {
+    let b: [u8] = text
+    let pipes: u64 = 0
+    let last_pipe = start
+    // Text from here on is not in the tree yet.
+    let from = start
+    let escaped = false
+    let ix = start
+    while ix < b.len() {
+        let c = b[ix]
+        if !p.special[c.to_u64()] {
+            ix += 1
+            continue
+        }
+        match c {
+            '\n' | '\r' => {
+                if mode == .Active { return p.end_line(b, from, ix, escaped) }
+                let end = ix + (scan_eol(b[ix..]) ?? 1)
+                if count_back(b[..ix], '\\') % 2 == 1 && end < b.len() {
+                    p.tree.append_text(from, ix - 1, escaped)
+                    return Line { end: end, brk: .Some(Item { start: ix - 1, end: end, body: .HardBreak(true) }) }
+                }
+                if mode == .Scan && pipes > 0 {
+                    let line = LineStart {}
+                    if p.tree.scan_containers(b[end..], mut line) == p.tree.depth() {
+                        let at = end + line.ix
+                        if scan_table_head(b[at..]) is .Some(head) {
+                            let TableHead { bytes, columns } = move head
+                            if columns.len() == header_columns(b, pipes, start, last_pipe) {
+                                p.store.alignments.push(move columns)
+                                let table: Body = .Table(p.store.alignments.len() - 1)
+                                return Line { end: at + bytes, brk: .Some(Item { start: ix, end: at + bytes, body: table }) }
+                            }
+                        }
+                    }
+                }
+                let spaces = count_space_back(b[..ix])
+                p.tree.append_text(from, ix - spaces, escaped)
+                let brk = if spaces >= 2 {
+                    Item { start: ix - spaces, end: end, body: .HardBreak(false) }
+                } else {
+                    Item { start: ix, end: end, body: .SoftBreak }
+                }
+                return Line { end: end, brk: .Some(brk) }
+            }
+            '\\' => {
+                if ix + 1 < b.len() && is_ascii_punctuation(b[ix + 1]) {
+                    p.tree.append_text(from, ix, escaped)
+                    from = ix + 1
+                    escaped = false
+                    if b[ix + 1] == '`' {
+                        let n = count(b[ix + 1..], '`')
+                        p.tree.append(ix + 1, ix + 1 + n, .MaybeCode { count: n, escaped: true })
+                        from = ix + 1 + n
+                        ix += n
+                    } else if b[ix + 1] == '|' && mode == .Active {
+                        // Not an escape as others are: a table reads as if
+                        // `\|` had been made `|` before anything else.
+                        ix += 1
+                    } else if b[ix + 1] == '\\' && at(b, ix + 2, '|') && mode == .Active {
+                        from = ix + 2
+                        escaped = true
+                        ix += 2
+                    } else {
+                        escaped = true
+                        ix += 1
+                    }
+                }
+            }
+            '*' | '_' | '~' | '^' => {
+                let n = count(b[ix..], c)
+                let run = Run { start: start, ix: ix, len: n, mode: mode }
+                let can_open = run.can_open(text)
+                let can_close = run.can_close(text)
+                if (can_open || can_close) && (c != '~' || n <= 2) {
+                    p.tree.append_text(from, ix, escaped)
+                    escaped = false
+                    for i in 0..n {
+                        let left = n - i
+                        p.tree.append(ix + i, ix + i + 1, .MaybeEmphasis { count: left, can_open: can_open, can_close: can_close })
+                    }
+                    from = ix + n
+                }
+                ix += n - 1
+            }
+            '$' => {
+                let can_open = ix + 1 < b.len() && !is_ascii_whitespace(b[ix + 1])
+                let can_close = ix > start && !is_ascii_whitespace(b[ix - 1])
+                p.tree.append_text(from, ix, escaped)
+                p.tree.append(ix, ix + 1, .MaybeMath { can_open: can_open, can_close: can_close, braces: p.brace() })
+                from = ix + 1
+            }
+            '{' => p.open_brace(),
+            '}' => p.close_brace(),
+            '`' => {
+                p.tree.append_text(from, ix, escaped)
+                escaped = false
+                let n = count(b[ix..], '`')
+                p.tree.append(ix, ix + n, .MaybeCode { count: n, escaped: false })
+                from = ix + n
+                ix += n - 1
+            }
+            '<' if !at(b, ix + 1, '\\') => {
+                p.tree.append_text(from, ix, escaped)
+                escaped = false
+                p.tree.append(ix, ix + 1, .MaybeHtml)
+                from = ix + 1
+            }
+            '!' if at(b, ix + 1, '[') => {
+                p.tree.append_text(from, ix, escaped)
+                escaped = false
+                p.tree.append(ix, ix + 2, .MaybeImage)
+                from = ix + 2
+                ix += 1
+            }
+            '[' | ']' => {
+                p.tree.append_text(from, ix, escaped)
+                escaped = false
+                p.tree.append(ix, ix + 1, if c == '[' { .MaybeLinkOpen } else { .MaybeLinkClose(true) })
+                from = ix + 1
+            }
+            '&' => {
+                if scan_entity(b[ix..]) is .Some(e) {
+                    let Entity { bytes, value } = move e
+                    p.tree.append_text(from, ix, escaped)
+                    escaped = false
+                    p.tree.append(ix, ix + bytes, .SynthesizeText(p.store.keep(.Owned(value))))
+                    from = ix + bytes
+                    ix += bytes - 1
+                }
+            }
+            '|' => {
+                if ix == 0 || b[ix - 1] != '\\' {
+                    if mode == .Active { return p.end_line(b, from, ix, escaped) }
+                    last_pipe = ix
+                    pipes += 1
+                }
+            }
+            '.' if at(b, ix + 1, '.') && at(b, ix + 2, '.') => {
+                p.tree.append_text(from, ix, escaped)
+                escaped = false
+                p.tree.append(ix, ix + 3, .SynthesizeChar(ELLIPSIS))
+                from = ix + 3
+                ix += 2
+            }
+            '-' => {
+                let n = count(b[ix..], '-')
+                if n > 1 {
+                    let body: Body = if n == 2 {
+                        .SynthesizeChar(EN_DASH)
+                    } else if n == 3 {
+                        .SynthesizeChar(EM_DASH)
+                    } else {
+                        .SynthesizeText(p.store.keep(.Owned(dashes(n))))
+                    }
+                    p.tree.append_text(from, ix, escaped)
+                    escaped = false
+                    p.tree.append(ix, ix + n, body)
+                    from = ix + n
+                    ix += n - 1
+                }
+            }
+            '\'' | '"' => {
+                let run = Run { start: start, ix: ix, len: 1, mode: mode }
+                let body: Body = .MaybeSmartQuote { quote: c, can_open: run.can_open(text), can_close: run.can_close(text) }
+                p.tree.append_text(from, ix, escaped)
+                escaped = false
+                p.tree.append(ix, ix + 1, body)
+                from = ix + 1
+            }
+            _ => {}
+        }
+        ix += 1
+    }
+    p.end_line(b, from, ix, escaped)
+}
+
+const ELLIPSIS: u32 = 0x2026
+const EN_DASH: u32 = 0x2013
+const EM_DASH: u32 = 0x2014
+
+/// The em and en dashes that `n` hyphens, four or more, are read as.
+priv fn dashes(n: u64) -> str {
+    let r = n % 6
+    let em = if r == 2 || r == 4 { 0 } else if r == 1 { n / 3 - 1 } else { n / 3 }
+    let en = if r == 0 || r == 3 { 0 } else if r == 2 || r == 4 { n / 2 } else if r == 1 { 2 } else { 1 }
+    let out = std.bytes.Bytes.with_capacity(3 * (em + en))
+    for _ in 0..em { out.push_str("\u{2014}") }
+    for _ in 0..en { out.push_str("\u{2013}") }
+    out.to_str() ?? ""
+}
+
+/// Ends the line or cell at `ix`, without a break.
+fn FirstPass.end_line(mut p: FirstPass, b: [u8], from: u64, ix: u64, escaped: bool) -> Line {
+    p.tree.append_text(from, ix - count_space_back(b[from..ix]), escaped)
+    Line { end: ix, brk: .None }
+}
+
+/// The braces a `$` here is directly inside. 255 is none, and each unmatched
+/// `}` moves it one down, since math cannot go past one.
+fn FirstPass.brace(mut p: FirstPass) -> u8 {
+    let n = p.braces.len()
+    if n > MAX_BRACES { return p.next_brace.to_u8() }
+    if n > 0 { return p.braces[n - 1] }
+    p.braces.push(255)
+    255
+}
+/// Braces are not looked at until a `$` has been met.
+fn FirstPass.open_brace(mut p: FirstPass) {
+    let n = p.braces.len()
+    if n == MAX_BRACES {
+        p.braces.push(p.next_brace.to_u8())
+        p.next_brace = MAX_BRACES
+    } else if n > MAX_BRACES {
+        p.next_brace += 1
+    } else if n > 0 {
+        p.braces.push(p.next_brace.to_u8())
+        p.next_brace += 1
+    }
+}
+fn FirstPass.close_brace(mut p: FirstPass) {
+    let n = p.braces.len()
+    if n == 0 { return }
+    if n == 1 {
+        p.braces[0] = p.braces[0].wrapping_sub(1)
+    } else if n > MAX_BRACES && p.next_brace > MAX_BRACES {
+        p.next_brace -= 1
+    } else {
+        p.braces.truncate(n - 1)
+    }
+}
+
+/// `len` delimiters at `ix`, in a line that starts at `start`.
+@derive(Copy)
+priv struct Run { start: u64, ix: u64, len: u64, mode: TableMode }
+
+/// The character after the run.
+fn Run.next(r: Run, text: str) -> Option<u32> {
+    let i = r.ix + r.len
+    if i < text.len() { .Some(std.text.decode_char(text, i).c) } else { .None }
+}
+/// The character before it, which there is one of.
+fn Run.previous(r: Run, text: str) -> u32 {
+    std.text.decode_char(text, text.floor_char_boundary(r.ix - 1)).c
+}
+/// Is it the first thing in a cell that is not the line's first?
+fn Run.starts_cell(r: Run, b: [u8]) -> bool {
+    r.mode == .Active && b[r.ix - 1] == '|' && !(r.ix >= r.start + 2 && b[r.ix - 2] == '\\')
+}
+
+/// Left-flanking, as CommonMark has it, and not inside a word for the
+/// delimiters that may not be.
+fn Run.can_open(r: Run, text: str) -> bool {
+    let b: [u8] = text
+    let .Some(next) = r.next(text) else { return false }
+    if is_space(next) { return false }
+    if r.ix == r.start || r.starts_cell(b) { return true }
+    if r.mode == .Active && next == '|' { return false }
+    let c = b[r.ix]
+    if c == '*' && !is_punctuation(next) || c == '~' && r.len > 1 { return true }
+    let before = r.previous(text)
+    if c == '~' && before == '~' && !is_punctuation(next) { return true }
+    is_space(before) || is_punctuation(before) && (c != '\'' || before != ']' && before != ')')
+}
+
+/// Right-flanking, likewise.
+fn Run.can_close(r: Run, text: str) -> bool {
+    let b: [u8] = text
+    if r.ix == r.start { return false }
+    let before = r.previous(text)
+    if is_space(before) { return false }
+    let .Some(next) = r.next(text) else { return true }
+    if r.starts_cell(b) { return false }
+    if r.mode == .Active && next == '|' { return true }
+    let c = b[r.ix]
+    if (c == '*' || c == '~' && r.len > 1) && !is_punctuation(before) { return true }
+    if c == '~' && before == '~' { return true }
+    is_space(next) || is_punctuation(next)
+}

@@ -1,0 +1,293 @@
+/// The tree both passes work on, built in preorder. Nodes are numbered from
+/// one; zero, `NIL`, is no node.
+namespace cmark
+
+const NIL: u64 = 0
+
+/// What a node is. The first group are the first pass's guesses, which the
+/// second pass turns into the others. A `u64` that is not a count or an
+/// indent is a place in `Store`.
+@derive(Copy, Eq)
+enum Body {
+    /// `count` delimiters are left in the run from this one on.
+    MaybeEmphasis { count: u64, can_open: bool, can_close: bool },
+    /// `braces` names the pair of braces it is directly inside.
+    MaybeMath { can_open: bool, can_close: bool, braces: u8 },
+    MaybeSmartQuote { quote: u8, can_open: bool, can_close: bool },
+    /// Backticks, and whether a backslash is before them.
+    MaybeCode { count: u64, escaped: bool },
+    MaybeHtml,
+    MaybeLinkOpen,
+    /// Whether what is before it could be a reference.
+    MaybeLinkClose(bool),
+    MaybeImage,
+
+    Emphasis,
+    Strong,
+    Strikethrough,
+    Superscript,
+    Subscript,
+    Math { text: u64, display: bool },
+    Code(u64),
+    Link(u64),
+    Image(u64),
+    FootnoteReference(u64),
+    TaskListMarker(bool),
+    InlineHtml,
+    OwnedInlineHtml(u64),
+    SynthesizeText(u64),
+    SynthesizeChar(u32),
+    Html,
+    /// Whether a backslash before it escapes it.
+    Text(bool),
+    SoftBreak,
+    /// Whether it is a backslash rather than spaces.
+    HardBreak(bool),
+
+    Root,
+    Paragraph,
+    /// A paragraph of a tight list, which gives no events of its own.
+    TightParagraph,
+    Rule,
+    Heading(u8),
+    FencedCodeBlock(u64),
+    IndentCodeBlock,
+    HtmlBlock,
+    BlockQuote(Option<BlockQuoteKind>),
+    /// `blank` is whether the last line was.
+    List { tight: bool, blank: bool, ch: u8, start: u64 },
+    ListItem(u64),
+    FootnoteDefinition(u64),
+    MetadataBlock(MetadataKind),
+    DefinitionList { tight: bool, blank: bool },
+    /// A title if a definition follows, else a paragraph.
+    MaybeDefinitionListTitle,
+    DefinitionListTitle,
+    DefinitionListDefinition(u64),
+    Table(u64),
+    TableHead,
+    TableRow,
+    TableCell,
+}
+
+const TEXT: Body = Body.Text(false)
+
+fn Body.is_maybe_inline(b: Body) -> bool {
+    b is .MaybeEmphasis { .. } | .MaybeMath { .. } | .MaybeSmartQuote { .. } | .MaybeCode { .. }
+        | .MaybeHtml | .MaybeLinkOpen | .MaybeLinkClose(_) | .MaybeImage
+}
+/// May a table be around this? Superscript and subscript are left out, as
+/// they are in the crate, so an escaped pipe inside one is read as outside a
+/// table.
+fn Body.may_be_in_table(b: Body) -> bool {
+    b.is_maybe_inline() || b is .Emphasis | .Strong | .Strikethrough | .Math { .. } | .Code(_) | .Link(_)
+        | .Image(_) | .FootnoteReference(_) | .TaskListMarker(_) | .InlineHtml | .OwnedInlineHtml(_)
+        | .SynthesizeText(_) | .SynthesizeChar(_) | .Html | .Text(_) | .SoftBreak | .HardBreak(_)
+        | .TableHead | .TableRow | .TableCell
+}
+
+@derive(Copy)
+priv struct Item { start: u64, end: u64, body: Body }
+
+@derive(Copy)
+priv struct Node { child: u64 = 0, next: u64 = 0, start: u64, end: u64, body: Body }
+
+struct Tree {
+    nodes: Vec<Node>,
+    /// The nodes on the path to the current one.
+    spine: Vec<u64>,
+    cur: u64,
+}
+
+fn Tree.new(room: u64) -> Tree {
+    let nodes: Vec<Node> = Vec.with_capacity(room)
+    nodes.push(Node { start: 0, end: 0, body: .Root })
+    Tree { nodes: nodes, spine: [], cur: NIL }
+}
+
+/// An isolated node.
+fn Tree.create(mut t: Tree, item: Item) -> u64 {
+    t.nodes.push(Node { start: item.start, end: item.end, body: item.body })
+    t.nodes.len() - 1
+}
+
+/// Adds a node after the current one, and makes it current.
+fn Tree.append(mut t: Tree, start: u64, end: u64, body: Body) -> u64 {
+    let ix = t.create(Item { start: start, end: end, body: body })
+    if t.cur != NIL {
+        t.nodes[t.cur].next = ix
+    } else if t.up() != NIL {
+        t.nodes[t.up()].child = ix
+    }
+    t.cur = ix
+    ix
+}
+
+/// Adds `start..end` as text, joined to the text before if they meet.
+fn Tree.append_text(mut t: Tree, start: u64, end: u64, escaped: bool) {
+    if end <= start { return }
+    if t.cur != NIL && t.nodes[t.cur].body is .Text(_) && t.nodes[t.cur].end == start {
+        t.nodes[t.cur].end = end
+        return
+    }
+    let _ = t.append(start, end, .Text(escaped))
+}
+
+/// Goes down a level: what is added next is a child of the current node.
+fn Tree.push(mut t: Tree) -> u64 {
+    let ix = t.cur
+    t.spine.push(ix)
+    t.cur = t.nodes[ix].child
+    ix
+}
+
+/// Goes back up a level, to `NIL` from the top.
+fn Tree.pop(mut t: Tree) -> u64 {
+    let .Some(ix) = t.spine.try_pop() else { return NIL }
+    t.cur = ix
+    ix
+}
+
+/// `pop`, forgetting the only node of the level left.
+fn Tree.remove_node(mut t: Tree) {
+    let ix = t.pop()
+    if ix == NIL { return }
+    t.nodes.truncate(t.nodes.len() - 1)
+    t.nodes[ix].child = NIL
+}
+
+/// The parent of the current level.
+fn Tree.up(t: Tree) -> u64 {
+    let n = t.spine.len()
+    if n > 0 { t.spine[n - 1] } else { NIL }
+}
+fn Tree.grandparent(t: Tree) -> u64 {
+    let n = t.spine.len()
+    if n > 1 { t.spine[n - 2] } else { NIL }
+}
+fn Tree.depth(t: Tree) -> u64 { t.spine.len() }
+
+/// Back to the first node, to be walked.
+fn Tree.reset(mut t: Tree) {
+    t.cur = if t.nodes.len() > 1 { 1 } else { NIL }
+    t.spine.clear()
+}
+
+/// Moves `ix` and what follows it up a level.
+fn Tree.cut_after(mut t: Tree, ix: u64) {
+    let next = t.nodes[ix].next
+    t.nodes[ix].next = NIL
+    if t.cur != NIL {
+        t.nodes[t.cur].next = next
+    } else if t.up() != NIL {
+        t.nodes[t.up()].child = next
+    }
+    if next != NIL { t.cur = next }
+}
+
+/// Is the current level inside a table?
+fn Tree.is_in_table(t: Tree) -> bool {
+    let i = t.spine.len()
+    while i > 0 {
+        i -= 1
+        let body = t.nodes[t.spine[i]].body
+        if body is .Table(_) { return true }
+        if !body.may_be_in_table() { return false }
+    }
+    false
+}
+
+/// The first node from `ix` on that ends after `offset`.
+fn Tree.node_past(t: Tree, ix: u64, offset: u64) -> u64 {
+    let at = ix
+    while at != NIL && t.nodes[at].end <= offset { at = t.nodes[at].next }
+    at
+}
+
+/// Reads the prefix a container needs on each of its lines. `false`, and
+/// nothing read, when it is not there.
+priv fn enter(body: Body, b: [u8], mut line: LineStart) -> bool {
+    let save = line
+    match body {
+        .BlockQuote(_) => {
+            line.scan_space(b, 3)
+            if line.scan_blockquote_marker(b) { return true }
+        }
+        .ListItem(indent) | .DefinitionListDefinition(indent) => {
+            if line.scan_space(b, indent) || line.is_at_eol(b) { return true }
+        }
+        .FootnoteDefinition(_) => {
+            if line.scan_space(b, 4) || line.is_at_eol(b) { return true }
+        }
+        _ => { return true }
+    }
+    line = save
+    false
+}
+
+/// How many of the open containers go on in the line at `line`.
+///
+/// The crate clears the `blank` mark of the lists past the last one here
+/// too. They are clear already: only a blank line sets them, and nothing
+/// calls this before a line that is not blank has cleared them all.
+fn Tree.scan_containers(t: Tree, b: [u8], mut line: LineStart) -> u64 {
+    let n = t.spine.len()
+    for i in 0..n {
+        if !enter(t.nodes[t.spine[i]].body, b, mut line) { return i }
+    }
+    n
+}
+
+/// `scan_containers` for the first line of a block, noting in each list
+/// whether the line is blank. That lets a run of blank lines stop at the
+/// first list, not visit every level of a deep one each time.
+fn Tree.enter_containers(mut t: Tree, b: [u8], mut line: LineStart) -> u64 {
+    let n = t.spine.len()
+    for i in 0..n {
+        let ix = t.spine[i]
+        let body = t.nodes[ix].body
+        if body.is_list() {
+            let blank = line.is_at_eol(b)
+            if blank && body.was_blank() && line.spaces == 0 { return n }
+            if blank != body.was_blank() { t.nodes[ix].body = body.with_blank(blank) }
+        } else if !enter(body, b, mut line) {
+            for j in i + 1..n {
+                let rest = t.nodes[t.spine[j]].body
+                if rest.was_blank() { t.nodes[t.spine[j]].body = rest.with_blank(false) }
+            }
+            return i
+        }
+    }
+    n
+}
+
+fn Body.is_list(b: Body) -> bool { b is .List { .. } | .DefinitionList { .. } }
+fn Body.is_tight(b: Body) -> bool { b is .List { tight, .. } | .DefinitionList { tight, .. } && tight }
+fn Body.was_blank(b: Body) -> bool { b is .List { blank, .. } | .DefinitionList { blank, .. } && blank }
+fn Body.with_blank(b: Body, blank: bool) -> Body {
+    match b {
+        .List { tight, ch, start, .. } => .List { tight: tight, blank: blank, ch: ch, start: start },
+        .DefinitionList { tight, .. } => .DefinitionList { tight: tight, blank: blank },
+        _ => b,
+    }
+}
+
+/// Marks the list at `ix` loose, if it is one.
+fn Tree.loosen(mut t: Tree, ix: u64) {
+    match t.nodes[ix].body {
+        .List { blank, ch, start, .. } => {
+            t.nodes[ix].body = .List { tight: false, blank: blank, ch: ch, start: start }
+        }
+        .DefinitionList { blank, .. } => {
+            t.nodes[ix].body = .DefinitionList { tight: false, blank: blank }
+        }
+        _ => {}
+    }
+}
+
+/// The container prefixes of the line that starts `b`, in bytes.
+fn Tree.prefix(t: Tree, b: [u8]) -> u64 {
+    let line = LineStart {}
+    t.scan_containers(b, mut line)
+    line.ix
+}

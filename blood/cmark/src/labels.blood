@@ -1,0 +1,128 @@
+/// Link and footnote labels, and what the passes keep beside the tree.
+namespace cmark
+
+/// `bytes` read, the closing bracket included.
+priv struct Label { bytes: u64, text: Piece }
+
+/// The label in `text[start..end]`, its opening bracket already read.
+///
+/// `next_line` is given the offset of a line inside the label. It says how
+/// many bytes of it to skip, or `.None` if the label may not go on there.
+priv fn scan_label(text: str, start: u64, end: u64, in_table: bool, next_line: u64 -> Option<u64>) -> Option<Label> {
+    let all: [u8] = text
+    let b = all[start..end]
+    let ix: u64 = 0
+    let blank = true
+    // Characters, except that plain ASCII ones are not counted.
+    let chars: u64 = 0
+    let out = ""
+    let mark: u64 = 0
+    while true {
+        if chars >= 1000 || ix >= b.len() { return .None }
+        let c = b[ix]
+        if c == '[' { return .None }
+        if c == ']' { break }
+        if c == '|' && in_table && ix != 0 && b[ix - 1] == '\\' {
+            // `\\|`: tables are read as if `\|` had been made `|` first.
+            out.push(text[start + mark..start + ix - 1])
+            out.push("|")
+            ix += 1
+            blank = false
+            mark = ix
+        } else if c == '\\' && in_table && at(b, ix + 1, '|') {
+            out.push(text[start + mark..start + ix])
+            out.push("|")
+            ix += 2
+            chars += 1
+            blank = false
+            mark = ix
+        } else if c == '\\' && ix + 1 >= b.len() {
+            return .None
+        } else if c == '\\' && is_ascii_punctuation(b[ix + 1]) {
+            ix += 2
+            chars += 2
+            blank = false
+        } else if is_ascii_whitespace(c) {
+            // A run of white space, one line end included, is one space.
+            let from = ix
+            let wide = false
+            let lines: u64 = 0
+            while ix < b.len() && is_ascii_whitespace(b[ix]) {
+                if scan_eol(b[ix..]) is .Some(eol) {
+                    lines += 1
+                    if lines > 1 { return .None }
+                    ix += eol
+                    let .Some(skip) = next_line(start + ix) else { return .None }
+                    ix += skip
+                    wide = true
+                } else {
+                    wide = wide || b[ix] != ' ' || ix > from
+                    ix += 1
+                }
+            }
+            if wide {
+                out.push(text[start + mark..start + from])
+                out.push(" ")
+                mark = ix
+                chars += ix - from
+            } else {
+                chars += 1
+            }
+        } else {
+            blank = false
+            ix += 1
+            if c >= 128 { chars += 1 }
+        }
+    }
+    if blank { return .None }
+    if mark == 0 {
+        let from: u64 = 0
+        let to = ix
+        while from < to && is_label_edge(b[from]) { from += 1 }
+        while from < to && is_label_edge(b[to - 1]) { to -= 1 }
+        return .Some(Label { bytes: ix + 1, text: piece(start + from, start + to) })
+    }
+    out.push(text[start + mark..start + ix])
+    let o: [u8] = out
+    let from: u64 = 0
+    let to = o.len()
+    while from < to && is_label_edge(o[from]) { from += 1 }
+    while from < to && is_label_edge(o[to - 1]) { to -= 1 }
+    .Some(Label { bytes: ix + 1, text: .Owned(out[from..to].clone()) })
+}
+priv fn is_label_edge(c: u8) -> bool { c == ' ' || c == '\t' || is_eol(c) }
+
+/// Strings, links and tables that nodes name by place, and the document's
+/// definitions.
+struct Store {
+    pieces: Vec<Piece>,
+    links: Vec<Link>,
+    alignments: Vec<Vec<Alignment>>,
+    /// In source order; the first of a label counts.
+    definitions: Vec<Definition>,
+    /// Folded labels to places in `definitions`. A tree and not a hash map:
+    /// labels are the author's, and `Map` can be made slow on purpose.
+    labels: std.BTreeMap<str, u64>,
+    footnotes: std.BTreeSet<str>,
+}
+
+fn Store.new() -> Store {
+    Store {
+        pieces: [], links: [], alignments: [], definitions: [],
+        labels: std.BTreeMap.new(), footnotes: std.BTreeSet.new(),
+    }
+}
+fn Store.keep(mut s: Store, move p: Piece) -> u64 {
+    s.pieces.push(move p)
+    s.pieces.len() - 1
+}
+fn Store.keep_link(mut s: Store, link_type: LinkType, move dest: Piece, move title: Piece, move id: Piece) -> u64 {
+    s.links.push(Link { link_type: link_type, dest: move dest, title: move title, id: move id })
+    s.links.len() - 1
+}
+fn Store.take(mut s: Store, i: u64) -> Piece { s.pieces.replace(i, .Owned("")) ?? .Owned("") }
+
+fn Store.take_link(mut s: Store, i: u64) -> Link { s.links.replace(i, no_link()) ?? no_link() }
+priv fn no_link() -> Link {
+    Link { link_type: .Shortcut, dest: .Owned(""), title: .Owned(""), id: .Owned("") }
+}

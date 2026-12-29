@@ -1,0 +1,920 @@
+/// The first pass: blocks, and marks where inline markup may be.
+namespace cmark
+
+struct FirstPass {
+    tree: Tree,
+    store: Store,
+    options: Options,
+    /// The bytes `parse_line` has to stop at.
+    special: [bool; 256],
+    /// Where the open list item goes on, when its first line held nothing.
+    empty_item: Option<u64>,
+    last_line_blank: bool,
+    /// The braces open in this block, for telling which `$` can pair up.
+    /// Past `MAX_BRACES` they are counted, not told apart.
+    braces: Vec<u8>,
+    next_brace: u64,
+}
+
+const MAX_BRACES: u64 = 25
+
+/// Cells a short table row is filled up with, over a whole table. Without a
+/// limit a small document could ask for a quadratic number.
+const MAX_FILLED_CELLS: u64 = 0x40000
+
+/// Whether a line may be a table's.
+@derive(Copy, Eq)
+priv enum TableMode {
+    /// In a paragraph, looking for a header row.
+    Scan,
+    /// In a table.
+    Active,
+    /// In a paragraph past its first line, or a heading.
+    Off,
+}
+
+/// Where a line ended, and what ended it.
+@derive(Copy)
+priv struct Line { end: u64, brk: Option<Item> }
+
+fn FirstPass.new(text: str, options: Options) -> FirstPass {
+    FirstPass {
+        tree: Tree.new(std.num.max(128, text.len() / 32)),
+        store: Store.new(),
+        options: options,
+        special: special_bytes(options),
+        empty_item: .None,
+        last_line_blank: false,
+        braces: [],
+        next_brace: 0,
+    }
+}
+
+fn FirstPass.run(mut p: FirstPass, text: str) {
+    let ix: u64 = 0
+    while ix < text.len() { ix = p.parse_block(text, ix) }
+    while p.tree.depth() > 0 { p.pop(ix) }
+}
+
+priv fn special_bytes(o: Options) -> [bool; 256] {
+    let on = [false; 256]
+    mark(mut on, "\n\r*_&\\[]<!`")
+    if o.tables { mark(mut on, "|") }
+    if o.strikethrough || o.subscript { mark(mut on, "~") }
+    if o.superscript { mark(mut on, "^") }
+    if o.math { mark(mut on, "$${}") }
+    if o.smart_punctuation { mark(mut on, ".-\"'") }
+    on
+}
+priv fn mark(mut on: [bool; 256], bytes: [u8]) {
+    for b in bytes { on[b.to_u64()] = true }
+}
+
+/// Reads the block at `from` and returns the offset after it.
+fn FirstPass.parse_block(mut p: FirstPass, text: str, from: u64) -> u64 {
+    let b: [u8] = text
+    let start = from
+    let line = LineStart {}
+
+    p.braces.clear()
+    p.next_brace = 0
+
+    let open = p.tree.enter_containers(b[start..], mut line)
+    for _ in open..p.tree.depth() { p.pop(start) }
+
+    // New containers.
+    while true {
+        let save = line
+        let outer = line.scan_space_upto(b[start..], 4)
+        if outer >= 4 {
+            line = save
+            break
+        }
+        let container = start + line.ix
+        if p.options.footnotes {
+            if p.parse_footnote(text, container) is .Some(n) {
+                start = container + n
+                line = LineStart {}
+                continue
+            }
+        }
+        if line.scan_list_marker(b[start..], outer) is .Some(m) {
+            let after = start + line.ix
+            p.continue_list(container - outer, m.ch, m.start)
+            p.tree.append(container - outer, after, .ListItem(m.indent))
+            p.tree.push()
+            if scan_blank_line(b[after..]) is .Some(n) {
+                p.empty_item = .Some(after + n)
+                return after + n
+            }
+            if p.options.tasklists {
+                if line.scan_task_marker(b[start..]) is .Some(checked) {
+                    let end = start + line.ix
+                    let task = Item { start: after, end: end, body: .TaskListMarker(checked) }
+                    if scan_blank_line(b[end..]) is .Some(n) {
+                        p.tree.append(task.start, task.end, task.body)
+                        p.empty_item = .Some(end + n)
+                        return end + n
+                    }
+                    line.scan_all_space(b[start..])
+                    return p.parse_paragraph(text, start + line.ix, .Some(task))
+                }
+            }
+            continue
+        }
+        if p.definition_indent(b[start..], mut line, outer) is .Some(indent) {
+            p.open_definition(start + save.ix, start + line.ix, indent)
+            let after = start + line.ix
+            if scan_blank_line(b[after..]) is .Some(n) {
+                p.empty_item = .Some(after + n)
+                return after + n
+            }
+            continue
+        }
+        if line.scan_blockquote_marker(b[start..]) {
+            let kind: Option<BlockQuoteKind> = .None
+            if p.options.gfm { kind = line.scan_blockquote_tag(b[start..]) }
+            p.finish_list(start)
+            p.tree.append(container, 0, .BlockQuote(kind))
+            p.tree.push()
+            if kind.is_none() { continue }
+            // The tag took the rest of its line. It counts as a paragraph's
+            // text, so the next line may go on from it lazily.
+            let ix = start + line.ix
+            let lazy = LineStart {}
+            let depth = p.tree.scan_containers(b[ix..], mut lazy)
+            if !lazy.scan_space(b[ix..], 4) && p.interrupts(text, ix + lazy.ix, depth) { return ix }
+            line = lazy
+            line.scan_all_space(b[ix..])
+            start = ix
+            break
+        }
+        line = save
+        break
+    }
+
+    let ix = start + line.ix
+    if scan_blank_line(b[ix..]) is .Some(n) {
+        let parent = p.tree.up()
+        let body = if parent == NIL { Body.Root } else { p.tree.nodes[parent].body }
+        if !(body is .BlockQuote(_)) { p.last_line_blank = true }
+        if p.empty_item.is_some() {
+            // Nothing can be nested in an item whose first two lines are
+            // blank, so its indentation is asked of no line.
+            if body is .ListItem(_) {
+                p.tree.nodes[parent].body = .ListItem(0)
+            } else if body is .DefinitionListDefinition(_) {
+                p.tree.nodes[parent].body = .DefinitionListDefinition(0)
+            }
+        }
+        return ix + n
+    }
+
+    let spaces = line.spaces
+    let indent = line.scan_space_upto(b[start..], 4)
+    let ix = start + line.ix
+    if indent == 4 {
+        p.finish_list(start)
+        return p.parse_indented_code(text, ix, line.spaces)
+    }
+
+    if indent == 0 {
+        if scan_metadata_block(b[ix..], p.options) is .Some(ch) {
+            p.finish_list(start)
+            return p.parse_metadata(text, ix, ch)
+        }
+    }
+
+    if b[ix] == '<' {
+        if html_end(b[ix + 1..]) is .Some(end) {
+            p.finish_list(start)
+            return p.parse_html(text, ix, .Some(end), spaces, indent)
+        }
+        if starts_block_tag(b[ix + 1..]) || is_html_line(b[ix..]) {
+            p.finish_list(start)
+            return p.parse_html(text, ix, .None, spaces, indent)
+        }
+    }
+
+    if scan_rule(b[ix..]) is .Ok(n) {
+        p.finish_list(start)
+        p.tree.append(ix, ix + n, .Rule)
+        return ix + n
+    }
+    if scan_atx_heading(b[ix..]) is .Some(level) {
+        p.finish_list(start)
+        return p.parse_atx_heading(text, ix, level)
+    }
+    if scan_code_fence(b[ix..]) is .Some(n) {
+        p.finish_list(start)
+        return p.parse_fenced_code(text, ix, indent, n)
+    }
+
+    while true {
+        let at = start + line.ix
+        let .Some(end) = p.parse_definition(text, at) else { break }
+        // Definitions count as a paragraph's text, so the next line may go on
+        // from one lazily.
+        let .Some(n) = scan_blank_line(b[end..]) else {
+            p.finish_list(start)
+            return end
+        }
+        let ix = end + n
+        let lazy = LineStart {}
+        let depth = p.tree.scan_containers(b[ix..], mut lazy)
+        if !lazy.scan_space(b[ix..], 4) && p.interrupts(text, ix + lazy.ix, depth)
+            || scan_blank_line(b[ix + lazy.ix..]).is_some() {
+            p.finish_list(start)
+            return ix
+        }
+        lazy.scan_all_space(b[ix..])
+        line = lazy
+        start = ix
+    }
+    p.parse_paragraph(text, start + line.ix, .None)
+}
+
+/// Reads a definition's marker, if the node before could be its title.
+fn FirstPass.definition_indent(p: FirstPass, b: [u8], mut line: LineStart, outer: u64) -> Option<u64> {
+    if !p.options.definition_list || p.tree.cur == NIL { return .None }
+    match p.tree.nodes[p.tree.cur].body {
+        .Paragraph | .TightParagraph | .MaybeDefinitionListTitle | .DefinitionListDefinition(_) => {
+            line.scan_definition_marker(b, outer)
+        }
+        _ => .None,
+    }
+}
+
+/// Opens a definition, making the paragraph before it a title.
+fn FirstPass.open_definition(mut p: FirstPass, start: u64, end: u64, indent: u64) {
+    let cur = p.tree.cur
+    let node = p.tree.nodes[cur]
+    if node.body is .Paragraph | .TightParagraph {
+        p.tree.nodes[cur].body = .DefinitionList { tight: true, blank: false }
+        let title = p.tree.create(Item { start: node.start, end: node.end, body: .DefinitionListTitle })
+        p.tree.nodes[title].child = node.child
+        p.tree.nodes[cur].child = title
+        p.tree.push()
+    } else if node.body is .MaybeDefinitionListTitle {
+        p.tree.nodes[cur].body = .DefinitionListTitle
+    }
+    p.tree.append(start, end, .DefinitionListDefinition(indent))
+    let list = p.tree.up()
+    if list != NIL && p.last_line_blank && p.tree.nodes[list].body is .DefinitionList { .. } {
+        p.tree.loosen(list)
+        p.last_line_blank = false
+    }
+    let _ = p.tree.push()
+}
+
+/// Reads a table whose node is open, from its header row at `head` and its
+/// body at `body`. `.None` if a limit was met.
+fn FirstPass.parse_table(mut p: FirstPass, text: str, columns: u64, head: u64, body: u64) -> Option<u64> {
+    let filled: u64 = 0
+    let header = p.tree.nodes.len()
+    if p.parse_cells(text, head, columns, mut filled).is_none() { return .None }
+    p.tree.nodes[header].body = .TableHead
+    let ix = body
+    while p.parse_row(text, ix, columns, mut filled) is .Some(next) { ix = next }
+    p.pop(ix)
+    .Some(ix)
+}
+
+/// Reads a row whose containers have been read.
+fn FirstPass.parse_cells(mut p: FirstPass, text: str, from: u64, columns: u64, mut filled: u64) -> Option<u64> {
+    let b: [u8] = text
+    let ix = from
+    let cells: u64 = 0
+    let last = NIL
+    let before = p.tree.cur
+    p.tree.append(ix, 0, .TableRow)
+    p.tree.push()
+    while true {
+        if at(b, ix, '|') { ix += 1 }
+        let start = ix
+        ix += count_space(b[ix..])
+        if scan_eol(b[ix..]) is .Some(eol) {
+            ix += eol
+            break
+        }
+        let cell = p.tree.append(start, ix, .TableCell)
+        p.tree.push()
+        ix = p.parse_line(text, ix, .Active).end
+        p.tree.nodes[cell].end = ix
+        p.tree.pop()
+        cells += 1
+        if cells == columns { last = cell }
+    }
+    if before != NIL && cells == 0 {
+        p.pop(ix)
+        p.tree.nodes[before].next = NIL
+        return .None
+    }
+    // A short row is filled up, and a long one cut.
+    for _ in cells..columns {
+        if filled >= MAX_FILLED_CELLS { return .None }
+        filled += 1
+        p.tree.append(ix, ix, .TableCell)
+    }
+    if last != NIL { p.tree.nodes[last].next = NIL }
+    p.pop(ix)
+    .Some(ix)
+}
+
+fn FirstPass.parse_row(mut p: FirstPass, text: str, from: u64, columns: u64, mut filled: u64) -> Option<u64> {
+    let b: [u8] = text
+    let line = LineStart {}
+    let depth = p.tree.scan_containers(b[from..], mut line)
+    if depth != p.tree.depth() { return .None }
+    line.scan_all_space(b[from..])
+    let ix = from + line.ix
+    if p.interrupts_no_table(text, ix, depth) { return .None }
+    p.parse_cells(text, ix, columns, mut filled)
+}
+
+/// Reads a paragraph, which may turn out to be a table or a heading.
+fn FirstPass.parse_paragraph(mut p: FirstPass, text: str, start: u64, task: Option<Item>) -> u64 {
+    let b: [u8] = text
+    let body: Body = .Paragraph
+    let parent = p.tree.up()
+    let in_definitions = parent != NIL && p.tree.nodes[parent].body is .DefinitionList { .. }
+    if in_definitions && (p.tree.cur == NIL || p.tree.nodes[p.tree.cur].body is .DefinitionListDefinition(_)) {
+        // Blank lines between a definition and the next title do not count.
+        p.last_line_blank = false
+        body = .MaybeDefinitionListTitle
+    } else {
+        p.finish_list(start)
+    }
+    let node = p.tree.append(start, 0, body)
+    p.tree.push()
+    if task is .Some(t) { p.tree.append(t.start, t.end, t.body) }
+
+    let ix = start
+    while true {
+        let mode: TableMode = if p.options.tables && ix == start { .Scan } else { .Off }
+        let read = p.parse_line(text, ix, mode)
+        let next = read.end
+        // The backslash of a hard break, which is text if the paragraph ends.
+        let backslash: Option<u64> = .None
+        if read.brk is .Some(brk) {
+            if brk.body is .Table(columns) {
+                p.tree.nodes[node].body = brk.body
+                // Forget what the header row was read as.
+                p.tree.nodes[node].child = NIL
+                p.tree.pop()
+                if body == .MaybeDefinitionListTitle { p.finish_list(ix) }
+                p.tree.push()
+                let n = p.store.alignments[columns].len()
+                if p.parse_table(text, n, ix, next) is .Some(end) { return end }
+            }
+            if brk.body == .HardBreak(true) && b[brk.start] == '\\' { backslash = .Some(brk.start) }
+        }
+
+        ix = next
+        let line = LineStart {}
+        let depth = p.tree.scan_containers(b[ix..], mut line)
+        if !line.scan_space(b[ix..], 4) {
+            let here = ix + line.ix
+            if depth == p.tree.depth() {
+                if p.parse_setext_heading(b, here, node, backslash.is_some()) is .Some(end) {
+                    if backslash is .Some(at) { p.tree.append_text(at, at + 1, false) }
+                    p.pop(end)
+                    if body == .MaybeDefinitionListTitle { p.finish_list(ix) }
+                    return end
+                }
+            }
+            if p.interrupts(text, here, depth) {
+                if backslash is .Some(at) { p.tree.append_text(at, at + 1, false) }
+                break
+            }
+        }
+        line.scan_all_space(b[ix..])
+        if line.is_at_eol(b[ix..]) {
+            if backslash is .Some(at) { p.tree.append_text(at, at + 1, false) }
+            break
+        }
+        ix = next + line.ix
+        if read.brk is .Some(brk) { p.tree.append(brk.start, brk.end, brk.body) }
+    }
+    p.pop(ix)
+    ix
+}
+
+/// Turns the paragraph `node` into a heading if its underline is at `ix`.
+fn FirstPass.parse_setext_heading(mut p: FirstPass, b: [u8], ix: u64, node: u64, keep_end: bool) -> Option<u64> {
+    let .Some(line) = scan_setext_heading(b[ix..]) else { return .None }
+    let cur = p.tree.cur
+    if cur != NIL && !keep_end {
+        let start = p.tree.nodes[p.tree.up()].start
+        let end = p.tree.nodes[cur].end
+        p.tree.nodes[cur].end = end - count_space_back(b[start..end])
+    }
+    p.tree.nodes[node].body = .Heading(line.level)
+    .Some(ix + line.bytes)
+}
+
+fn FirstPass.parse_indented_code(mut p: FirstPass, text: str, start: u64, spaces: u64) -> u64 {
+    let b: [u8] = text
+    p.tree.append(start, 0, .IndentCodeBlock)
+    p.tree.push()
+    p.last_line_blank = false
+    let last = NIL
+    let end: u64 = 0
+    let extra = spaces
+    let ix = start
+    while true {
+        let from = ix
+        ix += scan_next_line(b[ix..])
+        p.append_code(b, extra, from, ix)
+        if !p.last_line_blank {
+            last = p.tree.cur
+            end = ix
+        }
+        let line = LineStart {}
+        let depth = p.tree.scan_containers(b[ix..], mut line)
+        if depth < p.tree.depth() || !(line.scan_space(b[ix..], 4) || line.is_at_eol(b[ix..])) { break }
+        let next = ix + line.ix
+        if next == b.len() { break }
+        ix = next
+        extra = line.spaces
+        p.last_line_blank = scan_blank_line(b[ix..]).is_some()
+    }
+    // Blank lines at the end are not the block's.
+    if last != NIL {
+        p.tree.nodes[last].next = NIL
+        p.tree.nodes[last].end = end
+    }
+    p.pop(end)
+    ix
+}
+
+fn FirstPass.parse_fenced_code(mut p: FirstPass, text: str, start: u64, indent: u64, fence: u64) -> u64 {
+    let b: [u8] = text
+    let ch = b[start]
+    let info = start + fence
+    info += count_space(b[info..])
+    let ix = info + scan_next_line(b[info..])
+    let info_end = ix
+    while info_end > info && is_ascii_whitespace(b[info_end - 1]) { info_end -= 1 }
+    let name = p.store.keep(unescaped(text, info, info_end, p.tree.is_in_table()))
+    p.tree.append(start, 0, .FencedCodeBlock(name))
+    p.tree.push()
+    while true {
+        let line = LineStart {}
+        if p.tree.scan_containers(b[ix..], mut line) < p.tree.depth() {
+            // Not the block's: it is read again, as a blank line if it is.
+            p.pop(ix)
+            return ix
+        }
+        line.scan_space(b[ix..], indent)
+        let close = line
+        if !close.scan_space(b[ix..], 4 - indent) {
+            let from = ix + close.ix
+            if scan_closing_fence(b[from..], ch, fence) is .Some(n) {
+                ix = from + n
+                break
+            }
+        }
+        let from = ix + line.ix
+        ix = from + scan_next_line(b[from..])
+        p.append_code(b, line.spaces, from, ix)
+    }
+    p.pop(ix)
+    // The rest of the fence's line is not a blank line.
+    ix + (scan_blank_line(b[ix..]) ?? 0)
+}
+
+fn FirstPass.parse_metadata(mut p: FirstPass, text: str, start: u64, ch: u8) -> u64 {
+    let b: [u8] = text
+    let ix = start + 3 + scan_next_line(b[start + 3..])
+    p.tree.append(start, 0, .MetadataBlock(if ch == '-' { .Yaml } else { .Pluses }))
+    p.tree.push()
+    while true {
+        let line = LineStart {}
+        if p.tree.scan_containers(b[ix..], mut line) < p.tree.depth() { break }
+        if calc_indent(b[ix..], 4).columns == 0 {
+            if scan_closing_metadata(b[ix..], ch) is .Some(n) {
+                ix += n
+                break
+            }
+        }
+        let from = ix + line.ix
+        ix = from + scan_next_line(b[from..])
+        p.append_code(b, line.spaces, from, ix)
+    }
+    p.pop(ix)
+    ix + (scan_blank_line(b[ix..]) ?? 0)
+}
+
+/// Reads an HTML block. It goes on to a line that holds `end`, or without one
+/// to a blank line.
+fn FirstPass.parse_html(mut p: FirstPass, text: str, start: u64, end: Option<str>, spaces: u64, indent: u64) -> u64 {
+    let b: [u8] = text
+    p.tree.append(start, 0, .HtmlBlock)
+    p.tree.push()
+    let extra = std.num.max(spaces, indent)
+    let ix = start
+    let stop: u64 = 0
+    while true {
+        let from = ix
+        ix += scan_next_line(b[ix..])
+        p.append_html(b, extra, from, ix)
+        stop = ix
+        let line = LineStart {}
+        if p.tree.scan_containers(b[ix..], mut line) < p.tree.depth() { break }
+        let next = ix + line.ix
+        if end is .Some(e) {
+            if text[from..ix].contains(e) { break }
+            if next == b.len() {
+                stop = next
+                break
+            }
+        } else {
+            if line.is_at_eol(b[ix..]) { break }
+            if scan_blank_line(b[next..]).is_some() {
+                stop = next
+                break
+            }
+        }
+        ix = next
+        extra = line.spaces
+    }
+    p.pop(stop)
+    ix
+}
+
+/// The columns of a tab that a line's text starts with, as spaces.
+fn FirstPass.append_spaces(mut p: FirstPass, n: u64, at: u64) {
+    if n == 0 { return }
+    let text = p.store.keep(.Owned("   "[..n].clone()))
+    let _ = p.tree.append(at, at, .SynthesizeText(text))
+}
+
+/// Adds a line of code. A `\r\n` is read as `\n`.
+fn FirstPass.append_code(mut p: FirstPass, b: [u8], spaces: u64, start: u64, end: u64) {
+    p.append_spaces(spaces, start)
+    if b[end - 2] == '\r' {
+        p.tree.append_text(start, end - 2, false)
+        p.tree.append_text(end - 1, end, false)
+    } else {
+        p.tree.append_text(start, end, false)
+    }
+}
+fn FirstPass.append_html(mut p: FirstPass, b: [u8], spaces: u64, start: u64, end: u64) {
+    p.append_spaces(spaces, start)
+    if b[end - 2] == '\r' {
+        p.tree.append(start, end - 2, .Html)
+        let _ = p.tree.append(end - 1, end, .Html)
+    } else {
+        let _ = p.tree.append(start, end, .Html)
+    }
+}
+
+/// Closes a container at `ix`.
+fn FirstPass.pop(mut p: FirstPass, ix: u64) {
+    let cur = p.tree.pop()
+    p.tree.nodes[cur].end = ix
+    if p.tree.nodes[cur].body is .DefinitionList { .. } {
+        p.end_definition_list(cur)
+        p.empty_item = .None
+    }
+    if p.tree.nodes[cur].body.is_tight() {
+        p.tighten(cur)
+        p.empty_item = .None
+    }
+}
+
+/// Takes the paragraphs of a tight list out of its events.
+fn FirstPass.tighten(mut p: FirstPass, list: u64) {
+    let item = p.tree.nodes[list].child
+    while item != NIL {
+        let node = p.tree.nodes[item].child
+        while node != NIL {
+            if p.tree.nodes[node].body is .Paragraph { p.tree.nodes[node].body = .TightParagraph }
+            node = p.tree.nodes[node].next
+        }
+        item = p.tree.nodes[item].next
+    }
+}
+
+/// A title no definition came after is a paragraph, and it and what follows
+/// it are not the list's.
+fn FirstPass.end_definition_list(mut p: FirstPass, list: u64) {
+    let ix = p.tree.nodes[list].child
+    let last = NIL
+    while ix != NIL {
+        let body = p.tree.nodes[ix].body
+        if body is .MaybeDefinitionListTitle { p.tree.nodes[ix].body = .Paragraph }
+        if !(body is .DefinitionListTitle | .DefinitionListDefinition(_)) { break }
+        last = ix
+        ix = p.tree.nodes[ix].next
+    }
+    if last != NIL { p.tree.cut_after(last) }
+}
+
+/// Closes the list if one is open, before a block that is no item of it, and
+/// makes the list around it loose if a blank line came before.
+fn FirstPass.finish_list(mut p: FirstPass, ix: u64) {
+    p.finish_empty_item()
+    let parent = p.tree.up()
+    if parent != NIL && p.tree.nodes[parent].body.is_list() { p.pop(ix) }
+    if p.last_line_blank {
+        let outer = p.tree.grandparent()
+        if outer != NIL { p.tree.loosen(outer) }
+        p.last_line_blank = false
+    }
+}
+
+/// An item may start with one blank line and no more.
+fn FirstPass.finish_empty_item(mut p: FirstPass) {
+    if p.empty_item is .Some(at) {
+        let parent = p.tree.up()
+        if p.last_line_blank && parent != NIL {
+            if p.tree.nodes[parent].body is .ListItem(_) | .DefinitionListDefinition(_) { p.pop(at) }
+        }
+    }
+    p.empty_item = .None
+}
+
+/// Goes on with the open list if its marker is `ch`, or starts one.
+fn FirstPass.continue_list(mut p: FirstPass, start: u64, ch: u8, first: u64) {
+    p.finish_empty_item()
+    let parent = p.tree.up()
+    if parent != NIL {
+        if p.tree.nodes[parent].body is .List { ch: open, .. } && open == ch {
+            if p.last_line_blank {
+                p.tree.loosen(parent)
+                p.last_line_blank = false
+            }
+            return
+        }
+        p.finish_list(start)
+    }
+    p.tree.append(start, 0, .List { tight: true, blank: false, ch: ch, start: first })
+    p.tree.push()
+    p.last_line_blank = false
+}
+
+fn FirstPass.parse_atx_heading(mut p: FirstPass, text: str, start: u64, level: u8) -> u64 {
+    let b: [u8] = text
+    let heading = p.tree.append(start, 0, .Heading(level))
+    let ix = start + level.to_u64()
+    if scan_eol(b[ix..]) is .Some(eol) {
+        p.tree.nodes[heading].end = ix + eol
+        return ix + eol
+    }
+    ix += count_space(b[ix..])
+    let from = ix
+    p.tree.push()
+    let read = p.parse_line(text, ix, .Off)
+    let end = read.end
+    if read.brk is .Some(brk) {
+        // A heading is one line, so a backslash at its end is only that.
+        if brk.body == .HardBreak(true) { p.tree.append_text(brk.start, brk.end, false) }
+    }
+    p.tree.nodes[heading].end = end
+
+    let empty = false
+    let cur = p.tree.cur
+    if cur != NIL {
+        // Cut the closing `#`s, and the space around them.
+        let limit = end
+        while limit > from && (is_eol(b[limit - 1]) || b[limit - 1] == ' ') { limit -= 1 }
+        let closer = limit
+        while closer > from && b[closer - 1] == '#' { closer -= 1 }
+        let spaces = count_back(b[from..closer], ' ')
+        if closer == from {
+            limit = from
+        } else if spaces > 0 {
+            limit = closer - spaces
+        }
+        p.tree.nodes[cur].end = limit
+        empty = limit == from
+    }
+    if empty { p.tree.remove_node() } else { p.tree.pop() }
+    end
+}
+
+/// Reads `[^label]:` and opens the footnote. Returns its bytes.
+fn FirstPass.parse_footnote(mut p: FirstPass, text: str, start: u64) -> Option<u64> {
+    let b: [u8] = text
+    if !at(b, start, '[') || !at(b, start + 1, '^') { return .None }
+    // GitHub takes no line end in the label, not even an escaped one.
+    let .Some(label) = scan_label(text, start + 2, b.len(), p.tree.is_in_table(), { _ => .None }) else { return .None }
+    let name = label.text.of(text)
+    if name.contains("\n") || name.contains("\r") { return .None }
+    let end = start + 2 + label.bytes
+    if !at(b, end, ':') { return .None }
+    end += 1
+    p.finish_list(start)
+    let parent = p.tree.up()
+    if parent != NIL && p.tree.nodes[parent].body is .FootnoteDefinition(_) { p.pop(start) }
+    end += count_space(b[end..])
+    p.store.footnotes.insert(fold(name))
+    let Label { text: kept, .. } = move label
+    p.tree.append(start, 0, .FootnoteDefinition(p.store.keep(move kept)))
+    p.tree.push()
+    .Some(end - start)
+}
+
+/// Where the text of the line at `ix` is, when a definition runs over onto
+/// it, or `.None` if another block starts there.
+fn FirstPass.next_line(p: FirstPass, text: str, ix: u64, underlines: bool) -> Option<LineStart> {
+    let b: [u8] = text
+    let line = LineStart {}
+    let depth = p.tree.scan_containers(b[ix..], mut line)
+    if !line.scan_space(b[ix..], 4) {
+        let here = ix + line.ix
+        if p.interrupts(text, here, depth) { return .None }
+        if (underlines || depth == p.tree.depth()) && scan_setext_heading(b[here..]).is_some() { return .None }
+    }
+    .Some(line)
+}
+
+/// Reads `[label]: dest "title"` and keeps it. Returns the offset after it.
+fn FirstPass.parse_definition(mut p: FirstPass, text: str, start: u64) -> Option<u64> {
+    let b: [u8] = text
+    if !at(b, start, '[') { return .None }
+    let in_table = p.tree.is_in_table()
+    let .Some(label) = scan_label(text, start + 1, b.len(), in_table, { ix =>
+        let skip: Option<u64> = .None
+        if p.next_line(text, ix, false) is .Some(line) { skip = .Some(line.ix) }
+        skip
+    }) else { return .None }
+    let colon = start + 1 + label.bytes
+    if !at(b, colon, ':') { return .None }
+
+    let .Some(before) = p.definition_space(text, colon + 1) else { return .None }
+    let .Some(dest) = scan_link_dest(b, before.end) else { return .None }
+    if dest.bytes == 0 { return .None }
+    let end = before.end + dest.bytes
+    let title: Option<Piece> = .None
+
+    if p.definition_space(text, end) is .Some(after) {
+        let lines = after.lines
+        if end == b.len() { lines += 1 }
+        // Something has to be between a destination and a title.
+        if after.end == end && lines == 0 { return .None }
+        if lines <= 1 {
+            let whole = false
+            if p.scan_title(text, after.end) is .Some(t) {
+                let ScannedTitle { end: title_end, text: raw } = move t
+                if scan_blank_line(b[title_end..]).is_some() {
+                    whole = true
+                    end = title_end
+                    title = .Some(resolve(text, move raw, in_table))
+                }
+            }
+            // Text after the destination, on its line, spoils it; on the next
+            // line it is a paragraph's.
+            if !whole && lines == 0 { return .None }
+        }
+    }
+    let key = fold(label.text.of(text))
+    if !p.store.labels.contains(key) {
+        p.store.labels.insert(move key, p.store.definitions.len())
+        let Label { text: kept, .. } = move label
+        p.store.definitions.push(Definition {
+            label: move kept,
+            dest: unescaped(text, dest.start, dest.end, in_table),
+            title: move title,
+            span: Span { start: start.to_u32(), end: end.to_u32() },
+        })
+    }
+    .Some(end)
+}
+
+priv fn resolve(text: str, move raw: Piece, in_table: bool) -> Piece {
+    if unescape(raw.of(text), in_table) is .Some(s) { .Owned(s) } else { raw }
+}
+
+@derive(Copy)
+priv struct Gap { end: u64, lines: u64 }
+
+/// White space inside a definition, with one line end at most.
+fn FirstPass.definition_space(p: FirstPass, text: str, from: u64) -> Option<Gap> {
+    let b: [u8] = text
+    let i = from
+    let lines: u64 = 0
+    while true {
+        i += count_space(b[i..])
+        let .Some(eol) = scan_eol(b[i..]) else { break }
+        i += eol
+        lines += 1
+        if lines > 1 { return .None }
+        let .Some(line) = p.next_line(text, i, true) else { return .None }
+        i += line.ix
+    }
+    .Some(Gap { end: i, lines: lines })
+}
+
+priv struct ScannedTitle { end: u64, text: Piece }
+
+/// The title of a definition, still escaped, its lines joined by `\n`.
+fn FirstPass.scan_title(p: FirstPass, text: str, from: u64) -> Option<ScannedTitle> {
+    let b: [u8] = text
+    if from >= b.len() { return .None }
+    let open = b[from]
+    if open != '\'' && open != '"' && open != '(' { return .None }
+    let close: u8 = if open == '(' { ')' } else { open }
+    let joined: Option<str> = .None
+    let mark = from + 1
+    let i = from + 1
+    while i < b.len() {
+        let c = b[i]
+        if c == '(' && close == ')' { return .None }
+        if is_eol(c) {
+            let so_far = joined ?? ""
+            so_far.push(text[mark..i])
+            so_far.push("\n")
+            joined = .Some(so_far)
+            i += scan_eol(b[i..]) ?? 1
+            let .Some(line) = p.next_line(text, i, true) else { return .None }
+            line.scan_all_space(b[i..])
+            i += line.ix
+            mark = i
+            if scan_blank_line(b[i..]).is_some() { return .None }
+        } else if c == '\\' {
+            i += 1
+            if i < b.len() && !is_eol(b[i]) { i += 1 }
+        } else if c == close {
+            if move joined is .Some(so_far) {
+                so_far.push(text[mark..i])
+                return .Some(ScannedTitle { end: i + 1, text: .Owned(so_far) })
+            }
+            return .Some(ScannedTitle { end: i + 1, text: piece(mark, i) })
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+/// Does a block start at `ix`, where a paragraph would go on? `depth` is how
+/// many containers the line kept.
+fn FirstPass.interrupts(p: FirstPass, text: str, ix: u64, depth: u64) -> bool {
+    if p.interrupts_no_table(text, ix, depth) { return true }
+    let all: [u8] = text
+    let b = all[ix..]
+    // A table may, but only one whose header row starts with a pipe.
+    if !p.options.tables || !at(b, 0, '|') { return false }
+    let pipes: u64 = 0
+    let last: u64 = 0
+    let next: u64 = 0
+    let escaped = false
+    for i in 0..b.len() {
+        if is_eol(b[i]) {
+            next = i + (scan_eol(b[i..]) ?? 1)
+            break
+        }
+        if b[i] == '|' && !escaped {
+            pipes += 1
+            last = i
+        }
+        escaped = b[i] == '\\'
+    }
+    if next == 0 { return false }
+    let line = LineStart {}
+    if p.tree.scan_containers(b[next..], mut line) != p.tree.depth() { return false }
+    let .Some(head) = scan_table_head(b[next + line.ix..]) else { return false }
+    head.columns.len() == header_columns(b, pipes, 0, last)
+}
+
+/// The columns of a header row with this many pipes: the outer ones divide
+/// nothing.
+priv fn header_columns(b: [u8], pipes: u64, start: u64, last: u64) -> u64 {
+    let from = start + count_space(b[start..])
+    let n = if b[from] == '|' { pipes - 1 } else { pipes }
+    if scan_blank_line(b[last + 1..]).is_some() { n } else { n + 1 }
+}
+
+fn FirstPass.interrupts_no_table(p: FirstPass, text: str, ix: u64, depth: u64) -> bool {
+    let all: [u8] = text
+    let b = all[ix..]
+    if scan_eol(b).is_some() || scan_rule(b).is_ok() || scan_atx_heading(b).is_some() || scan_code_fence(b).is_some() {
+        return true
+    }
+    let c = b[0]
+    if c == '>' { return true }
+    let inside = depth == p.tree.depth()
+    if scan_list_item(b) is .Some(item) {
+        if !inside || p.tree.is_in_table() { return true }
+        // Not an empty item, nor one numbered from other than 1.
+        let bullet = item.ch != '.' && item.ch != ')'
+        if (bullet || item.start == 1) && scan_blank_line(b[item.bytes..]).is_none() { return true }
+    }
+    if c == '<' && (html_end(b[1..]).is_some() || starts_block_tag(b[1..])) { return true }
+    if c == ':' && p.options.definition_list {
+        let up = p.tree.up()
+        if inside && up != NIL {
+            if p.tree.nodes[up].body is .Paragraph | .TightParagraph | .MaybeDefinitionListTitle { return true }
+        }
+        if !inside && p.tree.nodes[p.tree.spine[depth]].body is .DefinitionListDefinition(_) { return true }
+    }
+    if c == '[' && p.options.footnotes && at(b, 1, '^') {
+        if scan_label(text, ix + 2, all.len(), p.tree.is_in_table(), { _ => .None }) is .Some(label) {
+            return at(b, 2 + label.bytes, ':')
+        }
+    }
+    false
+}

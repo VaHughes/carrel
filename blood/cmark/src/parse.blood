@@ -1,0 +1,128 @@
+/// Turns the finished tree into events.
+namespace cmark
+
+/// A document's events, in the order of the source, and its link reference
+/// definitions, the first of each label, in that order too.
+@derive(Eq, Show)
+pub struct Parsed { pub events: Vec<Spanned>, pub definitions: Vec<Definition> }
+
+/// Parses `text`, which must be smaller than 4 GiB.
+pub fn parse(text: str, options: Options) -> Parsed {
+    let p = Inlines.new(text, options)
+    let events: Vec<Spanned> = Vec.with_capacity(p.tree.nodes.len())
+    while p.next(text) is .Some(e) { events.push(move e) }
+    let Inlines { store, .. } = move p
+    let Store { definitions, .. } = move store
+    Parsed { events: events, definitions: move definitions }
+}
+
+/// Goes on past the current level's node `ix`.
+fn Tree.advance(mut t: Tree, ix: u64) { t.cur = t.nodes[ix].next }
+
+fn Inlines.next(mut p: Inlines, text: str) -> Option<Spanned> {
+    while true {
+        let ix = p.tree.cur
+        if ix == NIL {
+            let done = p.tree.pop()
+            if done == NIL { return .None }
+            p.tree.advance(done)
+            let node = p.tree.nodes[done]
+            if node.body is .TightParagraph { continue }
+            return .Some(Spanned { event: .End(tag_end(node.body)), span: span(node.start, node.end) })
+        }
+        let body = p.tree.nodes[ix].body
+        if body is .TightParagraph {
+            p.tree.push()
+            continue
+        }
+        if body.is_maybe_inline() { p.run(text) }
+        let node = p.tree.nodes[ix]
+        let event = p.event(node)
+        if event is .Start(_) { p.tree.push() } else { p.tree.advance(ix) }
+        return .Some(Spanned { event: move event, span: span(node.start, node.end) })
+    }
+    .None
+}
+
+priv fn span(start: u64, end: u64) -> Span { Span { start: start.to_u32(), end: end.to_u32() } }
+
+fn Inlines.event(mut p: Inlines, node: Node) -> Event {
+    let here = piece(node.start, node.end)
+    match node.body {
+        .Text(_) => .Text(move here),
+        .Code(i) => .Code(p.store.take(i)),
+        .SynthesizeText(i) => .Text(p.store.take(i)),
+        .SynthesizeChar(c) => .Text(.Owned(std.text.from_scalar(c))),
+        .Html => .Html(move here),
+        .InlineHtml => .InlineHtml(move here),
+        .OwnedInlineHtml(i) => .InlineHtml(p.store.take(i)),
+        .SoftBreak => .SoftBreak,
+        .HardBreak(_) => .HardBreak,
+        .FootnoteReference(i) => .FootnoteReference(p.store.take(i)),
+        .TaskListMarker(checked) => .TaskListMarker(checked),
+        .Rule => .Rule,
+        .Math { text, display } => {
+            let math = p.store.take(text)
+            if display { .DisplayMath(move math) } else { .InlineMath(move math) }
+        }
+        .HtmlBlock => .Start(.HtmlBlock),
+        .Paragraph => .Start(.Paragraph),
+        .Emphasis => .Start(.Emphasis),
+        .Superscript => .Start(.Superscript),
+        .Subscript => .Start(.Subscript),
+        .Strong => .Start(.Strong),
+        .Strikethrough => .Start(.Strikethrough),
+        .Link(i) => .Start(.Link(p.store.take_link(i))),
+        .Image(i) => .Start(.Image(p.store.take_link(i))),
+        .Heading(level) => .Start(.Heading(level)),
+        .FencedCodeBlock(i) => .Start(.CodeBlock(.Fenced(p.store.take(i)))),
+        .IndentCodeBlock => .Start(.CodeBlock(.Indented)),
+        .BlockQuote(kind) => .Start(.BlockQuote(kind)),
+        .List { ch, start, .. } => .Start(.List(if is_ordered(ch) { .Some(start) } else { .None })),
+        .ListItem(_) => .Start(.Item),
+        .TableHead => .Start(.TableHead),
+        .TableCell => .Start(.TableCell),
+        .TableRow => .Start(.TableRow),
+        .Table(i) => .Start(.Table(p.store.alignments.replace(i, []) ?? [])),
+        .FootnoteDefinition(i) => .Start(.FootnoteDefinition(p.store.take(i))),
+        .MetadataBlock(kind) => .Start(.MetadataBlock(kind)),
+        .DefinitionList { .. } => .Start(.DefinitionList),
+        .DefinitionListTitle => .Start(.DefinitionListTitle),
+        .DefinitionListDefinition(_) => .Start(.DefinitionListDefinition),
+        // The rest are guesses, and none is left here: each was resolved with
+        // the first of its chain, or when its container closed.
+        _ => .Text(move here),
+    }
+}
+
+priv fn is_ordered(ch: u8) -> bool { ch == '.' || ch == ')' }
+
+priv fn tag_end(body: Body) -> TagEnd {
+    match body {
+        .Paragraph => .Paragraph,
+        .Emphasis => .Emphasis,
+        .Superscript => .Superscript,
+        .Subscript => .Subscript,
+        .Strong => .Strong,
+        .Strikethrough => .Strikethrough,
+        .Link(_) => .Link,
+        .Image(_) => .Image,
+        .Heading(level) => .Heading(level),
+        .IndentCodeBlock | .FencedCodeBlock(_) => .CodeBlock,
+        .BlockQuote(kind) => .BlockQuote(kind),
+        .HtmlBlock => .HtmlBlock,
+        .List { ch, .. } => .List(is_ordered(ch)),
+        .ListItem(_) => .Item,
+        .TableHead => .TableHead,
+        .TableCell => .TableCell,
+        .TableRow => .TableRow,
+        .Table(_) => .Table,
+        .FootnoteDefinition(_) => .FootnoteDefinition,
+        .MetadataBlock(kind) => .MetadataBlock(kind),
+        .DefinitionList { .. } => .DefinitionList,
+        .DefinitionListTitle => .DefinitionListTitle,
+        .DefinitionListDefinition(_) => .DefinitionListDefinition,
+        // Not a container.
+        _ => .Paragraph,
+    }
+}
