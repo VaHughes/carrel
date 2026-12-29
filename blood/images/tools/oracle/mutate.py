@@ -56,6 +56,29 @@ def restream(f):
     return head + tail
 
 
+def reshape(f):
+    """The sizes of a JPEG's planes, its tables and its scans, as they never come."""
+    f, i = bytearray(f), 2
+    while i + 4 <= len(f) and f[i] == 0xff:
+        m, n = f[i + 1], f[i + 2] << 8 | f[i + 3]
+        if m in (0xc0, 0xc1, 0xc2) and i + 4 + n <= len(f):
+            if rnd.random() < .1:
+                f[i + 1] = rnd.choice([0xc0, 0xc2])
+            for k in range(f[i + 9]):
+                if rnd.random() < .6:
+                    f[i + 11 + k * 3] = rnd.choice([1, 2, 4]) << 4 | rnd.choice([1, 1, 2, 3, 4])
+            if rnd.random() < .3:
+                f[i + 6 + rnd.choice([0, 2])] = rnd.randrange(256)
+        elif m == 0xda:
+            if rnd.random() < .3:
+                f[i + 5 + rnd.randrange(n - 3)] = rnd.choice(WORDS)
+        i += 2 + n
+    if rnd.random() < .3:
+        # Colors as Adobe's programs have them.
+        f[2:2] = b'\xff\xee\0\x0eAdobe\0\x64\0\0\0\0' + bytes([rnd.randrange(4)])
+    return bytes(f)
+
+
 def damage(f):
     f = bytearray(f)
     for _ in range(rnd.choice([1, 1, 1, 2, 3, 8])):
@@ -93,6 +116,10 @@ with open(out, 'wb') as o:
             f = f[:rnd.randrange(len(f) + 1)]
         elif kind == 'png' and r < .45:
             f = restream(f)
+        elif kind == 'jpeg' and r < .5:
+            f = reshape(f)
+            if rnd.random() < .3:
+                f = damage(f)
         else:
             f = damage(f)
             if kind == 'png' and rnd.random() < .6:
