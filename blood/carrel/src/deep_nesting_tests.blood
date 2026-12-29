@@ -1,5 +1,4 @@
-/// Nesting deeper than the window can indent. From tests/deep_nesting.rs; what is
-/// painted waits for the renderer.
+/// Nesting deeper than the window can indent. From tests/deep_nesting.rs.
 namespace carrel.app
 
 /// Nesting deeper than the column is drawn in from the left, so that the text
@@ -28,7 +27,7 @@ test "every row of a deep block keeps a readable width" {
     }
 }
 
-test "the deepest item is readable and says it was drawn in (what is drawn waits)" {
+test "the deepest item is readable and says it was drawn in" {
     provide { carrel_state.RealDisk } {
         let r = no_bar(50, 24, deep_list())
         let _ = r.go(.GoToEnd)
@@ -38,5 +37,7 @@ test "the deepest item is readable and says it was drawn in (what is drawn waits
         // And the pointer finds it.
         let (x, y) = carrel.pointer.cell_of(mut r, at)
         assert x + 19 < 50 && y < r.app.rows
+        let line = carrel.frames.shot(mut r).line(y)
+        assert line.contains("- item level 299 with") && std.text.trim_start(line).starts_with("«")
     }
 }

@@ -57,15 +57,21 @@ priv fn word_end(text: str, at: u64) -> u64 {
     i
 }
 
-test "a narrow window divides words and paints each hyphen in its own cell (what is drawn waits)" {
+test "a narrow window divides words and paints each hyphen in its own cell" {
     let r = no_bar(36, 40, ENGLISH)
     let lines = lines_of(mut r, 0)
     // The text does get divided.
     assert divisions(mut r, 0) >= 2
     let right = text_x(36, r.app.max_width, 0) + r.app.text_w()
+    let s = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
     for i in 0..lines.len() {
-        if !lines[i].hyphen { continue }
         let row = lines[i].row
+        let after = s.buf.symbol(end_col(r.app, row), r.app.text_y() + i.to_u16())
+        if !lines[i].hyphen {
+            assert after == " "
+            continue
+        }
+        assert after == "-"
         // The hyphen has a cell inside the column.
         assert end_col(r.app, row) < right
         // A division is inside a word, and the next row goes on at the next byte.
@@ -73,6 +79,24 @@ test "a narrow window divides words and paints each hyphen in its own cell (what
         let last = std.bytes.of_str(r.app.doc.text)[row.doc.end.to_u64() - 1]
         assert last >= 'a' && last <= 'z'
     }
+}
+
+/// It is dimmer than the letters beside it, so a divided `re-` cannot be read as a
+/// written one.
+test "the hyphen does not pass for one the author wrote" {
+    let r = no_bar(36, 40, ENGLISH)
+    let s = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
+    let y = r.app.text_y()
+    let seen: u64 = 0
+    for l in lines_of(mut r, 0) {
+        let x = end_col(r.app, l.row)
+        if l.hyphen {
+            seen += 1
+            assert s.style(x, y) != s.style(x - 1, y)
+        }
+        y += 1
+    }
+    assert seen >= 2
 }
 
 test "a comfortable window is never hyphenated" {
@@ -124,15 +148,27 @@ test "a declared language decides in both directions" {
 /// A run that no line-break rule divides, wider than any row here.
 priv const LONG_HASH: str = "3f2a9c4e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39"
 
-test "a run cut for width ends each row in a dim mark that is not text (what is drawn waits)" {
+test "a run cut for width ends each row in a dim mark that is not text" {
     let r = no_bar(20, 30, "The commit $LONG_HASH landed today.")
     let right = text_x(20, r.app.max_width, 0) + r.app.text_w()
+    let plain = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
+    let start = r.byte_of(LONG_HASH)
+    r.app.selection = .Some(carrel_core.Span { start: start, end: start + LONG_HASH.len().to_u32() })
+    let selected = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
     let cut: u64 = 0
+    let y = r.app.text_y()
     for l in lines_of(mut r, 0) {
-        if !l.split { continue }
-        cut += 1
-        // The mark has a cell inside the column.
-        assert end_col(r.app, l.row) < right
+        let x = end_col(r.app, l.row)
+        assert (plain.buf.symbol(x, y) == carrel.render.SPLIT_MARK) == l.split
+        if l.split {
+            cut += 1
+            // The mark has a cell inside the column, is dimmer than the text and is
+            // never selected with it.
+            assert x < right
+            assert plain.style(x, y) != plain.style(x - 1, y)
+            assert selected.is(x - 1, y, term.REVERSED) && !selected.is(x, y, term.REVERSED)
+        }
+        y += 1
     }
     assert cut >= 2
 }
@@ -159,13 +195,14 @@ test "a german page that says so is divided by german patterns" {
 
 /// A hyphen's cell is painted and has no byte behind it. If the pointer took it
 /// for content, every click right of it would be a character late.
-test "the pointer lands on the character painted under it (what is drawn waits)" {
+test "the pointer lands on the character painted under it" {
     for cols in [24u16, 30, 36, 44, 60] {
         let r = no_bar(cols, 60, ENGLISH)
         assert divisions(mut r, 0) > 0
         let x = text_x(cols, r.app.max_width, 0)
         let checked: u64 = 0
         let y = r.app.text_y()
+        let shot = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
         for l in lines_of(mut r, 0) {
             let end = end_col(r.app, l.row)
             for col in x..x + r.app.text_w() {
@@ -175,9 +212,11 @@ test "the pointer lands on the character painted under it (what is drawn waits)"
                         // The hyphen and the blanks after it are nothing, never a
                         // letter.
                         assert s.0 == s.1
+                        assert shot.buf.symbol(col, y) == (if l.hyphen && col == end { "-" } else { " " })
                     } else {
                         // English here is one byte and one cell to a letter.
                         assert s.0 == l.row.doc.start + (col - x - l.row.indent).to_u32() && s.1 == s.0 + 1
+                        assert shot.buf.symbol(col, y) == carrel_core.text.cut(r.app.doc.text, carrel_core.Span { start: s.0, end: s.1 })
                         checked += 1
                     }
                 }
@@ -188,10 +227,12 @@ test "the pointer lands on the character painted under it (what is drawn waits)"
     }
 }
 
-test "selecting a divided word selects its letters and not its hyphen (what is drawn waits)" {
+test "selecting a divided word selects its letters and not its hyphen" {
     let r = no_bar(36, 40, ENGLISH)
     let found = false
-    for l in lines_of(mut r, 0) {
+    let lines = lines_of(mut r, 0)
+    for i in 0..lines.len() {
+        let l = lines[i]
         if !l.hyphen { continue }
         found = true
         // The text holds the word whole.
@@ -200,6 +241,13 @@ test "selecting a divided word selects its letters and not its hyphen (what is d
         assert !word.contains("-") && word.len() > 4
         // So does what is copied.
         r.app.selection = .Some(carrel_core.Span { start: word_start(r.app.doc.text, at).to_u32(), end: word_end(r.app.doc.text, at).to_u32() })
+        let s = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
+        let (x, y) = (end_col(r.app, l.row), r.app.text_y() + i.to_u16())
+        assert s.is(x - 1, y, term.REVERSED) && !s.is(x, y, term.REVERSED)
+        // And on the next row it stops where the word does.
+        let left = text_x(36, r.app.max_width, 0) + lines[i + 1].row.indent
+        let rest = (word_end(r.app.doc.text, at) - at).to_u16()
+        assert s.is(left, y + 1, term.REVERSED) && !s.is(left + rest, y + 1, term.REVERSED)
         r.app.copy_selection()
         assert carrel.pointer.copied(mut r) == .Some(word)
     }

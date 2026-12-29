@@ -1123,6 +1123,7 @@ priv fn mixed_run(dir: [u8], mut t: std.Tape) -> str needs { carrel_state.Disk }
             _ => action = r.means(any_key(mut t)),
         }
         if action is .Some(a) && r.act(a) is .Quit { return "" }
+        let _ = carrel.frames.shot(mut r)
         let wrong = fault(r.app)
         if wrong != "" { return wrong }
         // Every state is painted, at no size at all too.

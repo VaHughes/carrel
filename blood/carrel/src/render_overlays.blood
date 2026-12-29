@@ -91,7 +91,7 @@ priv fn viewer_lines(app: carrel.app.App, block: carrel_core.BlockIdx, url: str,
 }
 
 /// Why an image's address names no file, or `None` when it does.
-priv fn no_image_file(app: carrel.app.App, url: str) -> Option<str> needs { carrel_state.Disk } {
+fn no_image_file(app: carrel.app.App, url: str) -> Option<str> needs { carrel_state.Disk } {
     let dir: Option<Vec<u8>> = if app.file is .Some(f) { carrel_state.path.parent(f) } else { .None }
     if carrel_state.links.local_image(dir, url) is .Some(_) { return .None }
     if carrel_state.links.has_scheme(url) || url.starts_with("//") { return .Some("remote images are never fetched.") }

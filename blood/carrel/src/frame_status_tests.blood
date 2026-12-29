@@ -1,0 +1,161 @@
+/// The status row as the window narrows. It gives way in one direction: with
+/// each column lost something may go, and nothing that went comes back. What
+/// goes does so where that means something: a whole chip, a whole name on the
+/// trail, a whole clause of a note. A note that is cut ends on a word, or says
+/// that it was cut. Every width is looked at, since a `…` that comes and goes is
+/// only seen in a row of them. From tests/status_row.rs.
+namespace carrel.frames
+
+priv const NAMES: [str; 6] = ["the-first-document.md", "b.md", "a-somewhat-longer-third-one.md", "four.md", "the-fifth.md", "here.md"]
+
+/// Documents that each link to the next, followed `depth` times.
+priv fn long_trail(dir: [u8], depth: u64) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let first = ""
+    for i in 0..NAMES.len {
+        let next = if i + 1 < NAMES.len { "[next](${NAMES[i + 1]})" } else { "" }
+        let text = "# ${NAMES[i]}\n\n$next\n\n${std.text.repeat("a paragraph of words to read. ", 60)}\n"
+        carrel.temp.put(carrel.temp.at(dir, std.bytes.of_str(NAMES[i])), std.bytes.of_str(text))?
+        if i == 0 { first = text }
+    }
+    let r = carrel.fixture.named(NAMES[0], first, 120, 20)
+    r.app.file = .Some(carrel.temp.at(dir, std.bytes.of_str(NAMES[0])))
+    r.app.library_root = .Some(dir.to_vec())
+    r.resize(120, 20)
+    for _ in 0..depth { let _ = r.go(.LinkOpen(0)) }
+    assert r.app.history.len() == depth
+    r
+}
+
+/// What the row shows of `note`: from where it starts, as far as it is still the
+/// note, with the `…` that cuts it.
+priv fn shown_note(row: str, note: str) -> str {
+    let at: u64 = 0
+    while at < row.len() && !row[at..].starts_with(note[0..2]) { at += std.text.decode_char(row, at).len }
+    let end = at
+    while end < row.len() {
+        let next = end + std.text.decode_char(row, end).len
+        if !note.starts_with(row[at..next]) {
+            if row[end..next] == "…" { end = next }
+            break
+        }
+        end = next
+    }
+    std.text.trim_end(row[at..end])
+}
+
+/// A cut note keeps most of the room it was given: the blanks after it are at
+/// most half of what it kept, with a cell of air and one for a wide glyph.
+priv fn keeps_the_room(row: str, shown: str) -> bool {
+    let at = (try row.find(shown)).ok() ?? 0
+    let gap: u64 = 0
+    let i = at + shown.len()
+    while i < row.len() && row[i..].starts_with(" ") {
+        gap += 1
+        i += 1
+    }
+    gap <= carrel_core.layout.display_width(shown).to_u64() / 2 + 2
+}
+
+/// Hold one row to the rules of a cut, `last` being the one a column wider.
+priv fn hold(row: str, note: str, mut last: Option<str>) {
+    let shown = shown_note(row, note)
+    if shown != note {
+        if shown.ends_with("…") {
+            assert note.starts_with(shown[0..shown.len() - 3])
+            assert keeps_the_room(row, shown)
+        } else {
+            assert note.starts_with(shown)
+            // Between two clauses.
+            let after = note[shown.len()..]
+            assert after.starts_with(" · ") || after.starts_with(" — ")
+        }
+    }
+    let stem = if shown.ends_with("…") { shown[0..shown.len() - 3].clone() } else { shown.clone() }
+    if last is .Some(wider) { assert wider.starts_with(stem) }
+    last = .Some(shown)
+}
+
+test "a note gives way by clauses and words and never in silence" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = long_trail(d, 2)?
+            for note in [
+                "reloaded — 7 changes · c goes to the next", "theme: everforest", "resumed where you left off · Home for the top",
+                "Notes kept for this session only — export before leaving.", "a document read from a pipe has no folder to link from",
+                "could-not-open-an-extraordinarily-long-file-name.md",
+            ] {
+                for way in 0..4u64 {
+                    r.app.hints = way % 2 == 0
+                    r.app.breadcrumb = way < 2
+                    let last: Option<str> = .None
+                    for lost in 0u16..111 {
+                        r.resize(120 - lost, 20)
+                        r.app.note = .Some(note.clone())
+                        let s = shot(mut r)
+                        if s.status_row() is .Some(y) { hold(s.span(y, 0, 120 - lost), note, mut last) }
+                    }
+                    assert last is .Some(_)
+                }
+            }
+        }?
+    }
+}
+
+/// The names of the trail, the chips on the right and the `…`: what is gone at
+/// one width is gone at every lesser one.
+test "the status row only gives way as it narrows" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for depth in [1u64, 2, 5] {
+                for way in 0..4u64 {
+                    let r = long_trail(d, depth)?
+                    r.app.hints = way % 2 == 0
+                    if way >= 2 { r.app.doc = carrel_core.Document.parse("- [ ] a task\n\n${std.text.repeat("some words to read here. ", 400)}") }
+                    let before: Option<Vec<carrel.Action>> = .None
+                    let dots: u64 = 0
+                    let had = false
+                    let ways_out: u64 = 0
+                    for lost in 0u16..111 {
+                        let cols = 120 - lost
+                        r.resize(cols, 20)
+                        let s = shot(mut r)
+                        let .Some(y) = s.status_row() else { continue }
+                        let has = s.line(y).contains("… ›")
+                        if has && !had { dots += 1 }
+                        had = has
+                        assert dots <= 1
+                        let pieces: Vec<carrel.Action> = []
+                        for t in s.painted.targets.as_slice() {
+                            if t.zone.y != y || t.action is .MenuOpen { .. } { continue }
+                            pieces.push(t.action)
+                            // A cell of air between the way out and `≡`.
+                            if t.action == .Do(.CloseFile) {
+                                assert t.zone.x + t.zone.w == cols - 2
+                                ways_out += 1
+                            }
+                        }
+                        if before is .Some(b) { for p in pieces { assert b.contains(p) } }
+                        before = .Some(pieces)
+                    }
+                    assert ways_out > 60
+                }
+            }
+        }?
+    }
+}
+
+test "a note over the file list is never cut in silence" {
+    provide { carrel_state.RealDisk } {
+        let note = "scan interrupted — showing the cached list"
+        let r = carrel.fixture.at_home(std.bytes.of_str("/nowhere"), [], 80, 16)
+        r.app.hints = false
+        r.app.home.note = .Some(note.clone())
+        let last: Option<str> = .None
+        for lost in 0u16..71 {
+            r.resize(80 - lost, 16)
+            let s = shot(mut r)
+            if s.status_row() is .Some(y) { hold(s.span(y, 0, 80 - lost), note, mut last) }
+        }
+        assert last is .Some(_)
+    }
+}

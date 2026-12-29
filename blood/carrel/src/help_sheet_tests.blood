@@ -3,8 +3,9 @@
 /// tests/help_sheet.rs.
 namespace carrel.app
 
-priv fn help_sheet(rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } {
-    let r = carrel.fixture.named("d.md", "# One\n\nsome text\n\n## Two\n\nmore text\n", 80, rows)
+priv fn help_sheet(rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } { sheet_of(80, rows) }
+priv fn sheet_of(cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.named("d.md", "# One\n\nsome text\n\n## Two\n\nmore text\n", cols, rows)
     let _ = r.go(.HelpToggle)
     r
 }
@@ -45,7 +46,7 @@ test "a row that is a sentence or does not exist leaves the sheet alone" {
     }
 }
 
-test "a filtered sheet still runs the row that was clicked (what is drawn waits)" {
+test "a filtered sheet still runs the row that was clicked" {
     provide { carrel_state.RealDisk } {
         // The filter drops rows and changes their order; a button carries the
         // row's place in the table, not on screen.
@@ -55,6 +56,8 @@ test "a filtered sheet still runs the row that was clicked (what is drawn waits)
         assert filter == "theme"
         let i = reader_row("T")
         assert carrel.keymap.help_matching(carrel.keymap.READER_HELP, filter).contains(i.to_u64())
+        let s = carrel.frames.shot(mut r)
+        assert s.label(s.zones(.HelpRun(i))[0]).contains("next theme")
         assert carrel.keymap.READER_HELP[i.to_u64()].what.contains("next theme")
         let _ = r.act(.HelpRun(i))
         assert r.app.help is .None
@@ -72,5 +75,46 @@ test "the file list's sheet runs the file list's keys" {
             // There `d` chooses a folder.
             assert r.app.home.mode is .Picker
         }?
+    }
+}
+
+/// The rows of the sheet that run something, and where they are.
+priv fn runs(s: carrel.frames.Shot) -> Vec<(u32, carrel.Zone)> {
+    let out: Vec<(u32, carrel.Zone)> = []
+    for t in s.painted.targets.as_slice() { if t.action is .HelpRun(i) { out.push((i, t.zone)) } }
+    out
+}
+
+test "each button of the sheet is on the row it runs" {
+    provide { carrel_state.RealDisk } {
+        let r = help_sheet(60)
+        let s = carrel.frames.shot(mut r)
+        let rows = runs(s)
+        assert rows.len() > 20
+        for (i, z) in rows {
+            let row = carrel.keymap.READER_HELP[i.to_u64()]
+            assert s.label(z).contains(row.keys) && s.label(z).contains(row.what)
+        }
+    }
+}
+
+test "a sentence of the sheet is no button" {
+    provide { carrel_state.RealDisk } {
+        let r = help_sheet(80)
+        for (i, _) in runs(carrel.frames.shot(mut r)) {
+            assert !"|drag|wheel|how it works|click a tag|42G|§|".contains("|${carrel.keymap.READER_HELP[i.to_u64()].keys}|")
+        }
+    }
+}
+
+test "every line of a wrapped row of the sheet is its button" {
+    provide { carrel_state.RealDisk } {
+        let r = sheet_of(30, 40)
+        let s = carrel.frames.shot(mut r)
+        let rows = runs(s)
+        let more: u64 = 0
+        for i in 1..rows.len() { if rows[i].0 == rows[i - 1].0 { more += 1 } }
+        assert more > 0
+        for (_, z) in rows { assert z.x + z.w <= 30 && !std.text.trim(s.label(z)).is_empty() }
     }
 }

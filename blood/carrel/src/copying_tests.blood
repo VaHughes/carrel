@@ -5,8 +5,6 @@
 /// is an instruction in the making ("look at PLAN.md:42", a quoted passage with
 /// its source, their notes), so each of these has to be text that means the same
 /// on the other side of the paste.
-///
-/// The two tests of the painted `copy` chip wait for the painter.
 namespace carrel.app
 
 priv const COPY_SRC: str = "# Rollout\n\nAn opening paragraph that is long enough to wrap onto a second row when the window is narrow, and then some.\n\n## Step 3: Do it\n\nThe first line of the step.\nThe second line of the step.\n\n```sh\nmake build\nmake test\n```\n\nSome prose between.\n\n```rust\nlet x = 1;\n```\n\n## Step 3: Do it\n\nA second section with the same name.\n"
@@ -163,5 +161,33 @@ test "a soft hyphenated word selects and copies whole" {
         let _ = r.go(.SelectBlock(at))
         let _ = r.go(.SelectRelease)
         assert carrel.steps.copied(r.app) == Option.Some("One supercalifragilistic word.")
+    }
+}
+
+/// The `copy` chips of a frame, and the block each is for.
+priv fn copy_chips(s: carrel.frames.Shot) -> Vec<(carrel_core.BlockIdx, carrel.Zone)> {
+    let out: Vec<(carrel_core.BlockIdx, carrel.Zone)> = []
+    for t in s.painted.targets.as_slice() { if t.action is .Do(.YankBlockAt(b)) { out.push((b, t.zone)) } }
+    out
+}
+
+test "every code block on screen offers to be copied" {
+    provide { carrel_state.RealDisk } {
+        let r = copy_reader(80, 60)
+        let s = carrel.frames.shot(mut r)
+        let chips = copy_chips(s)
+        assert [r.app.doc.block_text(b).to_owned() for (b, _) in chips] == ["make build\nmake test\n", "let x = 1;\n"]
+        for (_, z) in chips {
+            assert s.label(z) == "copy"
+            // It is on the gap over the block, and shares its row with nothing.
+            assert std.text.trim(s.span(z.y, 0, z.x)).is_empty()
+        }
+    }
+}
+
+test "a window too narrow for a margin still offers the chip" {
+    provide { carrel_state.RealDisk } {
+        let r = copy_reader(16, 60)
+        assert copy_chips(carrel.frames.shot(mut r)).len() == 2
     }
 }

@@ -1,0 +1,408 @@
+/// Paint against pointer. A cell of difference between the two is seen by no
+/// test of a frame alone, and by everyone who drags a selection. From
+/// tests/measure.rs.
+namespace carrel.frames
+
+priv const PROSE: str = "The measure is the length of a line of type, and the comfortable one runs to roughly ninety characters; past that the eye loses its place on the return sweep and reading becomes work rather than pleasure."
+
+test "a wide frame centers the prose column" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("hello measure", 200, 12)
+        let x = r.app.text_x_now()
+        assert x > 2
+        let s = shot(mut r)
+        assert s.buf.symbol(x, 1) == "h"
+        assert s.buf.symbol(2, 1) == " "
+
+        r.app.max_width = 0
+        r.resize(200, 12)
+        assert shot(mut r).buf.symbol(2, 1) == "h"
+    }
+}
+
+test "a table wider than the measure is not clipped by it" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("| column one | column two | column three | column four | column five | column six | column seven | column eight |\n|---|---|---|---|---|---|---|---|\n| a | b | c | d | e | f | g | h |\n", 160, 12)
+        let s = shot(mut r)
+        assert s.line(1).contains("column eight")
+        // Centered in the window and not against its side.
+        assert (s.find("column one") ?? (0, 0)).0 > 2
+    }
+}
+
+/// Every cell of `rows` that shows something is the byte a click on it finds.
+/// Returns how many there were. The rule between two columns of a table stands
+/// over a gap.
+fn clicks_agree(mut r: carrel.fixture.Rig, s: Shot, rows: Vec<u16>) -> u64 {
+    let checked: u64 = 0
+    for y in rows {
+        for x in 0..s.buf.area.width {
+            let .Some((from, to)) = r.app.doc_span_at(mut r.words, x, y) else { continue }
+            let shows = s.buf.symbol(x, y)
+            // Past the end of a wrapped row, or the second half of a wide one.
+            if shows == " " || shows.is_empty() { continue }
+            let finds = r.app.doc.text[from.to_u64()..to.to_u64()].clone()
+            if std.text.trim(finds).is_empty() { continue }
+            assert "$x,$y $finds" == "$x,$y $shows"
+            checked += 1
+        }
+    }
+    checked
+}
+
+test "clicking a column lands on the character painted there" {
+    provide { carrel_state.RealDisk } {
+        for cols in [40u16, 60, 80, 100, 140, 200, 300] {
+            let r = carrel.fixture.reader(PROSE, cols, 24)
+            let s = shot(mut r)
+            assert clicks_agree(mut r, s, [1]) > 10
+        }
+    }
+}
+
+test "a selection lights the cells its text is painted in" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("hello measure", 200, 12)
+        r.app.selection = .Some(carrel_core.Span { start: 0, end: 5 })
+        let s = shot(mut r)
+        let x = r.app.text_x_now()
+        // Reversed, and no color: it has to show in every palette, and in none.
+        for c in 0u16..200 { assert s.is(c, 1, term.REVERSED) == (c >= x && c < x + 5) }
+    }
+}
+
+test "a hyperlink starts at the cell its text starts at" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [the docs](https://example.com) here", 200, 12)
+        let s = shot(mut r)
+        let l = s.painted.links[0]
+        assert s.span(l.y, l.x, l.x + l.w) == "the docs"
+        assert l.x >= r.app.text_x_now()
+    }
+}
+
+/// One document with every kind of target that a page has: links, a folded
+/// section, a block of details, and the chrome.
+test "every target covers what it acts on" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# One\n\nbody of one\n\n# Two\n\nsee [the docs](https://example.com) and [more](./more.md)\n\n<details>\n<summary>Open me</summary>\n\nhidden\n\n</details>\n", 120, 24)
+        let _ = r.go(.FoldAt(0))
+        let s = shot(mut r)
+        let links: Vec<str> = []
+        let folds: u64 = 0
+        for t in s.painted.targets.as_slice() {
+            assert t.zone.x + t.zone.w <= 120 && t.zone.y + t.zone.h <= 24
+            let shows = s.label(t.zone)
+            match t.action {
+                // Exactly: a cell too far would still be inside the text.
+                .Do(.LinkOpen(_)) => links.push(shows),
+                .Do(.FoldAt(_)) => {
+                    assert shows == "▸" || shows == "▾"
+                    folds += 1
+                }
+                _ => assert !std.text.trim(shows).is_empty(),
+            }
+        }
+        links.sort()
+        assert links == ["more", "the docs"]
+        assert folds >= 2
+    }
+}
+
+test "an open pane takes every click inside it" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Alpha\n\nbody\n\n# Beta\n\nmore body\n\n# Gamma\n\nlast\n", 120, 24)
+        let _ = r.go(.OutlineToggle)
+        let s = shot(mut r)
+        let jumps: Vec<carrel.Target> = []
+        for t in s.painted.targets.as_slice() { if t.action is .Do(.OutlineJumpAt(_)) { jumps.push(t) } }
+        assert jumps.len() == 3
+        for (n, name) in [(0u64, "Alpha"), (1u64, "Beta"), (2u64, "Gamma")] {
+            let z = jumps[n].zone
+            assert s.label(z).contains(name)
+            assert s.click(z.x + 1, z.y) == .Some(jumps[n].action)
+        }
+        let z = jumps[0].zone
+        // The border has no row, and lets nothing through.
+        assert s.click(z.x, z.y - 1) == .Some(.Absorb)
+        for x in z.x..z.x + z.w {
+            let hit = s.click(x, z.y)
+            assert hit == .Some(.Absorb) || hit is .Some(.Do(.OutlineJumpAt(_)))
+        }
+    }
+}
+
+test "every part of the heading bar covers its own text" {
+    provide { carrel_state.RealDisk } {
+        let src = "# Top\n\nintro\n\n## Middle\n\n"
+        for n in 0..30u64 { src.push("middle body $n\n\n") }
+        src.push("### Inner\n\n")
+        for n in 0..30u64 { src.push("deep body $n\n\n") }
+        let r = carrel.fixture.reader(src, 100, 24)
+        for _ in 0..80 { let _ = r.go(.Scroll(.Line, 1)) }
+        let s = shot(mut r)
+        let names: Vec<str> = []
+        for t in s.painted.targets.as_slice() {
+            if !(t.action is .Do(.CrumbJump(_))) { continue }
+            names.push(s.label(t.zone))
+            assert s.click(t.zone.x, t.zone.y) == .Some(t.action)
+        }
+        assert names == ["Top", "Middle", "Inner"]
+    }
+}
+
+/// Without the hints, and so with no other row that could name it.
+test "the file list's status row has a way out" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.at_home("/root", [], 80, 24)
+        r.app.hints = false
+        let s = shot(mut r)
+        let quit = s.zones(.Do(.Quit))
+        assert quit.len() == 1 && s.label(quit[0]) == "q quit"
+        assert s.click(quit[0].x, quit[0].y) == .Some(.Do(.Quit))
+    }
+}
+
+test "a dead end has its way out as a button" {
+    provide { carrel_state.RealDisk } {
+        // An empty folder.
+        let r = carrel.fixture.at_home("/root", [], 80, 24)
+        r.app.home.scanning = false
+        let s = shot(mut r)
+        let choose = s.zones(.Do(.PickerOpen))[0]
+        assert s.label(choose).contains("choose a folder")
+        assert s.click(choose.x, choose.y) == .Some(.Do(.PickerOpen))
+
+        // A filter that leaves nothing.
+        let found: Vec<carrel_state.scan.Entry> = [
+            carrel_state.scan.Entry { path: std.bytes.of_str("/root/a.md"), mtime: carrel_state.scan.EPOCH },
+            carrel_state.scan.Entry { path: std.bytes.of_str("/root/b.md"), mtime: carrel_state.scan.EPOCH },
+        ]
+        let f = carrel.fixture.at_home("/root", found, 80, 24)
+        f.app.home.scanning = false
+        let _ = f.go(.HomeFilterMode)
+        for c in "zzz".chars() { let _ = f.go(.HomeKey(.Char(c))) }
+        let s = shot(mut f)
+        let clears: u64 = 0
+        for t in s.painted.targets.as_slice() { if t.action is .Do(.HomeKey(_)) && s.label(t.zone).contains("clear") { clears += 1 } }
+        assert clears >= 1
+
+        // The block of code in focus.
+        let c = carrel.fixture.reader("intro\n\n```sh\ncopy me\n```\n\ntail\n", 80, 24)
+        let _ = c.go(.CodeStep(1))
+        let s = shot(mut c)
+        let copy = s.zones(.Do(.YankBlock))
+        assert copy.len() >= 1 && s.label(copy[0]) == "[copy]"
+        assert s.click(copy[0].x, copy[0].y) == .Some(.Do(.YankBlock))
+    }
+}
+
+test "every hint is a button on its own words" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Doc\n\n$PROSE\n\n$PROSE\n", 120, 24)
+        let s = shot(mut r)
+        for (action, says) in [
+            (carrel.Action.Do(.OutlineToggle), " o outline "), (.Do(.HelpToggle), " h help "), (.Do(.SearchOpen(.Forward)), " / search "),
+            (.HintsToggle, "╭●"),
+        ] {
+            let z = s.zones(action)
+            assert z.len() == 1 && z[0].y == 23 && s.label(z[0]) == says
+            assert s.click(z[0].x, 23) == .Some(action)
+        }
+    }
+}
+
+test "the menu's button is on its own glyph on both screens" {
+    provide { carrel_state.RealDisk } {
+        let page = carrel.fixture.reader("# Head\n\nbody\n", 90, 24)
+        let list = carrel.fixture.at_home(".", [], 90, 24)
+        for s in [shot(mut page), shot(mut list)] {
+            let found: u64 = 0
+            for t in s.painted.targets.as_slice() {
+                if !(t.action is .MenuOpen { .. }) { continue }
+                assert t.zone.x == 89 && s.buf.symbol(t.zone.x, t.zone.y) == "≡"
+                found += 1
+            }
+            assert found == 1
+        }
+    }
+}
+
+/// The links are written to the terminal after the cells, and one under a menu
+/// would come out on top of it.
+test "a link under a menu is no hyperlink" {
+    provide { carrel_state.RealDisk } {
+        // Tall, or the menu would open upward and cover the link by accident.
+        let r = carrel.fixture.reader("# Head\n\nsee [the docs](https://example.com) here\n", 90, 40)
+        let links = shot(mut r).painted.links
+        assert links.len() == 1
+        let _ = r.act(.MenuOpen { at: (2, links[0].y - 1), byte: .None })
+        assert shot(mut r).painted.links.is_empty()
+        let _ = r.act(.MenuClose)
+        // One that does not cover it.
+        let _ = r.act(.MenuOpen { at: (60, 20), byte: .None })
+        assert shot(mut r).painted.links.len() == 1
+    }
+}
+
+priv fn restyled(a: Shot, b: Shot) -> Vec<(u16, u16)> {
+    let out: Vec<(u16, u16)> = []
+    for y in 0..a.buf.area.height { for x in 0..a.buf.area.width { if a.style(x, y) != b.style(x, y) { out.push((x, y)) } } }
+    out
+}
+
+test "the pointer lights the button under it and nothing else" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Head\n\nbody text\n", 90, 24)
+        let plain = shot(mut r)
+        let z = plain.zones(.Do(.OutlineToggle))[0]
+        let _ = r.act(.Hover((z.x, z.y)))
+        assert restyled(plain, shot(mut r)) == [(x, z.y) for x in z.x..z.x + z.w]
+        let _ = r.act(.Hover((0, 0)))
+        assert restyled(plain, shot(mut r)).is_empty()
+    }
+}
+
+/// A pane takes the clicks on all of its rectangle. To light what a click finds
+/// would fill it.
+test "the pointer over a blank part of a pane lights nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# One\n\na\n\n# Two\n\nb\n", 90, 24)
+        let _ = r.go(.OutlineToggle)
+        // It matches no heading, so the row inside the pane is blank.
+        let _ = r.go(.OutlineKey(.Char(std.text.Char('z'))))
+        let plain = shot(mut r)
+        let pane = plain.zones(.Absorb)[0]
+        assert plain.click(pane.x + 4, pane.y + 1) == .Some(.Absorb)
+        let _ = r.act(.Hover((pane.x + 4, pane.y + 1)))
+        assert restyled(plain, shot(mut r)).is_empty()
+    }
+}
+
+test "the pointer over a link changes it though it is underlined already" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Head\n\nsee [the docs](./more.md) here\n", 90, 24)
+        let plain = shot(mut r)
+        let z = plain.zones(.Do(.LinkOpen(0)))[0]
+        assert plain.is(z.x, z.y, term.UNDERLINED)
+        let _ = r.act(.Hover((z.x, z.y)))
+        assert restyled(plain, shot(mut r)) == [(x, z.y) for x in z.x..z.x + z.w]
+    }
+}
+
+/// A hyperlink is written again after the cells, in the style it carries.
+test "a hyperlink carries the style that its cells have" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Head\n\nsee [the docs](https://example.com/more) here\n", 90, 24)
+        for hover in [false, true] {
+            let s = shot(mut r)
+            let l = s.painted.links[0]
+            for x in l.x..l.x + l.w { assert s.buf.cell(x, l.y) is .Some(c) && c.style() == l.style }
+            assert l.style.add_modifier.contains(term.BOLD) == hover
+            let _ = r.act(.Hover((l.x, l.y)))
+        }
+    }
+}
+
+/// A match inside a link lights some of its cells. Written in one style, the
+/// link would lose it.
+test "a hyperlink is divided where its style changes" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [the docs here](https://example.com) and more\n", 90, 24)
+        let _ = r.go(.SearchOpen(.Forward))
+        let _ = carrel.app.paste_input(mut r.app, mut r.words, "docs")
+        let s = shot(mut r)
+        assert [l.text.clone() for l in s.painted.links] == ["the ", "docs", " here"]
+        for l in s.painted.links {
+            assert l.url == "https://example.com"
+            for x in l.x..l.x + l.w { assert s.buf.cell(x, l.y) is .Some(c) && c.style() == l.style }
+        }
+    }
+}
+
+/// What cells hold as a terminal shows them: a wide glyph has the one after it.
+priv fn as_shown(s: Shot, y: u16, from: u16, to: u16) -> str {
+    let out = ""
+    let x = from
+    while x < to {
+        let c = s.buf.symbol(x, y).clone()
+        out.push(c)
+        x += std.num.max(carrel_core.layout.display_width(c), 1)
+    }
+    out
+}
+
+/// The cells drop controls that turn text around and characters of no width. A
+/// hyperlink with them would put a turned line on a screen where no other can be.
+test "a hyperlink holds what its cells hold" {
+    provide { carrel_state.RealDisk } {
+        let hostile = "a\u{202E}b\u{200B}c\u{2066}d\u{2069}e\u{61C}f\u{200F}g\u{FEFF}h\u{2060}i\u{200E}j"
+        let src = "see [$hostile 日本語 e\u{301} ❤️ end](https://example.com/x) after\n\n| a | b |\n|---|---|\n| [one $hostile](https://example.com/1) | [two](https://example.com/2) |\n"
+        for cols in [200u16, 60, 24] {
+            let r = carrel.fixture.reader(src, cols, 30)
+            let s = shot(mut r)
+            assert s.painted.links.len() >= 3
+            for l in s.painted.links {
+                assert l.text == as_shown(s, l.y, l.x, l.x + l.w)
+                assert carrel_core.layout.display_width(l.text) == l.w
+                for c in ["\u{202E}", "\u{200B}", "\u{2066}", "\u{2069}", "\u{61C}", "\u{200F}", "\u{FEFF}", "\u{2060}", "\u{200E}"] {
+                    assert !l.text.contains(c)
+                }
+            }
+        }
+    }
+}
+
+priv fn in_tags(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() { out.push_char(std.text.Char(0xE0000 + c)) }
+    out
+}
+
+/// Text in tag characters is on nobody's screen, and so in no cell, no link and
+/// no pane that quotes the document. A flag made of them is one glyph.
+test "hidden text is in no cell and no hyperlink and a flag stays whole" {
+    provide { carrel_state.RealDisk } {
+        let flag = "\u{1F3F4}${in_tags("gbeng")}\u{E007F}"
+        let r = carrel.fixture.reader("# Head${in_tags("heading")}\n\nword${in_tags(" hidden prose")} a\u{FFF9}b\u{FFFA}c\u{FFFB}d $flag [li${in_tags("in a link")}nk](https://example.com/x) [LINK](https://example.com/y) end\n", 100, 20)
+        for _ in 0..2 {
+            let s = shot(mut r)
+            let flags: u64 = 0
+            for y in 0u16..20 {
+                for x in 0u16..100 {
+                    let shows = s.buf.symbol(x, y)
+                    if shows == flag {
+                        flags += 1
+                        continue
+                    }
+                    for c: u32 in shows.chars() { assert !carrel_core.hidden.is_hidden(c) }
+                }
+            }
+            assert flags == 1
+            assert [l.text.clone() for l in s.painted.links] == ["link", "LINK"]
+            // Nothing moved: the second is where the layout says.
+            assert s.buf.symbol(s.painted.links[1].x, s.painted.links[1].y) == "L"
+            let _ = r.go(.OutlineToggle)
+        }
+    }
+}
+
+/// A halfwidth voiced mark takes a cell of its own, and what the cells drop
+/// takes none. Counted otherwise, all that follows on the row is off by one.
+test "a cluster that the frame does not show takes no column" {
+    provide { carrel_state.RealDisk } {
+        for c in [
+            "\u{202E}", "\u{200B}", "\u{2066}", "\u{61C}", "\u{200F}", "\u{FEFF}", "\u{2060}", "\u{200D}", "\u{200C}", "\u{E0041}", "\u{1b}",
+            "\u{9b}", "\u{7f}", "\u{8}", "\u{301}", "\u{AD}", "\u{FFF9}", "\u{34F}", "\u{115F}", "\u{3164}", "\u{180E}", "\u{FF76}\u{FF9E}",
+            "\u{FF9F}", "❤️", "日",
+        ] {
+            for before in ["ab", "ab ", "", "日 "] {
+                let r = carrel.fixture.reader("$before${c}cd $c[LINK](https://example.com) z", 80, 10)
+                let s = shot(mut r)
+                assert s.painted.links.len() >= 1
+                let l = s.painted.links[0]
+                assert s.buf.symbol(l.x, l.y) == "L" && l.w == 4
+            }
+        }
+    }
+}

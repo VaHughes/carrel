@@ -4,9 +4,6 @@
 /// These are about the part that is state: that asking is only asking, that the
 /// page opens folded into a list of tags, that its links are looked up in the
 /// folder, and that `Back` returns to it as it was left.
-///
-/// Which cells a tag's button covers, and its test of what a frame of a long list
-/// costs, wait for the painter.
 namespace carrel.app
 
 priv struct Vault { entries: Vec<carrel_state.scan.Entry>, index: carrel_state.tags.Index }
@@ -558,6 +555,12 @@ test "a tag written with a doubled slash finds its section" {
     }
 }
 
+/// The words under the tag buttons of the frame.
+priv fn tag_buttons(mut r: carrel.fixture.Rig) -> Vec<str> needs { carrel_state.Disk } {
+    let s = carrel.frames.shot(mut r)
+    [s.label(t.zone) for t in s.painted.targets.as_slice() if t.action is .Do(.TagOpen(_))]
+}
+
 /// The card's tag buttons are found when the document arrives, and not while it
 /// is painted. Finding them reads the whole frontmatter, and the painter did that
 /// again for every row of the card on every frame: a `tags:` list of 80,000 took
@@ -565,7 +568,7 @@ test "a tag written with a doubled slash finds its section" {
 ///
 /// So what the document's arrival left is what is used: a made-up button put in
 /// its place is the one that answers.
-test "the card paints the tag buttons found when the document arrived (what is drawn waits)" {
+test "the card paints the tag buttons found when the document arrived" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = tagged_reader(d, "card.md", "---\ntitle: T\ntags: [rust, web dev]\n---\n\nbody\n", 70, 40)?
@@ -576,8 +579,11 @@ test "the card paints the tag buttons found when the document arrived (what is d
                 Marked { at: carrel_core.Span { start: web, end: web + 7 }, name: "web dev" },
             ]
 
+            assert tag_buttons(mut r) == ["rust", "web dev"]
+
             let title = r.byte_of("title")
             r.app.card_tags = [Marked { at: carrel_core.Span { start: title, end: title + 5 }, name: "made up" }]
+            assert tag_buttons(mut r) == ["title"]
             let _ = r.go(.TagOpen(title))
             assert r.app.tags_focus == Option.Some("made up")
 
@@ -585,11 +591,12 @@ test "the card paints the tag buttons found when the document arrived (what is d
             r.app.reload_from(mut r.words, "---\ntags: [go]\n---\n\nbody\n")
             let go = r.byte_of("go")
             assert r.app.card_tags == [Marked { at: carrel_core.Span { start: go, end: go + 2 }, name: "go" }]
+            assert tag_buttons(mut r) == ["go"]
         }?
     }
 }
 
-test "every tag on the card is a button on its own word (what is drawn waits)" {
+test "every tag on the card is a button on its own word" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = tagged_reader(d, "note0.md", TAGGED_SRC, 70, 40)?
@@ -598,11 +605,15 @@ test "every tag on the card is a button on its own word (what is drawn waits)" {
             let line = r.byte_of("tags")
             for t in r.app.card_tags { assert t.at.start > line }
             assert r.app.doc.tags.is_empty()
+            assert tag_buttons(mut r) == ["rust", "topic1"]
+            // They are on the line of the tags.
+            let s = carrel.frames.shot(mut r)
+            for t in s.painted.targets.as_slice() { if t.action is .Do(.TagOpen(_)) { assert s.line(t.zone.y).contains("tags") } }
         }?
     }
 }
 
-test "an inline tag is a button on its own word and nothing else is (what is drawn waits)" {
+test "an inline tag is a button on its own word and nothing else is" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = tagged_reader(d, "inline.md", INLINE_SRC, 70, 40)?
@@ -611,6 +622,29 @@ test "an inline tag is a button on its own word and nothing else is (what is dra
             words.sort()
             assert words == ["#project/alpha", "#rust", "#todo"]
             assert r.app.card_tags.is_empty()
+            let painted = tag_buttons(mut r)
+            painted.sort()
+            assert painted == words
         }?
+    }
+}
+
+/// Eight frames down a card whose `key` has 20,000 entries.
+priv fn long_card(key: str) -> u64 needs { carrel_state.Disk, std.sys.Clock } {
+    let list = std.text.join(["t$i" for i in 0..20000u64], ",")
+    let r = carrel.fixture.named("long.md", "---\n$key: [$list]\n---\n\nbody\n", 100, 40)
+    let from = std.sys.Clock.now()
+    for _ in 0..8u64 {
+        let _ = carrel.frames.shot(mut r)
+        let _ = r.go(.Scroll(.Page, 1))
+    }
+    std.sys.Clock.now() - from
+}
+
+test "a frame of a long tags list costs what any long list costs" {
+    provide { carrel_state.RealDisk } {
+        let plain = long_card("xtags")
+        let tags = long_card("tags")
+        assert tags < plain * 5 + 250_000_000
     }
 }

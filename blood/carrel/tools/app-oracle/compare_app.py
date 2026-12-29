@@ -89,6 +89,12 @@ def shrink(case):
     return b"\n".join(head + rest) + b"\n"
 
 
+def wraps(case):
+    """Whether they part where the Rust has a card far off the screen."""
+    i, a, b = first_difference(case)
+    return i is not None and a[i].startswith("f ") and any(l.startswith("target 32") for l in a[i].split("\n"))
+
+
 def show(case, limit=12):
     i, a, b = first_difference(case)
     if i is None: return "the same"
@@ -115,12 +121,12 @@ if __name__ == "__main__":
     bad = [i for i in range(len(cases)) if r[i] != b[i] or b[i] == "trap"]
     # The minute can turn between the two, and a frame can say it: once more.
     bad = [i for i in bad if first_difference(cases[i])[0] is not None]
-    # A frame shorter than the app was told panics the Rust, and must not trap
-    # here: nothing to compare.
-    lost = [i for i in bad if r[i] == "panic" and b[i] != "trap"]
+    # A frame smaller than the app was told panics the Rust, or wraps where its
+    # information card is, and must not trap here: nothing to compare.
+    lost = [i for i in bad if b[i] != "trap" and (r[i] == "panic" or wraps(cases[i]))]
     bad = [i for i in bad if i not in lost]
     n = sum(len(x.split(",")) - 2 for i, x in enumerate(r) if i not in lost)
-    said = f", {len(lost)} panic in the Rust" if lost else ""
+    said = f", {len(lost)} lost to the Rust" if lost else ""
     print(f"{sys.argv[2]}: {len(cases)} scripts of {n} steps, {len(cases) - len(bad) - len(lost)} the same, {len(bad)} differ{said}")
     kinds = collections.Counter()
     for i in bad[: int(os.environ.get("SHOW", "8"))]:

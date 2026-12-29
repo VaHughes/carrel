@@ -56,19 +56,20 @@ CASES["random documents"] = random.sample([p for p in archive("made_up") if 8 < 
 
 # The text runner asks the disk and the environment.
 NEEDS = {"layout": "", "text": " needs { TextNeeds }"}
-MODES = sys.argv[2:] or ["layout", "text", "app"]
+MODES = sys.argv[2:] or ["layout", "text", "app", "frame"]
 
 
 LONG = 160  # of the folder a script plays in: more than any temporary one
 
 
-def app():
+def app(kind):
     """Short scripts with made-up documents. A path is said in many ways, cut
     short in some, so only those are taken that say the same from another folder
     of a name as long, and from another working folder. The other name has every
-    letter in it: a temporary folder has any, and the picker looks for them."""
-    subprocess.run([sys.executable, HERE / "scripts.py", WORK, "31", "1500"], check=True)
-    cases = [c for c in archive("app31") if 1200 < len(c) < 3200]
+    letter in it: a temporary folder has any, and the picker looks for them.
+    With "frame", the whole frame is said after every step too."""
+    subprocess.run([sys.executable, HERE / "scripts.py", WORK, "31", "1500"], check=True, env=dict(os.environ, FRAMES="1") if kind == "frame" else None)
+    cases = [c for c in archive(f"{kind}31") if 1200 < len(c) < 3200]
     (WORK / "golden.arc").write_bytes(b"".join(struct.pack("<II", len(c.encode()), 0) + c.encode() for c in cases))
     said = []
     for program, name in [(RUST, "x"), (RUST, ".bt-zyxwvutsrqponm/.carrel-app.blood-tmp-0123456789-abcdefghijklm"), (WORK / "blood-dump", "x")]:
@@ -84,7 +85,7 @@ def app():
 /// while it plays.
 namespace carrel.oracle
 
-priv fn app_agrees(script: str, want: str) needs {{ carrel.temp.TestNeeds }} fails {{ std.sys.IoError, carrel_state.Fault }} {{
+priv fn {kind}_agrees(script: str, want: str) needs {{ carrel.temp.TestNeeds }} fails {{ std.sys.IoError, carrel_state.Fault }} {{
     carrel.temp.in_temp {{ d =>
         // As long as the folder was that the Rust played in.
         let root = "${{std.text.from_utf8_lossy(d)}}/"
@@ -101,15 +102,15 @@ priv fn app_agrees(script: str, want: str) needs {{ carrel.temp.TestNeeds }} fai
     seen = collections.Counter()  # each step is to come in several scripts
     good = [g for g in good if any(seen[k] < 3 for k in kinds(g[0])) and not seen.update(kinds(g[0]))][:80]
     for part in range(0, len(good), 10):
-        out += f'\ntest "scripts {part + 1} to {part + len(good[part : part + 10])} play as in the Rust" {{\n    provide {{ carrel.temp.OnDisk }} {{\n'
-        for case, h in good[part : part + 10]: out += f'        app_agrees({literal(case)}, "{h}")?\n'
+        out += f'\ntest "{"frames of " if kind == "frame" else ""}scripts {part + 1} to {part + len(good[part : part + 10])} play as in the Rust" {{\n    provide {{ carrel.temp.OnDisk }} {{\n'
+        for case, h in good[part : part + 10]: out += f'        {kind}_agrees({literal(case)}, "{h}")?\n'
         out += "    }\n}\n"
-    (SRC / "golden_app_tests.blood").write_text(out)
+    (SRC / f"golden_{kind}_tests.blood").write_text(out)
 
 
 for mode in MODES:
-    if mode == "app":
-        app()
+    if mode in ("app", "frame"):
+        app(mode)
         continue
     out = f'''{HEAD}///
 /// Each case is a document and the hash of all that oracle_{mode}_tests.blood says
