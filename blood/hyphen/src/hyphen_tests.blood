@@ -1,0 +1,222 @@
+namespace hyphen
+
+/// `word` with a `-` at every permitted division.
+priv fn divided(h: Hyphenator, word: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for d in h.divisions(word) {
+        out.push(word[from..d.at])
+        out.push("-")
+        from = d.at
+    }
+    out.push(word[from..])
+    out
+}
+
+/// The division mask of `word`; 0 for one that is not lowercase ASCII.
+priv fn mask_of(h: Hyphenator, word: str) -> u64 {
+    let letters: Vec<u32> = []
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        if b < 'a' || b > 'z' { return 0 }
+        letters.push(b.to_u32())
+    }
+    points(h, letters)
+}
+
+/// What `word_in` finds in `content`, as text.
+priv fn found(h: Hyphenator, content: str) -> Option<str> {
+    let .Some(r) = h.word_in(content) else { return .None }
+    .Some(content[r.start..r.end].clone())
+}
+
+test "the patterns divide words where tex does" {
+    // Liang's own worked example, then TeX's published divisions.
+    let en = Hyphenator.new(.English)
+    assert divided(en, "hyphenation") == "hy-phen-ation"
+    assert divided(en, "computer") == "com-puter"
+    assert divided(en, "algorithm") == "al-go-rithm"
+    assert divided(en, "supercalifragilisticexpialidocious") == "su-per-cal-ifrag-ilis-tic-ex-pi-ali-do-cious"
+}
+
+test "an exception overrides the patterns" {
+    let en = Hyphenator.new(.English)
+    assert divided(en, "associate") == "as-so-ciate"
+    assert divided(en, "reformation") == "ref-or-ma-tion"
+    // Listed with no division.
+    assert divided(en, "project") == "project"
+    assert divided(en, "present") == "present"
+    // An inflection is not listed.
+    assert divided(en, "tables") == "ta-bles"
+}
+
+test "a division always leaves two letters before and three after" {
+    let en = Hyphenator.new(.English)
+    for word in ["hyphenation", "reader", "elephant", "associate", "ideals"] {
+        let mask = mask_of(en, word)
+        for p in 0..word.len() {
+            let divides = mask & (1u64 << p) != 0
+            assert !divides || (p >= 2 && word.len() - p >= 3)
+        }
+    }
+}
+
+test "words the patterns were not built for never divide" {
+    // `today` and `table` are divisions TeX makes (`to-day`, `ta-ble`) and
+    // this reader declines: too short to be worth a hyphen.
+    let en = Hyphenator.new(.English)
+    for word in ["", "the", "into", "today", "table", "README", "Carrel", "naïve", "snake_case"] {
+        assert mask_of(en, word) == 0
+    }
+    let long = ""
+    for _ in 0..=MAX_WORD { long.push("a") }
+    assert mask_of(en, long) == 0
+    assert en.divisions(long).is_empty()
+    // At the limit the scan must stay inside its buffers.
+    let most = ""
+    for _ in 0..MAX_WORD / 2 { most.push("ab") }
+    let _ = mask_of(en, most)
+    most.push("a")
+    assert most.len() == MAX_WORD
+    let _ = mask_of(en, most)
+}
+
+test "a word is lowercase letters with punctuation only at its edges" {
+    let en = Hyphenator.new(.English)
+    assert found(en, "reflowing") == .Some("reflowing")
+    assert found(en, "(reflowing),") == .Some("reflowing")
+    assert found(en, "“reflowing.”") == .Some("reflowing")
+    assert found(en, "maintainer’s") == .Some("maintainer")
+    for not in [
+        "snake_case", "main.rs", "https://example.com/path", "camelCase", "README", "Carrel", "naïve",
+        "doesn’t", "well-known", "v2", "a/b", "...", "",
+    ] {
+        assert found(en, not) == .None
+    }
+}
+
+test "the latest division that fits is chosen" {
+    // hy-phen-ation
+    let en = Hyphenator.new(.English)
+    assert en.division("hyphenation", 10) == .Some(6)
+    assert en.division("hyphenation", 6) == .Some(6)
+    assert en.division("hyphenation", 5) == .Some(2)
+    assert en.division("hyphenation", 1) == .None
+    assert en.division("project", 6) == .None
+}
+
+test "each language divides its own words" {
+    // Each is what TeX makes of the word.
+    let all = Hyphenators.new()
+    assert divided(all.get(.German), "geschichte") == "ge-schich-te"
+    assert divided(all.get(.German), "bevölkerung") == "be-völ-ke-rung"
+    assert divided(all.get(.French), "gouvernement") == "gou-ver-ne-ment"
+    assert divided(all.get(.French), "révolution") == "ré-vo-lu-tion"
+    assert divided(all.get(.Spanish), "constitución") == "cons-ti-tu-ción"
+    assert divided(all.get(.Italian), "costituzione") == "co-sti-tu-zio-ne"
+    assert divided(all.get(.Portuguese), "comissão") == "co-mis-são"
+    assert divided(all.get(.Dutch), "nederlandse") == "ne-der-land-se"
+    assert divided(all.get(.Danish), "befolkningen") == "be-folk-nin-gen"
+    assert divided(all.get(.Norwegian), "regjeringen") == "re-gje-rin-gen"
+    assert divided(all.get(.Polish), "województwo") == "wo-je-wódz-two"
+    // An exception list is per language, like the patterns.
+    assert divided(all.get(.Dutch), "bestuurslagen") == "be-stuurs-la-gen"
+    assert divided(all.get(.Polish), "przynajmniej") == "przy-naj-mniej"
+}
+
+test "a language is built once" {
+    let all = Hyphenators.new()
+    for _ in 0..3u64 {
+        let _ = all.get(.Italian).division("costituzione", 4)
+        let _ = all.get(.Danish).division("befolkningen", 4)
+    }
+    assert all.built.len() == 2
+}
+
+test "off divides nothing" {
+    let off = Hyphenator.new(.Off)
+    assert off.word_in("hyphenation") == .None
+    assert off.divisions("hyphenation").is_empty()
+    assert off.division_points("hyphenation").is_empty()
+}
+
+test "a language tag names its patterns or turns them off" {
+    let cases: Vec<(str, Hyphenation)> = [
+        ("de", .German), ("de-DE", .German), ("DE_ch", .German), ("Deutsch", .German),
+        ("\"fr-CA\"", .French), ("'es-419'", .Spanish), ("pt-BR", .Portuguese),
+        ("nb-NO", .Norwegian), ("nn", .Norwegian), ("no", .Norwegian),
+        ("nld", .Dutch), ("en-GB", .English),
+        // The traditional orthography divides `ck` and `st` differently.
+        ("de-1901", .Off), ("de-CH-1901", .Off),
+        // Patterns that exist but could not be embedded (LPPL-only), languages
+        // with none, and nonsense: all off, never English.
+        ("sv", .Off), ("ru", .Off), ("ja", .Off), ("zh-Hans", .Off), ("xx", .Off), ("[en, de]", .Off),
+        // `İ` folds to two letters, so this is not `it`.
+        ("İT", .Off),
+        // White space is Unicode's, as in Rust.
+        ("\u{A0}\"Français\"\u{3000}", .French),
+    ]
+    for c in cases { assert Hyphenation.from_tag(c.0) == .Some(c.1) }
+    for nothing in ["", "  ", "\"\"", "''"] { assert Hyphenation.from_tag(nothing) == .None }
+}
+
+test "only german lets a word open with a capital" {
+    let all = Hyphenators.new()
+    assert found(all.get(.German), "Wiedervereinigung,") == .Some("Wiedervereinigung")
+    assert divided(all.get(.German), "Wiedervereinigung") == "Wie-der-ver-ei-ni-gung"
+    assert divided(all.get(.German), "Straßenbahn") == "Stra-ßen-bahn"
+    // Acronyms and inner capitals are still names, in German too.
+    for not in ["BUNDESREPUBLIK", "DeutschLand", "iPhone", "Ünd3"] {
+        assert found(all.get(.German), not) == .None
+    }
+    // Elsewhere a capital is a proper noun or a sentence's first word.
+    assert found(all.get(.French), "Révolution") == .None
+    assert found(all.get(.English), "Hyphenation") == .None
+    assert found(all.get(.French), "révolution") == .Some("révolution")
+}
+
+test "an apostrophe belongs to the word only where the patterns know it" {
+    let all = Hyphenators.new()
+    // French and Italian elision: the patterns forbid a division beside the
+    // apostrophe themselves, and the elided article is part of the word.
+    assert found(all.get(.French), "l’agriculture,") == .Some("l’agriculture")
+    assert divided(all.get(.French), "l’agriculture") == "l’agri-cul-ture"
+    assert divided(all.get(.French), "aujourd'hui") == "au-jour-d'hui"
+    assert divided(all.get(.Italian), "dell’italia") == "del-l’i-ta-lia"
+    // A closing apostrophe is a quotation mark, not elision.
+    assert found(all.get(.French), "‘gouvernement’") == .Some("gouvernement")
+    // Languages whose patterns have no apostrophe end the word at it.
+    assert found(all.get(.German), "geht’s") == .None
+    assert found(all.get(.Dutch), "auto's") == .None
+    assert found(all.get(.English), "doesn’t") == .None
+}
+
+test "dutch never divides the ij" {
+    // `ij` is one letter to a Dutch reader; the patterns know it.
+    let nl = Hyphenator.new(.Dutch)
+    for word in [
+        "bijvoorbeeld", "vrijheid", "rijkswaterstaat", "wijziging", "gemeentelijke", "verschijnsel",
+        "eigenlijk", "bijzonderheden",
+    ] {
+        let d = divided(nl, word)
+        assert d.contains("-")
+        assert !d.contains("i-j")
+    }
+    // The ligature is not in the patterns' alphabet, so a word spelled with it
+    // is left whole rather than scored without it.
+    assert nl.word_in("bĳvoorbeeld") == .None
+}
+
+test "a soft hyphen ends a word for the patterns" {
+    // The author already said where this compound divides; the patterns must
+    // not divide its pieces again as if they were words.
+    assert Hyphenator.new(.German).word_in("Donau\u{AD}dampfschifffahrt") == .None
+}
+
+test "words of no alphabet here never divide" {
+    for language in LANGUAGES {
+        let h = Hyphenator.new(language)
+        assert h.word_in("日本語のテキスト") == .None
+        assert h.word_in("документация") == .None
+    }
+}

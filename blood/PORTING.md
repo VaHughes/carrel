@@ -34,7 +34,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `core/layout/pack.rs` | `core/src/layout_pack.blood` | done, all tests |
 | `pulldown-cmark` | `cmark/` | to do: `md` gives no inline offsets |
 | `core/layout/units.rs`, `mod.rs`, UAX #14 | `core/src/layout_*.blood` | to do |
-| `core/hyphen` | `hyphen/` | to do |
+| `core/hyphen` | `hyphen/` | done but for the `hyphenation_for(doc)` wrapper, which needs `document`; see `english.blood` |
 | `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | to do |
 | `core/math.rs`, `pulldown-latex` | `latex/` | to do |
 | `core/document.rs`, `html.rs` | | needs `cmark`, `latex` |

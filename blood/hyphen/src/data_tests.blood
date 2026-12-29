@@ -1,0 +1,139 @@
+namespace hyphen
+
+/// Data lines, and FNV-1a over them, each followed by `\n`.
+@derive(Copy, Eq, Show)
+priv struct Print { lines: u64, hash: u64 }
+
+@overflow(wrap)
+priv fn fingerprint(source: str) -> Print {
+    let out = Print { lines: 0, hash: 0xcbf29ce484222325 }
+    let at: u64 = 0
+    while next_data(source, mut at) is .Some(line) {
+        out.lines += 1
+        for i in 0..line.len() { out.hash = (out.hash ^ line.byte(i).to_u64()) * 0x100000001b3 }
+        out.hash = (out.hash ^ 10) * 0x100000001b3
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Pin { language: Hyphenation, pat: Print, hyp: Print }
+
+test "the embedded data is hyph-utf8's byte for byte" {
+    // Each pin is the fingerprint of hyph-utf8's own txt file at the commit
+    // the headers name (tex-hyphen 5684c0f5), computed from upstream, not from
+    // these constants, so a header edit that leaks a line into the data, or a
+    // header that swallows a pattern, fails here.
+    let none = Print { lines: 0, hash: 0xcbf29ce484222325 }
+    let pins: Vec<Pin> = [
+        Pin { language: .English, pat: Print { lines: 4938, hash: 0xebec970a35db5c81 }, hyp: Print { lines: 14, hash: 0xd1d84bf07d24f4ff } },
+        Pin { language: .German, pat: Print { lines: 36709, hash: 0x12d4cad922a834e7 }, hyp: none },
+        Pin { language: .French, pat: Print { lines: 1216, hash: 0x654a853c7dc2cb5d }, hyp: none },
+        Pin { language: .Spanish, pat: Print { lines: 4694, hash: 0x931dbf2a04f275ea }, hyp: none },
+        Pin { language: .Italian, pat: Print { lines: 384, hash: 0xe5523fb2c60c003a }, hyp: none },
+        Pin { language: .Portuguese, pat: Print { lines: 427, hash: 0xaddc2ae354da1924 }, hyp: Print { lines: 2, hash: 0x543675332796d44c } },
+        Pin { language: .Dutch, pat: Print { lines: 12724, hash: 0x79d143c4be764841 }, hyp: Print { lines: 40, hash: 0x159c2fdafe13f6a7 } },
+        Pin { language: .Danish, pat: Print { lines: 1144, hash: 0xcaa3b12ede2ae096 }, hyp: none },
+        Pin { language: .Norwegian, pat: Print { lines: 27448, hash: 0x9f14d9dde0fa5e41 }, hyp: Print { lines: 2, hash: 0x7be0602b8ca5ce25 } },
+        Pin { language: .Polish, pat: Print { lines: 4053, hash: 0x9c5f09f89b86a795 }, hyp: Print { lines: 20, hash: 0x8238496b950095a6 } },
+    ]
+    assert pins.len() == LANGUAGES.len()
+    for i in 0..pins.len() {
+        // Every language, in order.
+        assert pins[i].language == LANGUAGES[i]
+        let (pat, hyp) = sources(LANGUAGES[i])
+        assert fingerprint(pat) == pins[i].pat
+        assert fingerprint(hyp) == pins[i].hyp
+    }
+}
+
+test "every data line is pattern or exception syntax" {
+    // A TeX command in the data is not a comment to the parser: it is a
+    // pattern, and its characters join the language's alphabet. The German
+    // file once carried `\message{…}` that way, which put `'` in German's
+    // alphabet and so made `geht's` one divisible word.
+    for language in LANGUAGES {
+        let (pat, hyp) = sources(language)
+        let bad: u64 = 0
+        let at: u64 = 0
+        while next_data(pat, mut at) is .Some(line) {
+            for scalar in line.chars() {
+                let c: u32 = scalar
+                let known = std.text.is_alphabetic(scalar) || (c >= '0' && c <= '9')
+                    || c == '.' || c == '-' || is_apostrophe(c)
+                if !known { bad += 1 }
+            }
+        }
+        at = 0
+        while next_data(hyp, mut at) is .Some(line) {
+            for scalar in line.chars() {
+                if !std.text.is_alphabetic(scalar) && scalar != '-' && scalar != ' ' { bad += 1 }
+            }
+        }
+        assert bad == 0
+    }
+    assert Hyphenator.new(.German).word_in("geht's") == .None
+}
+
+/// The text each accepted license id must be carried with.
+priv fn license_text(id: str) -> Option<str> {
+    match id {
+        "MIT" => .Some("Permission is hereby granted, free of charge"),
+        "BSD-3-Clause" => .Some("Redistributions in binary form must reproduce"),
+        "FSFAP-no-warranty-disclaimer" => .Some("Copying and distribution of this file, with or without modification,"),
+        "Knuth-CTAN" => .Some("Unlimited copying and redistribution of this file"),
+        _ => .None,
+    }
+}
+
+/// The repository root, from wherever the tests were started inside it.
+priv fn repository() -> str needs { std.sys.Fs } {
+    let up = "."
+    for _ in 0..5u64 {
+        if std.sys.Fs.exists("$up/THIRD-PARTY-NOTICES") ?? false { return up }
+        up.push("/..")
+    }
+    up
+}
+
+test "every embedded file carries its license" {
+    provide { std.sys.Host } {
+        let root = repository()
+        let notices = std.sys.Fs.read_text("$root/THIRD-PARTY-NOTICES")?
+        let dir = "$root/crates/carrel-core/src/hyphen"
+        let embedded: Vec<str> = []
+        for language in LANGUAGES {
+            let (pat, hyp) = sources(language)
+            embedded.push(pat.clone())
+            embedded.push(hyp.clone())
+        }
+        let seen: u64 = 0
+        for entry in std.sys.Fs.list(dir)? {
+            let name = entry.name.clone()
+            if !name.starts_with("hyph-") { continue }
+            seen += 1
+            let body = std.sys.Fs.read_text("$dir/$name")?
+            // Verbatim, and used by some language.
+            assert embedded.contains(body)
+            // The notice comes first.
+            assert body.starts_with("%")
+            let header = ""
+            for line in std.text.lines_views(body) {
+                if !line.starts_with("%") { break }
+                header.push(line)
+                header.push("\n")
+            }
+            let spdx = "% SPDX-License-Identifier: "
+            let from = header.find(spdx)? + spdx.len()
+            let to = header.find_from("\n", from)?
+            let ids = header[from..to].clone()
+            for id in ids.split(" AND ") {
+                let text = license_text(id) ?? "carrel does not accept this license"
+                assert header.contains(text)
+            }
+            assert header.contains("Copyright")
+            assert notices.contains("src/hyphen/$name")
+        }
+        assert seen == 15
+    }
+}

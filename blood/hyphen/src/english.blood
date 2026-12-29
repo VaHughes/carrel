@@ -1,0 +1,117 @@
+/// Whether, and as what, a document's prose is hyphenated.
+///
+/// `hyphenation_for(doc)` needs the parsed document, which is not ported yet.
+/// Everything it decides is here, over plain values; the wrapper left to write:
+///
+/// - if the first block in layout order is a metadata card, pass each line that
+///   `meta_split` divides to `declared_by`, key and value, until one answers;
+/// - pass each block that is a paragraph, a list item or a definition's details
+///   to `EnglishTally.add`, in layout order, with its code and math spans,
+///   until that returns `false`;
+/// - return `hyphenation_of` the two.
+namespace hyphen
+
+/// How many prose words the sample holds. The answer is settled long before
+/// this, and a bound keeps the open path flat on a large document.
+const SAMPLE_WORDS: u32 = 2000
+
+/// Words common in English and rare, as whole words, in the languages it is
+/// most often mistaken for. `in`, `is`, `was`, `for`, `to`, `of` and `a` are
+/// deliberately absent: each is a common word of some other language.
+const ENGLISH: [str; 14] = [
+    "the", "and", "that", "with", "this", "from", "are", "not", "you", "which", "have", "when", "will", "can",
+]
+
+/// Counts over a document's sampled prose, a block at a time.
+@derive(Copy, Eq, Show, Default)
+pub struct EnglishTally {
+    /// Function words.
+    pub hits: u32 = 0,
+    pub words: u32 = 0,
+    /// Words with a non-ASCII letter.
+    pub foreign: u32 = 0,
+}
+
+/// Counts one block of running prose. `code` is its inline code and math, as
+/// ranges of `text` in order: SQL and Python are written in English words, and
+/// a German page that names `FROM` and `AND` in backticks is still German.
+/// `false` when the sample is full and there is nothing more to learn.
+pub fn EnglishTally.add(mut t: EnglishTally, text: str, code: [Span]) -> bool {
+    let at: u64 = 0
+    for skip in code {
+        if !t.count(text[at..std.num.max(skip.start, at)]) { return false }
+        at = std.num.max(skip.end, at)
+    }
+    t.count(text[at..])
+}
+
+/// Counts the words of one stretch. `false` when the sample is full.
+priv fn EnglishTally.count(mut t: EnglishTally, prose: str) -> bool {
+    if t.words >= SAMPLE_WORDS { return false }
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < prose.len() {
+        let d = std.text.decode_char(prose, at)
+        let end = at
+        at += d.len
+        if std.text.is_alphabetic(d.c) {
+            if at < prose.len() { continue }
+            end = at
+        }
+        if from < end && !t.word(prose[from..end]) { return false }
+        from = at
+    }
+    true
+}
+
+priv fn EnglishTally.word(mut t: EnglishTally, word: str) -> bool {
+    t.words += 1
+    if !std.text.is_ascii(word) {
+        t.foreign += 1
+    } else if is_function_word(word) {
+        t.hits += 1
+    }
+    t.words < SAMPLE_WORDS
+}
+
+priv fn is_function_word(word: str) -> bool {
+    for e in ENGLISH {
+        if std.text.eq_fold(e, word) { return true }
+    }
+    false
+}
+
+/// Does the prose read as English?
+///
+/// Measured 2026-09-30: nine English documents spend between 10% and 18% of
+/// their words on `ENGLISH`; Wikipedia articles in thirteen other languages at
+/// most 0.2%. The threshold is one word in sixteen and at least five of them.
+/// A text too short to say either way answers **no**: the failure mode is an
+/// unhyphenated paragraph.
+///
+/// The second test is for the document the first cannot see: mostly German with
+/// one English sentence quoted in it is dense in `the` and `that`, and also
+/// full of `ü` and `ß`. One word, and one more per fifty, leaves room for a
+/// café. A language written almost wholly in ASCII and mixed with enough
+/// English can still be judged English; `lang:` in the frontmatter wins.
+pub fn EnglishTally.reads_as_english(t: EnglishTally) -> bool {
+    t.hits >= 5 && t.hits * 16 >= t.words && t.foreign <= 1 + t.words / 50
+}
+
+/// The hyphenation one frontmatter entry declares: `Off` for a language with
+/// no patterns here, `.None` when it names no language, because the key is
+/// another one or the value is empty.
+pub fn declared_by(key: str, value: str) -> Option<Hyphenation> {
+    if key != "lang" && key != "language" { return .None }
+    Hyphenation.from_tag(value)
+}
+
+/// How a document is hyphenated: by the language its frontmatter declares,
+/// else as English if its prose reads as English.
+///
+/// A declared language always wins, in both directions. Only English is ever
+/// inferred, and only because it was the one language before there were others:
+/// a German page that does not say so is not hyphenated at all.
+pub fn hyphenation_of(declared: Option<Hyphenation>, prose: EnglishTally) -> Hyphenation {
+    declared ?? if prose.reads_as_english() { .English } else { .Off }
+}

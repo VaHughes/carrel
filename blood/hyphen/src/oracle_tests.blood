@@ -1,0 +1,33 @@
+namespace hyphen
+
+/// `content` as `golden_tests.blood` writes a case.
+priv fn spelled(h: Hyphenator, content: str) -> str {
+    let .Some(r) = h.word_in(content) else { return "x $content" }
+    let word = content[r.start..r.end]
+    let out = "${content[..r.start]}["
+    let from: u64 = 0
+    for at in h.division_points(word) {
+        out.push(word[from..at])
+        out.push("‧")
+        from = at
+    }
+    out.push(word[from..])
+    out.push("]")
+    out.push(content[r.end..])
+    out
+}
+
+test "every golden case divides as the rust does" {
+    let cases: u64 = 0
+    for language in LANGUAGES {
+        let h = Hyphenator.new(language)
+        for line in golden(language).split("\n") {
+            let content = if line.starts_with("x ") { line[2..].clone() } else {
+                line.replace("‧", "").replace("[", "").replace("]", "")
+            }
+            std.test.assert_eq("$language", spelled(h, content), line)
+            cases += 1
+        }
+    }
+    assert cases == 1618
+}
