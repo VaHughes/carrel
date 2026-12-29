@@ -3,7 +3,7 @@
 /// Blood's own `walk` package is not used: it was not written to agree with
 /// that crate, and where the two differ a document would be listed by one build
 /// of Carrel and missing from the other. The rules below follow `ignore` 0.4.33
-/// and `globset` 0.4.20 (MIT or Unlicense), and are checked against them on
+/// and `globset` 0.4.20 (MIT or Unlicense; see `LICENSE-ignore`), and are checked against them on
 /// generated trees.
 ///
 /// A glob matches the bytes of a path relative to the folder of its file. No

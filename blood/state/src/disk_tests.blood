@@ -47,3 +47,15 @@ test "the calls below std answer for bytes that are not text" {
         }?
     }
 }
+
+test "a link that leads to itself is told apart from a missing file" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let round = carrel_state.path.join(d, "round")
+            carrel_state.link("round", round)?
+            let e = carrel_state.store.unreadable(round) ?? carrel_state.fault(.Other, "nothing wrong")
+            assert e.kind == .FilesystemLoop
+            assert e.text == "Too many levels of symbolic links (os error 40)"
+        }?
+    }
+}

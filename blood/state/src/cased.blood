@@ -2,8 +2,8 @@
 /// form per character and no question for "is this a lowercase letter"; a file
 /// name found by one build must be found by the other, so the rest is here.
 ///
-/// `std.text.lower_char` follows Unicode 18.0 and the Rust side 17.0: the
-/// twenty letters 18.0 paired up are lowered here and not there.
+/// `std.text.lower_char` follows Unicode 18.0 and the Rust side 17.0. The
+/// twenty capitals that 18.0 added are left as they are, as Rust leaves them.
 namespace carrel_state.cased
 
 /// Is `c` in `table`, a sorted list of `lo, hi` pairs?
@@ -30,7 +30,15 @@ pub fn is_lowercase(c: u32) -> bool { holds(LOWERCASE, c) }
 pub fn is_uppercase(c: u32) -> bool { holds(UPPERCASE, c) }
 
 /// The first character of `char::to_lowercase`.
-pub fn lower_first(c: u32) -> u32 { std.text.lower_char(std.text.Char(c)) }
+pub fn lower_first(c: u32) -> u32 { if newer(c) { c } else { std.text.lower_char(std.text.Char(c)) } }
+
+/// Is `c` where Unicode 18.0 added capitals? Drop this when Rust follows it.
+priv fn newer(c: u32) -> bool {
+    match c {
+        0xA7DD | 0xA7E2 | 0xAB6C | 0xAB6D => true,
+        _ => c >= 0x1DF40 && c <= 0x1DF7E,
+    }
+}
 
 /// `str::to_lowercase`: every character's full lower form, and a sigma at the
 /// end of a word in its final form.
