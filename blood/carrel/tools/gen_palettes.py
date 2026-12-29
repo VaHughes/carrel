@@ -1,56 +1,40 @@
 #!/usr/bin/env python3
-"""Writes src/palettes.blood from the palettes in the Rust theme.rs.
+"""Writes src/palettes.blood from palettes.toml.
 
     python3 -I blood/carrel/tools/gen_palettes.py [--check]
 """
-import re
 import sys
+import tomllib
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent.parent
-RUST = HERE.parent.parent / "crates/carrel/src/theme.rs"
-OUT = HERE / "src/palettes.blood"
+HERE = Path(__file__).resolve().parent
+OUT = HERE.parent / "src/palettes.blood"
+FIELDS = (
+    "bg fg heading_hi heading_lo code_fg code_bg link dim status_fg status_bg match_bg cur_fg cur_bg sel "
+    "lsel_fg lsel_bg wordmark kw string comment number func ty punct ins del"
+).split()
 
-source = RUST.read_text()
-house = {n: h for n, h in re.findall(r"^const (\w+): Color = c\(0x(\w{6})\);", source, re.M)}
-struct = source[source.index("pub struct Palette {") :]
-struct = struct[: struct.index("\n}")]
-fields = [f for f in re.findall(r"^    (?:pub )?(\w+): ", struct, re.M) if f not in ("name", "alias")]
-table = source[source.index("pub static PALETTES") :]
-table = table[: table.index("\n];")]
-blocks = table.split("    Palette {\n")[1:]
-assert len(blocks) == source.count("        name: \"")
-
-
-def color(text):
-    hexes = re.findall(r"0x(\w{6})", text)
-    if hexes:
-        return "c(0x%s)" % hexes[0].upper()
-    return "c(0x%s)" % house[re.sub(r"Some\((\w+)\)", r"\1", text.strip())]
-
-
+palettes = tomllib.loads((HERE / "palettes.toml").read_text())["palette"]
 names, aliases, rows = [], [], []
-for block in blocks:
-    got = dict(re.findall(r"^        (\w+): (.*),$", block, re.M))
-    assert set(got) == set(fields) | {"name", "alias"}, got["name"]
-    names.append(got["name"])
-    alias = re.search(r'"[^"]*"', got["alias"])
-    aliases.append(alias[0] if alias else '""')
+for p in palettes:
+    name = p["name"]
+    # `bg` and `fg` may be left out, and nothing else.
+    assert set(p) - {"name", "alias", "bg", "fg"} == set(FIELDS) - {"bg", "fg"}, name
+    names.append(f'"{name}"')
+    aliases.append(f'"{p.get("alias", "")}"')
     cells = []
-    for f in fields:
-        value = got[f]
-        if f in ("bg", "fg"):
-            value = ".None" if value == "None" else ".Some(%s)" % color(value)
-        else:
-            value = color(value)
-        cells.append(f"{f.rstrip('_')}: {value}")
+    for f in FIELDS:
+        value = f"c(0x{p[f]:06X})" if f in p else ".None"
+        if f in ("bg", "fg") and f in p:
+            value = f".Some({value})"
+        cells.append(f"{f}: {value}")
     lines, line = [], "       "
     for cell in cells:
         if len(line) + len(cell) + 2 > 110:
             lines.append(line)
             line = "       "
         line += f" {cell},"
-    rows.append(f"    // {got['name'][1:-1]}\n    Palette {{\n" + "\n".join(lines + [line]) + "\n    },\n")
+    rows.append(f"    // {name}\n    Palette {{\n" + "\n".join(lines + [line]) + "\n    },\n")
 
 
 def strings(name, values, doc):
@@ -59,7 +43,7 @@ def strings(name, values, doc):
 
 
 text = (
-    "// Written by blood/carrel/tools/gen_palettes.py from crates/carrel/src/theme.rs;\n"
+    "// Written by blood/carrel/tools/gen_palettes.py from palettes.toml;\n"
     "// do not edit by hand.\n"
     "//\n"
     "// Catppuccin, Gruvbox, Tokyo Night, Nord, Dracula, Solarized, Everforest,\n"
@@ -73,4 +57,4 @@ text = (
 if "--check" in sys.argv:
     sys.exit(OUT.read_text() != text and f"{OUT} is not what this script writes")
 OUT.write_text(text)
-print(len(rows), "palettes of", len(fields), "colors")
+print(len(rows), "palettes of", len(FIELDS), "colors")

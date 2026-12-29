@@ -1,0 +1,93 @@
+carrel — a quiet place to read your markdown
+
+USAGE:
+    carrel                       the home screen: what is around you to read
+    carrel <DIR>                 the home screen, rooted at DIR
+    carrel <FILE>                read a document
+    carrel <FILE>:<LINE>         read it from that line of the file; FILE#section
+                                 opens at a heading — the way a tool or an
+                                 agent tells you where to look
+    carrel --latest [DIR]        read the document written most recently, here
+                                 or under DIR — what the agent just finished
+    carrel <FILE> <PATTERN>      print search results and exit
+    cmd | carrel                 read the pipe, streaming as it arrives
+    cmd | carrel - <PATTERN>     print search results for the pipe and exit
+    git show | carrel            a diff, as sections you can fold
+    carrel --diff <FILE>         read FILE as a diff whatever it is called
+    carrel --no-diff             never adapt a diff, even on a pipe
+    carrel --no-mouse            hand the pointer back to the terminal, so
+                                 its own selection and menus work as usual
+    carrel --plain <FILE> [W]    the document as plain text (screen readers,
+                                 pipes; a bare pipe does this by default)
+    carrel --plain - [W]         piped input as plain text
+    carrel --tasks <FILE>        the task list as checkbox lines, then exit
+    carrel --render <FILE> [W]   styled ANSI text (attributes and links,
+                                 never colors) for embedding elsewhere
+    carrel --render - [W]        piped input as styled ANSI text
+    carrel --tutorial            the built-in first document: what carrel
+                                 does, on a page you can try it all on
+    carrel --help                (-h)
+    carrel --version             (-V)
+
+    NO_COLOR is honored: colors off, weight and emphasis kept.
+    Options come first; --diff and --no-diff are the exception and may
+    appear anywhere before a `--`. `--` ends the options, for a file whose name starts
+    with a dash. On a pipe, the flags a tool hands `less` (-R, -FRX) are
+    ignored.
+    Exit 1 on an unreadable file, an unknown or misplaced option, a [W]
+    that is not a column count, or a search with no matches — so
+    `if carrel FILE PATTERN; then` behaves like grep.
+
+KEYS (home screen):
+    j k ↓ ↑                      move           enter open
+    i                            filter names: type to narrow, esc to leave
+    /                            search inside files, enter opens at a match
+    #                            tags: a page of them, each with its documents
+    s                            order: newest, by name, recently read
+    gg G                         ends           d     choose a directory
+    T                            cycle themes   q     quit
+    h F1                         help
+    click                        select a file; double-click opens it
+
+KEYS (while reading):
+    j k ↓ ↑ Ctrl-E Ctrl-Y        line            gg G Home End   start / end
+    Ctrl-D Ctrl-U                half page       { }             block
+    Space b PgDn PgUp Ctrl-F Ctrl-B   page       42G             go to row 42
+    / ?                          search          n N             next / previous
+    zz zt zb                     put the current match middle / top / bottom
+    o                            outline: jump to a section
+    za zM zR                     fold this section or <details> / all / none
+    t                            tables: cards ↔ wrapped
+    r                            mermaid, math: rendered ↔ source
+    m ' "                        set a bookmark / go to the next / list them
+    %                            footnote reference ↔ its definition
+    L l                          what links here / what this points at
+    I S                          document info card / spotlight the paragraph
+    A                            auto-read: drift down until you scroll
+    T                            cycle themes    q               close file
+    h F1                         help            Q Ctrl-C        quit
+    Tab Shift-Tab                select the next / previous link
+    Enter                        follow the selected link
+    Ctrl-O                       back
+    Esc                          close an overlay / drop the selection
+    H B                          hide the key hints / the breadcrumb
+    ] [                          next / previous code block
+    X                            jump to the next task
+    c                            after a reload: the next thing it changed
+    #                            tags: a page of them, each with its documents
+    y                            copy the code block
+    v a                          highlight text / add a note
+    V M                          notes list / next note
+    Click image or Enter at it   full-screen image; [ ] browse, Esc Enter q close
+    F                            follow a document that is still arriving
+    Mouse: click a link, a heading, a fold marker, a footnote mark, a tag,
+    a row of any list or of the help sheet, or any hint along the bottom
+    row. The status row names the documents behind you; click one to go
+    back to it. Right-click for a menu of whatever is
+    under the pointer; the ≡ at the end of the status row opens the global
+    one. Drag selects and copies; double-click takes the word, triple-click
+    the block. --no-mouse hands the pointer back to your terminal.
+
+    Diffs: a pipe, or a .diff/.patch file, is read as one — a heading per
+    commit and per file, hunks as code. A .md file never is. Use it as
+    git's pager with:  git config core.pager carrel

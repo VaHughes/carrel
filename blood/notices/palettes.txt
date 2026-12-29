@@ -1,0 +1,9 @@
+Palettes
+========
+
+The palettes catppuccin-mocha, catppuccin-latte, gruvbox-dark, gruvbox-light,
+tokyo-night, nord, dracula, solarized-dark, solarized-light, everforest,
+rose-pine, kanagawa, synthwave and oceanic hold the color values of the projects
+of those names (Catppuccin, Gruvbox, Tokyo Night, Nord, Dracula, Solarized,
+Everforest, Rosé Pine, Kanagawa, Synthwave '84 and Oceanic Next), which are
+under the MIT license, with thanks.

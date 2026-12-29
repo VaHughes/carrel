@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Write src/tables.blood from the Rust the port follows.
 
-    python3 tools/gen_tables.py PULLDOWN_LATEX_DIR MATH_RS > src/tables.blood
+    python3 tools/gen_tables.py PULLDOWN_LATEX_DIR > src/tables.blood
 
-PULLDOWN_LATEX_DIR is the unpacked pulldown-latex 0.8.0 crate and MATH_RS is
-crates/carrel-core/src/math.rs. Every control word whose arm in
+PULLDOWN_LATEX_DIR is the unpacked pulldown-latex 0.8.0 crate; argument_lists.rs
+holds the lists of Carrel's own that go with it. Every control word whose arm in
 `handle_primitive` is one plain expression becomes a row here; the rest are
 written out in src/parser.blood, and this script fails if it meets an arm it
 neither tables nor finds in that file.
@@ -13,7 +13,7 @@ import pathlib
 import re
 import sys
 
-crate, math_rs = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+crate = pathlib.Path(sys.argv[1])
 port = (pathlib.Path(__file__).parent.parent / "src/parser.blood").read_text()
 prim = (crate / "src/parser/primitives.rs").read_text()
 tables = (crate / "src/parser/tables.rs").read_text()
@@ -136,7 +136,7 @@ def between(start, stop):
     return tables[tables.index(start):tables.index(stop)]
 
 
-rust = math_rs.read_text()
+rust = pathlib.Path(__file__).with_name("argument_lists.rs").read_text()
 for const, title in [
     ("NO_ARGUMENT", "Control words that read nothing after themselves."),
     ("ONE_ARGUMENT", "Control words that read one argument and nothing else."),

@@ -86,11 +86,14 @@ priv fn license_text(id: str) -> Option<str> {
     }
 }
 
-/// The repository root, from wherever the tests were started inside it.
-priv fn repository() -> str needs { std.sys.Fs } {
+/// This package's folder, from wherever the tests were started above or below
+/// it: in the package, in the workspace, in the repository.
+priv fn package() -> str needs { std.sys.Fs } {
     let up = "."
     for _ in 0..5u64 {
-        if std.sys.Fs.exists("$up/THIRD-PARTY-NOTICES") ?? false { return up }
+        for inside in ["", "/hyphen", "/blood/hyphen"] {
+            if std.sys.Fs.exists("$up$inside/patterns/hyph-en-us.pat.txt") ?? false { return "$up$inside" }
+        }
         up.push("/..")
     }
     up
@@ -98,9 +101,9 @@ priv fn repository() -> str needs { std.sys.Fs } {
 
 test "every embedded file carries its license" {
     provide { std.sys.Host } {
-        let root = repository()
-        let notices = std.sys.Fs.read_text("$root/THIRD-PARTY-NOTICES")?
-        let dir = "$root/crates/carrel-core/src/hyphen"
+        let root = package()
+        let notices = std.sys.Fs.read_text("$root/NOTICES")?
+        let dir = "$root/patterns"
         let embedded: Vec<str> = []
         for language in LANGUAGES {
             let (pat, hyp) = sources(language)
@@ -132,7 +135,7 @@ test "every embedded file carries its license" {
                 assert header.contains(text)
             }
             assert header.contains("Copyright")
-            assert notices.contains("src/hyphen/$name")
+            assert notices.contains("patterns/$name")
         }
         assert seen == 15
     }
