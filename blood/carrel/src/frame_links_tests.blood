@@ -43,3 +43,35 @@ test "a hyperlink is an address that a terminal can open or is not sent" {
         }?
     }
 }
+
+/// This is the one place where the text of a document reaches the terminal outside
+/// the frame, so the bytes are looked at: the words are those of the frame, the
+/// address is ASCII that can be printed, and the only escapes are the pass's own.
+/// A mark that turns the direction of the text would reorder it in a terminal that
+/// knows them, and one in the address would lie about where it leads.
+test "what is sent for a link is what the frame shows and an ASCII address" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [link a\u{202E}b\u{200B}c\u{2066}d\u{2069}e\u{61C}f\u{200F}g\u{E0041}h\u{FEFF}p 日本](<http://ex.com/\u{202E}gro.elgoog//:sptth&#27;]8;;x&#7;/ü é;id=1:2>) after\n", 100, 20)
+        let s = shot(mut r)
+        assert s.painted.links.len() == 1
+        let link = s.painted.links[0]
+        assert link.url == "http://ex.com/gro.elgoog//:sptth]8;;x/%C3%BC%20%C3%A9;id=1:2"
+        assert link.text == "link abcdefghp 日本"
+        let cells = ""
+        let x = link.x
+        while x < link.x + link.w {
+            let symbol = s.buf.symbol(x, link.y)
+            cells.push(symbol)
+            x += std.num.max(carrel_core.layout.display_width(symbol), 1)
+        }
+        assert cells == link.text
+
+        let o = std.bytes.Bytes.new()
+        term.push_links(mut o, s.painted.links)
+        let sent = std.text.from_utf8_lossy(o.view_of())
+        assert sent.starts_with("\x1b[") && sent.ends_with("${link.text}\x1b[0m\x1b]8;;\x1b\\")
+        assert sent.contains("\x1b]8;;${link.url}\x1b\\")
+        // The link opens once and closes once.
+        assert sent.split("\x1b]8;;").len() == 3
+    }
+}
