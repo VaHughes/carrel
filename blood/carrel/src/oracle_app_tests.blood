@@ -17,6 +17,10 @@ struct World {
     bodies: Vec<str>,
     home_before: bool,
     out: Vec<str>,
+    look: Look,
+    /// When the script began, which the files' ages count from.
+    now: i64,
+    steps: u64,
 }
 
 priv struct Script { s: str, at: u64 }
@@ -55,12 +59,14 @@ priv fn number(s: str) -> i64 {
 
 priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 
-priv fn entries(files: [Vec<u8>]) -> Vec<carrel_state.scan.Entry> {
+/// The files, the last the newest, each so old that its age says the same for
+/// as long as a script takes.
+priv fn entries(files: [Vec<u8>], now: i64) -> Vec<carrel_state.scan.Entry> {
     let out: Vec<carrel_state.scan.Entry> = []
     for i in 0..files.len {
         out.push(carrel_state.scan.Entry {
             path: files[i].clone(),
-            mtime: carrel_state.scan.Time { secs: 1700000000 + i.to_i64() * 1000, nanos: 0 },
+            mtime: carrel_state.scan.Time { secs: now - 9500 + i.to_i64() * 1000, nanos: 0 },
         })
     }
     out
@@ -76,6 +82,14 @@ fn step_hashes(said: str) -> str {
 /// Play `script` in the empty folder `root`, which it fills.
 fn play(script: str, root: str, mut words: hyphen.Hyphenators) -> str
     needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
+    let pictures = images.Pictures.new(images.Picker { protocol: .HalfBlocks, tmux: false, font: images.USUAL_FONT }, 1000)
+    let said = try play_with(script, root, mut words, mut pictures)
+    pictures.end()
+    said?
+}
+
+priv fn play_with(script: str, root: str, mut words: hyphen.Hyphenators, mut pictures: images.Pictures) -> str
+    needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
     for d in ["docs/sub", "home/notes", "config/carrel", "state/carrel", "cache/carrel"] {
         std.sys.Fs.make_dir_all("$root/$d")?
     }
@@ -86,6 +100,7 @@ fn play(script: str, root: str, mut words: hyphen.Hyphenators) -> str
     let bodies: Vec<str> = []
     let steps: Vec<str> = []
     let opts: Vec<i64> = [0, 1, 1, 0, 1, 90, 0, 0]
+    let look = Look.new()
     while s.line() is .Some(l) {
         let w = split(l)
         match w[0] {
@@ -100,6 +115,13 @@ fn play(script: str, root: str, mut words: hyphen.Hyphenators) -> str
                 std.sys.Fs.write(p, bytes(s.body(number(w[1]).to_u64())))?
                 files.push(bytes(p))
             },
+            // A picture is only looked for: what it holds is made up.
+            "pic" => std.sys.Fs.write("$root/docs/${w[1]}", bytes(""))?,
+            "look" => {
+                look.on = true
+                look.paint(number(w[1]).to_u64(), number(w[2]) == 1)
+                look.kitty = number(w[3]) == 1
+            },
             "body" => bodies.push(s.body(number(w[1]).to_u64())),
             "" => {},
             _ => steps.push(l),
@@ -107,8 +129,12 @@ fn play(script: str, root: str, mut words: hyphen.Hyphenators) -> str
     }
     let cols = number(size[1]).to_u16()
     let rows = number(size[2]).to_u16()
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
     let w = World {
-        app: start(root, files, open, cols, rows, opts, mut words),
+        look: move look,
+        now: now,
+        steps: 0,
+        app: start(root, files, open, cols, rows, opts, mut words, now),
         keys: carrel.keys.Keys.new(),
         root: bytes(root),
         files: files,
@@ -117,12 +143,16 @@ fn play(script: str, root: str, mut words: hyphen.Hyphenators) -> str
         out: [],
     }
     let o = ""
-    w.say(mut o, mut words)
+    w.say(mut o, mut words, mut pictures)
     for l in steps {
         o.push("== $l\n")
-        let out = w.step(l, mut words)?
+        let out = w.step(l, mut words, mut pictures)?
         o.push(match out { .Idle => "Idle\n", .Redraw => "Redraw\n", .Quit => "Quit\n" })
-        w.say(mut o, mut words)
+        if w.app.theme_cycle && w.look.on {
+            // As the loop does.
+            w.app.theme_name = w.look.theme.cycle()
+        }
+        w.say(mut o, mut words, mut pictures)
         w.app.clipboard = .None
         w.app.theme_cycle = false
         w.app.goto_home = .None
@@ -170,11 +200,11 @@ priv fn tree(mut o: str, d: str) needs { carrel_state.Disk, std.sys.Fs } fails {
     }
 }
 
-priv fn start(root: str, files: [Vec<u8>], open: str, cols: u16, rows: u16, opts: [i64], mut words: hyphen.Hyphenators)
+priv fn start(root: str, files: [Vec<u8>], open: str, cols: u16, rows: u16, opts: [i64], mut words: hyphen.Hyphenators, now: i64)
     -> carrel.app.App needs { carrel_state.Disk } {
     let docs = bytes("$root/docs")
     let app = match open {
-        "home" => carrel.app.App.new_home(docs, entries(files), cols, rows, mut words),
+        "home" => carrel.app.App.new_home(docs, entries(files, now), cols, rows, mut words),
         "pipe" => carrel.app.App.new("(stdin — streaming…)", carrel_core.Document.parse(""), cols, rows, mut words),
         _ => carrel.app.App.new(open, carrel_core.Document.parse(""), cols, rows, mut words),
     }
@@ -253,9 +283,9 @@ priv fn byte_in(doc: carrel_core.Document, n: i64) -> u32 {
     std.text.floor_char_boundary(doc.text, n.to_u64() % (doc.text.len() + 1)).to_u32()
 }
 
-priv fn World.step(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel.app.Outcome
+priv fn World.step(mut w: World, l: str, mut words: hyphen.Hyphenators, mut pictures: images.Pictures) -> carrel.app.Outcome
     needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
-    let out = w.act(l, mut words)?
+    let out = w.act(l, mut words, mut pictures)?
     // What the loop does when the list comes back.
     if w.app.is_home() && !w.home_before {
         let rows: Vec<carrel.home.Resume> = []
@@ -270,10 +300,19 @@ priv fn World.step(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carre
         w.app.home.resume = move rows
     }
     w.home_before = w.app.is_home()
+    w.steps += 1
+    // Read on a thread by the loop, so a frame can come before it.
+    if w.steps % 2 == 0 && w.look.on && w.app.is_home() && w.app.home.preview_wanted(w.app.cols) is .Some(e)
+        && carrel.home.preview_split(w.app.cols, w.app.home.show_preview) is .Some((_, _, pw)) {
+        let text = carrel_state.scan.head_of(e.path)
+        let width = carrel.layout.less16(pw, 2)
+        let lines: Vec<str> = if text is .Some(t) { carrel.home.preview_lines(t, width) } else { [] }
+        w.app.home.preview = .Some(carrel.home.Preview { path: e.path.clone(), mtime: e.mtime, text, lines, width })
+    }
     out
 }
 
-priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel.app.Outcome
+priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators, mut pictures: images.Pictures) -> carrel.app.Outcome
     needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
     let part = split(l)
     let n: Vec<i64> = []
@@ -292,6 +331,15 @@ priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel
         "k" => {
             let .Some(a) = carrel.dispatch.key_action(mut w.keys, w.app, mut words, key(l)) else { return .Idle }
             a
+        },
+        "paint" => {
+            w.look.paint(n[0].to_u64(), n[1] == 1)
+            return .Redraw
+        },
+        // The terminal has another size, and the app was not told yet.
+        "f" => {
+            w.look.size = .Some(here)
+            return .Redraw
         },
         "z" => {
             w.app.on_resize(mut words, here.0, here.1)
@@ -350,11 +398,18 @@ priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel
         "I" => {
             if w.app.is_home() { return .Idle }
             let load = if n[0] == 0 { carrel.images.plan(mut w.app, mut words) } else { carrel.images.plan_consented(mut w.app) }
+            if n[0] == 0 { pictures.clear() }
             for k in 0..load.len() {
                 w.out.push("load ${load[k].block.raw} ${std.text.from_utf8_lossy(load[k].path)}")
                 if k % 3 == 2 {
                     w.app.image_errors.insert(load[k].block, "bad")
-                } else {
+                } else if !w.look.on || k % 5 != 3 {
+                    // The fourth is still on its way.
+                    if w.look.on {
+                        let font = images.USUAL_FONT
+                        let picker = images.Picker { protocol: if w.look.kitty { .Kitty } else { .HalfBlocks }, tmux: false, font: font }
+                        pictures.put(load[k].block, made_picture(300 + 90 * k.to_u32(), 200, k.to_u32()), picker)
+                    }
                     w.app.image_dims.insert(load[k].block, carrel.app.Pixels { w: 300 + 90 * k.to_u32(), h: 200 })
                 }
             }
@@ -374,10 +429,17 @@ priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel
             w.app.relayout(mut words)
             return .Redraw
         },
+        "refuse" => {
+            let plan = carrel.diagrams.plan(w.app.doc)
+            if w.app.is_home() || plan.requests.is_empty() { return .Idle }
+            let one = plan.requests[n[0].to_u64() % plan.requests.len()].block
+            w.app.diagram_refused.insert(one, if n[1] == 0 { .TooLarge } else { .Budget })
+            return .Redraw
+        },
         "T" => {
             if !(w.app.tags is .Wanted) { return .Idle }
             let index = carrel_state.tags.Index {}
-            for x in entries(w.files) {
+            for x in entries(w.files, w.now) {
                 index.read += 1
                 let tags = carrel_state.tags.tags_of(x.path)
                 if tags.is_empty() { continue }
@@ -410,7 +472,7 @@ priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel
         },
         "S" => {
             if !w.app.is_home() { return .Idle }
-            let found = entries(w.files)
+            let found = entries(w.files, w.now)
             if w.app.home.scanning || n[0] == 0 {
                 w.app.home.begin_rescan()
                 w.app.home.scanning = false
@@ -544,10 +606,14 @@ priv fn say_text(mut o: str, name: str, s: Option<str>) {
     }
 }
 
-priv fn World.say(mut w: World, mut o: str, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {
+priv fn World.say(mut w: World, mut o: str, mut words: hyphen.Hyphenators, mut pictures: images.Pictures) needs { carrel_state.Disk } {
     for l in w.out { o.push("$l\n") }
     w.out = []
     say_app(mut o, w.app, mut words)
+    if !w.look.on { return }
+    w.look.draw(w.app, mut words, mut pictures)
+    say_buffer(mut o, w.look.frame)
+    say_painted(mut o, w.look.painted)
 }
 
 priv fn say_app(mut o: str, a: carrel.app.App, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {

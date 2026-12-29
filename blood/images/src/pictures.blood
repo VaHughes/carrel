@@ -137,12 +137,17 @@ fn Pictures.taken(mut p: Pictures, move m: Message) -> News {
         .Decoded(block, picture) => {
             let (width, height) = (picture.width, picture.height)
             p.spent += picture.data.len()
-            p.slots.insert(block.raw, Slot.new(move picture, p.picker, p.id))
-            p.id = p.id.wrapping_add(1)
+            p.put(block, move picture, p.picker)
             News.Arrived { block, width, height }
         },
         .Failed { block, path, why } => News.Failed { block, path, why },
     }
+}
+
+/// Have a block's picture without a worker: for whoever has the picture.
+pub fn Pictures.put(mut p: Pictures, block: carrel_core.BlockIdx, move picture: Picture, picker: Picker) {
+    p.slots.insert(block.raw, Slot.new(move picture, picker, p.id))
+    p.id = p.id.wrapping_add(1)
 }
 
 /// Join those that have ended, but not one with answers to come.

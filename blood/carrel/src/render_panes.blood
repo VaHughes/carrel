@@ -188,7 +188,10 @@ priv fn draw_outline(
     let matches = app.outline_matches()
     let full = std.num.max(rows_and(app.headings().len(), 2), 3)
     let r = panel_rect_top(pane_area(app, buf.area), 52, full, std.num.max(rows_and(matches.len(), 2), 3))
-    card(mut buf, theme, mut targets, r, filter_title(pane.filter, "┌ outline", "┌ outline /", 15, r.width), .Do(.OutlineToggle))
+    let title = filter_title(pane.filter, "┌ outline", "┌ outline /", 15, r.width)
+    // The end of a long filter stands without a rule after it.
+    if title.starts_with("/") { title.push(std.text.repeat(" ", r.width.to_u64())) }
+    card(mut buf, theme, mut targets, r, title, .Do(.OutlineToggle))
     card_foot(mut buf, app, theme, mut words, mut targets, r, "")
     let entries: Vec<Entry> = []
     for i in 0..matches.len() {
