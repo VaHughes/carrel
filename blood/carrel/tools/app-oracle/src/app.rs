@@ -403,7 +403,11 @@ impl World {
             "gotorow" => A::GoToRow(u),
             "imgopen" => A::ImageOpen(Some(block(g(0)))),
             "imgallow" => A::ImageAllow(block(g(0)), self.app.image_plan),
-            "tagopen" => A::TagOpen(self.app.card_tags.first().map_or(b, |t| t.0.start)),
+            "tagopen" => {
+                let mut at: Vec<u32> = self.app.card_tags.iter().map(|t| t.0.start).collect();
+                at.extend(self.app.doc.text.match_indices('#').map(|(i, _)| i as u32 + 1));
+                A::TagOpen(if at.is_empty() { b } else { at[b as usize % at.len()] })
+            },
             "tick" => A::AutoTick,
             "homeselect" => A::HomeSelect(u as usize),
             "homecrumb" => A::HomeCrumb(u as usize),

@@ -482,7 +482,7 @@ priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel
         "gotorow" => .GoToRow(u),
         "imgopen" => .Do(.ImageOpen(.Some(block))),
         "imgallow" => .Do(.ImageAllow(block, w.app.image_plan)),
-        "tagopen" => .Do(.TagOpen(if w.app.card_tags.is_empty() { b } else { w.app.card_tags[0].at.start })),
+        "tagopen" => .Do(.TagOpen(a_tag(w.app, b))),
         "tick" => .AutoTick,
         "homeselect" => .Do(.HomeSelect(u.to_u64())),
         "homecrumb" => .Do(.HomeCrumb(u.to_u64())),
@@ -515,6 +515,14 @@ priv fn World.act(mut w: World, l: str, mut words: hyphen.Hyphenators) -> carrel
 priv fn num(n: Option<u32>) -> str { if n is .Some(x) { "Some($x)" } else { "None" } }
 priv fn num64(n: Option<u64>) -> str { if n is .Some(x) { "Some($x)" } else { "None" } }
 priv fn pair(p: Option<(u32, u32)>) -> str { if p is .Some(x) { "Some((${x.0}, ${x.1}))" } else { "None" } }
+/// One of the document's tags, or of what looks like one.
+priv fn a_tag(a: carrel.app.App, b: u32) -> u32 {
+    let at: Vec<u32> = []
+    for t in a.card_tags { at.push(t.at.start) }
+    for i in 0..a.doc.text.len() { if a.doc.text.byte(i) == '#' { at.push(i.to_u32() + 1) } }
+    if at.is_empty() { b } else { at[b.to_u64() % at.len()] }
+}
+
 priv fn some_path(p: Option<Vec<u8>>) -> str {
     if p is .Some(x) { "Some(\"${std.text.from_utf8_lossy(x)}\")" } else { "None" }
 }
