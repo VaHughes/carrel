@@ -3,6 +3,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "regex", source: .Blood, caps: [] }
+        Dep { name: "grammar_engine", source: .Workspace, caps: [] }
         Dep { name: "md", source: .Blood, caps: [] }
     ]
 }

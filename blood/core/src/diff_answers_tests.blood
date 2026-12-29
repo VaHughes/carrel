@@ -238,24 +238,3 @@ priv fn recorded_definitions(text: str) -> Option<Vec<u64>> {
         _ => .None,
     }
 }
-
-/// The tokens syntect's Diff grammar gives a block, before any emphasis, as
-/// `Kind:start-end`.
-priv fn recorded_tokens(text: str) -> Option<str> {
-    match text {
-        "-A café serves\n-old tea.\n+A café\n+serves fresh tea.\n" => .Some("Deleted:0-26 Inserted:26-54"),
-        "@@ -1 +1 @@\n-The quiet reader works.\n+The quick reader works!\n" => .Some("Punctuation:0-2 Meta:2-9 Punctuation:9-11 Meta:11-12 Deleted:12-37 Inserted:37-62"),
-        "@@ -1,2 +1,2 @@\n context\n--- old note\n+-- new note\n" => .Some("Punctuation:0-2 Meta:2-13 Punctuation:13-15 Meta:15-16 Punctuation:25-28 Meta:28-38 Inserted:38-51"),
-        "-café 👩\u{200d}💻\n+thé 👩\u{200d}💻\n" => .Some("Deleted:0-19 Inserted:19-37"),
-        "--- a/old\n+++ b/new\n@@ -1 +1 @@\n-only removed\n context\n+only added\n" => .Some("Punctuation:0-3 Meta:3-10 Punctuation:10-13 Meta:13-20 Punctuation:20-22 Meta:22-29 Punctuation:29-31 Meta:31-32 Deleted:32-46 Inserted:55-67"),
-        "-same words\n+same   words\n" => .Some("Deleted:0-12 Inserted:12-26"),
-        "@@ -1 +1 @@\n-- i = 1;\n+++ i = 2;\n" => .Some("Punctuation:0-2 Meta:2-9 Punctuation:9-11 Meta:11-12 Deleted:12-22 Punctuation:22-25 Meta:25-33"),
-        "-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n" => .Some("Deleted:0-5 Inserted:33-38"),
-        "@@ -1,2 +1,2 @@\n ctx\n-gone\n+added\n" => .Some("Punctuation:0-2 Meta:2-13 Punctuation:13-15 Meta:15-16 Deleted:21-27 Inserted:27-34"),
-        "@@ -1 +1 @@\n-a\n+a\n--- a/old\n+++ b/new\n" => .Some("Punctuation:0-2 Meta:2-9 Punctuation:9-11 Meta:11-12 Deleted:12-15 Inserted:15-18 Punctuation:18-21 Meta:21-28 Punctuation:28-31 Meta:31-38"),
-        _ => .None,
-    }
-}
-
-/// The same for the block of `comparison_budget_falls_back_to_line_colors`.
-const BUDGET_TOKENS: str = "Deleted:0-4402 Inserted:4402-8804"

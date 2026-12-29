@@ -1,0 +1,132 @@
+/// The parser against syntect's own answers, for every language.
+namespace grammar_engine
+
+/// What parsing `text` does, a line for each line.
+priv fn listing(mut g: Grammars, id: u32, text: str) -> str {
+    let st = State.new(g, id)
+    let out = ""
+    let ops: Vec<Op> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = (text[at..].find("\n") ?? (text.len() - at - 1)) + at + 1
+        ops.clear()
+        assert g.parse_line(mut st, text[at..end], mut ops)
+        for op in ops {
+            match op.change {
+                .Push { scope } => out.push("${op.at}+${g.scope(scope)} "),
+                .Pop { count } => out.push("${op.at}-$count "),
+                .Clear { count } => out.push(if count == 0 { "${op.at}c* " } else { "${op.at}c$count " }),
+                .Restore => out.push("${op.at}r "),
+            }
+        }
+        out.push("\n")
+        at = end
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn fnv(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    let b: [u8] = s
+    for x in b { h = (h ^ x.to_u64()) * 0x100000001b3 }
+    h
+}
+
+test "every language parses as syntect parses it" {
+    let g = Grammars.new()
+    assert g.len() == 75
+    for i in 0..g.len() {
+        let (language, text, want) = golden(i)
+        assert g.name(i.to_u32()) == language
+        assert listing(mut g, i.to_u32(), text) == want
+    }
+}
+
+test "every grammar walked at random parses as syntect parses it" {
+    let g = Grammars.new()
+    for i in 0..g.len() {
+        let (language, text, want) = golden_walk(i)
+        assert g.name(i.to_u32()) == language
+        assert fnv(listing(mut g, i.to_u32(), text)) == want
+    }
+}
+
+test "scopes a context hid come back when it is set aside" {
+    let g = Grammars.new()
+    let id = g.by_token("cs") ?? 0
+    let got = listing(mut g, id, "@$$\"\"\"{\n{\n")
+    assert got.contains("5c2 ")
+    assert got.ends_with("\n0r 0+punctuation.section.block.begin.cs 1-1 1-2 \n")
+}
+
+test "a language is found by extension then name in any case" {
+    let g = Grammars.new()
+    let name_of = "${g.name(g.by_token("RS") ?? 0)} ${g.name(g.by_token("rust") ?? 0)} ${g.name(g.by_token("python") ?? 0)}"
+    assert name_of == "Rust Rust Python"
+    // An extension that several list belongs to the last of them.
+    assert g.name(g.by_token("h") ?? 0) == "Objective-C"
+    assert g.by_token("no such language").is_none()
+    assert g.by_token("").is_none()
+    // Nothing is unpacked until it is parsed.
+    assert g.scope_count() == 0
+}
+
+test "the state carries over from line to line" {
+    let g = Grammars.new()
+    let st = State.new(g, g.by_token("c") ?? 0)
+    let stack = ScopeStack.new()
+    let ops: Vec<Op> = []
+    assert g.parse_line(mut st, "/* one\n", mut ops)
+    for op in ops { assert stack.apply(op.change) }
+    let inside = false
+    for s in stack.scopes { if g.scope(s).starts_with("comment.block") { inside = true } }
+    assert inside
+    ops.clear()
+    assert g.parse_line(mut st, "two */ int\n", mut ops)
+    for op in ops { assert stack.apply(op.change) }
+    for s in stack.scopes { assert !g.scope(s).starts_with("comment") }
+}
+
+test "scopes set aside come back" {
+    let s = ScopeStack.new()
+    for i in 1..=4u32 { assert s.apply(.Push { scope: i }) }
+    assert s.apply(.Clear { count: 2 })
+    assert s.scopes == [1, 2]
+    assert s.apply(.Push { scope: 9 })
+    assert s.apply(.Clear { count: 0 })
+    assert s.scopes.len() == 0
+    assert s.apply(.Restore)
+    assert s.scopes == [1, 2, 9]
+    assert s.apply(.Pop { count: 1 })
+    assert s.apply(.Restore)
+    assert s.scopes == [1, 2, 3, 4]
+    assert !s.apply(.Restore)
+    // Popping past the bottom stops there.
+    assert s.apply(.Pop { count: 9 })
+    assert s.scopes.len() == 0
+}
+
+/// syntect's `can_compile_refs`.
+test "a rule's groups are filled in escaped" {
+    let line: [u8] = "a+b c"
+    assert fill_in("lol \\\\ \\2 \\1 '\\9' \\wz", [0, 5, 0, 3, 4, 5], line) == "lol \\\\ c a\\+b '' \\wz"
+    assert fill_in("\\1", [0, 5, NOWHERE, NOWHERE], line) == ""
+    assert fill_in("\\1\\", [0, 5, 0, 1], line) == "a\\"
+}
+
+test "a heredoc ends at the word that began it" {
+    let g = Grammars.new()
+    let st = State.new(g, g.by_token("bash") ?? 0)
+    let stack = ScopeStack.new()
+    let quoted = ""
+    for line in ["cat <<END1\n", "END2\n", "END1\n", "echo\n"] {
+        let ops: Vec<Op> = []
+        assert g.parse_line(mut st, line, mut ops)
+        for op in ops { let _ = stack.apply(op.change) }
+        let inside = false
+        for s in stack.scopes { if g.scope(s).starts_with("string.unquoted.heredoc") { inside = true } }
+        quoted.push(if inside { "x" } else { "." })
+    }
+    assert quoted == "xx.."
+}

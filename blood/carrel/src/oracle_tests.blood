@@ -69,7 +69,7 @@ pub fn oracle_styles(t: carrel.theme.Theme, tag: str, mut o: std.bytes.Bytes) {
     put(mut o, tag, "status", t.status())
     put(mut o, tag, "match_normal", t.match_normal())
     put(mut o, tag, "match_current", t.match_current())
-    let kinds: Vec<carrel.theme.Token> = [
+    let kinds: Vec<carrel_core.highlight.TokenKind> = [
         .Keyword, .String, .Comment, .Number, .Function, .Type, .Punctuation,
         .Inserted, .Deleted, .Meta, .InsertedWord, .DeletedWord, .Plain,
     ]
@@ -94,7 +94,7 @@ pub fn oracle_styles(t: carrel.theme.Theme, tag: str, mut o: std.bytes.Bytes) {
     put(mut o, tag, "selection", carrel.theme.selection())
 }
 
-/// `Token.Keyword` as `Keyword`.
+/// `TokenKind.Keyword` as `Keyword`.
 priv fn bare(shown: str) -> str {
     let at = (try shown.find(".")).ok() ?? 0
     shown[at + 1..].clone()

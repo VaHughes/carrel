@@ -270,19 +270,8 @@ pub fn Theme.match_current(t: Theme) -> term.Style {
     on(t, p.cur_fg, p.cur_bg)
 }
 
-/// What a run of code is: `carrel_core`'s `TokenKind`, variant for variant.
-///
-/// It stands here only while that type is moving to its module. To rejoin,
-/// delete this enum and write `TokenKind`'s full name in `Theme.token`'s
-/// signature. The `match` there names the variants alone and stays as it is.
-@derive(Copy, Eq, Show)
-pub enum Token {
-    Keyword, String, Comment, Number, Function, Type, Punctuation,
-    Inserted, Deleted, Meta, InsertedWord, DeletedWord, Plain,
-}
-
 /// Code, by what it is. `Plain` has the block's own colors.
-pub fn Theme.token(t: Theme, kind: Token) -> term.Style {
+pub fn Theme.token(t: Theme, kind: carrel_core.highlight.TokenKind) -> term.Style {
     let p = active(t)
     let code = plain().fg(p.code_fg).bg(p.code_bg)
     tinted(t, match kind {
@@ -316,7 +305,7 @@ pub fn Theme.annotation_current(t: Theme) -> term.Style {
 pub fn Theme.wordmark(t: Theme) -> term.Style { bold_ink(t, active(t).wordmark) }
 
 /// `carrel_core`'s `AlertKind`, for as long as `document` is being ported; it
-/// rejoins as `Token` does.
+/// rejoins by deleting this enum and naming the core's type.
 @derive(Copy, Eq, Show)
 pub enum Alert { Note, Tip, Important, Warning, Caution }
 
