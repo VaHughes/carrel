@@ -1,0 +1,217 @@
+/// Word-level emphasis inside a diff: a bounded comparison of adjacent
+/// removal and addition runs. The output is still sorted, non-overlapping
+/// tokens; text is never rewritten.
+namespace carrel_core.diff
+
+/// What a run of code is. This is `highlight`'s, and belongs there once that
+/// module is ported.
+@derive(Copy, Eq, Show)
+pub enum TokenKind {
+    Keyword, String, Comment, Number, Function, Type, Punctuation,
+    /// A diff line that adds, and one that removes.
+    Inserted, Deleted,
+    /// A diff's `@@` hunk header.
+    Meta,
+    /// A changed word within a replacement run, on either side.
+    InsertedWord, DeletedWord,
+    /// Unclassified. Never stored: a gap between tokens is `Plain`.
+    Plain,
+}
+
+/// A classified run of the display text.
+@derive(Copy, Eq, Show)
+pub struct Token { pub doc: carrel_core.Span, pub kind: TokenKind }
+
+@derive(Copy, Eq, Show)
+priv enum Side { Old, New, Neither }
+
+/// A line of the block, its ending included, and the side it is on.
+@derive(Copy)
+priv struct SidedLine { at: Run, side: Side }
+
+/// The block's lines, and a whole-line token for each the grammar misreads.
+priv struct Sides { lines: Vec<SidedLine> = [], misread: Vec<Token> = [] }
+
+/// In a hunk a line is what its sigil says, whatever follows the sigil: a
+/// removed `-- note` is written `--- note`. So the hunk's lines are counted
+/// off its `@@` header, as `to_markdown` counts them. The grammar reads such
+/// a line as a file header wherever it stands.
+priv fn sides(text: str, base: u32) -> Sides {
+    let out = Sides {}
+    let hunk = Counts { old: 0, new: 0 }
+    let at: u64 = 0
+    while at < text.len() {
+        let next = line_at(text, at).next
+        let line: view str = text[at..next]
+        let first = line.byte(0)
+        // Anything but a sigil, context or the no-newline marker: the hunk
+        // is shorter than it said.
+        let of_hunk = match first {
+            '-' | '+' | ' ' | '\\' | '\n' | '\r' => true,
+            _ => false,
+        }
+        if !of_hunk { hunk = Counts { old: 0, new: 0 } }
+        let in_hunk = !hunk.is_zero()
+        let side: Side = if first == '-' && (in_hunk || !line.starts_with("--- ")) {
+            .Old
+        } else if first == '+' && (in_hunk || !line.starts_with("+++ ")) {
+            .New
+        } else {
+            .Neither
+        }
+        if in_hunk {
+            let both = side == .Neither && first != '\\'
+            if side == .Old || both { hunk.old = drop_to_zero(hunk.old, 1) }
+            if side == .New || both { hunk.new = drop_to_zero(hunk.new, 1) }
+            if line.starts_with("---") || line.starts_with("+++") {
+                let doc = carrel_core.Span { start: base + at.to_u32(), end: base + next.to_u32() }
+                out.misread.push(Token { doc: doc, kind: if side == .Old { .Deleted } else { .Inserted } })
+            }
+        } else if hunk_lines(trimmed_end(line)) is .Some(counts) {
+            hunk = counts
+        }
+        // This marker describes the preceding line; it is not context and
+        // must not split a replacement at end of file.
+        if !line.starts_with("\\ No newline at end of file") {
+            out.lines.push(SidedLine { at: Run { start: at, end: next }, side: side })
+        }
+        at = next
+    }
+    out
+}
+
+/// The words of `lines` after their sigils, less those that are only space.
+priv fn line_words(text: str, lines: [SidedLine]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for l in lines {
+        let from = l.at.start + 1
+        for w in word_bounds(text[from..l.at.end]) {
+            if !is_blank(text[from + w.start..from + w.end]) {
+                out.push(Run { start: from + w.start, end: from + w.end })
+            }
+        }
+    }
+    out
+}
+
+/// Push the words of `old` and `new` outside their longest common
+/// subsequence.
+priv fn compare(text: str, old: [Run], new: [Run], mut changed: Vec<Run>) {
+    let stride = new.len() + 1
+    let lcs: Vec<u32> = Vec.filled((old.len() + 1) * stride, 0)
+    let i = old.len()
+    while i > 0 {
+        i -= 1
+        let word: view str = text[old[i].start..old[i].end]
+        let j = new.len()
+        while j > 0 {
+            j -= 1
+            let at = i * stride + j
+            lcs[at] = if word == text[new[j].start..new[j].end] {
+                lcs[at + stride + 1] + 1
+            } else {
+                std.num.max(lcs[at + stride], lcs[at + 1])
+            }
+        }
+    }
+    let j: u64 = 0
+    while i < old.len() || j < new.len() {
+        let both = i < old.len() && j < new.len()
+        if both && text[old[i].start..old[i].end] == text[new[j].start..new[j].end] {
+            i += 1
+            j += 1
+        } else if i < old.len() && (j == new.len() || lcs[(i + 1) * stride + j] >= lcs[i * stride + j + 1]) {
+            changed.push(old[i])
+            i += 1
+        } else {
+            changed.push(new[j])
+            j += 1
+        }
+    }
+}
+
+/// Cells the comparisons of one block may take in all: a total, not a
+/// per-line budget, so adversarial fences stay cheap.
+const MAX_CELLS: u64 = 1_000_000
+
+/// The words that changed in `lines`, sorted.
+priv fn changed_words(text: str, lines: [SidedLine]) -> Vec<Run> {
+    let changed: Vec<Run> = []
+    let budget = MAX_CELLS
+    let i: u64 = 0
+    while i < lines.len() {
+        let start = i
+        while i < lines.len() && lines[i].side == .Old { i += 1 }
+        let middle = i
+        while i < lines.len() && lines[i].side == .New { i += 1 }
+        if start < middle && middle < i {
+            let old = line_words(text, lines[start..middle])
+            let new = line_words(text, lines[middle..i])
+            let cells = (old.len() + 1) * (new.len() + 1)
+            if cells <= budget {
+                budget -= cells
+                compare(text, old, new, mut changed)
+            }
+        }
+        if i == start { i += 1 }
+    }
+    changed.sort_by { a, b => a.start.cmp(b.start) }
+    changed
+}
+
+/// `tokens` with each of `lines` (whole lines, in order) in place of whatever
+/// the grammar made of that line.
+priv fn reclassified(tokens: [Token], lines: [Token]) -> Vec<Token> {
+    let out: Vec<Token> = Vec.with_capacity(tokens.len() + lines.len())
+    for token in tokens {
+        let at = token.doc.start
+        let next = partition(lines.len(), { i => lines[i].doc.end <= at })
+        while at < token.doc.end {
+            if next >= lines.len() || lines[next].doc.start >= token.doc.end {
+                out.push(Token { doc: carrel_core.Span { start: at, end: token.doc.end }, kind: token.kind })
+                break
+            }
+            let line = lines[next].doc
+            if line.start > at {
+                out.push(Token { doc: carrel_core.Span { start: at, end: line.start }, kind: token.kind })
+            }
+            at = line.end
+            next += 1
+        }
+    }
+    for l in lines { out.push(l) }
+    out.sort_by { a, b => a.doc.start.cmp(b.doc.start) }
+    out
+}
+
+/// The tokens a highlighter made of a diff block, with the words that changed
+/// between a removed run and the added run under it picked out. `text` is the
+/// block, starting at `base` in the display text; `tokens` are sorted.
+pub fn emphasize(text: str, base: u32, tokens: [Token]) -> Vec<Token> {
+    let sided = sides(text, base)
+    let changed = changed_words(text, sided.lines)
+    let out: Vec<Token> = []
+    let first: u64 = 0
+    for token in reclassified(tokens, sided.misread) {
+        let at = token.doc.start
+        while first < changed.len() && base + changed[first].end.to_u32() <= at { first += 1 }
+        let kind: TokenKind = match token.kind {
+            .Inserted => .InsertedWord,
+            .Deleted => .DeletedWord,
+            _ => token.kind,
+        }
+        for j in first..changed.len() {
+            let from = base + changed[j].start.to_u32()
+            if from >= token.doc.end { break }
+            let start = std.num.max(from, at)
+            let end = std.num.min(base + changed[j].end.to_u32(), token.doc.end)
+            if start > at { out.push(Token { doc: carrel_core.Span { start: at, end: start }, kind: token.kind }) }
+            if start < end { out.push(Token { doc: carrel_core.Span { start: start, end: end }, kind: kind }) }
+            at = end
+        }
+        if at < token.doc.end {
+            out.push(Token { doc: carrel_core.Span { start: at, end: token.doc.end }, kind: token.kind })
+        }
+    }
+    out
+}

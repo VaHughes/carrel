@@ -121,7 +121,10 @@ priv fn holds_u64(sorted: [u64], x: u64) -> bool {
 }
 
 priv fn plan_set(mut p: Plan, pos: u64, kind: Esc) {
-    while p.esc.len() <= pos { p.esc.push(.None) }
+    if p.esc.len() <= pos {
+        p.esc.reserve(pos + 1 - p.esc.len())
+        while p.esc.len() <= pos { p.esc.push(.None) }
+    }
     p.esc[pos] = kind
 }
 priv fn plan_get(p: Plan, pos: u64) -> Esc { if pos < p.esc.len() { p.esc[pos] } else { .None } }

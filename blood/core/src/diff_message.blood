@@ -131,7 +131,7 @@ priv fn neutralize(line: str, mut plan: Plan) {
         for i in 0..line.len() {
             let c = line.byte(i)
             if c != ' ' && c != '\t' { escape_next(mut plan) }
-            plan.base.push_byte(c)
+            plan.base.push(line[i..i + 1])
         }
         return
     }

@@ -102,7 +102,7 @@ priv fn is_name(s: str, spaces: bool) -> bool {
     true
 }
 
-/// The first `starts` that `s` opens with, or not.
+/// Does `s` open with any of `starts`?
 priv fn starts_with_any(s: str, starts: [str]) -> bool {
     for p in starts {
         if s.starts_with(p) { return true }
