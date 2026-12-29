@@ -139,3 +139,71 @@ pub fn lines_of(s: view str) -> Vec<str> {
     if start < s.len() { out.push(s[start..s.len()].clone()) }
     out
 }
+
+/// One row of a drawing, as long as what is in it.
+pub struct Row { priv cells: Vec<u32> = [] }
+
+pub fn Row.blank(width: i64) -> Row { Row { cells: Vec.filled(std.num.max(width, 0).to_u64(), ' ') } }
+
+pub fn Row.len(r: Row) -> i64 { r.cells.len().to_i64() }
+
+pub fn Row.pad(mut r: Row, width: i64) { while r.len() < width { r.cells.push(' ') } }
+
+pub fn Row.set(mut r: Row, x: i64, c: u32) { if x >= 0 { put_cell(mut r.cells, x.to_u64(), c, 0) } }
+
+pub fn Row.is_blank_at(r: Row, x: i64) -> bool { x >= 0 && x < r.len() && r.cells[x.to_u64()] == ' ' }
+
+pub fn Row.write(mut r: Row, x: i64, s: str) {
+    let at = x
+    for c in s.chars() {
+        r.set(at, c)
+        at += char_cells(c)
+    }
+}
+
+/// Puts text after the end.
+pub fn Row.push(mut r: Row, s: str) {
+    for d in s.chars() {
+        let c: u32 = d
+        r.cells.push(c)
+        for _k in 1..char_cells(c) { r.cells.push(CONTINUED | ' ') }
+    }
+}
+
+/// Puts `over` on top, from column `x`.
+pub fn Row.lay(mut r: Row, x: i64, over: Row) {
+    let at = x
+    for c in over.cells {
+        if c & CONTINUED == 0 { r.set(at, c) }
+        at += 1
+    }
+}
+
+pub fn Row.append(mut r: Row, after: Row) { for c in after.cells { r.cells.push(c) } }
+
+pub fn Row.trim(mut r: Row) {
+    let n = r.cells.len()
+    while n > 0 && r.cells[n - 1] == ' ' { n -= 1 }
+    r.cells.truncate(n)
+}
+
+pub fn Row.text(r: Row) -> str {
+    let out = std.text.with_capacity(r.cells.len())
+    for c in r.cells { if c & CONTINUED == 0 { std.text.push_scalar(mut out, c & CHAR) } }
+    out
+}
+
+pub fn joined_rows(rows: Vec<Row>) -> str {
+    let out = ""
+    for r in rows {
+        out.push(r.text())
+        out.push("\n")
+    }
+    out
+}
+
+pub fn widest_row(rows: Vec<Row>) -> i64 {
+    let w: i64 = 0
+    for r in rows { w = std.num.max(w, r.len()) }
+    w
+}

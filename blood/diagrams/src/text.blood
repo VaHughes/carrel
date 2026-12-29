@@ -161,3 +161,46 @@ pub fn clipped(s: view str, width: i64) -> view str {
     }
     s
 }
+
+/// A number as Rust prints it: the shortest digits that read back the same,
+/// and never an exponent.
+pub fn plain_number(n: f64) -> str {
+    let s = "$n"
+    let out = ""
+    if s.starts_with("-") {
+        out.push("-")
+        let rest = s[1..s.len()].clone()
+        s = move rest
+    }
+    let at = s.find_sub_in(0, s.len(), "e") ?? s.len()
+    let power: i64 = if at < s.len() { std.num.parse_i64(s[at + 1..s.len()]) ?? 0 } else { 0 }
+    let digits = ""
+    let point: i64 = -1
+    for i in 0..at {
+        if s.byte(i) == '.' { point = digits.len().to_i64() } else { digits.push(s[i..i + 1]) }
+    }
+    if point < 0 { point = digits.len().to_i64() }
+    point += power
+    while digits.len() > 1 && digits.ends_with("0") && digits.len().to_i64() > point {
+        let short = digits[0..digits.len() - 1].clone()
+        digits = move short
+    }
+    let len = digits.len().to_i64()
+    if point <= 0 {
+        out.push("0")
+        if digits == "0" { return move out }
+        out.push(".")
+        for _k in 0..-point { out.push("0") }
+        out.push(digits)
+        return move out
+    }
+    if point >= len {
+        out.push(digits)
+        for _k in 0..point - len { out.push("0") }
+        return move out
+    }
+    out.push(digits[0..point.to_u64()])
+    out.push(".")
+    out.push(digits[point.to_u64()..digits.len()])
+    out
+}
