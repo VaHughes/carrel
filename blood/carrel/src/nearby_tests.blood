@@ -1,0 +1,126 @@
+/// Watching the open file and its folder. The reloader's tests are from main.rs.
+namespace carrel.nearby
+
+priv fn put(path: [u8], text: str) needs { carrel_state.Disk } fails { carrel_state.Fault } { carrel.temp.put(path, std.bytes.of_str(text))? }
+
+/// A look that is due, one after the other.
+priv struct Looks { r: Reloader, at: u64 = 0 }
+priv fn Looks.look(mut l: Looks, file: [u8], loaded: Option<carrel_state.scan.Time>) -> Option<Change> needs { carrel_state.Disk } {
+    l.at += RELOAD_POLL_NS
+    l.r.poll(.Some(file.to_vec()), loaded, l.at)
+}
+priv fn looks() -> Looks { Looks { r: Reloader.new(0) } }
+
+test "the reloader baselines then reports changes and vanishing once" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "live.md")
+            put(f, "one")?
+            let l = looks()
+            assert l.look(f, .None) is .None
+            put(f, "one two three")?
+            assert l.look(f, .None) == .Some(.Written)
+            assert l.look(f, .None) is .None
+            carrel_state.remove(f)?
+            assert l.look(f, .None) == .Some(.Vanished)
+            assert l.look(f, .None) is .None
+            put(f, "back")?
+            assert l.look(f, .None) == .Some(.Written)
+            assert l.look(f, .None) is .None
+            // Between two looks nothing is asked of the disk.
+            put(f, "and again")?
+            assert l.r.poll(.Some(f.clone()), .None, l.at + RELOAD_POLL_NS - 1) is .None
+            assert l.look(f, .None) == .Some(.Written)
+        }?
+    }
+}
+
+/// Following a link to another file is no change.
+test "the reloader rebaselines on a different file" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let (a, b) = (carrel.temp.at(d, "a.md"), carrel.temp.at(d, "b.md"))
+            put(a, "aaa")?
+            put(b, "bbbbbb")?
+            let l = looks()
+            assert l.look(a, .None) is .None
+            assert l.look(b, .None) is .None
+        }?
+    }
+}
+
+test "a write between opening and the first look is a change" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "live.md")
+            put(f, "old")?
+            let now = carrel.app.changed_at(f)
+            let .Some(t) = now else { return }
+            let earlier = carrel_state.scan.Time { secs: t.secs - 5, nanos: t.nanos }
+            let (l, control) = (looks(), looks())
+            assert l.look(f, .Some(earlier)) == .Some(.Written)
+            assert control.look(f, now) is .None
+        }?
+    }
+}
+
+test "a time before 1970 keeps its order" {
+    assert time(std.time.Timestamp { ns: 1_500_000_000 }) == carrel_state.scan.Time { secs: 1, nanos: 500_000_000 }
+    assert time(std.time.Timestamp { ns: -1 }) == carrel_state.scan.Time { secs: -1, nanos: 999_999_999 }
+    assert time(std.time.Timestamp { ns: -2_000_000_000 }) == carrel_state.scan.Time { secs: -2, nanos: 0 }
+}
+
+priv const FUTURE: carrel_state.scan.Time = carrel_state.scan.Time { secs: 1 << 40, nanos: 0 }
+
+/// One walk, from its start to what came of it; the clock is moved on far enough
+/// for it to be due.
+priv fn walk(mut s: Siblings, mut r: carrel.fixture.Rig, mut now: u64, wall: carrel_state.scan.Time) needs { carrel_state.Disk, std.sys.Threads } {
+    now += 3600 * SECOND
+    s.turn(mut r.app, now, wall)
+    while s.job.is_busy() { s.turn(mut r.app, now, wall) }
+}
+
+@timeout(ms: 60000)
+test "another document written is offered until it is put away" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            let (plan, notes, log) = (carrel.temp.at(d, "plan.md"), carrel.temp.at(d, "notes.md"), carrel.temp.at(d, "log.md"))
+            put(plan, "# Plan")?
+            put(notes, "# Notes")?
+            let r = carrel.fixture.at_home(d, [], 80, 24)
+            r.app.open_path(mut r.words, plan)?
+            let (s, now) = (Siblings.new(0), 0u64)
+            defer s.end()
+            // Everything there was written before the reader came.
+            s.turn(mut r.app, 0, FUTURE)
+            walk(mut s, mut r, mut now, FUTURE)
+            assert r.app.sibling is .None
+
+            // As of 1970 both others are new.
+            let s2 = Siblings.new(0)
+            defer s2.end()
+            put(log, "# Log")?
+            s2.turn(mut r.app, 0, carrel_state.scan.EPOCH)
+            assert !s2.job.is_busy()
+            walk(mut s2, mut r, mut now, FUTURE)
+            assert r.app.sibling is .Some(o) && o.more == 1
+            // Put away, it counts from then on.
+            r.app.sibling = .None
+            walk(mut s2, mut r, mut now, FUTURE)
+            assert r.app.sibling is .None
+
+            // Taken, the other one beside it is still news.
+            let s3 = Siblings.new(0)
+            defer s3.end()
+            s3.turn(mut r.app, 0, carrel_state.scan.EPOCH)
+            walk(mut s3, mut r, mut now, FUTURE)
+            let .Some(offer) = r.app.sibling.clone() else {
+                assert false
+                return
+            }
+            r.app.open_path(mut r.words, offer.path)?
+            walk(mut s3, mut r, mut now, FUTURE)
+            assert r.app.sibling is .Some(o) && !std.bytes.eq(o.path, offer.path)
+        }?
+    }
+}

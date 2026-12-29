@@ -110,6 +110,22 @@ test "a search that is left stops reading promptly" {
     }
 }
 
+/// One worker takes the only file and sees that it is left; the others wait for a
+/// file that never comes, and the collector for an answer. Without one for that
+/// file all of them waited for ever, and so did whoever ended the search.
+test "a search left before its last file is read still ends" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        let b = Bench.new()
+        b.switch.with({ s => s.store(true, .Relaxed) })
+        for _ in 0..50 {
+            let out = in_order(nowhere(1), b.switch, 4, 10, { => b.share() }, { move w => evens(move w) }, { move _n => true })
+            assert out.0 == Ended.Gone
+        }
+        assert b.so_far() == 0
+        b.release()
+    }
+}
+
 /// The first file is not done until the rest have come as far as they may.
 priv fn stalls(move w: Worker<Bench, u64>) {
     let b = serve(move w, { b, e =>

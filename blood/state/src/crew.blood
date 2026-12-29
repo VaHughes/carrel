@@ -47,7 +47,13 @@ fn serve<A: ?Discard + std.Portable, T: std.Portable>(
 ) -> A {
     let Worker { ask, entries, todo, stop, left, answers } = move w
     while (try todo.recv()) is .Ok(i) {
-        if is_set(left) || is_set(stop) { break }
+        if is_set(left) || is_set(stop) {
+            // An answer all the same: the collector may be waiting for one, and
+            // the other workers for a file, and then nobody would ever look at
+            // the flag again.
+            let _ = answers.send((i, Option.None))
+            break
+        }
         let found: Option<T> = .None
         entries.with({ all => found = read(ask, all[i]) })
         if answers.send((i, found)).is_err() { break }
@@ -128,7 +134,7 @@ fn in_order<A: ?Discard + std.Portable, T: std.Portable>(
             let _ = todo.send(fed)
             fed += 1
         }
-        // The workers go before every file has an answer only when left.
+        // Workers that are left still answer the file they had.
         let .Ok(answer) = try answers.recv() else {
             ended = .Gone
             break

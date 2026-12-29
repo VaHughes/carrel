@@ -1,0 +1,145 @@
+/// The searches that run beside the loop. The first is from main.rs; the Rust has
+/// none for the rest.
+namespace carrel.searches
+
+priv const LONG_AGO: u64 = 0
+/// Later than any wait began.
+priv const LATER: u64 = 1 << 60
+
+priv fn put(dir: [u8], name: str, text: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(carrel.temp.at(dir, name), std.bytes.of_str(text))?
+}
+priv fn listed(dir: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let found = carrel_state.scan.walk_blocking(dir)
+    carrel.fixture.at_home(dir, move found.entries, 80, 24)
+}
+
+/// Turn until the search for what is typed has ended.
+priv fn settle(mut g: Grep, mut r: carrel.fixture.Rig) needs { carrel_state.Disk, std.sys.Threads } {
+    g.turn(mut r.app, LONG_AGO)
+    g.turn(mut r.app, LATER)
+    while g.is_busy() { g.turn(mut r.app, LATER) }
+}
+
+@timeout(ms: 60000)
+test "coming back to a search does not list its hits again" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            put(d, "a.md", "# A\n\nzyzzyva here\n")?
+            put(d, "b.md", "# B\n\nnothing\n")?
+            let r = listed(d)
+            let _ = r.go(.HomeSearchMode)
+            r.type_in("zyzzyva")
+            let g = Grep.new()
+            defer g.end()
+            settle(mut g, mut r)
+            assert r.app.home.grep_done && r.app.home.hits.len() == 1
+            for _ in 0..3 {
+                assert r.go(.HomeOpen) == .Redraw
+                assert !r.app.is_home()
+                g.turn(mut r.app, LATER)
+                let _ = r.go(.CloseFile)
+                assert r.app.is_home()
+                settle(mut g, mut r)
+                assert r.app.home.hits.len() == 1
+            }
+        }?
+    }
+}
+
+/// Every letter would else start a search of the whole folder.
+test "a search waits for the typing to stop" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            put(d, "a.md", "alpha beta\n")?
+            let r = listed(d)
+            let _ = r.go(.HomeSearchMode)
+            let g = Grep.new()
+            defer g.end()
+            r.type_in("al")
+            g.turn(mut r.app, 1000)
+            g.turn(mut r.app, 1000 + GREP_DEBOUNCE_NS - 1)
+            assert g.is_busy() && !g.job.is_busy()
+            // Another letter begins the wait again.
+            r.type_in("p")
+            g.turn(mut r.app, 1000 + GREP_DEBOUNCE_NS)
+            assert !g.job.is_busy()
+            g.turn(mut r.app, 1000 + 2 * GREP_DEBOUNCE_NS)
+            assert g.job.is_busy()
+            // Leaving the search lets go of it.
+            let _ = r.go(.HomeKey(.Cancel))
+            let _ = r.go(.HomeKey(.Cancel))
+            g.turn(mut r.app, LATER)
+            assert !g.is_busy()
+        }?
+    }
+}
+
+@timeout(ms: 60000)
+test "the tags of a folder become a page and withdrawn they do not" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            put(d, "a.md", "---\ntags: [red, blue]\n---\n\n# A\n")?
+            put(d, "b.md", "# B\n\n#red\n")?
+            // From the list, once its walk is over.
+            let r = listed(d)
+            let t = TagScan.new()
+            defer t.end()
+            r.app.tags = .Wanted
+            r.app.home.scanning = true
+            t.turn(mut r.app, mut r.words)
+            assert !t.is_busy()
+            r.app.home.scanning = false
+            t.turn(mut r.app, mut r.words)
+            assert t.is_busy()
+            while r.app.tags is .Wanted { t.turn(mut r.app, mut r.words) }
+            assert !r.app.is_home()
+            assert r.app.doc.text.contains("red") && r.app.doc.text.contains("blue")
+
+            // From a file opened by its name, whose folder is walked.
+            let one = carrel.fixture.named("a.md", "text", 80, 24)
+            one.app.library_root = .Some(d.clone())
+            one.app.tags = .Wanted
+            while one.app.tags is .Wanted { t.turn(mut one.app, mut one.words) }
+            assert one.app.doc.text.contains("blue")
+
+            // The reader does something else meanwhile.
+            let two = listed(d)
+            two.app.tags = .Wanted
+            t.turn(mut two.app, mut two.words)
+            two.app.tags = .Idle
+            t.turn(mut two.app, mut two.words)
+            assert !t.is_busy() && two.app.is_home()
+        }?
+    }
+}
+
+/// `carrel doc.md` has no folder in its name, and said that nothing links there.
+@timeout(ms: 60000)
+test "who links here is found from the folder that is read" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            carrel_state.make_dirs(carrel.temp.at(d, "sub"))?
+            put(d, "README.md", "[one](sub/doc.md)\n")?
+            put(d, "sub/doc.md", "# Doc\n")?
+            put(d, "sub/near.md", "see [two](doc.md)\n")?
+            let doc = carrel.temp.at(d, "sub/doc.md")
+            let b = BacklinkScan.new()
+            defer b.end()
+            for (root, want) in [(Option.Some(d.clone()), 2u64), (Option.None, 1u64), (Option.Some(carrel.temp.at(d, "nowhere")), 1u64)] {
+                let r = carrel.fixture.named("doc.md", "# Doc", 80, 24)
+                r.app.file = .Some(doc.clone())
+                r.app.library_root = root.clone()
+                r.app.backlinks = .Some(carrel.app.Backlinks {})
+                b.turn(mut r.app)
+                while b.is_busy() { b.turn(mut r.app) }
+                assert r.app.backlinks is .Some(p) && p.done && p.rows.len() == want
+                // Closed, it is forgotten, and opened again looked for again.
+                r.app.backlinks = .None
+                b.turn(mut r.app)
+                assert b.started_for is .None
+            }
+            assert std.bytes.eq(searched_for(std.bytes.of_str("doc.md"), .None), std.bytes.of_str("."))
+        }?
+    }
+}

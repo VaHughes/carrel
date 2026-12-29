@@ -1,0 +1,120 @@
+/// The pipe as the loop takes it in. From the tests in main.rs, with a file where
+/// they have a channel.
+namespace carrel.pipe
+
+/// A pipe that holds `text` and then ends.
+priv fn holding(dir: [u8], text: str) -> Pipe
+    needs { carrel_state.Disk, std.sys.Threads } fails { carrel_state.Fault } {
+    let path = carrel.temp.at(dir, "piped")
+    carrel.temp.put(path, std.bytes.of_str(text))?
+    Pipe.new(carrel.stream.spawn(carrel_state.open(path, std.os.O_RDONLY, 0)?)?)
+}
+
+priv fn reader_of_a_pipe() -> carrel.fixture.Rig {
+    let r = carrel.fixture.named("(stdin — streaming…)", "", 80, 24)
+    r.app.streaming = true
+    r.app.piped = .Some("")
+    r
+}
+/// Behind a file that was opened from the pipe.
+priv fn reader_of_a_file() -> carrel.fixture.Rig {
+    let r = carrel.fixture.named("file.md", "file", 80, 24)
+    r.app.file = .Some(std.bytes.of_str("file.md"))
+    r.app.streaming = true
+    r.app.piped = .Some("")
+    r
+}
+
+/// Turn until the pipe is done with; how many turns that took.
+priv fn drain(mut p: Pipe, mut r: carrel.fixture.Rig) -> u64 needs { carrel_state.Disk } {
+    let turns: u64 = 0
+    while r.app.streaming {
+        p.turn(mut r.app, mut r.words)
+        turns += 1
+    }
+    turns
+}
+
+@timeout(ms: 60000)
+test "a large queued pipe batch leaves time for input without losing text" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            // Twenty times what one turn takes, less what is not read ahead.
+            let line = "chunk ${"x".repeat(1016)}\n"
+            let text = line.repeat(20 * 1024)
+            let p = holding(d, text)?
+            let r = reader_of_a_file()
+            p.turn(mut r.app, mut r.words)
+            let first = match r.app.piped { .Some(t) => t.len(), .None => 0 }
+            assert first < text.len()
+            assert r.app.streaming
+            let _ = drain(mut p, mut r)
+            assert r.app.piped == .Some(text)
+            // And the file in front never changed.
+            assert r.app.doc.text == "file\n"
+            p.end()
+        }?
+    }
+}
+
+test "a piped document is shown and says when it is whole" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            let p = holding(d, "# kept\n")?
+            let r = reader_of_a_pipe()
+            let _ = drain(mut p, mut r)
+            assert p.is_over()
+            assert r.app.doc.text == "kept\n"
+            assert r.app.path == "(stdin)"
+            assert r.app.note is .None
+            p.end()
+        }?
+    }
+}
+
+test "a pipe stopped at its limit says so and keeps what it read" {
+    provide { carrel.temp.OnDisk } {
+        let r = reader_of_a_pipe()
+        r.app.piped = .Some("# kept\n")
+        r.app.reload_from(mut r.words, "# kept\n")
+        finish(mut r.app, .Some(.Lines(1)))
+        assert !r.app.streaming
+        assert r.app.doc.text == "kept\n"
+        assert r.app.path == "(stdin — first 1 lines)"
+        assert r.app.note == .Some("stopped reading at 1 lines — the rest of the pipe was not read")
+    }
+}
+
+/// The end is the pipe's.
+test "a background pipe finishing does not stop following a file" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            let p = holding(d, "")?
+            let r = reader_of_a_file()
+            r.app.piped = .Some("background")
+            r.app.following = true
+            let _ = drain(mut p, mut r)
+            assert r.app.following
+            assert r.app.doc.text == "file\n"
+            assert r.app.piped == .Some("background")
+            p.end()
+        }?
+    }
+}
+
+test "a pipe that says nothing owes no parse and is left at once" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        let (from, to) = carrel.temp.pipe()?
+        match try carrel.stream.spawn(move from) {
+            .Ok(piped) => {
+                let p = Pipe.new(move piped)
+                let r = reader_of_a_pipe()
+                p.turn(mut r.app, mut r.words)
+                assert r.app.streaming && p.timeout(0) == carrel.clocks.NEVER
+                p.end()
+            },
+            .Err(_) => assert false,
+        }
+        std.os.close_quiet(move to)
+    }
+}

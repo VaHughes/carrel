@@ -55,7 +55,7 @@ pub fn Pipe.turn(mut p: Pipe, mut app: carrel.app.App, mut words: hyphen.Hyphena
 }
 
 /// The pipe has ended, or was cut.
-fn finish(mut app: carrel.app.App, stop: Option<carrel.stream.Stop>) {
+pub fn finish(mut app: carrel.app.App, stop: Option<carrel.stream.Stop>) {
     app.streaming = false
     if stop is .Some(why) {
         // Kept, and not only written into the label: another document may be in

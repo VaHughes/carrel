@@ -1,0 +1,202 @@
+/// Diagrams and pictures arriving. From the tests in main.rs and diagrams.rs.
+namespace carrel.art
+
+priv const SMALL: str = "```mermaid\ngraph TD\n a[alpha]-->b[beta]\n```\n"
+
+/// Turn until nothing is awaited any more.
+priv fn settle(mut d: Diagrams, mut r: carrel.fixture.Rig) needs { carrel_state.Disk, std.sys.Threads } {
+    d.turn(mut r.app, mut r.words)
+    while d.is_busy() { d.turn(mut r.app, mut r.words) }
+}
+
+@timeout(ms: 60000)
+test "a refused diagram is recorded on its block until the document changes" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        let fan = ""
+        for i in 0..300 { fan.push(" root-->n$i\n") }
+        let r = carrel.fixture.reader("$SMALL\n```mermaid\ngraph LR\n$fan```\n", 80, 24)
+        let d = Diagrams.new()
+        defer d.end()
+        settle(mut d, mut r)
+        assert r.app.diagram_art.len() == 1
+        assert r.app.diagram_refused.len() == 1
+        for (b, why) in r.app.diagram_refused.entries() {
+            assert why == .TooLarge
+            assert !r.app.diagram_art.contains(b)
+        }
+        r.app.reload_from(mut r.words, "```mermaid\ngraph TD\n a-->b\n```\n")
+        assert r.app.diagram_refused.is_empty()
+    }
+}
+
+/// Opened again it is the same file, and its drawings went with the document.
+@timeout(ms: 60000)
+test "a document opened again from the list has its diagrams drawn again" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { dir =>
+            let file = carrel.temp.at(dir, "a.md")
+            carrel.temp.put(file, std.bytes.of_str(SMALL))?
+            let r = carrel.fixture.at_home(dir, [], 80, 24)
+            let d = Diagrams.new()
+            defer d.end()
+            r.app.open_path(mut r.words, file)?
+            settle(mut d, mut r)
+            assert !r.app.diagram_art.is_empty()
+            let _ = r.go(.CloseFile)
+            assert r.app.is_home()
+            d.turn(mut r.app, mut r.words)
+            assert !d.is_busy()
+            r.app.open_path(mut r.words, file)?
+            assert r.app.diagram_art.is_empty()
+            settle(mut d, mut r)
+            assert !r.app.diagram_art.is_empty()
+        }?
+    }
+}
+
+@timeout(ms: 60000)
+test "a piped document has its diagrams drawn and so has what it grows to" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        let r = carrel.fixture.named("(stdin)", SMALL, 80, 24)
+        assert r.app.file is .None
+        let d = Diagrams.new()
+        defer d.end()
+        settle(mut d, mut r)
+        assert r.app.diagram_art.len() == 1
+        r.app.reload_from(mut r.words, "$SMALL\n$SMALL")
+        settle(mut d, mut r)
+        assert r.app.diagram_art.len() == 2
+    }
+}
+
+priv struct Answers { drawn: u64 = 0, over: u64 = 0, sent: u64 = 0 }
+priv fn note(mut a: Answers, r: Reply) {
+    a.sent += 1
+    match r.drawn {
+        .Ok(_) => { a.drawn += 1 },
+        .Err(why) => if why == .Budget { a.over += 1 },
+    }
+}
+priv fn asked(n: u32) -> Vec<carrel.diagrams.Request> {
+    [carrel.diagrams.Request { block: carrel_core.BlockIdx { raw: i }, source: "graph TD\n a[alpha]-->b[beta]\n" } for i in 0..n]
+}
+
+test "a spent budget refuses every diagram that is left" {
+    let a = Answers {}
+    // By the art: the first fits, and with the second it is too much.
+    let one: u64 = 0
+    if (try diagram_art.render("graph TD\n a[alpha]-->b[beta]\n")).ok() is .Some(lines) {
+        for l in lines { for _ in l.chars() { one += 1 } }
+    }
+    draw_all(asked(4), Budget { cells: one + 1, ns: 1 << 60 }, { => 0 }) { move r =>
+        note(mut a, r)
+        true
+    }
+    assert a.drawn == 1 && a.over == 3
+    // By the time: each look at the clock is a second later.
+    let b = Answers {}
+    let now: u64 = 0
+    draw_all(asked(4), Budget { cells: 1 << 60, ns: 2_500_000_000 }, { =>
+        now += 1_000_000_000
+        now
+    }) { move r =>
+        note(mut b, r)
+        true
+    }
+    assert b.drawn == 2 && b.over == 2
+}
+
+test "what is no diagram is not answered and nobody listening ends it" {
+    let requests = asked(2)
+    requests[0].source = "not a diagram at all"
+    let a = Answers {}
+    draw_all(requests, BUDGET, { => 0 }) { move r =>
+        note(mut a, r)
+        true
+    }
+    assert a.sent == 1 && a.drawn == 1
+    let b = Answers {}
+    draw_all(asked(3), BUDGET, { => 0 }) { move r =>
+        note(mut b, r)
+        false
+    }
+    assert b.sent == 1
+}
+
+// --- pictures ---
+
+priv const PLAIN: images.Picker = images.Picker { protocol: .HalfBlocks, tmux: false, font: images.USUAL_FONT }
+
+/// A PNG of one gray pixel.
+priv fn pixel() -> Vec<u8> {
+    [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0x3A, 0x7E,
+        0x9B, 0x55, 0, 0, 0, 10, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x68, 0, 0, 0, 0x82, 0, 0x81, 0x77, 0xCD, 0x72, 0xB6, 0, 0, 0, 0,
+        0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+}
+
+/// `lib/x.md`, read from a list of `lib`, with a picture outside of it and then
+/// one inside.
+priv fn outside(base: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let lib = carrel.temp.at(base, "lib")
+    carrel_state.make_dirs(lib)?
+    carrel_state.make_dirs(carrel.temp.at(base, "out"))?
+    carrel.temp.put(carrel.temp.at(base, "out/y.png"), pixel())?
+    carrel.temp.put(carrel.temp.at(lib, "in.png"), pixel())?
+    let x = carrel.temp.at(lib, "x.md")
+    carrel.temp.put(x, std.bytes.of_str("![why](../out/y.png)\n\n![inn](in.png)\n"))?
+    let r = carrel.fixture.at_home(lib, [], 80, 24)
+    r.app.open_path(mut r.words, x)?
+    r
+}
+priv fn turn_all(mut g: Gallery, mut p: images.Pictures, mut r: carrel.fixture.Rig) needs { carrel_state.Disk, std.sys.Threads } {
+    g.turn(mut p, mut r.app, mut r.words)
+    while p.is_busy() { g.turn(mut p, mut r.app, mut r.words) }
+}
+priv fn block(n: u32) -> carrel_core.BlockIdx { carrel_core.BlockIdx { raw: n } }
+
+/// Saying yes shows that picture without closing the document, and the others
+/// stay as they are.
+@timeout(ms: 60000)
+test "consenting decodes the image and keeps the ones already shown" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            let r = outside(d)?
+            let (g, p) = (Gallery.new(), images.Pictures.new(PLAIN, 1))
+            defer p.end()
+            turn_all(mut g, mut p, mut r)
+            assert r.app.image_outside.contains(block(0)) && !p.has(block(0))
+            assert r.app.image_dims.get_cloned(block(1)) == .Some(carrel.app.Pixels { w: 1, h: 1 }) && p.has(block(1))
+            let _ = r.go(.ImageOpen(.Some(block(0))))
+            let _ = r.go(.ImageAllow(block(0), r.app.image_plan))
+            g.turn(mut p, mut r.app, mut r.words)
+            assert p.has(block(1))
+            turn_all(mut g, mut p, mut r)
+            assert p.has(block(0)) && p.has(block(1))
+            assert r.app.image_outside.is_empty() && r.app.image_errors.is_empty()
+            // At home the document is closed, and opened again it is judged anew.
+            let _ = r.go(.CloseFile)
+            g.turn(mut p, mut r.app, mut r.words)
+            r.app.open_path(mut r.words, carrel.temp.at(d, "lib/x.md"))?
+            assert r.app.image_dims.is_empty()
+            turn_all(mut g, mut p, mut r)
+            assert r.app.image_dims.len() == 2
+        }?
+    }
+}
+
+test "a picture that will not decode says so on its block and in the note" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            let r = outside(d)?
+            let bad = carrel.temp.at(d, "lib/in.png")
+            carrel.temp.put(bad, std.bytes.of_str("no picture"))?
+            let (g, p) = (Gallery.new(), images.Pictures.new(PLAIN, 1))
+            defer p.end()
+            turn_all(mut g, mut p, mut r)
+            let why = r.app.image_errors.get_cloned(block(1)) ?? ""
+            assert why.starts_with("${carrel.plain.shown(bad)}: ") && r.app.note == .Some(why.clone())
+        }?
+    }
+}

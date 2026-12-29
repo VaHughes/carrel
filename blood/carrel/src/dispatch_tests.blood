@@ -939,18 +939,10 @@ priv fn piped(text: str) -> carrel.fixture.Rig needs { carrel_state.Disk } {
     r.app.reload_from(mut r.words, text)
     r
 }
-/// What the loop does when the pipe ends early.
-priv fn stop(mut r: carrel.fixture.Rig, why: carrel.stream.Stop) {
-    r.app.streaming = false
-    r.app.pipe_stop = .Some(why)
-    r.app.pipe_stop_unseen = true
-    if r.app.showing_pipe() {
-        r.app.path = r.app.pipe_label()
-        r.app.announce_pipe_stop()
-    }
-}
+/// The pipe ends early.
+priv fn stop(mut r: carrel.fixture.Rig, why: carrel.stream.Stop) { carrel.pipe.finish(mut r.app, .Some(why)) }
 
-test "failed read marks the retained pipe incomplete (the pipe's loop waits)" {
+test "failed read marks the retained pipe incomplete" {
     provide { carrel_state.RealDisk } {
         let r = piped("last complete line\n")
         stop(mut r, .ReadError(.Other))
@@ -962,7 +954,7 @@ test "failed read marks the retained pipe incomplete (the pipe's loop waits)" {
 
 /// The label and the note follow the pipe, and not the screen that happened to be
 /// up when it was cut.
-test "back to a stopped pipe still says it was cut (the pipe's loop waits)" {
+test "back to a stopped pipe still says it was cut" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { dir =>
             let t = carrel.temp.at(dir, "t.md")
@@ -980,7 +972,7 @@ test "back to a stopped pipe still says it was cut (the pipe's loop waits)" {
     }
 }
 
-test "a stop arriving while away is reported on return (the pipe's loop waits)" {
+test "a stop arriving while away is reported on return" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { dir =>
             let t = carrel.temp.at(dir, "t.md")

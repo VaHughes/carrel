@@ -44,7 +44,7 @@ pub fn Errand.take<M: std.Portable>(mut e: Errand<M>, mut out: Vec<M>) -> bool {
 }
 
 /// Join what has ended, but not what is awaited.
-priv fn Errand.sweep<M: std.Portable>(mut e: Errand<M>) {
+fn Errand.sweep<M: std.Portable>(mut e: Errand<M>) {
     if e.jobs.is_empty() { return }
     let all = std.mem.replace(mut e.jobs, Vec.new())
     let (last, i) = (all.len(), 0u64)

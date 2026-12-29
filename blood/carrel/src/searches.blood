@@ -161,7 +161,7 @@ pub fn BacklinkScan.turn(mut b: BacklinkScan, mut app: carrel.app.App) needs { c
     if match b.started_for { .Some(f) => !std.bytes.eq(f, file), .None => true } {
         // Both resolved, so that a file is known under either whatever way each
         // was spelled.
-        let near = resolved(carrel_state.path.parent_or_dot(file))
+        let near = resolved(own_folder(file))
         let root = resolved(searched_for(file, app.root()))
         app.backlinks = .Some(carrel.app.Backlinks { root: .Some(root.clone()) })
         b.started_for = .Some(file.clone())
@@ -189,12 +189,19 @@ pub fn BacklinkScan.turn(mut b: BacklinkScan, mut app: carrel.app.App) needs { c
 
 priv fn resolved(path: [u8]) -> Vec<u8> needs { carrel_state.Disk } { (try carrel_state.canonicalize(path)).ok() ?? path.to_vec() }
 
+/// The folder `file` is in. A bare name has the empty path for its parent, which
+/// nothing can walk.
+priv fn own_folder(file: [u8]) -> Vec<u8> {
+    let up = carrel_state.path.parent_or_dot(file)
+    if up.is_empty() { std.bytes.of_str(".") } else { move up }
+}
+
 /// Where documents that link to `file` are looked for: in the folder being read,
 /// when the file is inside it, else in the file's own. A README two folders up
 /// links here as surely as a neighbor does.
 fn searched_for(file: [u8], library: Option<Vec<u8>>) -> Vec<u8> needs { carrel_state.Disk } {
     if library is .Some(root) && !carrel_state.links.escapes_root(root, file) { return root.clone() }
-    carrel_state.path.parent_or_dot(file)
+    own_folder(file)
 }
 
 pub fn BacklinkScan.stop(b: BacklinkScan) { b.job.stop() }
