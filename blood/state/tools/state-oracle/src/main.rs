@@ -68,6 +68,76 @@ fn filter(o: &mut String, src: &str, before: &str, n: u64) {
     }
 }
 
+/// Places in `src`, and where they are in `after`, an edit of it.
+fn place(o: &mut String, src: &str, after: &str) {
+    use carrel_state::state::Place;
+    let (old, new) = (Document::parse(src), Document::parse(after));
+    let mut dice = Dice(src.len() as u64);
+    for _ in 0..12 {
+        let mut at = dice.roll(old.text.len() as u64 + 1) as usize;
+        while !old.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let d = DocByte(at as u32);
+        for p in [Place::of(&old, d), Place::kept(&old, d)] {
+            let written = p.encode();
+            let p = Place::decode(&written).unwrap();
+            write!(o, "{written}").unwrap();
+            for doc in [&old, &new] {
+                write!(o, " {} {} {}", p.resolve(doc).0, p.finds_its_block(doc), p.edited_in_place(doc)).unwrap();
+            }
+            o.push('\n');
+        }
+    }
+}
+
+fn paths(list: &str) -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let data = std::fs::read(list).unwrap();
+    data.split(|&b| b == b'\n').filter(|l| !l.is_empty()).map(|l| std::ffi::OsStr::from_bytes(l).into()).collect()
+}
+
+fn entries(list: &str) -> Vec<carrel_state::scan::Entry> {
+    let when = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+    paths(list).into_iter().map(|path| carrel_state::scan::Entry { mtime: when(&path), path }).collect()
+}
+
+fn links(rx: &std::sync::mpsc::Receiver<carrel_state::links::Msg>) {
+    use carrel_state::links::Msg;
+    for m in rx {
+        match m {
+            Msg::Found(b, _) => println!("{}\t{}", b.path.display(), b.line),
+            Msg::Capped(_) => println!("capped"),
+            Msg::Done(_) => println!("done"),
+        }
+    }
+}
+
+/// The modes that read files: `dump MODE LIST ..`, a path to a line.
+fn files(a: &[String]) -> bool {
+    match a[1].as_str() {
+        "titles" => {
+            for p in paths(&a[2]) {
+                println!("{}", carrel_state::scan::title_of(&p).map_or("none".into(), |t| format!("[{t}]")));
+                match carrel_state::scan::read_front(&p, 100) {
+                    Some((t, f)) => println!("{} {} {}", f.body.start, f.body.end, t.len()),
+                    None => println!("-"),
+                }
+            }
+        }
+        "links" => {
+            for target in paths(&a[2]) {
+                println!("== {}", target.display());
+                links(&carrel_state::links::spawn(entries(&a[2]), target.clone(), 0));
+                let near = target.parent().unwrap().to_path_buf();
+                links(&carrel_state::links::spawn_under(near, a[3].clone().into(), target, 0).rx);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
@@ -79,6 +149,13 @@ fn one(mode: &str, v: &[&str], i: usize) -> Option<String> {
             "html" => html(&mut o, v[i]),
             "filter" => filter(&mut o, v[i], if i == 0 { "" } else { v[i - 1] }, 1),
             "filters" => filter(&mut o, v[i], if i == 0 { "" } else { v[i - 1] }, 12),
+            "kept" => {
+                let doc = Document::parse(v[i]);
+                for (at, _) in doc.text.char_indices().step_by(3) {
+                    writeln!(o, "{}", carrel_state::state::Place::kept(&doc, DocByte(at as u32)).encode()).unwrap();
+                }
+            }
+            "place" => place(&mut o, v[i], v[(i + 1) % v.len()]),
             _ => panic!("no such mode"),
         }
         o
@@ -88,6 +165,9 @@ fn one(mode: &str, v: &[&str], i: usize) -> Option<String> {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if files(&a) {
+        return;
+    }
     std::panic::set_hook(Box::new(|_| {}));
     let data = std::fs::read(&a[2]).unwrap();
     let v = cases(&data);

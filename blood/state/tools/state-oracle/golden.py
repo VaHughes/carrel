@@ -65,4 +65,24 @@ def html():
     (BLOOD / "core/src/html_golden_tests.blood").write_text("".join(out))
 
 
+PLACES = [
+    "# Doc\n\nIntro.\n\nSame.\n\nSame.\n\nEnd.\n",
+    "\"Quoted\" caf\u00e9 -- it's\n\n- a\n- [x] $x^2$ b\n\nSame.\n\n> Same.\n",
+    "| a | b |\n|---|---|\n| c | &amp; |\n\n```rust\nfn main() {}\n```\n\n<https://a.b/c>\n",
+    "---\ntitle: x\ntags: [a]\n---\n\n\u4e2d\u6587 \U0001F468\u200D\U0001F469 x\n",
+]
+
+
+def places():
+    out = [NOTE, "///\n/// These are what lands in the user's files, which both builds read.\nnamespace carrel_state.place\n\n",
+           "priv fn agree(src: str, want: str) {\n    let doc = carrel_core.Document.parse(src)\n    let got = \"\"\n    let n: u64 = 0\n    let at: u64 = 0\n"
+           "    // Every third character.\n"
+           "    while at < doc.text.len() {\n        if n % 3 == 0 { got.push(\"${Place.kept(doc, byte(at.to_u32())).encode()}\\n\") }\n"
+           "        at += std.text.decode_char(doc.text, at).len\n        n += 1\n    }\n    assert got == want\n}\n\n",
+           'test "places are kept as the Rust keeps them" {\n']
+    out += [f"    agree({literal(c)}, {literal(ask('kept', c))})\n" for c in PLACES] + ["}\n"]
+    (BLOOD / "state/src/place_golden_tests.blood").write_text("".join(out))
+
+
 html()
+places()

@@ -1,8 +1,6 @@
 /// What a document's links and images may make a reader do, and how a link
 /// destination names a file. Both readers call these, so a rule cannot drift
-/// between them.
-///
-/// Finding the documents that link to one waits for the document model.
+/// between them. `backlinks.blood` finds the documents that link to one.
 namespace carrel_state.links
 
 /// A relative path written as a link destination that reads back as itself:
@@ -88,6 +86,13 @@ pub fn resolve_local(dir: [u8], bare: str) -> Vec<u8> needs { carrel_state.Disk 
         if carrel_state.exists(p) { return p }
     }
     carrel_state.path.join(dir, if names.len() > 1 { names[1].clone() } else { bare.clone() })
+}
+
+/// Where `#fragment` lands in `doc`: a heading's slug as written, else decoded,
+/// since a link to a heading with an accent in it is written `#caf%C3%A9`.
+pub fn fragment_target(doc: carrel_core.Document, fragment: str) -> Option<u32> {
+    if doc.fragment_target(fragment) is .Some(at) { return .Some(at) }
+    doc.fragment_target(percent_decoded(fragment)?)
 }
 
 /// Does this destination carry a URI scheme? Two characters at least, so a

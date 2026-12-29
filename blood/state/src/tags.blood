@@ -1,0 +1,8 @@
+namespace carrel_state.tags
+
+/// A key without the quotes that YAML and TOML both allow around it.
+pub fn unquote_key(key: str) -> view str {
+    let n = key.len()
+    if n < 2 || key.byte(0) != key.byte(n - 1) || (key.byte(0) != '"' && key.byte(0) != '\'') { return key[0..n] }
+    key[1..n - 1]
+}

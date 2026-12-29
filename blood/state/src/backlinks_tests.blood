@@ -1,0 +1,199 @@
+namespace carrel_state.links
+
+/// Write `body` to `name` under `d`, making its folder. Returns its path.
+priv fn write(d: [u8], name: str, body: str) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = at(d, name)
+    carrel_state.make_dirs(carrel_state.path.parent_or_dot(path))?
+    carrel_state.put(path, body)?
+    path
+}
+
+priv fn listed(path: [u8]) -> carrel_state.scan.Entry { carrel_state.scan.Entry { path: path.to_vec(), mtime: carrel_state.scan.EPOCH } }
+
+test "a link that leaves the library is not a backlink and is not looked at" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let outside = write(d, "outside/secret.md", "x\n")?
+            let vault = at(d, "vault")
+            for body in ["[[../outside/secret]]\n", "[out](../outside/secret.md)\n", "[up](sub/../../outside/secret.md)\n"] {
+                let from = write(d, "vault/links.md", body)?
+                assert !links_to_within(body, from, outside, [], .Some(vault.clone()))
+                assert !links_to(body, from, outside, [])
+                // Rooted above both, it is a link like any other.
+                assert links_to_within(body, from, outside, [], .Some(d.clone()))
+            }
+            // An absolute path never is, wherever the root is.
+            let abs = std.text.from_utf8_lossy(outside)
+            let body = "[abs]($abs) [[${abs[0..abs.len() - 3]}]]\n"
+            let from = write(d, "vault/links.md", body)?
+            assert !links_to_within(body, from, outside, [], .Some(d.clone()))
+        }?
+    }
+}
+
+test "a relative link counts and a mere mention does not" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let target = write(d, "architecture.md", "# Arch\n")?
+            assert links_to("See [the spec](architecture.md).\n", at(d, "a.md"), target, [])
+            assert links_to("See [the spec](architecture.md?x#part).\n", at(d, "a.md"), target, [])
+            assert !links_to("I have opinions about architecture.\n", at(d, "b.md"), target, [])
+            assert !links_to("[x](#architecture) [y](?architecture.md)\n", at(d, "b.md"), target, [])
+        }?
+    }
+}
+
+test "a link resolves against the file that carries it, not the root" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let target = write(d, "docs/spec.md", "# Spec\n")?
+            assert links_to("see [it](spec.md)\n", at(d, "docs/notes.md"), target, [])
+            assert !links_to("see [it](spec.md)\n", at(d, "top.md"), target, [])
+            assert links_to("see [it](docs/spec.md)\n", at(d, "top2.md"), target, [])
+        }?
+    }
+}
+
+test "a wikilink counts through the reader's own resolver" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let target = write(d, "architecture.md", "# Arch\n")?
+            assert links_to("see [[architecture]] for why\n", at(d, "a.md"), target, [listed(target)])
+            // By the index alone, from a folder that does not have it.
+            assert links_to("see [[Architecture]]\n", at(d, "sub/a.md"), target, [listed(target)])
+            assert !links_to("see [[Architecture]]\n", at(d, "sub/a.md"), target, [])
+        }?
+    }
+}
+
+test "an external url is never a backlink" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            // Even where the disk has a folder by the scheme's name.
+            let target = write(d, "https:/example.com/spec.md", "# S\n")?
+            assert !links_to("see [x](https://example.com/spec.md)\n", at(d, "a.md"), target, [])
+        }?
+    }
+}
+
+/// What a search found, and whether it said that it stopped at the cap.
+priv struct Heard { hits: Vec<Backlink>, capped: bool, done: bool }
+
+/// Hear a search out and let it go.
+priv fn hear(move j: carrel_state.Job<Msg>, stamp: u64) -> Heard {
+    let h = Heard { hits: [], capped: false, done: false }
+    while j.next() is .Some(m) {
+        assert !h.done
+        match move m {
+            .Found { hit, generation } => {
+                assert generation == stamp
+                h.hits.push(hit)
+            },
+            .Capped { generation } => {
+                assert generation == stamp
+                h.capped = true
+            },
+            .Done { generation } => {
+                assert generation == stamp
+                h.done = true
+            },
+        }
+    }
+    j.end()
+    assert h.done
+    h
+}
+
+priv fn paths(h: Heard) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for b in h.hits { out.push(b.path.clone()) }
+    out
+}
+
+test "the query streams and skips the document itself" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let target = write(d, "hub.md", "# Hub, which links to [hub](hub.md)\n")?
+            let one = write(d, "one.md", "first\n  see [hub](hub.md)\t\n")?
+            let two = write(d, "two.md", "no link, just the word hub\n")?
+            let h = hear(spawn([listed(target), listed(one), listed(two)].to_vec(), target, 7)?, 7)
+            assert h.hits == [Backlink { path: one, line: "see [hub](hub.md)" }].to_vec()
+            assert !h.capped
+        }?
+    }
+}
+
+/// The document's own folder comes first and the rest of the root after it,
+/// each file once however the two overlap.
+test "a query under a root answers from the near folder first and once" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { root =>
+            let target = write(root, "docs/guide.md", "# Guide\n")?
+            let sibling = write(root, "docs/other.md", "see [g](guide.md)\n")?
+            let above = write(root, "README.md", "read [the guide](docs/guide.md)\n")?
+            let _ = write(root, "docs/deep/unrelated.md", "guide, but no link\n")?
+            let near = at(root, "docs")
+            assert paths(hear(spawn_under(near, root, target, 0)?, 0)) == [sibling.clone(), above].to_vec()
+            assert paths(hear(spawn_under(near, near, target, 0)?, 0)) == [sibling].to_vec()
+        }?
+    }
+}
+
+@timeout(ms: 10000)
+test "a fifo named like a document does not hold the query" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { root =>
+            let target = write(root, "guide.md", "# Guide\n")?
+            let sibling = write(root, "other.md", "see [g](guide.md)\n")?
+            carrel_state.make_fifo(at(root, "pipe.md"))?
+            assert paths(hear(spawn_under(root, root, target, 0)?, 0)) == [sibling.clone()].to_vec()
+            let all = [listed(at(root, "pipe.md")), listed(sibling)].to_vec()
+            assert paths(hear(spawn(all, target, 0)?, 0)) == [sibling].to_vec()
+        }?
+    }
+}
+
+/// A search that stopped with files still to read says so, and one that read
+/// everything does not, though it found exactly the cap.
+test "a search the cap stopped says so and one that finished does not" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        for more in [0u64, 1] {
+            carrel_state.in_temp { d =>
+                let target = write(d, "hub.md", "# Hub\n")?
+                let all: Vec<carrel_state.scan.Entry> = []
+                for i in 0..MAX_HITS + more { all.push(listed(write(d, "near/n$i.md", "see [hub](../hub.md)\n")?)) }
+                for h in [hear(spawn_under(d, d, target, 3)?, 3), hear(spawn_under(at(d, "near"), d, target, 3)?, 3)] {
+                    assert h.hits.len() == MAX_HITS && h.capped == (more == 1)
+                }
+            }?
+            carrel_state.in_temp { d =>
+                let target = write(d, "hub.md", "# Hub\n")?
+                let all: Vec<carrel_state.scan.Entry> = []
+                for i in 0..MAX_HITS + more { all.push(listed(write(d, "n$i.md", "see [hub](hub.md)\n")?)) }
+                let h = hear(spawn(all, target, 3)?, 3)
+                assert h.hits.len() == MAX_HITS && h.capped == (more == 1)
+            }?
+        }
+    }
+}
+
+test "a search that is left ends before it has read everything" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let target = write(d, "hub.md", "# Hub\n")?
+            let all: Vec<carrel_state.scan.Entry> = []
+            for i in 0..150 { all.push(listed(write(d, "n$i.md", "see [hub](hub.md)\n${"word ".repeat(20000)}")?)) }
+            let j = spawn(all, target, 0)?
+            assert j.next() is .Some(_)
+            j.leave()
+            // What was sent before is still there; the end is not.
+            let more: u64 = 0
+            while j.next() is .Some(m) {
+                assert !(m is .Done { .. })
+                more += 1
+            }
+            assert more < 140
+            j.end()
+        }?
+    }
+}

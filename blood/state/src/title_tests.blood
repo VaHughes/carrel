@@ -1,0 +1,101 @@
+namespace carrel_state.scan
+
+/// The title of a new file `name` holding `body`.
+priv fn title(d: [u8], name: str, body: str) -> Option<str> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.put(at(d, name), body)?
+    title_of(at(d, name))
+}
+
+test "a frontmatter title wins, then the first heading" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            assert title(d, "a.md", "---\ntitle: The Real Name\ntags: [x]\n---\n\n# Something Else\n")? == Option.Some("The Real Name")
+            assert title(d, "b.md", "# Just A Heading\n\nbody\n")? == Option.Some("Just A Heading")
+            assert title(d, "c.md", "no title at all\n")? is .None
+            assert title(d, "d.md", "---\ntitle: \"Quoted\"\n---\n")? == Option.Some("Quoted")
+            assert title(d, "e.md", "+++\ntitle = \"Toml\"\n+++\n")? == Option.Some("Toml")
+            // An empty one is none, and a long one is cut by characters.
+            assert title(d, "f.md", "---\ntitle: ''\n'title': two\n---\n")? == Option.Some("two")
+            assert title(d, "g.md", "# ${"é".repeat(130)}\n")? == Option.Some("é".repeat(120))
+            assert title(d, "h.md", "\u{FEFF}---\ntitle: marked\n---\n")? == Option.Some("marked")
+            assert title_of(at(d, "missing.md")) is .None
+            assert title_of(d) is .None
+        }?
+    }
+}
+
+/// The title is a heading the reader shows, so nothing in code is one, whatever
+/// the fence, nor a fence left open to the end of the head.
+test "a hash line inside code is not a title" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            for src in [
+                "```sh\n    # not this\n# nor this\n```\n\n# Real\n",
+                "~~~\n# tilde fenced\n~~~\n# Real\n",
+                "````\n```\n# inner\n```\n# still code\n````\n\n# Real\n",
+                "para\n\n    # indented code\n\n# Real\n",
+                "---\ntags: [x]\n---\n```\n# fenced after frontmatter\n```\n# Real\n",
+                "> # a quote's heading\n\n# Real\n",
+                "- # an item's heading\n\n# Real\n",
+            ] {
+                assert title(d, "x.md", src)? == Option.Some("Real")
+            }
+            assert title(d, "open.md", "```\n# never closed\n")? is .None
+            assert title(d, "setext.md", "Underlined\n==========\n")? == Option.Some("Underlined")
+            // One that straddles the end of the read is not half a title.
+            assert title(d, "cut.md", "${"x".repeat(TITLE_BYTES - 10)}\n# Straddling the cut\n")? is .None
+        }?
+    }
+}
+
+/// Whether the read was cut is a fact about the file, not about frontmatter or
+/// the decoded length.
+test "a heading cut by the read is no title, and one that ends the file is" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let front = "---\nauthor: x\n---\n"
+            let straddle = "$front${"x".repeat(TITLE_BYTES - front.len() - 10)}\n# Straddling the cut\n"
+            assert title(d, "fm-cut.md", straddle)? is .None
+            // The file ends where the read does, on a heading with no newline
+            // after it: nothing was cut.
+            let tail = "\n# Ends the file"
+            let whole = "${"x".repeat(TITLE_BYTES - tail.len())}$tail"
+            assert whole.len() == TITLE_BYTES
+            assert title(d, "whole.md", whole)? == Option.Some("Ends the file")
+            let with_front = "$front${"x".repeat(TITLE_BYTES - front.len() - tail.len())}$tail"
+            assert title(d, "whole-fm.md", with_front)? == Option.Some("Ends the file")
+            // Frontmatter longer than the first read is read on to its fence,
+            // and the file ends inside that longer read.
+            let long = "---\nnotes: ${"y".repeat(TITLE_BYTES * 2)}\n---\n$tail"
+            assert title(d, "long-fm.md", long)? == Option.Some("Ends the file")
+        }?
+    }
+}
+
+test "a heading far past the head is not read" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            assert title(d, "big.md", "${"x".repeat(TITLE_BYTES * 2)}\n# Too Late\n")? is .None
+        }?
+    }
+}
+
+test "a front is read to its fence or not at all" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let file = at(d, "a.md")
+            let filler = "note: ${"x".repeat(100)}\n".repeat(60)
+            carrel_state.put(file, "---\n${filler}title: late\n---\nbody\n")?
+            let .Some(f) = read_front(file, 64) else {
+                assert false
+                return
+            }
+            assert f.text[f.found.body.start.to_u64()..f.found.body.end.to_u64()] == "${filler}title: late\n"
+            // Closed, but past what is read.
+            carrel_state.put(file, "---\n${filler.repeat(20)}---\n")?
+            assert read_front(file, 64) is .None
+            carrel_state.put(file, "# No fence\n")?
+            assert read_front(file, 64) is .None
+        }?
+    }
+}

@@ -2,6 +2,8 @@
 ///
 /// - `html`: the page, an image vouched for when its address has an odd length,
 ///   and the segments.
+/// - `place`: twelve places in the case, written, read back, and resolved in it
+///   and in the next case, which is an edit of it. `kept` is for golden.py.
 /// - `filter`, `filters`: whether the source filter passes needles cut from
 ///   the case's own text and from the case before, and whether the reader finds
 ///   them. They are printed as they are, and
@@ -57,6 +59,88 @@ fn filter(mut o: str, src: str, before: str, n: u64) needs { std.sys.Stdio } fai
     }
 }
 
+fn flag(b: bool) -> str { if b { "true" } else { "false" } }
+
+fn place(mut o: str, src: str, after: str) {
+    let old = carrel_core.Document.parse(src)
+    let new = carrel_core.Document.parse(after)
+    let d = Dice { state: src.len() }
+    for _ in 0..12 {
+        let at = roll(mut d, old.text.len() + 1)
+        while !std.text.is_char_boundary(old.text, at) { at -= 1 }
+        let byte = carrel_core.DocByte { raw: at.to_u32() }
+        for p in [carrel_state.place.Place.of(old, byte), carrel_state.place.Place.kept(old, byte)] {
+            let written = p.encode()
+            o.push(written)
+            let .Some(p) = carrel_state.place.decode(written) else { continue }
+            tell(mut o, p, old)
+            tell(mut o, p, new)
+            o.push("\n")
+        }
+    }
+}
+
+fn tell(mut o: str, p: carrel_state.place.Place, doc: carrel_core.Document) {
+    o.push(" ${p.resolve(doc).raw} ${flag(p.finds_its_block(doc))} ${flag(p.edited_in_place(doc))}")
+}
+
+fn paths(list: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Vec<u8>> = []
+    let data = std.sys.Fs.read(list)?
+    for line in carrel_state.record.byte_lines(data) { if line.len > 0 { out.push(line.to_vec()) } }
+    out
+}
+
+fn entries(list: str) -> Vec<carrel_state.scan.Entry> needs { std.sys.Fs, carrel_state.Disk } fails { std.sys.IoError } {
+    let out: Vec<carrel_state.scan.Entry> = []
+    for p in paths(list)? {
+        let mtime = carrel_state.scan.EPOCH
+        if (try carrel_state.modified(p, true)) is .Ok(t) { mtime = carrel_state.scan.Time { secs: t.sec, nanos: t.nsec.to_u32() } }
+        out.push(carrel_state.scan.Entry { path: p.clone(), mtime })
+    }
+    out
+}
+
+fn shown(p: [u8]) -> str { std.text.from_utf8_lossy(p) }
+
+fn links(move j: carrel_state.Job<carrel_state.links.Msg>, mut o: str) {
+    while j.next() is .Some(m) {
+        match move m {
+            .Found { hit, .. } => o.push("${shown(hit.path)}\t${hit.line}\n"),
+            .Capped { .. } => o.push("capped\n"),
+            .Done { .. } => o.push("done\n"),
+        }
+    }
+    j.end()
+}
+
+/// The modes that read files: `dump MODE LIST ..`, a path to a line.
+///
+/// - `titles`: every file's title and opening frontmatter.
+/// - `links LIST ROOT`: who links to each file, among the list and under ROOT.
+fn files(a: Vec<str>) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Threads, carrel_state.Disk }
+    fails { std.sys.IoError, carrel_state.Fault } {
+    let o = ""
+    match a[0] {
+        "titles" => for p in paths(a[1])? {
+            match carrel_state.scan.title_of(p) { .Some(t) => o.push("[$t]\n"), .None => o.push("none\n") }
+            match carrel_state.scan.read_front(p, 100) {
+                .Some(f) => o.push("${f.found.body.start} ${f.found.body.end} ${f.text.len()}\n"),
+                .None => o.push("-\n"),
+            }
+        },
+        "links" => for target in paths(a[1])? {
+            o.push("== ${shown(target)}\n")
+            links(carrel_state.links.spawn(entries(a[1])?, target, 0)?, mut o)
+            links(carrel_state.links.spawn_under(carrel_state.path.parent_or_dot(target), a[2], target, 0)?, mut o)
+        },
+        _ => return false,
+    }
+    std.sys.Stdio.write_out(o)?
+    true
+}
+
 fn le(b: [u8], i: u64) -> u64 {
     (b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)).to_u64()
 }
@@ -68,21 +152,29 @@ fn fnv(s: str) -> u64 {
     h
 }
 
-fn one(mode: str, src: str, before: str, mut h: carrel_core.highlight.Highlighter) -> str
+fn one(mode: str, src: str, before: str, after: str, mut h: carrel_core.highlight.Highlighter) -> str
     needs { std.sys.Stdio } fails { std.sys.IoError } {
     let o = ""
     match mode {
         "html" => html(mut o, src, mut h),
         "filter" => filter(mut o, src, before, 1)?,
         "filters" => filter(mut o, src, before, 12)?,
+        "place" => place(mut o, src, after),
         _ => o.push("no such mode"),
     }
     o
 }
 
-pub fn main() fails { std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host } {
+/// The case at `i`, or the first after the last.
+fn case_at(b: [u8], i: u64) -> str fails { std.Malformed } {
+    let at = if i < b.len { i } else { 0 }
+    std.text.from_utf8_slice(b[at + 8..at + 8 + le(b, at)])?
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, carrel_state.Fault } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Threads.Live, carrel_state.RealDisk } {
         let a = std.os.args()
+        if files(a)? { return }
         let data = std.sys.Fs.read(a[1])?
         let b: [u8] = data
         let h = carrel_core.highlight.Highlighter.new()
@@ -95,7 +187,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             let n = le(b, i)
             let src = std.text.from_utf8_slice(b[i + 8..i + 8 + n])?
             if want is .None || want == .Some(k) {
-                let o = one(a[0], src, before, mut h)?
+                let o = one(a[0], src, before, case_at(b, i + 8 + n)?, mut h)?
                 if want is .Some(_) { out.push(o) } else if a[0].starts_with("filter") { out.push("$o\n") } else { out.push("${std.text.fmt_hex_u64(fnv(o), 1)}\n") }
                 if out.len() > 60000 {
                     std.sys.Stdio.write_out(out)?

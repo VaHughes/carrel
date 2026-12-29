@@ -173,6 +173,16 @@ pub fn walk_until(root: [u8], stop: std.sync.Atomic<bool>, each: (move Entry) ->
     })?
 }
 
+/// `walk_until` for a worker thread, which cannot read the environment: `git` is
+/// read before it starts, and `stopped` is asked at everything met.
+pub fn walk_asking(root: [u8], git: carrel_state.ignore.Git, stopped: () -> bool, each: (move Entry) -> bool) -> bool
+    needs { carrel_state.Disk } {
+    walk(root, git, { move s =>
+        if stopped() { return false }
+        match move s { .File { entry } => each(move entry), _ => true }
+    })
+}
+
 /// A walk in the background. It is let go with `end`, which waits for the
 /// worker; `leave` first tells it to stop and does not wait.
 pub linear struct Walking {

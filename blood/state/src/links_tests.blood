@@ -121,3 +121,12 @@ test "the name as written wins over the decoded one" {
         }?
     }
 }
+
+test "a fragment matches as written or decoded" {
+    let doc = carrel_core.Document.parse("# Intro\n\ntext\n\n# Café\n")
+    let cafe = doc.fragment_target("café")
+    assert cafe is .Some(_)
+    assert fragment_target(doc, "intro") == Option.Some(0u32)
+    assert fragment_target(doc, "caf%C3%A9") == cafe
+    assert fragment_target(doc, "nope") is .None
+}

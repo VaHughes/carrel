@@ -190,10 +190,14 @@ Blood is pre-alpha. This port is written against 0.0.25.
   The Rust finds nothing for a needle whose pattern compiles past 10 MiB.
 - `document`: a character new in Unicode 18.0 is a letter in a tag, in an
   anchor and beside a bare URL. These are the 12,833 named above.
-- `source_filter`: three kinds of file that the Rust passes over although the
+- `source_filter`: five kinds of file that the Rust passes over although the
   reader finds the needle in them are passed here: a tag that wraps inside a
-  quote, a needle holding a character no screen draws, and a line that starts
-  with a bare `\r` after indented code, which both parsers lose.
+  quote, a needle holding a character no screen draws, a wikilink target with a
+  `]` in it, a comment holding the closer of a script left open, and a line that
+  starts with a bare `\r` after indented code, which both parsers lose.
+- `links.spawn_under`: a file under the near folder is not counted as unread
+  when the rest of the root is walked, so a search that read everything and
+  found exactly the cap does not say that it stopped. The Rust says so.
 - `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
   program, so a parent sees the signal. The Rust catches them and exits with
   128 + n. A shell shows the same number for both.
@@ -308,7 +312,7 @@ out gives the terminal back.
 | `core/highlight.rs` | `core/src/highlight.blood` | done, all tests |
 | `syntect` 5.3.0 (parsing), `fancy-regex` 0.16.2 | `grammars/` | done for the 75 bundled languages; see "The grammar engine" |
 | `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
-| `carrel-state`: state, marginalia, wiki, scan, links | `state/` | done but for what takes a `Document`: `block_hash`, `Place::of/kept/resolve`, `found`, titles, fragments, backlinks |
+| `carrel-state`: state, marginalia, wiki, scan, links | `state/` | done, all tests, `tests/kept_copies.rs` too |
 | `carrel-state`: grep, tags | | to do; `document` and `search` are here now |
 | `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
