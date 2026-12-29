@@ -1,0 +1,561 @@
+/// The lossy half of WebP: a single frame of VP8.
+///
+/// A port of `image-webp` 0.2.4 (MIT OR Apache-2.0; see `notices/images.txt`).
+namespace images
+
+/// Bits coded by how likely they are.
+@derive(Copy)
+priv struct Odds {
+    pos: u64,
+    end: u64,
+    value: u64,
+    range: u64,
+    /// Bits there are beyond the 8 in use.
+    count: i64,
+    /// More was asked for than there is, which reads as "no".
+    over: bool,
+}
+
+priv fn Odds.new(from: u64, to: u64) -> Odds {
+    Odds { pos: from, end: to, value: 0, range: 255, count: -8, over: false }
+}
+
+/// Past the end there is a byte of zeros, and then nothing.
+priv fn Odds.more(mut o: Odds, f: [u8]) -> bool {
+    if o.pos + 4 <= o.end {
+        o.value = (o.value << 32) | std.bytes.load_u32_be(f, o.pos).to_u64()
+        o.pos += 4
+        o.count += 32
+        return true
+    }
+    if o.pos > o.end {
+        o.over = true
+        return false
+    }
+    o.value = (o.value << 8) | (if o.pos < o.end { f[o.pos].to_u64() } else { 0 })
+    o.pos += 1
+    o.count += 8
+    true
+}
+
+/// Whether the next bit is set, with `chance` in 256 that it is not.
+@inline
+priv fn Odds.next(mut o: Odds, f: [u8], chance: u8) -> bool {
+    if o.count < 0 && !o.more(f) { return false }
+    let split = 1 + (((o.range - 1) * chance.to_u64()) >> 8)
+    let big = split << o.count.to_u64()
+    let yes = o.value >= big
+    if yes {
+        o.range -= split
+        o.value -= big
+    } else { o.range = split }
+    let shift = std.num.max(o.range.leading_zeros(), 56) - 56
+    o.range <<= shift
+    o.count -= shift.to_i64()
+    yes
+}
+
+priv fn Odds.flag(mut o: Odds, f: [u8]) -> bool { o.next(f, 128) }
+
+priv fn Odds.number(mut o: Odds, f: [u8], bits: u64) -> i32 {
+    let v: i32 = 0
+    for _ in 0..bits { v = v * 2 + (if o.flag(f) { 1i32 } else { 0i32 }) }
+    v
+}
+
+/// A number with a sign, if there is one; else 0.
+priv fn Odds.change(mut o: Odds, f: [u8], bits: u64) -> i32 {
+    if !o.flag(f) { return 0 }
+    let v = o.number(f, bits)
+    if o.flag(f) { -v } else { v }
+}
+
+priv fn Odds.check(o: Odds) fails { Refused } {
+    if o.over { fail webp_wrong("Corrupt bitstream") }
+}
+
+/// What is the same for some of a picture's blocks: what their numbers are
+/// worth, first and others, and how strongly they are smoothed.
+@derive(Copy)
+priv struct Part { level: i32, smooth: i32, y: [i32; 2], firsts: [i32; 2], uv: [i32; 2] }
+
+priv struct Vp8 {
+    head: Odds,
+    data: Vec<Odds>,
+    width: u64,
+    height: u64,
+    across: u64,
+    down: u64,
+    parted: bool,
+    part_coded: bool,
+    /// Whether the parts say how much more, and not how much.
+    more: bool,
+    parts: [Part; 4],
+    part_odds: [u8; 3],
+    simple: bool,
+    level: i32,
+    sharp: i32,
+    adjusted: bool,
+    all_change: i32,
+    small_change: i32,
+    odds: Vec<u8>,
+    skip: Option<u8>,
+    /// For each large block above, 9 marks of whether there were numbers, and
+    /// the ways of its lowest small blocks.
+    above: Vec<u8>,
+    before: [u8; 13],
+}
+
+@inline
+priv fn one_if(b: bool) -> u8 { if b { 1 } else { 0 } }
+
+priv fn step(table: [i32], at: i32) -> i32 { table[std.num.clamp(at, 0, 127).to_u64()] }
+
+/// The first bytes of a frame, up to where its blocks start.
+priv fn Vp8.open(f: [u8]) -> Vp8 fails { Refused } {
+    if f.len() < 3 { fail unfilled() }
+    let tag = f[0].to_u64() | (f[1].to_u64() << 8) | (f[2].to_u64() << 16)
+    let key = tag & 1 == 0
+    let at: u64 = 3
+    let (width, height) = (0u64, 0u64)
+    if key {
+        if f.len() < 6 { fail unfilled() }
+        if f[3] != 0x9d || f[4] != 1 || f[5] != 0x2a { fail bad_magic(f[3..6]) }
+        if f.len() < 10 { fail unfilled() }
+        width = std.bytes.load_u16_le(f, 6).to_u64() & 0x3fff
+        height = std.bytes.load_u16_le(f, 8).to_u64() & 0x3fff
+        at = 10
+    }
+    let size = tag >> 5
+    if f.len() - at < size { fail unfilled() }
+    let (across, down) = ((width + 15) / 16, (height + 15) / 16)
+    let none = Part { level: 0, smooth: 0, y: [0; 2], firsts: [0; 2], uv: [0; 2] }
+    let odds = NUMBER_PROBS[..].to_vec()
+    let d = Vp8 {
+        head: Odds.new(at, at + size), data: Vec.with_capacity<Odds>(8), width, height, across, down, parted: false,
+        part_coded: false, more: false, parts: [none; 4], part_odds: [255; 3], simple: false, level: 0, sharp: 0,
+        adjusted: false, all_change: 0, small_change: 0, odds, skip: .None, above: Vec.filled(across * 13, 0u8),
+        before: [0; 13],
+    }
+    if key {
+        let space = d.head.number(f, 1)
+        let _ = d.head.number(f, 1)
+        if space != 0 { fail webp_wrong("Invalid VP8 color space: $space") }
+    }
+    d.parted = d.head.flag(f)
+    if d.parted { d.read_parts(f)? }
+    d.simple = d.head.flag(f)
+    d.level = d.head.number(f, 6)
+    d.sharp = d.head.number(f, 3)
+    d.adjusted = d.head.flag(f)
+    if d.adjusted {
+        if d.head.flag(f) {
+            for i in 0..8 {
+                let v = d.head.change(f, 6)
+                if i == 0 { d.all_change = v }
+                if i == 4 { d.small_change = v }
+            }
+        }
+        d.head.check()?
+    }
+    let n = 1u64 << d.head.number(f, 2).to_u64()
+    d.head.check()?
+    d.split(f, at + size, n)?
+    d.read_steps(f)?
+    if !key { fail webp_wrong("Unsupported feature: Non-keyframe frames") }
+
+    let _ = d.head.flag(f)
+    for i in 0..NEW_PROBS.len() {
+        if d.head.next(f, NEW_PROBS[i]) { d.odds[i] = d.head.number(f, 8).to_u8() }
+    }
+    d.head.check()?
+    if d.head.flag(f) { d.skip = .Some(d.head.number(f, 8).to_u8()) }
+    d.head.check()?
+    d
+}
+
+fn bad_magic(m: [u8]) -> Refused {
+    webp_wrong("Invalid VP8 magic: ${hex_list(m)}")
+}
+
+/// Bytes as Rust shows them for debugging in hex.
+fn hex_list(m: [u8]) -> str {
+    let s = "["
+    for i in 0..m.len() { s = "$s${if i == 0 { "" } else { ", " }}${hex_of(m[i].to_u32())}" }
+    "$s]"
+}
+
+/// The data of the blocks lies in up to 8 pieces, whose sizes come first.
+priv fn Vp8.split(mut d: Vp8, f: [u8], start: u64, n: u64) fails { Refused } {
+    let at = start + 3 * (n - 1)
+    if at > f.len() { fail unfilled() }
+    for i in 0..n - 1 {
+        let s = start + 3 * i
+        let size = f[s].to_u64() | (f[s + 1].to_u64() << 8) | (f[s + 2].to_u64() << 16)
+        if f.len() - at < size { fail unfilled() }
+        d.data.push(Odds.new(at, at + size))
+        at += size
+    }
+    d.data.push(Odds.new(at, f.len()))
+}
+
+priv fn Vp8.read_parts(mut d: Vp8, f: [u8]) fails { Refused } {
+    d.part_coded = d.head.flag(f)
+    if d.head.flag(f) {
+        d.more = !d.head.flag(f)
+        for i in 0..4 { d.parts[i].level = d.head.change(f, 7) }
+        for i in 0..4 { d.parts[i].smooth = d.head.change(f, 6) }
+    }
+    if d.part_coded {
+        for i in 0..3 { d.part_odds[i] = if d.head.flag(f) { d.head.number(f, 8).to_u8() } else { 255 } }
+    }
+    d.head.check()?
+}
+
+priv fn Vp8.read_steps(mut d: Vp8, f: [u8]) fails { Refused } {
+    let base = d.head.number(f, 7)
+    let y_first = d.head.change(f, 4)
+    let firsts_first = d.head.change(f, 4)
+    let firsts_rest = d.head.change(f, 4)
+    let uv_first = d.head.change(f, 4)
+    let uv_rest = d.head.change(f, 4)
+    for i in 0..if d.parted { 4u64 } else { 1u64 } {
+        let q = if !d.parted { base } else if d.more { base + d.parts[i].level } else { d.parts[i].level }
+        let rest = step(AC_STEPS[..], q + firsts_rest) * 155 / 100
+        d.parts[i].y = [step(DC_STEPS[..], q + y_first), step(AC_STEPS[..], q)]
+        d.parts[i].firsts = [step(DC_STEPS[..], q + firsts_first) * 2, std.num.max(rest, 8)]
+        d.parts[i].uv = [std.num.min(step(DC_STEPS[..], q + uv_first), 132), step(AC_STEPS[..], q + uv_rest)]
+    }
+    d.head.check()?
+}
+
+/// Which way a small block is made, given those above it and to its left.
+priv fn Odds.way(mut o: Odds, f: [u8], above: u8, left: u8) -> u8 {
+    let at = (above.to_u64() * 10 + left.to_u64()) * 9
+    let p = WAY_PROBS[at..at + 9]
+    if !o.next(f, p[0]) { return 0 }
+    if !o.next(f, p[1]) { return 1 }
+    if !o.next(f, p[2]) { return 2 }
+    if !o.next(f, p[3]) {
+        if !o.next(f, p[4]) { return 3 }
+        return if o.next(f, p[5]) { 6 } else { 5 }
+    }
+    if !o.next(f, p[6]) { return 4 }
+    if !o.next(f, p[7]) { return 7 }
+    if o.next(f, p[8]) { 9 } else { 8 }
+}
+
+/// Which of the odds hold for a place in a block.
+priv const BANDS: [u8; 16] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7]
+/// Where a small block's numbers belong, in the order they come.
+priv const PLACES: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+/// The odds of the bits of large numbers, each row to its first 0.
+priv const LARGE: [[u8; 12]; 6] = [
+    [159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [165, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0, 0],
+    [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0, 0],
+    [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129, 0],
+]
+priv const LARGE_FROM: [i32; 6] = [5, 7, 11, 19, 35, 67]
+
+@inline
+priv fn Odds.large(mut o: Odds, f: [u8], kind: u64) -> i32 {
+    let v: i32 = 0
+    let i: u64 = 0
+    while LARGE[kind][i] != 0 {
+        v = v * 2 + (if o.next(f, LARGE[kind][i]) { 1i32 } else { 0i32 })
+        i += 1
+    }
+    LARGE_FROM[kind] + v
+}
+
+/// The numbers of a small block into zeros. True if there are any, be they 0.
+/// `kind` says which blocks have the same odds, `near` how many of the two
+/// blocks next to it had numbers.
+priv fn Odds.block(
+    mut o: Odds, f: [u8], odds: [u8], kind: u64, near: u64, worth: [i32; 2], mut b: [i32]
+) -> bool fails { Refused } {
+    let size = near
+    let any = false
+    let after_zero = false
+    for i in if kind == 0 { 1u64 } else { 0u64 }..16 {
+        let at = ((kind * 8 + BANDS[i].to_u64()) * 3 + size) * 11
+        let p = odds[at..at + 11]
+        if !after_zero && !o.next(f, p[0]) { break }
+        any = true
+        if !o.next(f, p[1]) {
+            after_zero = true
+            size = 0
+            continue
+        }
+        after_zero = false
+        let v: i32 = 1
+        if o.next(f, p[2]) {
+            v = if !o.next(f, p[3]) {
+                if !o.next(f, p[4]) { 2i32 } else if !o.next(f, p[5]) { 3i32 } else { 4i32 }
+            } else if !o.next(f, p[6]) {
+                o.large(f, if o.next(f, p[7]) { 1 } else { 0 })
+            } else if !o.next(f, p[8]) {
+                o.large(f, if o.next(f, p[9]) { 3 } else { 2 })
+            } else {
+                o.large(f, if o.next(f, p[10]) { 5 } else { 4 })
+            }
+        }
+        size = if v == 1 { 1 } else { 2 }
+        if o.flag(f) { v = -v }
+        b[PLACES[i].to_u64()] = v * worth[if i == 0 { 0u64 } else { 1u64 }]
+    }
+    o.check()?
+    any
+}
+
+/// What is known of a large block before its pixels.
+@derive(Copy)
+priv struct Large { part: u64, skipped: bool, luma: u8, color: u8, ways: [u8; 16], full: bool }
+
+priv fn Vp8.read_head(mut d: Vp8, f: [u8], x: u64) -> Large fails { Refused } {
+    let part: u64 = 0
+    if d.parted && d.part_coded {
+        part = if !d.head.next(f, d.part_odds[0]) {
+            if d.head.next(f, d.part_odds[1]) { 1u64 } else { 0u64 }
+        } else if d.head.next(f, d.part_odds[2]) { 3u64 } else { 2u64 }
+    }
+    let skipped = if d.skip is .Some(p) { d.head.next(f, p) } else { false }
+    let luma = MADE_SMALL
+    if d.head.next(f, 145) {
+        luma = if !d.head.next(f, 156) {
+            if d.head.next(f, 163) { MADE_DOWN } else { MADE_FLAT }
+        } else if d.head.next(f, 128) { MADE_BOTH } else { MADE_ACROSS }
+    }
+    let ways: [u8; 16] = [0; 16]
+    let up = x * 13 + 9
+    if luma == MADE_SMALL {
+        for i in 0..16 {
+            let (col, row) = (i & 3, i >> 2)
+            let way = d.head.way(f, d.above[up + col], d.before[9 + row])
+            ways[i] = way
+            d.above[up + col] = way
+            d.before[9 + row] = way
+        }
+    } else {
+        // The way a small block would be made to the same effect.
+        let way: u8 = match luma {
+            MADE_FLAT => 0,
+            MADE_DOWN => 2,
+            MADE_ACROSS => 3,
+            _ => 1,
+        }
+        for i in 0..4 {
+            d.above[up + i] = way
+            d.before[9 + i] = way
+        }
+    }
+    let color = MADE_FLAT
+    if d.head.next(f, 142) {
+        color = if !d.head.next(f, 114) { MADE_DOWN } else if d.head.next(f, 183) { MADE_BOTH } else { MADE_ACROSS }
+    }
+    d.head.check()?
+    Large { part, skipped, luma, color, ways, full: false }
+}
+
+/// The numbers of a large block, made ready to add to its pixels.
+priv fn Vp8.read_block(
+    mut d: Vp8, f: [u8], x: u64, piece: u64, mut k: Large, mut b: Vec<i32>
+) fails { Refused } {
+    let up = x * 13
+    let part = d.parts[k.part]
+    let kind: u64 = 3
+    if k.luma != MADE_SMALL {
+        let firsts: [i32; 16] = [0; 16]
+        let near = (d.above[up] + d.before[0]).to_u64()
+        let n = d.data[piece].block(f, d.odds.view_of(), 1, near, part.firsts, mut firsts[..])?
+        d.above[up] = one_if(n)
+        d.before[0] = one_if(n)
+        if n { untransform_firsts(firsts[..], mut b[..]) }
+        kind = 0
+    }
+    for i in 0..24 {
+        // Four by four of luma, then two by two of either color.
+        let (col, row) = if i < 16 { (1 + (i & 3), 1 + (i >> 2)) } else {
+            let j = if i < 20 { 5u64 } else { 7u64 }
+            (j + (i & 1), j + ((i >> 1) & 1))
+        }
+        let near = (d.above[up + col] + d.before[row]).to_u64()
+        let worth = if i < 16 { part.y } else { part.uv }
+        let n = d.data[piece].block(
+            f, d.odds.view_of(), if i < 16 { kind } else { 2 }, near, worth, mut b[i * 16..i * 16 + 16]
+        )?
+        if n || b[i * 16] != 0 {
+            k.full = true
+            untransform(mut b[i * 16..i * 16 + 16])
+        }
+        d.above[up + col] = one_if(n)
+        d.before[row] = one_if(n)
+    }
+}
+
+/// How the edges of a block are smoothed: how strongly, how even its inside
+/// has to be, and from where on it counts as uneven.
+priv fn Vp8.smoothing(d: Vp8, k: Large) -> [u8; 4] {
+    if d.level == 0 { return [0; 4] }
+    let v = d.level
+    if d.parted { v = if d.more { v + d.parts[k.part].smooth } else { d.parts[k.part].smooth } }
+    v = std.num.clamp(v, 0, 63)
+    if d.adjusted {
+        v += d.all_change
+        if k.luma == MADE_SMALL { v += d.small_change }
+    }
+    v = std.num.clamp(v, 0, 63)
+    let inner = v
+    if d.sharp > 0 { inner = std.num.min(inner >> (if d.sharp > 4 { 2i32 } else { 1i32 }), 9 - d.sharp) }
+    let uneven: u8 = if v >= 40 { 2 } else if v >= 15 { 1 } else { 0 }
+    let inside = k.luma == MADE_SMALL || (!k.skipped && k.full)
+    [v.to_u8(), std.num.max(inner, 1).to_u8(), uneven, one_if(inside)]
+}
+
+/// The edge of what has been drawn, which the next blocks are made from. It is
+/// from before the smoothing.
+priv struct Edge { above: Vec<u8>, before: [u8; 17] }
+
+/// One plane's part of a large block, `size` pixels wide.
+priv fn Edge.draw(
+    mut e: Edge, mut plane: Vec<u8>, x: u64, y: u64, across: u64, size: u64, way: u8, ways: [u8; 16], b: [i32],
+    plain: bool
+) {
+    // The block with what is above it, to its left, and for luma a little of
+    // what is above and to the right.
+    let w: [u8; 357] = [0; 357]
+    let stride: u64 = if size == 16 { 21 } else { 9 }
+    let above = if size == 16 { 20u64 } else { 8u64 }
+    if y == 0 {
+        for i in 1..above + 1 { w[i] = 127 }
+    } else {
+        for i in 0..size { w[1 + i] = e.above[x * size + i] }
+        if size == 16 {
+            for i in 16..20 { w[1 + i] = if x == across - 1 { e.above[x * 16 + 15] } else { e.above[x * 16 + i] } }
+        }
+    }
+    w[0] = if y == 0 { 127 } else if x == 0 { 129 } else { e.before[0] }
+    for i in 1..size + 1 { w[i * stride] = if x == 0 { 129 } else { e.before[i] } }
+
+    if way == MADE_SMALL {
+        for i in 17..21 {
+            w[4 * 21 + i] = w[i]
+            w[8 * 21 + i] = w[i]
+            w[12 * 21 + i] = w[i]
+        }
+        for i in 0..16 {
+            let at = (i >> 2) * 4 * stride + (i & 3) * 4
+            make_small(mut w[..], at, stride, ways[i])
+            if !plain { add_block(mut w[..], at + stride + 1, stride, b[i * 16..i * 16 + 16]) }
+        }
+    } else {
+        make_block(mut w[..], size, stride, way, x, y)
+        if !plain {
+            let n = size / 4
+            for i in 0..n * n {
+                add_block(mut w[..], ((i / n) * 4 + 1) * stride + (i % n) * 4 + 1, stride, b[i * 16..i * 16 + 16])
+            }
+        }
+    }
+    e.before[0] = w[size]
+    for i in 1..size + 1 { e.before[i] = w[i * stride + size] }
+    for i in 0..size { e.above[x * size + i] = w[size * stride + 1 + i] }
+    for i in 0..size {
+        let to = (y * size + i) * across * size + x * size
+        let from = (i + 1) * stride + 1
+        plane.copy_from_slice(to, w[..], from, size)
+    }
+}
+
+/// A frame that has to be so large, or if not `exact` have no more pixels than
+/// that. Of another one nothing is drawn, but its data is gone through all the
+/// same, since what it is refused for comes first.
+fn decode_vp8(f: [u8], width: u64, height: u64, exact: bool, left: () -> bool) -> Planes fails { Refused } {
+    let d = Vp8.open(f)?
+    let draw = if exact { d.width == width && d.height == height } else { d.width * d.height <= width * height }
+    let n = if draw { d.across * d.down } else { 0 }
+    let p = Planes {
+        width: d.width, height: d.height, across: d.across, y: Vec.filled(n * 256, 0u8), u: Vec.filled(n * 64, 0u8),
+        v: Vec.filled(n * 64, 0u8),
+    }
+    let smoothing = Vec.with_capacity<[u8; 4]>(n)
+    let ey = Edge { above: Vec.filled(d.across * 16, 127u8), before: [129; 17] }
+    let eu = Edge { above: Vec.filled(d.across * 8, 127u8), before: [129; 17] }
+    let ev = Edge { above: Vec.filled(d.across * 8, 127u8), before: [129; 17] }
+    let b = Vec.filled(384, 0i32)
+    let clean = true
+    for y in 0..d.down {
+        if left() { fail Refused.Left }
+        d.before = [0; 13]
+        let piece = y % d.data.len()
+        for x in 0..d.across {
+            let k = d.read_head(f, x)?
+            if !clean { for i in 0..384 { b[i] = 0 } }
+            clean = true
+            if k.skipped {
+                for i in if k.luma == MADE_SMALL { 1u64 } else { 0u64 }..9 {
+                    d.above[x * 13 + i] = 0
+                    d.before[i] = 0
+                }
+            } else {
+                d.read_block(f, x, piece, mut k, mut b)?
+                clean = !k.full
+            }
+            if !draw { continue }
+            ey.draw(mut p.y, x, y, d.across, 16, k.luma, k.ways, b[..256], clean)
+            eu.draw(mut p.u, x, y, d.across, 8, k.color, k.ways, b[256..320], clean)
+            ev.draw(mut p.v, x, y, d.across, 8, k.color, k.ways, b[320..], clean)
+            smoothing.push(d.smoothing(k))
+        }
+    }
+    if draw { p.smooth(smoothing.view_of(), d.simple, left)? }
+    p
+}
+
+/// Smooth all edges: of each block the left one, those inside it that go down,
+/// the upper one, and those inside it that go across.
+priv fn Planes.smooth(mut p: Planes, how: [[u8; 4]], simple: bool, left: () -> bool) fails { Refused } {
+    let (wide, half) = (p.across * 16, p.across * 8)
+    for i in 0..how.len() {
+        let (x, y) = (i % p.across, i / p.across)
+        if x == 0 && left() { fail Refused.Left }
+        let level = how[i][0].to_i32()
+        if level == 0 { continue }
+        let inner = how[i][1].to_i32()
+        let large = Smooth { edge: (level + 2) * 2 + inner, inner, uneven: how[i][2].to_i32() }
+        let small = Smooth { edge: level * 2 + inner, inner, uneven: large.uneven }
+        let inside = how[i][3] != 0
+        let at = y * 16 * wide + x * 16
+        let to = y * 8 * half + x * 8
+        if simple {
+            if x > 0 { smooth_simply(mut p.y[..], at, wide, 1, 16, large.edge) }
+            if inside { for k in 1..4 { smooth_simply(mut p.y[..], at + k * 4, wide, 1, 16, small.edge) } }
+            if y > 0 { smooth_simply(mut p.y[..], at, 1, wide, 16, large.edge) }
+            if inside { for k in 1..4 { smooth_simply(mut p.y[..], at + k * 4 * wide, 1, wide, 16, small.edge) } }
+            continue
+        }
+        if x > 0 {
+            smooth(mut p.y[..], at, wide, 1, 16, large, true)
+            smooth(mut p.u[..], to, half, 1, 8, large, true)
+            smooth(mut p.v[..], to, half, 1, 8, large, true)
+        }
+        if inside {
+            for k in 1..4 { smooth(mut p.y[..], at + k * 4, wide, 1, 16, small, false) }
+            smooth(mut p.u[..], to + 4, half, 1, 8, small, false)
+            smooth(mut p.v[..], to + 4, half, 1, 8, small, false)
+        }
+        if y > 0 {
+            smooth(mut p.y[..], at, 1, wide, 16, large, true)
+            smooth(mut p.u[..], to, 1, half, 8, large, true)
+            smooth(mut p.v[..], to, 1, half, 8, large, true)
+        }
+        if inside {
+            for k in 1..4 { smooth(mut p.y[..], at + k * 4 * wide, 1, wide, 16, small, false) }
+            smooth(mut p.u[..], to + 4 * half, 1, half, 8, small, false)
+            smooth(mut p.v[..], to + 4 * half, 1, half, 8, small, false)
+        }
+    }
+}

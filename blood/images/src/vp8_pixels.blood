@@ -1,0 +1,350 @@
+/// From the numbers of a lossy WebP file to its pixels: the transforms, what a
+/// block is made from, smoothing where blocks meet, and color.
+///
+/// A port of `image-webp` 0.2.4 (MIT OR Apache-2.0; see `notices/images.txt`).
+namespace images
+
+@inline
+@overflow(wrap)
+priv fn scaled(v: i32, by: i64) -> i32 { ((v.to_i64() * by) >> 16).to_i32() }
+
+/// Four numbers through the transform.
+@inline
+@overflow(wrap)
+priv fn four(a: i32, b: i32, c: i32, d: i32, add: i32) -> [i32; 4] {
+    let a1 = a + c + add
+    let b1 = a - c + add
+    let c1 = scaled(b, 35468) - d - scaled(d, 20091)
+    let d1 = b + scaled(b, 20091) + scaled(d, 35468)
+    [a1 + d1, b1 + c1, b1 - c1, a1 - d1]
+}
+
+/// The 16 numbers of a small block to what they add to its pixels.
+fn untransform(mut b: [i32]) {
+    for i in 0..4 {
+        let r = four(b[i], b[4 + i], b[8 + i], b[12 + i], 0)
+        for k in 0..4 { b[k * 4 + i] = r[k] }
+    }
+    for i in 0..4 {
+        let r = four(b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3], 4)
+        for k in 0..4 { b[i * 4 + k] = r[k] >> 3 }
+    }
+}
+
+/// The first numbers of 16 small blocks, which are coded as a block of their own.
+fn untransform_firsts(b: [i32], mut out: [i32]) {
+    let t: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let (p, q) = (b[i] + b[12 + i], b[4 + i] + b[8 + i])
+        let (r, s) = (b[4 + i] - b[8 + i], b[i] - b[12 + i])
+        t[i] = p + q
+        t[4 + i] = r + s
+        t[8 + i] = p - q
+        t[12 + i] = s - r
+    }
+    for k in 0..4 {
+        let i = k * 4
+        let (p, q) = (t[i] + t[i + 3], t[i + 1] + t[i + 2])
+        let (r, s) = (t[i + 1] - t[i + 2], t[i] - t[i + 3])
+        out[i * 16] = (p + q + 3) >> 3
+        out[(i + 1) * 16] = (r + s + 3) >> 3
+        out[(i + 2) * 16] = (p - q + 3) >> 3
+        out[(i + 3) * 16] = (s - r + 3) >> 3
+    }
+}
+
+/// How a block is made from what is above it and to its left.
+const MADE_FLAT: u8 = 0
+const MADE_DOWN: u8 = 1
+const MADE_ACROSS: u8 = 2
+const MADE_BOTH: u8 = 3
+/// From 16 small ones, each in its own way.
+const MADE_SMALL: u8 = 4
+
+/// `w` is a block with the row above it and the column to its left, in rows of
+/// `stride`; for luma four more pixels of the row above follow.
+fn make_block(mut w: [u8], size: u64, stride: u64, way: u8, column: u64, row: u64) {
+    let (above, left) = (row != 0, column != 0)
+    match way {
+        MADE_DOWN => for y in 1..size + 1 {
+            for x in 1..size + 1 { w[y * stride + x] = w[x] }
+        },
+        MADE_ACROSS => for y in 1..size + 1 {
+            for x in 1..size + 1 { w[y * stride + x] = w[y * stride] }
+        },
+        MADE_BOTH => make_both(mut w, size, 0, stride),
+        _ => {
+            let sum: u32 = 0
+            let shift: u32 = if size == 8 { 2 } else { 3 }
+            if left {
+                for y in 1..size + 1 { sum += w[y * stride].to_u32() }
+                shift += 1
+            }
+            if above {
+                for x in 1..size + 1 { sum += w[x].to_u32() }
+                shift += 1
+            }
+            let v = if left || above { ((sum + (1u32 << (shift - 1))) >> shift).to_u8() } else { 128 }
+            for y in 1..size + 1 {
+                for x in 1..size + 1 { w[y * stride + x] = v }
+            }
+        },
+    }
+}
+
+/// `at` is the corner above and to the left.
+@inline
+priv fn make_both(mut w: [u8], size: u64, at: u64, stride: u64) {
+    let corner = w[at].to_i32()
+    for y in 1..size + 1 {
+        let row = at + y * stride
+        let d = w[row].to_i32() - corner
+        for x in 1..size + 1 { w[row + x] = into_byte(d + w[at + x].to_i32()) }
+    }
+}
+
+@inline
+priv fn avg3(a: u8, b: u8, c: u8) -> u8 { ((a.to_u32() + 2 * b.to_u32() + c.to_u32() + 2) >> 2).to_u8() }
+@inline
+priv fn avg2(a: u8, b: u8) -> u8 { ((a.to_u32() + b.to_u32() + 1) >> 1).to_u8() }
+
+/// A small block; `at` is the corner above and to the left of it.
+fn make_small(mut w: [u8], at: u64, stride: u64, way: u8) {
+    if way == 1 { return make_both(mut w, 4, at, stride) }
+    // From the last pixel on the left up to the corner, then along the top.
+    let e: [u8; 13] = [0; 13]
+    for i in 0..4 { e[3 - i] = w[at + (i + 1) * stride] }
+    for i in 0..9 { e[4 + i] = w[at + i] }
+    // The pixels, row by row.
+    let p: [u8; 16] = [0; 16]
+    match way {
+        0 => {
+            let v: u32 = 4
+            for i in 0..4 { v += e[i].to_u32() + e[5 + i].to_u32() }
+            p = [(v >> 3).to_u8(); 16]
+        },
+        2 => for x in 0..4 {
+            let v = avg3(e[4 + x], e[5 + x], e[6 + x])
+            for y in 0..4 { p[y * 4 + x] = v }
+        },
+        3 => for y in 0..4 {
+            let v = if y == 3 { avg3(e[1], e[0], e[0]) } else { avg3(e[4 - y], e[3 - y], e[2 - y]) }
+            for x in 0..4 { p[y * 4 + x] = v }
+        },
+        4 => for y in 0..4 {
+            for x in 0..4 {
+                let i = 5 + x + y
+                p[y * 4 + x] = avg3(e[i], e[i + 1], e[std.num.min(i + 2, 12)])
+            }
+        },
+        5 => for y in 0..4 {
+            for x in 0..4 {
+                let i = 3 + x - y
+                p[y * 4 + x] = avg3(e[i], e[i + 1], e[i + 2])
+            }
+        },
+        6 => {
+            p[12] = avg3(e[1], e[2], e[3])
+            p[8] = avg3(e[2], e[3], e[4])
+            p[4] = avg3(e[3], e[4], e[5])
+            p[13] = p[4]
+            for x in 0..4 { p[x] = avg2(e[4 + x], e[5 + x]) }
+            for x in 1..4 { p[4 + x] = avg3(e[3 + x], e[4 + x], e[5 + x]) }
+            for x in 1..4 { p[8 + x] = p[x - 1] }
+            for x in 2..4 { p[12 + x] = p[4 + x - 1] }
+        },
+        7 => {
+            for x in 0..4 { p[x] = avg2(e[5 + x], e[6 + x]) }
+            for x in 0..4 { p[4 + x] = avg3(e[5 + x], e[6 + x], e[7 + x]) }
+            for x in 0..3 { p[8 + x] = p[x + 1] }
+            for x in 0..3 { p[12 + x] = p[4 + x + 1] }
+            p[11] = avg3(e[9], e[10], e[11])
+            p[15] = avg3(e[10], e[11], e[12])
+        },
+        8 => {
+            for y in 0..4 {
+                let i = 3 - y
+                p[y * 4] = avg2(e[i], e[i + 1])
+                p[y * 4 + 1] = avg3(e[i], e[i + 1], e[i + 2])
+            }
+            p[2] = avg3(e[4], e[5], e[6])
+            p[3] = avg3(e[5], e[6], e[7])
+            for y in 1..4 {
+                p[y * 4 + 2] = p[y * 4 - 4]
+                p[y * 4 + 3] = p[y * 4 - 3]
+            }
+        },
+        _ => {
+            p = [e[0]; 16]
+            p[0] = avg2(e[3], e[2])
+            p[1] = avg3(e[3], e[2], e[1])
+            p[2] = avg2(e[2], e[1])
+            p[3] = avg3(e[2], e[1], e[0])
+            p[4] = p[2]
+            p[5] = p[3]
+            p[6] = avg2(e[1], e[0])
+            p[7] = avg3(e[1], e[0], e[0])
+            p[8] = p[6]
+            p[9] = p[7]
+        },
+    }
+    for y in 0..4 {
+        let row = at + (y + 1) * stride + 1
+        for x in 0..4 { w[row + x] = p[y * 4 + x] }
+    }
+}
+
+/// Add what the numbers came to. `at` is the block's first pixel.
+@inline
+fn add_block(mut w: [u8], at: u64, stride: u64, b: [i32]) {
+    for y in 0..4 {
+        let row = at + y * stride
+        for x in 0..4 { w[row + x] = into_byte(b[y * 4 + x].wrapping_add(w[row + x].to_i32())) }
+    }
+}
+
+@inline
+priv fn apart(a: i32, b: i32) -> i32 { (a - b).abs() }
+@inline
+priv fn within(v: i32) -> i32 { std.num.clamp(v, -128, 127) }
+@inline
+priv fn shown(v: i32) -> u8 { (within(v) + 128).to_u8() }
+
+/// How to smooth an edge.
+@derive(Copy)
+struct Smooth { edge: i32, inner: i32, uneven: i32 }
+
+/// Smooth `n` pixels along an edge. `at` is the first one past it, `along` the
+/// way to the next, and `over` the way across the edge.
+fn smooth_simply(mut d: [u8], at: u64, along: u64, over: u64, n: u64, edge: i32) {
+    for i in 0..n {
+        let q = at + i * along
+        let (p1, p0) = (d[q - 2 * over].to_i32(), d[q - over].to_i32())
+        let (q0, q1) = (d[q].to_i32(), d[q + over].to_i32())
+        if apart(p0, q0) * 2 + apart(p1, q1) / 2 <= edge { pull(mut d, q, over, p1, p0, q0, q1, true) }
+    }
+}
+
+/// The two pixels at the edge nearer to each other. What comes back is by how
+/// much.
+@inline
+priv fn pull(mut d: [u8], q: u64, over: u64, p1: i32, p0: i32, q0: i32, q1: i32, outer: bool) -> i32 {
+    let a = within((if outer { within(p1 - q1) } else { 0 }) + 3 * (q0 - p0))
+    let b = within(a + 3) >> 3
+    a = within(a + 4) >> 3
+    d[q] = shown(q0 - 128 - a)
+    d[q - over] = shown(p0 - 128 + b)
+    a
+}
+
+/// The same with a look at three pixels on either side. `large` is for the
+/// edges of large blocks, which are smoothed further in.
+fn smooth(mut d: [u8], at: u64, along: u64, over: u64, n: u64, s: Smooth, large: bool) {
+    for i in 0..n {
+        let q = at + i * along
+        let (p1, p0) = (d[q - 2 * over].to_i32(), d[q - over].to_i32())
+        let (q0, q1) = (d[q].to_i32(), d[q + over].to_i32())
+        if apart(p0, q0) * 2 + apart(p1, q1) / 2 > s.edge { continue }
+        let (p3, p2) = (d[q - 4 * over].to_i32(), d[q - 3 * over].to_i32())
+        let (q2, q3) = (d[q + 2 * over].to_i32(), d[q + 3 * over].to_i32())
+        if apart(p3, p2) > s.inner || apart(p2, p1) > s.inner || apart(p1, p0) > s.inner { continue }
+        if apart(q3, q2) > s.inner || apart(q2, q1) > s.inner || apart(q1, q0) > s.inner { continue }
+        let uneven = apart(p1, p0) > s.uneven || apart(q1, q0) > s.uneven
+        if !large {
+            let a = (pull(mut d, q, over, p1, p0, q0, q1, uneven) + 1) >> 1
+            if !uneven {
+                d[q + over] = shown(q1 - 128 - a)
+                d[q - 2 * over] = shown(p1 - 128 + a)
+            }
+        } else if uneven { let _ = pull(mut d, q, over, p1, p0, q0, q1, true) } else {
+            let w = within(within(p1 - q1) + 3 * (q0 - p0))
+            let a = within((27 * w + 63) >> 7)
+            d[q] = shown(q0 - 128 - a)
+            d[q - over] = shown(p0 - 128 + a)
+            a = within((18 * w + 63) >> 7)
+            d[q + over] = shown(q1 - 128 - a)
+            d[q - 2 * over] = shown(p1 - 128 + a)
+            a = within((9 * w + 63) >> 7)
+            d[q + 2 * over] = shown(q2 - 128 - a)
+            d[q - 3 * over] = shown(p2 - 128 + a)
+        }
+    }
+}
+
+@inline
+priv fn yuv_part(v: i32) -> u8 { std.num.clamp(v >> 6, 0, 255).to_u8() }
+
+@inline
+priv fn put_yuv(mut out: [u8], at: u64, y: u8, u: i32, v: i32) {
+    let l = (y.to_i32() * 19077) >> 8
+    out[at] = yuv_part(l + ((v * 26149) >> 8) - 14234)
+    out[at + 1] = yuv_part(l - ((u * 6419) >> 8) - ((v * 13320) >> 8) + 8708)
+    out[at + 2] = yuv_part(l + ((u * 33050) >> 8) - 17685)
+}
+
+/// Two rows of one of the color planes: the nearer first.
+@derive(Copy)
+priv struct Near { near: u64, far: u64 }
+
+/// A color between four pixels.
+@inline
+priv fn chroma(c: [u8], r: Near, a: u64, b: u64) -> i32 {
+    (9 * c[r.near + a].to_i32() + 3 * c[r.near + b].to_i32() + 3 * c[r.far + a].to_i32() + c[r.far + b].to_i32() + 8) >> 4
+}
+
+/// A row of `y.len()` pixels, `each` bytes to one. False if they do not fit.
+priv fn yuv_row(mut out: [u8], each: u64, y: [u8], u: [u8], v: [u8], r: Near) -> bool {
+    put_yuv(mut out, 0, y[0], chroma(u, r, 0, 0), chroma(v, r, 0, 0))
+    let n = (y.len() - 1) / 2
+    let room = out.len() - each
+    for i in 0..std.num.min(n, room / (each * 2)) {
+        let at = each + i * each * 2
+        put_yuv(mut out, at, y[i * 2 + 1], chroma(u, r, i, i + 1), chroma(v, r, i, i + 1))
+        put_yuv(mut out, at + each, y[i * 2 + 2], chroma(u, r, i + 1, i), chroma(v, r, i + 1, i))
+    }
+    if y.len() % 2 == 1 { return true }
+    let rest = room % (each * 2)
+    if rest == 0 { return false }
+    put_yuv(mut out, out.len() - rest, y[y.len() - 1], chroma(u, r, n, n), chroma(v, r, n, n))
+    true
+}
+
+/// The planes of a lossy picture. They are as wide as its blocks.
+struct Planes {
+    width: u64,
+    height: u64,
+    /// The width in blocks of 16.
+    across: u64,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+/// Their colors into `out`, `each` bytes to a pixel, of which the first three
+/// are written. The size of `out` can be another one, since a frame with alpha
+/// is never asked whether its size is the one it was given: it is filled as the
+/// crate does it. False is where the crate would come to grief.
+fn Planes.paint(p: Planes, mut out: Vec<u8>, each: u64, left: () -> bool) -> bool fails { Refused } {
+    let row = p.width * each
+    if row == 0 || p.height == 0 || out.len() < row { return false }
+    let (wide, half) = (p.across * 16, p.across * 8)
+    let (y, u, v) = (p.y.view_of(), p.u.view_of(), p.v.view_of())
+    if !yuv_row(mut out[..row], each, y[..p.width], u, v, Near { near: 0, far: 0 }) { return false }
+    for k in 0..std.num.min((out.len() - row) / (row * 2), (p.height - 1) / 2) {
+        if left() { fail Refused.Left }
+        for i in 0..2 {
+            let line = k * 2 + 1 + i
+            let r = Near { near: (k + i) * half, far: (k + 1 - i) * half }
+            if !yuv_row(mut out[line * row..(line + 1) * row], each, y[line * wide..line * wide + p.width], u, v, r) {
+                return false
+            }
+        }
+    }
+    let rest = (out.len() - row) % (row * 2)
+    if rest == 0 { return true }
+    if p.height % 2 == 1 { return false }
+    let line = (p.height - 1) * wide
+    let last = (p.height / 2 - 1) * half
+    let from = out.len() - rest
+    yuv_row(mut out[from..], each, y[line..line + p.width], u, v, Near { near: last, far: last })
+}

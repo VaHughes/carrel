@@ -1,0 +1,62 @@
+/// Kitty's graphics protocol through Unicode placeholders. Ported from
+/// ratatui-image 11.0.6 (MIT; see `notices/images.txt`).
+///
+/// The picture is sent once, to be kept by the terminal under a number. After
+/// that every row is text: a private-use character for each cell, whose color
+/// is the picture's number and whose marks are the row and the column. The
+/// terminal takes a placement away by itself once its characters are gone, so
+/// scrolling needs no other sequence and nothing is ever deleted by hand. The
+/// same number sent again replaces the picture.
+///
+/// See https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders
+namespace images
+
+priv const PLACEHOLDER: str = "\u{10EEEE}"
+
+/// Pixels sent in one piece: 4,096 characters of base64, the protocol's most.
+/// tmux takes only so much in one sequence too.
+priv const PIECE: u64 = 3072
+
+fn kitty_transmit(p: Picture, id: u32, tmux: bool) -> str {
+    let px = p.to_rgba8()
+    let (start, escape, end) = wrapping(tmux)
+    let o = std.bytes.Bytes.with_capacity(px.len() / 3 * 4 + (px.len() / PIECE + 1) * 40 + 64)
+    let at: u64 = 0
+    while at < px.len() {
+        let to = std.num.min(at + PIECE, px.len())
+        o.push_str(start)
+        o.push_str("${escape}_Gq=2,")
+        if at == 0 { o.push_str("i=$id,a=T,U=1,f=32,t=d,s=${p.width},v=${p.height},") }
+        o.push_str(if to < px.len() { "m=1;" } else { "m=0;" })
+        o.push_str(std.enc.base64_str(px[at..to], .Standard))
+        o.push_str("$escape\\")
+        o.push_str(end)
+        at = to
+    }
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+/// The mark for a row or a column. Past the table is the first one, which would
+/// show the wrong part; `paint_kitty` stops before that.
+priv fn push_mark(mut o: std.bytes.Bytes, i: u64) {
+    o.push_str(std.text.from_scalar(if i < DIACRITICS.len { DIACRITICS[i] } else { DIACRITICS[0] }))
+}
+
+/// Each row goes into its first cell whole, and the others are left alone.
+fn paint_kitty(id: u32, transmit: str, size: Cells, area: term.Rect, mut buf: term.Buffer) {
+    let w = std.num.min(area.width, size.width)
+    let h = std.num.min(std.num.min(area.height, size.height), DIACRITICS.len.to_u16())
+    for y in 0u16..h {
+        let o = std.bytes.Bytes.new()
+        if y == 0 { o.push_str(transmit) }
+        o.push_str("\u{1B}[s\u{1B}[38;2;${(id >> 16) & 255};${(id >> 8) & 255};${id & 255}m")
+        o.push_str(PLACEHOLDER)
+        push_mark(mut o, y.to_u64())
+        push_mark(mut o, 0)
+        push_mark(mut o, (id >> 24).to_u64())
+        // The rest take their marks from the one before.
+        for _ in 1u16..w { o.push_str(PLACEHOLDER) }
+        o.push_str("\u{1B}[u\u{1B}[${area.width - 1}C\u{1B}[${area.height - 1}B")
+        own_cells(std.text.from_utf8_lossy(o.view_of()), term.Rect.new(area.x, area.y + y, w, 1), w, 1, mut buf)
+    }
+}

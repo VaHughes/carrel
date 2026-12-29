@@ -49,7 +49,7 @@ def main():
     text = "".join(out)
     # What must be in it whatever is found: a license whose file was lost.
     for want in ("Google Inc.", "merman contributors", "Knut Sveidqvist", "Charles Edward Gagnon", "Andrew Gallant",
-                 "Florian Dehau", "Timon", "Tristan Hume", "The Rust Project Developers", "Axel Forsman",
+                 "Florian Dehau", "Timon", "Atanas Yankov", "Tristan Hume", "The Rust Project Developers", "Axel Forsman",
                  "UNICODE LICENSE V3", "Pedro J. de Rezende", "Donald E. Knuth", "Copyright (c) 2026 Anomaly",
                  "Rich Felker", "Literata Project Authors", "Figtree Project Authors", "Caprasimo Project Authors"):
         assert want in text, f"no notice names {want}"
