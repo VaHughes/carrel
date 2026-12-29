@@ -6,7 +6,11 @@ priv fn asked(words: str) -> Command {
     for w in words.split(" ") { if !w.is_empty() { all.push(std.bytes.of_str(w)) } }
     command(all)
 }
-priv fn files(words: str) -> Command { asked("-- $words") }
+priv fn files(words: str) -> Command {
+    let all: Vec<Vec<u8>> = []
+    for w in words.split(" ") { all.push(std.bytes.of_str(w)) }
+    .Show(all)
+}
 
 test "an option is an option until a bare double dash" {
     assert asked("") == .Show([]) && asked("a.md b") == files("a.md b")

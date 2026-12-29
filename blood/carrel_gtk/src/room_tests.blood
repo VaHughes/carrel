@@ -69,9 +69,15 @@ test "a start is offered until something was read, and gone places are left out"
             assert first.past.places == [lib.clone()] && first.past.visits.is_empty()
             // What was read of a file is not read again until it changes.
             assert known.len() == 2
+            let b = at(lib, "b.md")
+            let when = match known.lookup(b) { .Some(k) => k.modified, .None => carrel_state.scan.EPOCH }
+            known.insert(b, Known { modified: when, glance: Glance { title: "Kept", excerpt: "" } })
             carrel_state.state.note_viewed_in(state, at(lib, "b.md"))?
             let then = survey_of(lib, dirs, mut known, false) ?? fail carrel_state.fault(.Other, "the walk stopped")
-            assert then.start.is_none() && then.past.cards.len() == 1 && then.past.cards[0].glance.title == "B"
+            assert then.start.is_none() && then.past.cards.len() == 1 && then.past.cards[0].glance.title == "Kept"
+            known.insert(at(lib, "b.md"), Known { modified: carrel_state.scan.EPOCH, glance: Glance { title: "Old", excerpt: "" } })
+            let last = survey_of(lib, dirs, mut known, false) ?? fail carrel_state.fault(.Other, "the walk stopped")
+            assert last.past.cards[0].glance.title == "B"
         }?
     }
 }

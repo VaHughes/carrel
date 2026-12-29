@@ -29,6 +29,8 @@ def enter(folder, seconds, **more):
         (folder / sub).mkdir(parents=True, exist_ok=True)
     (folder / "home").mkdir(exist_ok=True)
     (folder / "run").chmod(0o700)
+    # What a sanitizer build is told, such as ASAN_OPTIONS=detect_leaks=0.
+    env.update({n: v for n, v in os.environ.items() if n.startswith(("ASAN_", "LSAN_"))})
     env.update(more)
     sys.exit(subprocess.call(["prlimit", "--core=1:1", "timeout", "-k", "5", str(seconds), "dbus-run-session", "--",
                               "xvfb-run", "-a", "-s", "-screen 0 1280x900x24", sys.executable, "-I", *sys.argv],

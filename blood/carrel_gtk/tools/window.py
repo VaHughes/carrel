@@ -633,4 +633,5 @@ def main():
     run(screen, "churn", [first], lambda app: churn(screen, app, folder, 100))
 
 
-main()
+if __name__ == "__main__":
+    main()
