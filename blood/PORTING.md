@@ -321,9 +321,12 @@ out gives the terminal back.
   `Highlighter` and `Hyphenators` for its life, and a `Tokens` for each document
   open, which highlights a block at its first paint. A new document takes a new
   `Tokens`.
-- `document_events.blood` goes over the parser's events with no catch-all arm, there
+- `document_build.blood` goes over the parser's events with no catch-all arm, there
   or in `opening` and `closing` of `diff_settle.blood`: a new kind must be placed.
 - Formulas are rendered as they are met: `Document.text` holds the result.
+- On 1 MB of mixed Markdown, parsing takes what the Rust takes (some 20 ms),
+  laying out at 80 columns about twice as long (20 ms to 11) and a search half
+  as long or less. `dump time FILE` and `blood-dump time FILE` measure again.
 - `tag_pass_cost`, a measurement the Rust ignores by default, is not ported.
 
 `core/tools/layout-oracle/run.sh WORK` compares the text layer with the Rust,
