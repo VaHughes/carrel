@@ -37,7 +37,7 @@ test "a style leaves the text and what it does not name" {
     let b = Buffer.empty(Rect.new(0, 0, 3, 1))
     let _ = b.set_string(0, 0, "abc", 9, Style.new().fg(.Red).add(BOLD))
     b.set_style(Rect.new(1, 0, 1, 1), Style.new().bg(.Blue).add(REVERSED))
-    let .Some(c) = b.cell(1, 0) else { return }
+    let c = b.cell(1, 0) ?? Cell.empty()
     assert c.symbol == "b"
     assert c.fg == .Red
     assert c.bg == .Blue

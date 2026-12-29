@@ -1,0 +1,9 @@
+Package {
+    name: "carrel"
+    caps: []
+    deps: [
+        Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "latex", source: .Path { path: "../latex" }, caps: [] }
+        Dep { name: "term", source: .Path { path: "../term" }, caps: [] }
+    ]
+}

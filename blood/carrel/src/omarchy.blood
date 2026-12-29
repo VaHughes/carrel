@@ -1,0 +1,102 @@
+/// The desktop's palette, as plain numbers.
+///
+/// Omarchy publishes the theme the desktop is wearing as a terminal palette,
+/// `~/.local/state/omarchy/current/theme/colors.toml`, and matching it is what
+/// the `omarchy` theme does. This reads its `key = "#rrggbb"` lines, which are
+/// all of TOML it has. What the numbers are for is `carrel.theme`'s business.
+///
+/// Finding and reading the file is the caller's: it is asked for once a second
+/// while the theme is worn, so it must be read in a way that cannot block on a
+/// pipe left in its place (`carrel_state`'s `read_regular`).
+namespace carrel.omarchy
+
+/// The desktop palette, as 0xRRGGBB. `ansi` is the usual sixteen: black, red,
+/// green, yellow, blue, magenta, cyan, white, and the bright ones.
+@derive(Eq, Show)
+pub struct Colors {
+    pub background: u32,
+    pub foreground: u32,
+    pub accent: u32,
+    pub selection: u32,
+    pub ansi: [u32; 16],
+}
+
+/// The palette in a file's bytes: `None` when they are not text, or lack the
+/// two colors a page cannot be drawn without.
+pub fn read(bytes: [u8]) -> Option<Colors> {
+    let .Some(text) = (try std.text.from_utf8_slice(bytes)).ok() else { return .None }
+    parse(text)
+}
+
+priv fn unquoted(v: str, quote: u8) -> bool {
+    v.len() >= 2 && v.byte(0) == quote && v.byte(v.len() - 1) == quote
+}
+
+/// `#rrggbb` or `rrggbb`, quoted or not.
+priv fn hex(value: str) -> Option<u32> {
+    let v = carrel.trim(value).to_owned()
+    if unquoted(v, '"') || unquoted(v, '\'') { v = carrel.trim(v[1..v.len() - 1]).to_owned() }
+    let from: u64 = if v.starts_with("#") { 1 } else { 0 }
+    if v.len() - from != 6 { return .None }
+    // Rust's number parser takes a plus, and so has this file's reader.
+    if v.byte(from) == '+' { from += 1 }
+    let n: u32 = 0
+    for i in from..v.len() {
+        let b = v.byte(i)
+        let d: u8 = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 }
+            else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+        n = n * 16 + d.to_u32()
+    }
+    .Some(n)
+}
+
+/// The slot a `colorN` key names: any spelling of a number below sixteen.
+priv fn slot(key: str) -> Option<u64> {
+    if !key.starts_with("color") { return .None }
+    let from: u64 = if key.len() > 6 && key.byte(5) == '+' { 6 } else { 5 }
+    if from == key.len() { return .None }
+    let n: u64 = 0
+    for i in from..key.len() {
+        let b = key.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+        if n > 15 { return .None }
+    }
+    .Some(n)
+}
+
+/// Read the lines. What is not understood is skipped: a key a later Omarchy
+/// adds must not stop the ones known here from being read.
+pub fn parse(text: str) -> Option<Colors> {
+    let background: Option<u32> = .None
+    let foreground: Option<u32> = .None
+    let accent: Option<u32> = .None
+    let selection: Option<u32> = .None
+    let ansi: [Option<u32>; 16] = [.None; 16]
+
+    for raw in text.split("\n") {
+        let line = carrel.trim(raw).to_owned()
+        if line.starts_with("#") || line.starts_with("[") { continue }
+        let .Some(eq) = (try line.find("=")).ok() else { continue }
+        let c = hex(line[eq + 1..])
+        if c.is_none() { continue }
+        let key = carrel.trim(line[..eq]).to_owned()
+        if key == "background" { background = c }
+        else if key == "foreground" { foreground = c }
+        else if key == "accent" { accent = c }
+        else if key == "selection_background" { selection = c }
+        else if slot(key) is .Some(i) { ansi[i] = c }
+    }
+
+    // All but the page's two colors have a fallback that can be read, so a
+    // sparse file gives a duller theme and not none.
+    let page = background?
+    let ink = foreground?
+    let mark = accent ?? (ansi[4] ?? ink)
+    let filled: [u32; 16] = [ink; 16]
+    filled[0] = page
+    for i in 0..16 {
+        if ansi[i] is .Some(c) { filled[i] = c }
+    }
+    .Some(Colors { background: page, foreground: ink, accent: mark, selection: selection ?? mark, ansi: filled })
+}

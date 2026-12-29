@@ -85,7 +85,7 @@ pub fn oracle_frames(all: str, mut o: std.bytes.Bytes) {
                 }
                 ops.clear()
                 let settled: Vec<Link> = []
-                for l in links { settle_link(s.frame, l.clone(), mut settled) }
+                for l in links { settle_link(s.frame, l, mut settled) }
                 s.finish(settled.view_of(), mut out)
                 push_hexed(mut o, out.view_of())
                 o.push_byte('\n')

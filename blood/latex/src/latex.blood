@@ -367,6 +367,10 @@ priv fn unicode_script(e: MathExpr, forms: [u32; 14]) -> Option<str> {
     }
 }
 
+/// A script in raised or lowered characters, if every character has one.
+pub fn raised(e: MathExpr) -> Option<str> { unicode_script(e, SUPERS) }
+pub fn lowered(e: MathExpr) -> Option<str> { unicode_script(e, SUBS) }
+
 /// The radical for an inline root, index and all: `∛` and `∜` have signs of
 /// their own, any other simple index is raised (`ⁿ√`), and one of several terms
 /// is in parentheses.

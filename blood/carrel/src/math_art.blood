@@ -1,0 +1,242 @@
+/// A formula as box art. Every node becomes a box with a baseline, and boxes
+/// are put together with their baselines level.
+///
+/// It never sees LaTeX, only the parsed tree, and it is told no width: the same
+/// expression makes the same art in every terminal. Width only chooses between
+/// this, the one-row form and the source, and that is the caller's.
+namespace carrel.math_art
+
+/// A laid-out expression. Every row is exactly `width` cells, so that it can
+/// be painted without measuring, and `baseline` is one of the rows.
+@derive(Eq, Show)
+pub struct MathBox { pub rows: Vec<str>, pub baseline: u64, pub width: u16 }
+
+/// Math in a paragraph has one row, because a paragraph's row is one.
+@derive(Copy, Eq, Show)
+pub enum Mode { Display, Inline }
+
+/// How deep an expression is followed before it is refused. A fraction nested
+/// this deep is 129 rows tall, and each level pads every row inside it again.
+const MAX_DEPTH: u64 = 64
+
+/// Lay an expression out, or `None` when it nests past `MAX_DEPTH` or would be
+/// wider than a `u16`. That is a designed outcome: the source is shown.
+pub fn try_lay_out(e: latex.MathExpr, mode: Mode) -> Option<MathBox> {
+    if mode == .Inline { sym(latex.inline_text(e)) } else { lay(e, 0) }
+}
+
+/// `try_lay_out` for a caller that wants a box whatever happens: a refused
+/// expression is a blank one, wider than any terminal, which no caller that
+/// compares widths will show.
+pub fn lay_out(e: latex.MathExpr, mode: Mode) -> MathBox { try_lay_out(e, mode) ?? blank(std.u16.MAX) }
+
+/// A one-row box, or `None` when the text may be too wide to measure: it is
+/// never wider than it has bytes.
+priv fn sym(s: str) -> Option<MathBox> {
+    if s.len() > std.u16.MAX.to_u64() { return .None }
+    .Some(MathBox { rows: [s.clone()], baseline: 0, width: carrel_core.layout.cluster_width(s) })
+}
+
+priv fn blank(width: u16) -> MathBox { MathBox { rows: [spaces(width)], baseline: 0, width: width } }
+priv fn spaces(n: u16) -> str { std.text.repeat(" ", n.to_u64()) }
+
+/// Rows below the baseline, and it.
+priv fn descent(b: MathBox) -> u64 { b.rows.len() - b.baseline }
+
+/// The box padded to `width`, its content in the middle.
+priv fn centered(move b: MathBox, width: u16) -> MathBox {
+    if width <= b.width { return b }
+    let left = (width - b.width) / 2
+    let right = width - b.width - left
+    let rows: Vec<str> = Vec.with_capacity(b.rows.len())
+    for r in b.rows { rows.push("${spaces(left)}$r${spaces(right)}") }
+    MathBox { rows: rows, baseline: b.baseline, width: width }
+}
+
+/// Boxes side by side, baselines level, blank above and below where one is
+/// shorter. All at once: added one by one, a row of n would copy n² of text.
+priv fn row_of(boxes: [MathBox]) -> Option<MathBox> {
+    if boxes.len == 0 { return sym("") }
+    let up: u64 = 0
+    let down: u64 = 0
+    let width: u64 = 0
+    for b in boxes {
+        up = std.num.max(up, b.baseline)
+        down = std.num.max(down, descent(b))
+        width += b.width.to_u64()
+    }
+    if width > std.u16.MAX.to_u64() { return .None }
+    let rows: Vec<str> = Vec.with_capacity(up + down)
+    for i in 0..up + down {
+        let row = ""
+        for b in boxes {
+            let top = up - b.baseline
+            if i < top || i >= top + b.rows.len() { row.push(spaces(b.width)) } else { row.push(b.rows[i - top]) }
+        }
+        rows.push(row)
+    }
+    .Some(MathBox { rows: rows, baseline: up, width: width.to_u16() })
+}
+
+/// Boxes one above the other, centered on the widest. Only the caller knows
+/// which row is the baseline.
+priv fn stack(move boxes: Vec<MathBox>, baseline: u64) -> MathBox {
+    let width: u16 = 0
+    for b in boxes { width = std.num.max(width, b.width) }
+    let rows: Vec<str> = []
+    for b in move boxes {
+        let MathBox { rows: more, .. } = centered(move b, width)
+        rows.append_move(move more)
+    }
+    let last = if rows.is_empty() { 0 } else { rows.len() - 1 }
+    MathBox { baseline: std.num.min(baseline, last), rows: rows, width: width }
+}
+
+priv fn lay(e: latex.MathExpr, depth: u64) -> Option<MathBox> {
+    if depth > MAX_DEPTH { return .None }
+    match e {
+        .Sym { text, class } => {
+            // An operator or a relation breathes; an ordinary atom does not,
+            // or `abc` would come out as `a b c`.
+            let spaced = (class == .BinaryOp || class == .Relation) && !text.is_empty()
+            if spaced { sym(" $text ") } else { sym(text) }
+        }
+        .Row(parts) => {
+            let boxes: Vec<MathBox> = Vec.with_capacity(parts.len())
+            for p in parts { boxes.push(lay(p, depth + 1)?) }
+            row_of(boxes.view_of())
+        }
+        .Frac { num, den } => fraction(num, den, depth)
+        .Sqrt { radicand, index } => root(radicand, index, depth)
+        .Script { base, sub, sup, limits } => script(base, sub, sup, limits, depth)
+        .Matrix { rows, delim } => matrix(rows.view_of(), delim, depth)
+    }
+}
+
+priv fn fraction(num: latex.MathExpr, den: latex.MathExpr, depth: u64) -> Option<MathBox> {
+    let n = lay(num, depth + 1)?
+    let d = lay(den, depth + 1)?
+    // The levels of a fraction in a fraction are told apart by the length of
+    // their rules, as in TeX.
+    let nested = num is .Frac { .. } || den is .Frac { .. }
+    let width = std.num.max(n.width, d.width).to_u64() + if nested { 2 } else { 0 }
+    if width > std.u16.MAX.to_u64() { return .None }
+    let rule = sym(std.text.repeat("─", width))?
+    let baseline = n.rows.len()
+    .Some(stack([n, rule, d], baseline))
+}
+
+/// The overbar spans the radicand, the sign is on the baseline, and the index
+/// is to the left of it on the overbar's row.
+priv fn root(radicand: latex.MathExpr, index: Option<latex.MathExpr>, depth: u64) -> Option<MathBox> {
+    let r = lay(radicand, depth + 1)?
+    let raised = ""
+    if index is .Some(i) {
+        // The depth is spent on the index too, one row though it is.
+        if depth + 1 > MAX_DEPTH { return .None }
+        raised = one_row(sym(latex.inline_text(i))?)
+    }
+    let pad = spaces(carrel_core.layout.display_width(raised))
+    let bar = sym("$raised ${std.text.repeat("‾", r.width.to_u64())}")?
+    let sign = row_of([sym("$pad√")?, r])?
+    let baseline = bar.rows.len() + sign.baseline
+    .Some(stack([bar, sign], baseline))
+}
+
+priv fn script(
+    base: latex.MathExpr,
+    sub: Option<latex.MathExpr>,
+    sup: Option<latex.MathExpr>,
+    limits: bool,
+    depth: u64,
+) -> Option<MathBox> {
+    let b = lay(base, depth + 1)?
+    let boxes: Vec<MathBox> = []
+    let baseline: u64 = 0
+
+    if limits {
+        // A large operator has its limits above and below it.
+        if sup is .Some(s) {
+            boxes.push(lay(s, depth + 1)?)
+            baseline = boxes[0].rows.len()
+        }
+        boxes.push(b)
+        if sub is .Some(s) { boxes.push(lay(s, depth + 1)?) }
+        return .Some(stack(move boxes, baseline))
+    }
+
+    // The Unicode forms keep the expression one row tall.
+    let raised: Option<str> = if sup is .Some(s) { latex.raised(s) } else { .Some("") }
+    let lowered: Option<str> = if sub is .Some(s) { latex.lowered(s) } else { .Some("") }
+    if raised is .Some(up) {
+        if lowered is .Some(down) { return sym("${one_row(b)}$down$up") }
+    }
+
+    if sup is .Some(s) {
+        boxes.push(lay(s, depth + 1)?)
+        baseline = boxes[0].rows.len()
+    }
+    boxes.push(blank(0))
+    if sub is .Some(s) { boxes.push(lay(s, depth + 1)?) }
+    let scripts = stack(move boxes, baseline)
+    // The base level with the blank row between the two.
+    let lifted: Vec<MathBox> = []
+    for _ in 0..baseline { lifted.push(blank(b.width)) }
+    lifted.push(b)
+    row_of([stack(move lifted, baseline), scripts])
+}
+
+priv fn matrix(rows: [Vec<latex.MathExpr>], delim: latex.MatrixDelim, depth: u64) -> Option<MathBox> {
+    let laid: Vec<Vec<MathBox>> = Vec.with_capacity(rows.len)
+    let widths: Vec<u16> = []
+    for r in rows {
+        let cells: Vec<MathBox> = Vec.with_capacity(r.len())
+        for c in r {
+            let cell = lay(c, depth + 1)?
+            let at = cells.len()
+            if at == widths.len() { widths.push(cell.width) } else { widths[at] = std.num.max(widths[at], cell.width) }
+            cells.push(cell)
+        }
+        laid.push(cells)
+    }
+    let body: Vec<MathBox> = Vec.with_capacity(laid.len())
+    let height: u64 = 0
+    for r in move laid {
+        let pieces: Vec<MathBox> = []
+        let at: u64 = 0
+        for cell in move r {
+            if at > 0 { pieces.push(blank(1)) }
+            pieces.push(centered(move cell, widths[at]))
+            at += 1
+        }
+        if pieces.is_empty() { continue }
+        let line = row_of(pieces.view_of())?
+        height += line.rows.len()
+        body.push(line)
+    }
+    fence(stack(move body, height / 2), delim)
+}
+
+/// Stretched delimiters around a grid.
+priv fn fence(move grid: MathBox, delim: latex.MatrixDelim) -> Option<MathBox> {
+    let (left, right) = match delim {
+        .None => return .Some(grid)
+        .Bracket => (["⎡", "⎢", "⎣"], ["⎤", "⎥", "⎦"])
+        .Paren => (["⎛", "⎜", "⎝"], ["⎞", "⎟", "⎠"])
+        .Brace => (["⎧", "⎪", "⎩"], ["⎫", "⎪", "⎭"])
+    }
+    if grid.width > std.u16.MAX - 2 { return .None }
+    let high = grid.rows.len()
+    let rows: Vec<str> = Vec.with_capacity(high)
+    for i in 0..high {
+        let piece: u64 = if i == 0 { 0 } else if i + 1 == high { 2 } else { 1 }
+        rows.push("${left[piece]}${grid.rows[i]}${right[piece]}")
+    }
+    .Some(MathBox { rows: rows, baseline: grid.baseline, width: grid.width + 2 })
+}
+
+/// A box as one line, its rows joined by spaces.
+priv fn one_row(b: MathBox) -> str {
+    let all = std.text.join(b.rows, " ")
+    carrel.trim(all).to_owned()
+}
