@@ -1,0 +1,141 @@
+/// The ways a terminal shows a picture, and the choice between them: a port of
+/// ratatui-image 11.0.6 (MIT; see `notices/images.txt`).
+///
+/// A picture is drawn once for each size, into something that can be painted
+/// any number of times. Drawing is the slow part and needs no terminal, so it
+/// may be done on another thread; see `Pictures`.
+namespace images
+
+@derive(Copy, Eq, Show)
+pub enum Protocol { HalfBlocks, Kitty, Sixel, ITerm2 }
+
+/// What to draw with.
+@derive(Copy, Eq, Show)
+pub struct Picker {
+    pub protocol: Protocol,
+    /// Escapes go through tmux to the terminal outside it.
+    pub tmux: bool,
+    pub font: Font,
+}
+
+/// The choice that the environment suggests, `font` being the cell's size.
+///
+/// The terminal is never asked. An answer comes back through its input, and
+/// waiting for one once left a thread behind that ate every key pressed. So
+/// kitty's protocol and sixel, which nothing but an answer gives away, are
+/// drawn only where `Picker.protocol` is set to them.
+///
+/// `get` reads a variable, and gives `None` for one that is not text.
+pub fn Picker.from_env(font: Font, get: str -> Option<str>) -> Picker {
+    let term = get("TERM") ?? ""
+    let program = get("TERM_PROGRAM") ?? ""
+    let tmux = term.starts_with("tmux") || program == "tmux"
+    let outside = tmux && ((get("ITERM_SESSION_ID") ?? "") != "" || (get("WEZTERM_EXECUTABLE") ?? "") != "")
+    let known = false
+    for name in ["iTerm", "WezTerm", "mintty", "vscode", "Tabby", "Hyper", "rio", "Bobcat", "WarpTerminal"] {
+        if program.contains(name) { known = true }
+    }
+    if (get("LC_TERMINAL") ?? "").contains("iTerm") { known = true }
+    Picker { protocol: if outside || known { Protocol.ITerm2 } else { Protocol.HalfBlocks }, tmux, font }
+}
+
+/// The size of a cell, from a terminal's size in cells and in pixels; the usual
+/// one when either is unknown.
+pub fn font_of(columns: u16, rows: u16, width_px: u16, height_px: u16) -> Font {
+    if columns == 0 || rows == 0 || width_px == 0 || height_px == 0 { return USUAL_FONT }
+    // A size under a pixel would divide by zero.
+    Font { width: std.num.max(width_px / columns, 1), height: std.num.max(height_px / rows, 1) }
+}
+
+/// The protocol in use, in words for a person.
+pub fn Protocol.name(p: Protocol) -> str {
+    match p {
+        .Kitty => "kitty graphics",
+        .Sixel => "sixel graphics",
+        .ITerm2 => "iTerm2 graphics",
+        .HalfBlocks => "blocks of color — no graphics protocol selected",
+    }
+}
+
+/// A picture drawn at one size, ready to paint.
+pub struct Drawn { pub size: Cells, priv body: Body }
+
+priv enum Body {
+    Blocks(Vec<Block>),
+    /// Rows of placeholders; `transmit` is sent with the first painting, and
+    /// is empty from then on.
+    Kitty { id: u32, transmit: str },
+    /// The whole picture as one escape sequence.
+    Escape(str),
+}
+
+/// Draw `p` to cover `size` cells. `id` names the picture to a terminal that
+/// speaks kitty's protocol: one number to a picture, whatever its size.
+pub fn draw(p: Picture, picker: Picker, id: u32, size: Cells) -> Drawn {
+    let fit = into_cells(p, picker.font, size)
+    let body: Body = match picker.protocol {
+        .HalfBlocks => .Blocks(half_blocks(fit, size)),
+        .Kitty => .Kitty { id, transmit: kitty_transmit(fit, id, picker.tmux) },
+        .Sixel => .Escape(sixel_sequence(fit, size, picker.tmux)),
+        .ITerm2 => .Escape(iterm2_sequence(fit, size, picker.tmux)),
+    }
+    Drawn { size, body: move body }
+}
+
+/// Put the picture into `area`'s corner, giving the buffer the very cells that
+/// ratatui's would hold.
+pub fn Drawn.paint(mut d: Drawn, area: term.Rect, mut buf: term.Buffer) {
+    if area.is_empty() || d.size.width == 0 || d.size.height == 0 { return }
+    let size = d.size
+    let sent: Option<u32> = .None
+    match d.body {
+        .Blocks(blocks) => paint_blocks(blocks, size, area, mut buf),
+        .Kitty { id, transmit } => {
+            paint_kitty(id, transmit, size, area, mut buf)
+            sent = .Some(id)
+        },
+        // Part of an escape sequence cannot be shown.
+        .Escape(s) => if size.width <= area.width && size.height <= area.height {
+            own_cells(s, area, size.width, size.height, mut buf)
+        },
+    }
+    // The terminal keeps the picture from here on.
+    if sent is .Some(id) { d.body = .Kitty { id, transmit: "" } }
+}
+
+/// Nothing, of no size.
+fn no_drawing() -> Drawn { Drawn { size: NO_CELLS, body: .Blocks([]) } }
+
+/// Write `s` in the first cell and keep the rest from being written over: the
+/// picture lies there.
+fn own_cells(s: view str, area: term.Rect, w: u16, h: u16, mut buf: term.Buffer) {
+    for y in 0u16..h {
+        for x in 0u16..w {
+            if x == 0 && y == 0 {
+                buf.set_symbol(area.x, area.y, s)
+                // One column wide to the diff, whatever the text measures.
+                buf.set_diff(area.x, area.y, .ForcedWidth(1))
+            } else {
+                buf.set_diff(area.x + x, area.y + y, .Skip)
+            }
+        }
+    }
+}
+
+/// How an escape sequence starts, how an escape is written inside it, and how
+/// it ends: tmux hands on what is wrapped for it, with every escape doubled.
+fn wrapping(tmux: bool) -> (str, str, str) {
+    if tmux { ("\u{1B}Ptmux;", "\u{1B}\u{1B}", "\u{1B}\\") } else { ("", "\u{1B}", "") }
+}
+
+/// Blank the cells first: a transparent picture would show what was there. Each
+/// row is erased and stepped down from, and then the cursor goes back up.
+/// WezTerm lacks the sequence that erases a rectangle.
+fn clear_area(mut o: std.bytes.Bytes, escape: str, w: u16, h: u16) {
+    if h == 1 {
+        o.push_str("$escape[${w}X")
+        return
+    }
+    for _ in 0..h { o.push_str("$escape[${w}X$escape[1B") }
+    o.push_str("$escape[${h}A")
+}

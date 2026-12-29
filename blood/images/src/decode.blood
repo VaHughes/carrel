@@ -1,0 +1,5 @@
+namespace images
+
+pub fn decode(file: [u8], left: () -> bool) -> Picture fails { Refused } {
+    fail Refused.Because("")
+}

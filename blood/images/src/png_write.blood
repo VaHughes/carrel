@@ -1,0 +1,272 @@
+/// The one PNG file the program writes: the picture an iTerm2 sequence carries.
+///
+/// A port of the fast path of the `png` crate 0.18.1 and of `fdeflate` 0.3.7
+/// (both MIT OR Apache-2.0; see `notices/images.txt`): each row takes the
+/// filter that leaves the smallest numbers, and the result is coded with one
+/// code fixed for all pictures, in which only runs of zeros are matched. The
+/// bytes are the crate's, so a terminal is sent what it was sent before.
+namespace images
+
+/// Bits of the code for each literal and length.
+priv const LENGTHS: [u8; 286] = [
+    2, 3, 4, 5, 5, 6, 6, 7, 7, 7, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 11, 11, 11, 11, 11, 11, 11,
+    11, 11, 11, 10, 11, 10, 10, 10, 10, 10, 10, 10, 10, 10, 9, 9, 9, 9, 9, 8, 9, 8, 8, 8, 8, 8, 7,
+    7, 7, 6, 6, 6, 5, 4, 3, 12, 12, 12, 9, 9, 11, 10, 11, 11, 10, 11, 11, 11, 11, 11, 11, 12, 11,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 9,
+]
+
+/// The stream's first bytes, which say what `LENGTHS` says. 5 bits follow them.
+priv const HEADER: [u8; 53] = [
+    120, 1, 237, 192, 3, 160, 36, 89, 150, 198, 241, 255, 119, 238, 141, 200, 204, 167, 114, 75, 99, 174,
+    109, 219, 182, 109, 219, 182, 109, 219, 182, 109, 105, 140, 158, 150, 74, 175, 158, 50, 51, 34, 238,
+    249, 118, 183, 106, 122, 166, 135, 59, 107, 213,
+]
+
+/// Codes with their bits in the order they are written.
+priv fn codes() -> Vec<u64> {
+    let out = Vec.filled(286, 0u64)
+    let code: u64 = 0
+    for len in 1u8..13 {
+        for i in 0..286 {
+            if LENGTHS[i] == len {
+                let turned: u64 = 0
+                for b in 0..len.to_u64() { if (code >> b) & 1 == 1 { turned |= 1 << (len.to_u64() - 1 - b) } }
+                out[i] = turned
+                code += 1
+            }
+        }
+        code <<= 1
+    }
+    out
+}
+
+priv struct Bits { out: Vec<u8>, held: u64, count: u64, codes: Vec<u64> }
+
+@inline
+priv fn Bits.put(mut b: Bits, bits: u64, n: u64) {
+    b.held |= bits << b.count
+    b.count += n
+    while b.count >= 8 {
+        b.out.push((b.held & 255).to_u8())
+        b.held >>= 8
+        b.count -= 8
+    }
+}
+
+@inline
+priv fn Bits.symbol(mut b: Bits, s: u64) {
+    let code = b.codes[s]
+    b.put(code, LENGTHS[s].to_u64())
+}
+
+/// A run of zeros: one as itself, and the rest as copies of the byte before.
+priv fn Bits.zeros(mut b: Bits, run: u64) {
+    b.symbol(0)
+    let left = run - 1
+    while left >= 258 {
+        b.symbol(285)
+        b.put(0, 1)
+        left -= 258
+    }
+    if left > 4 {
+        // Length symbols come four to each count of extra bits.
+        let over = left - 3
+        let extra: u64 = if over < 8 { 0 } else { 61 - over.leading_zeros() }
+        b.symbol(257 + extra * 4 + (over >> extra))
+        b.put(over & ((1 << extra) - 1), extra + 1)
+    } else {
+        for _ in 0..left { b.symbol(0) }
+    }
+}
+
+/// One row. Zeros are looked for eight bytes at a time, as the crate does, so
+/// that which ones make a run is as there.
+priv fn Bits.row(mut b: Bits, d: [u8]) {
+    let whole = d.len() / 8 * 8
+    let run: u64 = 0
+    let at: u64 = 0
+    while at < whole {
+        let c = d[at..at + 8]
+        at += 8
+        let first: u64 = 0
+        while first < 8 && c[first] == 0 { first += 1 }
+        if first == 8 {
+            run += 8
+            continue
+        }
+        let from: u64 = 0
+        if run > 0 {
+            b.zeros(run + first)
+            run = 0
+            from = first
+        }
+        let last: u64 = 8
+        while c[last - 1] == 0 { last -= 1 }
+        for i in from..last { b.symbol(c[i].to_u64()) }
+        run = 8 - last
+    }
+    if run > 0 { b.zeros(run) }
+    for i in whole..d.len() { b.symbol(d[i].to_u64()) }
+}
+
+/// The predictor of the fifth filter as `fpnge` has it, which is the usual one.
+@inline
+priv fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let pa = if b > c { b - c } else { c - b }
+    let pb = if a > c { a - c } else { c - a }
+    let pc = if (a < c) == (c < b) { if pa > pb { pa - pb } else { pb - pa } } else { 255 }
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// How far a filtered byte is from zero.
+@inline
+priv fn size(v: u8) -> u64 { if v < 128 { v.to_u64() } else { 256 - v.to_u64() } }
+
+/// Filter a row, and say what it comes to.
+priv fn filter(kind: u8, bpp: u64, above: [u8], row: [u8], mut out: Vec<u8>) -> u64 {
+    let n = row.len()
+    let sum: u64 = 0
+    match kind {
+        1 => {
+            for i in 0..bpp { out[i + 1] = row[i] }
+            for i in bpp..n { out[i + 1] = row[i].wrapping_sub(row[i - bpp]) }
+        },
+        2 => for i in 0..n { out[i + 1] = row[i].wrapping_sub(above[i]) },
+        3 => {
+            for i in 0..bpp { out[i + 1] = row[i].wrapping_sub(above[i] / 2) }
+            for i in bpp..n {
+                out[i + 1] = row[i].wrapping_sub(((row[i - bpp].to_u32() + above[i].to_u32()) / 2).to_u8())
+            }
+        },
+        _ => {
+            for i in 0..bpp { out[i + 1] = row[i].wrapping_sub(paeth(0, above[i], 0)) }
+            for i in bpp..n {
+                out[i + 1] = row[i].wrapping_sub(paeth(row[i - bpp], above[i], above[i - bpp]))
+            }
+        },
+    }
+    for i in 1..n + 1 { sum += size(out[i]) }
+    out[0] = kind
+    sum
+}
+
+/// The filter with the smallest sum, the later one where two are the same.
+priv fn best_filter(bpp: u64, above: [u8], row: [u8], mut out: Vec<u8>) {
+    let least = 0xffffffffffffffffu64
+    let best = 0u8
+    for k in [2u8, 1, 3, 4] {
+        let cost = filter(k, bpp, above, row, mut out)
+        if cost <= least {
+            least = cost
+            best = k
+            if cost == 0 { return }
+        }
+    }
+    if best != 4 { let _ = filter(best, bpp, above, row, mut out) }
+}
+
+priv fn push32(mut out: Vec<u8>, v: u32) {
+    for s in [24u32, 16, 8, 0] { out.push(((v >> s) & 255).to_u8()) }
+}
+
+priv fn chunk(mut out: Vec<u8>, kind: str, d: [u8]) {
+    push32(mut out, d.len().to_u32())
+    let from = out.len()
+    out.push_bytes(std.bytes.of_str(kind).view_of())
+    out.push_bytes(d)
+    let crc = std.hash.crc32(out.view_of()[from..])
+    push32(mut out, crc)
+}
+
+/// What the stream comes to with no compression, by the crate's own reckoning.
+priv fn stored_size(raw: u64) -> u64 { raw.saturating_sub(1) / 65535 * 65540 + raw % 65535 + 11 }
+
+/// The rows as they are, unfiltered and in blocks of the most a block holds.
+priv fn stored(d: [u8], row: u64) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.with_capacity(d.len() + d.len() / row)
+    let at: u64 = 0
+    while at < d.len() {
+        raw.push(0)
+        raw.push_bytes(d[at..at + row])
+        at += row
+    }
+    let out: Vec<u8> = Vec.with_capacity(stored_size(raw.len()) + 5)
+    out.push(0x78)
+    out.push(1)
+    let from: u64 = 0
+    loop {
+        let n = std.num.min(raw.len() - from, 65535)
+        let last = from + n == raw.len()
+        out.push(if last { 1 } else { 0 })
+        for v in [n, 65535 - n] {
+            out.push((v & 255).to_u8())
+            out.push((v >> 8).to_u8())
+        }
+        out.push_bytes(raw.view_of()[from..from + n])
+        from += n
+        if last { break }
+    }
+    push32(mut out, std.compress.deflate.adler32(raw.view_of()))
+    out
+}
+
+priv fn squeezed(d: [u8], row: u64, bpp: u64) -> Vec<u8> {
+    let b = Bits { out: Vec.with_capacity(d.len() / 4 + 64), held: 0, count: 0, codes: codes() }
+    b.out.push_bytes(HEADER[..])
+    b.put(15, 5)
+    let none = Vec.filled(row, 0u8)
+    let line = Vec.filled(row + 1, 0u8)
+    let sum: u32 = 1
+    let at: u64 = 0
+    while at < d.len() {
+        let above = if at == 0 { none.view_of() } else { d[at - row..at] }
+        best_filter(bpp, above, d[at..at + row], mut line)
+        sum = std.compress.deflate.adler32_from(sum, line.view_of())
+        b.row(line.view_of())
+        at += row
+    }
+    b.symbol(256)
+    if b.count > 0 { b.put(0, 8 - b.count) }
+    push32(mut b.out, sum)
+    let Bits { out, .. } = b
+    out
+}
+
+/// A PNG file of the picture, in its own color.
+fn png_file(p: Picture) -> Vec<u8> {
+    let bpp = p.color.bytes()
+    let row = p.width.to_u64() * bpp
+    // The file has the high byte first.
+    let turned: Vec<u8> = if p.color.is_wide() {
+        let t = p.data.clone()
+        for i in 0..t.len() / 2 {
+            t[i * 2] = p.data[i * 2 + 1]
+            t[i * 2 + 1] = p.data[i * 2]
+        }
+        t
+    } else { [] }
+    let d = if p.color.is_wide() { turned.view_of() } else { p.data.view_of() }
+    let z = squeezed(d, row, bpp)
+    if z.len() > stored_size((row + 1) * p.height.to_u64()) { z = stored(d, row) }
+
+    let out: Vec<u8> = Vec.with_capacity(z.len() + 64)
+    out.push_bytes([137u8, 80, 78, 71, 13, 10, 26, 10][..])
+    let head: Vec<u8> = []
+    push32(mut head, p.width)
+    push32(mut head, p.height)
+    head.push(if p.color.is_wide() { 16 } else { 8 })
+    head.push(match p.color.channels() { 1 => 0, 2 => 4, 3 => 2, _ => 6 })
+    for _ in 0..3 { head.push(0) }
+    chunk(mut out, "IHDR", head.view_of())
+    chunk(mut out, "IDAT", z.view_of())
+    chunk(mut out, "IEND", d[..0])
+    out
+}

@@ -1,0 +1,242 @@
+/// Changing a picture's size, to the very pixels that the `image` crate 0.25.10
+/// gives (MIT OR Apache-2.0; see `notices/images.txt`): `imageops::thumbnail`, and
+/// `imageops::resize` with its nearest and triangle filters.
+///
+/// All arithmetic is `f32` where the crate's is, in the crate's order.
+namespace images
+
+/// The size nearest `most_w` by `most_h` with the picture's proportions.
+fn fitted(w: u32, h: u32, most_w: u32, most_h: u32) -> (u32, u32) {
+    let (fw, fh) = (w.to_f64(), h.to_f64())
+    let ratio = std.num.min(most_w.to_f64() / fw, most_h.to_f64() / fh)
+    let nw = std.num.max(std.f64.round(fw * ratio).to_u64(), 1)
+    let nh = std.num.max(std.f64.round(fh * ratio).to_u64(), 1)
+    let top = std.u32.MAX.to_u64()
+    if nw > top {
+        (std.u32.MAX, std.num.max(std.f64.round(fh * (top.to_f64() / fw)).to_u32(), 1))
+    } else if nh > top {
+        (std.num.max(std.f64.round(fw * (top.to_f64() / fh)).to_u32(), 1), std.u32.MAX)
+    } else {
+        (nw.to_u32(), nh.to_u32())
+    }
+}
+
+/// Shrink a picture wider than `most` to that width, proportions kept; `None`
+/// when it is no wider.
+///
+/// The box filter of `thumbnail` and not a finer one: it costs a tenth on an
+/// 8,000-pixel image, and the result is headed for half blocks or a terminal's
+/// own scaler anyway.
+pub fn fit_width(p: Picture, most: u32) -> Option<Picture> {
+    let w = std.num.max(most, 1)
+    if p.width <= w { return .None }
+    let (nw, nh) = fitted(p.width, p.height, w, std.u32.MAX)
+    .Some(thumbnail(p, nw, nh))
+}
+
+/// Where one output pixel's block of input starts and ends, and the fraction
+/// used when it is empty.
+@derive(Copy)
+priv struct Span { from: u64, to: u64, fract: f32 }
+
+priv fn span(i: u32, ratio: f32, size: u32) -> Span {
+    let lo = i.to_f32() * ratio
+    let hi = lo + ratio
+    let from = std.num.min(std.f32.ceil(lo).to_u32(), size - 1)
+    let to = std.num.clamp(std.f32.ceil(hi).to_u32(), from, size)
+    Span { from: from.to_u64(), to: to.to_u64(), fract: ((lo - std.f32.trunc(lo)) + (hi - std.f32.trunc(hi))) / 2.0f32 }
+}
+
+@inline
+priv fn sample(d: [u8], i: u64, wide: bool) -> u32 {
+    if wide { sample16(d, i * 2) } else { d[i].to_u32() }
+}
+
+@inline
+priv fn put(mut d: Vec<u8>, i: u64, v: u32, wide: bool) {
+    if wide {
+        d[i * 2] = v.to_u8()
+        d[i * 2 + 1] = (v >> 8).to_u8()
+    } else {
+        d[i] = v.to_u8()
+    }
+}
+
+/// The average of the block of pixels that each output pixel covers. Only for
+/// making a picture smaller.
+fn thumbnail(p: Picture, nw: u32, nh: u32) -> Picture {
+    let out = Picture.blank(p.color, nw, nh)
+    if p.width == 0 || p.height == 0 { return out }
+    let n = p.color.channels()
+    let wide = p.color.is_wide()
+    let row = p.width.to_u64() * n
+    let d = p.data.view_of()
+    let across: Vec<Span> = []
+    let xr = p.width.to_f32() / nw.to_f32()
+    let yr = p.height.to_f32() / nh.to_f32()
+    for x in 0..nw { across.push(span(x, xr, p.width)) }
+    let at: u64 = 0
+    for y in 0..nh {
+        let v = span(y, yr, p.height)
+        for h in across {
+            for c in 0..n {
+                let got = if v.from != v.to && h.from != h.to {
+                    block(d, wide, row, n, c, h, v)
+                } else {
+                    between(d, wide, row, n, c, h, v, p.width.to_u64(), p.height.to_u64())
+                }
+                put(mut out.data, at, got, wide)
+                at += 1
+            }
+        }
+    }
+    out
+}
+
+/// Sums are of 32 bits, as the crate's are. 16-bit samples would pass that in a
+/// block of 65,537 pixels, and no picture here is shrunk so far.
+@inline
+priv fn block(d: [u8], wide: bool, row: u64, n: u64, c: u64, h: Span, v: Span) -> u32 {
+    let sum: u32 = 0
+    for y in v.from..v.to {
+        for x in h.from..h.to { sum = sum.wrapping_add(sample(d, y * row + x * n + c, wide)) }
+    }
+    let k = ((h.to - h.from) * (v.to - v.from)).to_u32()
+    sum.wrapping_add(k / 2) / k
+}
+
+/// The sample at a column and row, or at the last there is.
+priv fn corner(d: [u8], wide: bool, row: u64, n: u64, c: u64, x: u64, y: u64, w: u64, tall: u64) -> u32 {
+    sample(d, std.num.min(y, tall - 1) * row + std.num.min(x, w - 1) * n + c, wide)
+}
+
+/// A pixel whose block holds no whole column or row: a mix of its neighbors.
+/// The crate comes here only when sizes are near enough to round badly.
+@cold
+priv fn between(d: [u8], wide: bool, row: u64, n: u64, c: u64, h: Span, v: Span, w: u64, tall: u64) -> u32 {
+    let left = std.num.max(h.to, 1) - 1
+    let low = std.num.max(v.to, 1) - 1
+    let r: f32 = if v.from != v.to {
+        let (a, b): (u32, u32) = (0, 0)
+        for y in v.from..v.to {
+            a = a.wrapping_add(corner(d, wide, row, n, c, left, y, w, tall))
+            b = b.wrapping_add(corner(d, wide, row, n, c, left + 1, y, w, tall))
+        }
+        let k = (v.to - v.from).to_f32()
+        ((1.0f32 - h.fract) / k) * a.to_f32() + (h.fract / k) * b.to_f32()
+    } else if h.from != h.to {
+        let (a, b): (u32, u32) = (0, 0)
+        for x in h.from..h.to {
+            a = a.wrapping_add(corner(d, wide, row, n, c, x, low, w, tall))
+            b = b.wrapping_add(corner(d, wide, row, n, c, x, low + 1, w, tall))
+        }
+        let k = (h.to - h.from).to_f32()
+        ((1.0f32 - v.fract) / k) * a.to_f32() + (v.fract / k) * b.to_f32()
+    } else {
+        let (fv, fh) = (v.fract, h.fract)
+        (1.0f32 - fv) * fh * corner(d, wide, row, n, c, left + 1, low, w, tall).to_f32() + fv * fh * corner(d, wide, row, n, c, left + 1, low + 1, w, tall).to_f32()
+            + (1.0f32 - fv) * (1.0f32 - fh) * corner(d, wide, row, n, c, left, low, w, tall).to_f32()
+            + fv * (1.0f32 - fh) * corner(d, wide, row, n, c, left, low + 1, w, tall).to_f32()
+    }
+    r.to_u32()
+}
+
+/// The input pixel whose middle is nearest to each output pixel's.
+priv fn nearest_of(size: u32, new: u32) -> Vec<u64> {
+    let ratio = size.to_f32() / new.to_f32()
+    let out: Vec<u64> = []
+    for i in 0..new {
+        out.push(std.num.min(std.f32.floor((i.to_f32() + 0.5f32) * ratio).to_u64(), size.to_u64() - 1))
+    }
+    out
+}
+
+/// Exactly this size, each pixel the nearest one.
+fn nearest(p: Picture, nw: u32, nh: u32) -> Picture {
+    let size = p.color.bytes()
+    let row = p.width.to_u64() * size
+    let xs = nearest_of(p.width, nw)
+    let ys = nearest_of(p.height, nh)
+    let d = p.data.view_of()
+    let out: Vec<u8> = Vec.with_capacity(nw.to_u64() * nh.to_u64() * size)
+    for y in ys {
+        let line = d[y * row..(y + 1) * row]
+        if nw == p.width {
+            out.push_bytes(line)
+        } else {
+            for x in xs {
+                for b in line[x * size..(x + 1) * size] { out.push(b) }
+            }
+        }
+    }
+    Picture { color: p.color, width: nw, height: nh, data: out }
+}
+
+/// Which input an output pixel is made of, and how much of each: `weights`
+/// from `first`.
+priv struct Tent { from: u64, first: u64, count: u64 }
+
+priv fn tents(size: u32, new: u32, mut weights: Vec<f32>) -> Vec<Tent> {
+    let ratio = size.to_f32() / new.to_f32()
+    let wide = if ratio < 1.0f32 { 1.0f32 } else { ratio }
+    let out: Vec<Tent> = []
+    for i in 0..new {
+        let mid = (i.to_f32() + 0.5f32) * ratio
+        let from = std.num.clamp(std.f32.floor(mid - wide).to_i64(), 0, size.to_i64() - 1)
+        let to = std.num.clamp(std.f32.ceil(mid + wide).to_i64(), from + 1, size.to_i64())
+        let at = mid - 0.5f32
+        let first = weights.len()
+        let sum: f32 = 0.0f32
+        for k in from..to {
+            let far = std.f32.abs((k.to_f32() - at) / wide)
+            let w = if far < 1.0f32 { 1.0f32 - far } else { 0.0f32 }
+            weights.push(w)
+            sum += w
+        }
+        for k in first..weights.len() { weights[k] = weights[k] / sum }
+        out.push(Tent { from: from.to_u64(), first, count: (to - from).to_u64() })
+    }
+    out
+}
+
+/// Exactly this size through the triangle filter: rows first, then columns.
+fn triangle(p: Picture, nw: u32, nh: u32) -> Picture {
+    if (nw, nh) == (p.width, p.height) { return p.clone() }
+    let n = p.color.channels()
+    let wide = p.color.is_wide()
+    let row = p.width.to_u64() * n
+    let d = p.data.view_of()
+    let out = Picture.blank(p.color, nw, nh)
+    let down: Vec<f32> = []
+    let across: Vec<f32> = []
+    let ys = tents(p.height, nh, mut down)
+    let xs = tents(p.width, nw, mut across)
+    let most = if wide { 65535.0f32 } else { 255.0f32 }
+    let line: Vec<f32> = Vec.filled(row, 0.0f32)
+    let at: u64 = 0
+    for t in ys {
+        for i in 0..line.len() { line[i] = 0.0f32 }
+        for k in 0..t.count {
+            add_row(mut line, d, (t.from + k) * row, down[t.first + k], wide)
+        }
+        for x in xs {
+            for c in 0..n {
+                let sum: f32 = 0.0f32
+                for k in 0..x.count { sum += line[(x.from + k) * n + c] * across[x.first + k] }
+                put(mut out.data, at, std.f32.round(std.num.clamp(sum, 0.0f32, most)).to_u32(), wide)
+                at += 1
+            }
+        }
+    }
+    out
+}
+
+priv fn add_row(mut line: [f32], d: [u8], from: u64, w: f32, wide: bool) {
+    if wide {
+        let src = d[from * 2..(from + line.len) * 2]
+        for i in 0..line.len { line[i] = line[i] + sample16(src, i * 2).to_f32() * w }
+    } else {
+        let src = d[from..from + line.len]
+        for i in 0..line.len { line[i] = line[i] + src[i].to_f32() * w }
+    }
+}

@@ -1,0 +1,191 @@
+// Pictures and their cells, spelled the way `tools/oracle` spells the Rust's.
+// The oracle's program is built from this file too, which is why its functions
+// are public.
+namespace images
+
+fn fnv(b: [u8]) -> str {
+    let h: u64 = 0xcbf29ce484222325
+    for x in b { h = (h ^ x.to_u64()).wrapping_mul(0x100000001b3) }
+    std.text.fmt_hex_u64(h, 16)
+}
+
+fn show(p: Picture) -> str { "${color_name(p.color)} ${p.width} ${p.height} ${fnv(p.data)}" }
+
+priv fn color_name(c: Color) -> str {
+    match c {
+        .L8 => "L8", .La8 => "La8", .Rgb8 => "Rgb8", .Rgba8 => "Rgba8",
+        .L16 => "L16", .La16 => "La16", .Rgb16 => "Rgb16", .Rgba16 => "Rgba16",
+    }
+}
+
+/// The records of a pack: a length in 4 bytes, then so many bytes.
+pub fn oracle_records(pack: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < pack.len {
+        let n = pack[i].to_u64() | (pack[i + 1].to_u64() << 8) | (pack[i + 2].to_u64() << 16) | (pack[i + 3].to_u64() << 24)
+        out.push((i + 4, i + 4 + n))
+        i += 4 + n
+    }
+    out
+}
+
+/// What a file decodes to, or why not.
+pub fn oracle_decode(file: [u8]) -> str {
+    match try decode(file, { => false }) {
+        .Ok(p) => "ok ${show(p)}\n",
+        .Err(.Because(why)) => "err ${std.text.replace(why, "\n", "\\n")}\n",
+        .Err(.Left) => "left\n",
+    }
+}
+
+/// An image both sides make alike: see `made` in the Rust.
+pub fn oracle_made(color: str, form: u64, w: u64, h: u64, seed: u64) -> Picture {
+    let kind = match color {
+        "L8" => Color.L8, "La8" => Color.La8, "Rgb8" => Color.Rgb8, "Rgba8" => Color.Rgba8,
+        "L16" => Color.L16, "La16" => Color.La16, "Rgb16" => Color.Rgb16, _ => Color.Rgba16,
+    }
+    let n = kind.channels()
+    let data: Vec<u8> = []
+    let s = seed
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..n {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let r = (s >> 48) & 0xFFFF
+                let a = kind.has_alpha() && c == n - 1
+                let v = match form {
+                    0 => r,
+                    1 => if a { (x * 11 + y) * 181 } else { (x * 3 + y * 5 + c * 70) * 257 },
+                    2 => blocky(x, y, c, seed, a),
+                    _ => if !a { r } else if r & 3 == 0 { 0 } else if r & 3 == 1 { 0x7F7F } else if r & 3 == 2 { 0x8080 } else { 0xFFFF },
+                }
+                if kind.is_wide() { data.push(v.to_u8()) }
+                data.push((v >> 8).to_u8())
+            }
+        }
+    }
+    Picture { color: kind, width: w.to_u32(), height: h.to_u32(), data }
+}
+
+priv fn blocky(x: u64, y: u64, c: u64, seed: u64, alpha: bool) -> u64 {
+    let k = (x / 9 * 7919 + y / 9 * 104729 + c * 1299709 + seed).wrapping_mul(0x9E3779B97F4A7C15)
+    if alpha { if k >> 63 == 1 { 65535 } else { 0 } } else { k >> 48 }
+}
+
+priv fn push_color(mut o: std.bytes.Bytes, c: term.Color) {
+    match c {
+        .Reset => o.push_str("r"),
+        .Rgb { r, g, b } => {
+            o.push_byte('#')
+            for x in [r, g, b] { o.push_hex(x.to_u64(), 2, .Lower) }
+        },
+        .Indexed(i) => o.push_str("i$i"),
+        _ => o.push_str("n"),
+    }
+    o.push_byte('|')
+}
+
+fn cells(b: term.Buffer) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    for y in 0u16..b.area.height {
+        for x in 0u16..b.area.width {
+            if b.cell(x, y) is .Some(c) {
+                o.push_str(c.symbol)
+                o.push_byte('|')
+                push_color(mut o, c.fg)
+                push_color(mut o, c.bg)
+                push_color(mut o, c.underline_color)
+                o.push_str("${c.modifier.bits}|")
+                match c.diff {
+                    .Compare => o.push_str("-\n"),
+                    .Skip => o.push_str("s\n"),
+                    .AlwaysUpdate => o.push_str("a\n"),
+                    .ForcedWidth(n) => o.push_str("w$n\n"),
+                }
+            }
+        }
+    }
+    o
+}
+
+/// A buffer that already holds something, so that what is left alone shows.
+fn ground(w: u16, h: u16) -> term.Buffer {
+    let b = term.Buffer.empty(term.Rect.new(0, 0, w, h))
+    for y in 0u16..h {
+        for x in 0u16..w {
+            let k = (x + y) % 3
+            b.set_symbol(x, y, if k == 0 { "a" } else if k == 1 { "b" } else { "é" })
+            b.set_cell_style(x, y, term.Style {
+                fg: .Some(.Indexed((x % 7).to_u8())), bg: .Some(term.rgb(y.to_u8(), 1, 2)), add_modifier: term.BOLD,
+            })
+        }
+    }
+    b
+}
+
+/// Run a script of pictures, sizes and paintings: see `ops` in the Rust.
+pub fn oracle_ops(script: str, pack: [u8], mut o: std.bytes.Bytes) {
+    let files = oracle_records(pack)
+    let img = Picture.blank(.Rgb8, 1, 1)
+    let slot = Slot.new(move img.clone(), Picker { protocol: .HalfBlocks, tmux: false, font: USUAL_FONT }, 0)
+    for line in script.split("\n") {
+        let f = line.split(" ")
+        let n: Vec<u32> = []
+        for x in f { n.push(((try std.text.parse_u64(x)).ok() ?? 0).to_u32()) }
+        match f[0] {
+            "I" => {
+                img = oracle_made(f[1], n[2].to_u64(), n[3].to_u64(), n[4].to_u64(), n[5].to_u64())
+                o.push_str("${show(img)}\n")
+            },
+            "F" => match try decode(pack[files[n[1].to_u64()].0..files[n[1].to_u64()].1], { => false }) {
+                .Ok(p) => {
+                    o.push_str("${show(p)}\n")
+                    img = p
+                },
+                .Err(.Because(why)) => o.push_str("err $why\n"),
+                .Err(.Left) => o.push_str("left\n"),
+            },
+            "T" => o.push_str("${show(fit_width(img, n[1]) ?? img.clone())}\n"),
+            "R" => {
+                let r = if (n[1], n[2]) == (img.width, img.height) { img.clone() } else if f[3] == "n" { nearest(img, n[1], n[2]) } else { triangle(img, n[1], n[2]) }
+                o.push_str("${show(r)}\n")
+            },
+            "8" => o.push_str("${fnv(img.to_rgb8())} ${fnv(img.to_rgba8())}\n"),
+            "P" => {
+                let protocol = match f[1] { "half" => Protocol.HalfBlocks, "sixel" => Protocol.Sixel, "iterm" => Protocol.ITerm2, _ => Protocol.Kitty }
+                let picker = Picker { protocol, tmux: n[2] == 1, font: Font { width: n[4].to_u16(), height: n[5].to_u16() } }
+                slot = Slot.new(move img.clone(), picker, n[3])
+                o.push_str("P\n")
+            },
+            "D" | "V" => {
+                let b = ground(n[1].to_u16(), n[2].to_u16())
+                slot.paint(term.Rect.new(n[3].to_u16(), n[4].to_u16(), n[5].to_u16(), n[6].to_u16()), mut b)
+                let c = cells(b)
+                if f[0] == "V" {
+                    o.push_bytes(c.view_of())
+                    o.push_byte('\n')
+                } else {
+                    o.push_str("${c.len()} ${fnv(c.view_of())}\n")
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Which protocol an environment chooses: `NAME=value` parts split on 0x1F.
+pub fn oracle_choice(line: str) -> str {
+    let env: Vec<(str, str)> = []
+    for kv in line.split("\u{1F}") {
+        let at = std.text.find_byte_in(kv, 0, kv.len(), '=')
+        if at < kv.len() { env.push((kv[0..at].clone(), kv[at + 1..].clone())) }
+    }
+    let p = Picker.from_env(USUAL_FONT, { name =>
+        let got: Option<str> = .None
+        for (k, v) in env { if k == name { got = .Some(v.clone()) } }
+        got
+    })
+    let name = match p.protocol { .HalfBlocks => "Halfblocks", .ITerm2 => "Iterm2", .Kitty => "Kitty", .Sixel => "Sixel" }
+    "$name ${p.tmux && p.protocol == .ITerm2}\n"
+}
