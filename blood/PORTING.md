@@ -24,6 +24,17 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - Closures passed down cannot be stored and cannot name failures.
 - Rust's saturating arithmetic must be written out: `+` and `-` trap.
 - Integer conversions wrap silently, so clamp first.
+- No file embedding: put data in `r##".."##` constants written by a script.
+- `const X = f()` runs at compile time and stops at 64 MiB. There are no lazy
+  statics: build a table once in the program and lend it.
+- `priv fn T.f` is visible in its own file only; tests need a free function.
+- Array lengths are written as numbers, not constants.
+- `std.text.trim` strips ASCII white space only. `lower` maps one character to
+  one (`İ` differs from Rust). `eq_fold` folds Unicode (`ſ` equals `s`).
+- Unicode tables are 18.0, newer than this Rust's, so `is_alphabetic` accepts
+  more code points.
+- `for x in s[a..b].split(..)` inside a loop can fail with `view_escapes`; own
+  the text first.
 
 ## Ledger
 

@@ -1,0 +1,9 @@
+[package]
+name = "hyphen-oracle"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+carrel-core = { path = "../../../../crates/carrel-core" }
+[profile.release]
+opt-level = 3

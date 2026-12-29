@@ -1,0 +1,6 @@
+target/
+src/hyphen/
+Cargo.lock
+words.tsv
+words.rust
+kinds.txt
