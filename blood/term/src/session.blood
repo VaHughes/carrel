@@ -2,11 +2,12 @@
 /// it back.
 namespace term
 
-/// Sent on the way in, and on the way out whatever the way out is.
+/// Sent on the way in, and on the way out whatever the way out is. The end of an
+/// update may also end a frame that a signal cut short.
 priv fn enter(mouse: bool) -> str {
     if mouse { "$ALT_SCREEN_ON$MOUSE_ON" } else { ALT_SCREEN_ON.clone() }
 }
-priv fn leave() -> str { "$SYNC_OFF$MOUSE_OFF$PASTE_OFF$CURSOR_ON$ALT_SCREEN_OFF" }
+priv fn leave() -> str { "$SYNC_ON$MOUSE_OFF$PASTE_OFF$CURSOR_ON$ALT_SCREEN_OFF$SYNC_OFF" }
 
 @derive(Copy, Eq, Show)
 pub struct Size { pub cols: u16, pub rows: u16 }
@@ -27,6 +28,8 @@ pub linear struct Session {
     priv owned: bool,
     priv poll: std.sys.Poller,
     priv quit: std.sys.SignalWatcher,
+    /// Readable after SIGWINCH; -1 where there is no such thing.
+    priv sized: i32,
     priv decoder: Decoder,
     priv size: Size,
 }
@@ -44,10 +47,11 @@ pub enum Wake {
 
 const KEYS: std.sys.Token = std.sys.Token { raw: 1 }
 const QUIT: std.sys.Token = std.sys.Token { raw: 2 }
+const SIZED: std.sys.Token = std.sys.Token { raw: 3 }
 /// The bytes one read may bring, as in crossterm.
 const CHUNK: u64 = 1024
-/// How often the size is looked at while nothing comes in: Blood has no way to
-/// be told of SIGWINCH.
+/// How often the size is looked at while nothing comes in, where nothing tells of
+/// SIGWINCH.
 const LOOK_NS: u64 = 50_000_000
 /// 128 and SIGHUP, and SIGQUIT.
 const HUNG_UP: u8 = 129
@@ -57,10 +61,41 @@ priv fn os_error(what: str) -> std.sys.IoError {
     std.sys.IoError { kind: .Other { code: 0 }, path: what.clone() }
 }
 
+/// The set of SIGWINCH alone.
+priv fn just_winch() -> std.sys.SigSet {
+    let words = [0u64; 16]
+    words[0] = 1u64 << (std.os.SIGWINCH - 1).to_u64()
+    std.sys.SigSet { words: words }
+}
+
+/// Hold back SIGWINCH, for a session to read. A thread that does not hold it
+/// back would take it and drop it, so this comes before the first is started;
+/// they do as the thread that starts them.
+pub fn hold_size_signals() needs { std.sys.ProcSys } {
+    if !std.os.linux() { return }
+    let set = just_winch()
+    let old = std.sys.SigSet { words: [0u64; 16] }
+    // SIG_BLOCK.
+    let _ = std.sys.ProcSys.sigmask(0, mut set, mut old)
+}
+
+/// A descriptor that tells of them.
+priv fn size_signals() -> i32 needs { std.os.EpollSys, std.sys.ProcSys } {
+    hold_size_signals()
+    (try std.os.EpollSys.signalfd(-1, just_winch(), std.os.SFD_NONBLOCK_CLOEXEC)).ok() ?? -1
+}
+
+/// Take in what it told.
+priv fn Session.hear_size(s: Session) needs { std.os.EpollSys } {
+    if s.sized < 0 { return }
+    let info = std.os.SignalfdSiginfo { words: [0u32; 32] }
+    while ((try std.os.EpollSys.signalfd_read(s.sized, mut info, 128)).ok() ?? 0) > 0 {}
+}
+
 /// Take the terminal over. It fails without a terminal, with everything as it
 /// was.
 pub fn Session.open(mouse: bool) -> Session
-    needs { std.sys.Tty, std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Signals, std.os.ExitCleanup }
+    needs { std.sys.Tty, std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Signals, std.os.ExitCleanup, std.os.EpollSys, std.sys.ProcSys }
     fails { std.sys.IoError }
 {
     let owned = !std.sys.Stdio.is_tty(0)
@@ -74,7 +109,7 @@ pub fn Session.open(mouse: bool) -> Session
         let _ = try std.sys.Signals.close(move quit)
         fail os_error("poll")
     }
-    let s = Session { keys: move keys, owned: owned, poll: poll, quit: move quit, decoder: Decoder.new(), size: Size { cols: 0, rows: 0 } }
+    let s = Session { keys: move keys, owned: owned, poll: poll, quit: move quit, sized: if std.os.linux() { size_signals() } else { -1 }, decoder: Decoder.new(), size: Size { cols: 0, rows: 0 } }
     if (try start(mut s, mouse)).err() is .Some(e) {
         let _ = s.close()
         fail e
@@ -91,6 +126,12 @@ priv fn start(mut s: Session, mouse: bool)
     if std.sys.Signals.poll_fd(s.quit) is .Some(fd) {
         std.sys.Poll.register_fd(mut s.poll, fd, QUIT, std.sys.Interest.of(.Readable))?
     }
+    if s.sized >= 0 {
+        let fd = std.os.from_raw(s.sized)
+        let told = try std.sys.Poll.register_fd(mut s.poll, fd.borrow(), SIZED, std.sys.Interest.of(.Readable))
+        let _ = std.os.into_raw(move fd)
+        told?
+    }
     // Before raw mode: what is registered is the mode it finds.
     std.os.ExitCleanup.register(1, [], s.keys.borrow().raw_fd(), 1) catch { std.os.Errno { .. } => fail os_error("terminal") }
     std.sys.Tty.raw_mode(s.keys)?
@@ -100,7 +141,8 @@ priv fn start(mut s: Session, mouse: bool)
 /// Give the terminal back.
 pub fn Session.close(move s: Session) needs { std.sys.Fs, std.sys.Poll, std.sys.Signals, std.os.ExitCleanup } {
     let _ = std.os.ExitCleanup.finish()
-    let Session { keys, owned, poll, quit, .. } = move s
+    let Session { keys, owned, poll, quit, sized, .. } = move s
+    if sized >= 0 { std.sys.Fs.close_quiet(std.os.from_raw(sized)) }
     let _ = try std.sys.Poll.close(mut poll)
     let _ = try std.sys.Signals.close(move quit)
     drop_keys(move keys, owned)
@@ -118,9 +160,10 @@ pub fn Session.size_now(s: Session) -> Size needs { std.sys.Tty } fails { std.sy
 }
 
 /// Wait for input for at most `timeout_ns`, appending what it says to `out`. A
-/// new size is a `Resize`.
+/// new size is a `Resize`, and so is the old one after others that came and went
+/// meanwhile: the terminal may have lost cells to them.
 pub fn Session.wait(mut s: Session, timeout_ns: u64, mut out: Vec<Event>) -> Wake
-    needs { std.sys.Tty, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc }
+    needs { std.sys.Tty, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc, std.os.EpollSys }
 {
     let until = std.sys.Clock.now() + timeout_ns
     let ready: Vec<std.sys.PollEvent> = []
@@ -133,17 +176,24 @@ pub fn Session.wait(mut s: Session, timeout_ns: u64, mut out: Vec<Event>) -> Wak
         let .Some(now) = (try s.size_now()).ok() else { return .Leave(HUNG_UP) }
         if now != s.size {
             s.size = now
+            s.hear_size()
             out.push(.Resize { cols: now.cols, rows: now.rows })
             return .Events
         }
         let clock = std.sys.Clock.now()
         let left = if until > clock { until - clock } else { 0 }
         ready.clear()
-        if (try std.sys.Poll.wait(mut s.poll, mut ready, .Some(std.num.min(left, LOOK_NS)))).is_err() { return .Leave(HUNG_UP) }
+        if (try std.sys.Poll.wait(mut s.poll, mut ready, .Some(if s.sized < 0 { std.num.min(left, LOOK_NS) } else { left }))).is_err() { return .Leave(HUNG_UP) }
         // A signal: around again, to ask whether it was a resume.
         if s.poll.was_interrupted() { continue }
         for e in ready {
             if e.token == QUIT { return .Leave(QUITTED) }
+            if e.token == SIZED {
+                s.hear_size()
+                s.size = (try s.size_now()).ok() ?? s.size
+                out.push(.Resize { cols: s.size.cols, rows: s.size.rows })
+                return .Events
+            }
             if !e.readable { return .Leave(HUNG_UP) }
             let chunk = std.bytes.Bytes.with_capacity(CHUNK)
             let got = (try std.sys.Fs.read_some_max(s.keys, mut chunk, CHUNK)).ok() ?? 0

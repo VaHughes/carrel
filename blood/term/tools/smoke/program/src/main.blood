@@ -6,7 +6,7 @@ namespace smoke
 pub fn main() -> u8
     needs {
         std.sys.Tty, std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Signals, std.sys.Clock, std.sys.Env,
-        std.os.ExitCleanup, std.os.Libc,
+        std.os.ExitCleanup, std.os.Libc, std.os.EpollSys, std.sys.ProcSys,
     }
 {
     let args = std.os.args()

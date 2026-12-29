@@ -8,6 +8,7 @@ namespace program
 pub fn main() -> u8
     needs {
         std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Process, std.os.ExitCleanup,
+        std.os.EpollSys, std.sys.ProcSys,
     }
 {
     provide { carrel_state.RealDisk, std.sys.Threads.Live } {

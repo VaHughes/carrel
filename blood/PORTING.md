@@ -134,7 +134,8 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `"$k"` on an enum prints `Key.Esc`, type and all.
 - A `linear struct` must be consumed on every path out, `?` included; take it
   apart with `let S { a, b, .. } = move s`.
-- `std.sys.Signal` has no `WINCH`: poll the size.
+- `std.sys.Signal` has no `WINCH`. Block it with `std.sys.ProcSys.sigmask`, before
+  any thread is started, and read `std.os.EpollSys.signalfd` in the poller.
 - A trap skips `defer`. `std.os.ExitCleanup` is what puts the terminal back on
   a trap, a crash or a signal. The library asks `needs { std.os.ExitCleanup }`,
   and the **program's own package must say `ffi: Ffi {}`**.
@@ -366,9 +367,11 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
   program, so a parent sees the signal. The Rust catches them and exits with
   128 + n. A shell shows the same number for both.
-- `term`: leaving always ends a synchronized update (`?2026l`). The Rust sends
-  that on signals only; a terminal ignores it when none is open.
-- `term`: the size is asked for every 50 ms, for want of SIGWINCH.
+- `term`: leaving is a synchronized update of its own, and so ends one that a
+  signal cut short. The Rust sends the end alone, and on signals only.
+- `term`: SIGWINCH is read from a `signalfd`. Where there is none, on macOS, the
+  size is asked for every 50 ms, and a burst that ends at the old size within
+  that time goes unseen.
 - `term`: 20 capitals new in Unicode 18.0 carry SHIFT when typed.
 - `term`: focus reports, lock states and the terminal's answers to queries are
   dropped by the decoder. crossterm reports them, and carrel ignores them.

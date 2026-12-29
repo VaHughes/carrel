@@ -9,7 +9,7 @@ namespace carrel.main_loop
 /// What the loop asks of the system.
 pub bundle Needs = {
     carrel_state.Disk, std.sys.Env, std.sys.Stdio, std.sys.Threads, std.sys.Tty, std.sys.Fs, std.sys.Poll, std.sys.Signals,
-    std.sys.Process, std.os.ExitCleanup,
+    std.sys.Process, std.os.ExitCleanup, std.os.EpollSys, std.sys.ProcSys,
 }
 
 /// How long to wait for input: while something is on its way, and else.
@@ -35,8 +35,9 @@ priv linear struct Stage {
     /// The parse `tokens` are of, by `App.parses`.
     tokens_of: Option<u64>,
     painted: carrel.render.Painted,
-    /// The screen shows something else than `App` says by now.
-    stale: bool,
+    /// Input that is read but not acted on yet.
+    queue: Vec<term.Event>,
+    next: u64,
     keys: carrel.keys.Keys,
     ptr: carrel.pointer.Pointer,
     clocks: carrel.clocks.Clocks,
@@ -57,7 +58,12 @@ priv linear struct Stage {
     preview: carrel.glance.Preview,
 }
 
-priv enum Next { Go, Leave(u8) }
+priv enum Next {
+    Go,
+    /// Nothing changed.
+    Same,
+    Leave(u8),
+}
 
 /// Look around: the folders, and what the environment says.
 priv fn look_around() -> (carrel.start.Surroundings, images.Picker) needs { carrel_state.Disk, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
@@ -120,7 +126,8 @@ pub fn run(what: carrel.start.Opening, options: Options, move pipe: carrel.pipe.
         tokens: carrel_core.Tokens.new(),
         tokens_of: .None,
         painted: carrel.render.Painted.new(),
-        stale: true,
+        queue: [],
+        next: 0,
         keys: carrel.keys.Keys.new(),
         ptr: carrel.pointer.Pointer.new(),
         clocks: carrel.clocks.Clocks.new(),
@@ -153,25 +160,39 @@ priv fn let_pictures_through() needs { std.sys.Process } {
     let _ = try std.sys.run_bytes(tmux, 4096)
 }
 
-/// Round and round.
+/// Round and round: one event each time, and a frame after each. What a key or a
+/// click means depends on what the one before it did, and a person who typed two
+/// keys at once may still want to see what the first one showed.
 priv fn Stage.turns(mut s: Stage, mut app: carrel.app.App) -> u8 needs { Needs } {
-    let events: Vec<term.Event> = []
+    let same = false
     loop {
         s.work(mut app)
-        if !s.resize.is_pending() && !s.paint(mut app) { return s.lost() }
-        events.clear()
-        match s.session.wait(s.patience(app), mut events) {
-            .Leave(status) => return status,
-            .Resumed => {
-                // Whatever is there now is the shell's.
-                let out = std.bytes.Bytes.new()
-                s.screen.clear(mut out)
-                if !term.send(out.view_of()) { return s.lost() }
-            },
-            .Events => {},
+        if !same && !s.resize.is_pending() && !s.paint(mut app) { return s.lost() }
+        if s.next == s.queue.len() {
+            s.queue.clear()
+            s.next = 0
+            match s.session.wait(s.patience(app), mut s.queue) {
+                .Leave(status) => return status,
+                .Resumed => {
+                    // Whatever is there now is the shell's.
+                    let out = std.bytes.Bytes.new()
+                    s.screen.clear(mut out)
+                    if !term.send(out.view_of()) { return s.lost() }
+                },
+                .Events => {},
+            }
         }
-        for e in events {
-            if s.on_event(mut app, e) is .Leave(status) { return status }
+        same = false
+        if s.next < s.queue.len() {
+            let e = s.queue[s.next].clone()
+            s.next += 1
+            match s.on_event(mut app, e) {
+                .Leave(status) => return status,
+                .Go => {},
+                // The pointer crosses many cells where nothing changes. The
+                // event that waits brings the frame.
+                .Same => { same = s.next < s.queue.len() },
+            }
         }
         if s.tick(mut app) is .Leave(status) { return status }
     }
@@ -219,7 +240,6 @@ priv fn Stage.paint(mut s: Stage, mut app: carrel.app.App) -> bool needs { Needs
     s.screen.begin(app.cols, app.rows, mut out)
     carrel.render.draw(app, s.theme, mut s.words, mut s.tokens, mut s.highlighter, mut s.pictures, mut s.screen.frame, mut s.painted)
     s.screen.finish(s.painted.links, mut out)
-    s.stale = false
     term.send(out.view_of())
 }
 
@@ -227,7 +247,6 @@ priv fn Stage.paint(mut s: Stage, mut app: carrel.app.App) -> bool needs { Needs
 priv fn Stage.forget_geometry(mut s: Stage) {
     s.painted.targets.clear()
     s.ptr.forget_geometry()
-    s.stale = true
 }
 
 priv fn Stage.on_event(mut s: Stage, mut app: carrel.app.App, e: term.Event) -> Next needs { Needs } {
@@ -237,9 +256,6 @@ priv fn Stage.on_event(mut s: Stage, mut app: carrel.app.App, e: term.Event) -> 
         return .Go
     }
     let mouse = e is .Mouse { .. }
-    // A click is meant for what is on the screen, and what an event before this
-    // one did is not there yet.
-    if mouse && s.stale && !s.resize.is_pending() && !s.paint(mut app) { return .Leave(s.lost()) }
     let size = s.session.size_now() ?? term.Size { cols: app.cols, rows: app.rows }
     match s.resize.on_input(mut app, mut s.words, size, mouse) {
         .Act => {},
@@ -254,11 +270,11 @@ priv fn Stage.on_event(mut s: Stage, mut app: carrel.app.App, e: term.Event) -> 
         .Mouse { kind, x, y, .. } => carrel.pointer.action(carrel.pointer.Mouse.new(kind, x, y), app, mut s.words, s.painted.targets, mut s.ptr, now),
         .Paste(text) => {
             let _ = carrel.app.paste_input(mut app, mut s.words, text)
-            s.stale = true
             .None
         },
         .Resize { .. } => .None,
     }
+    if action is .None && e is .Mouse { kind: .Moved, .. } { return .Same }
     if action is .Some(a) && s.act(mut app, a) { return .Leave(0) }
     if !s.empty_outboxes(mut app) { return .Leave(s.lost()) }
     .Go
@@ -266,7 +282,6 @@ priv fn Stage.on_event(mut s: Stage, mut app: carrel.app.App, e: term.Event) -> 
 
 /// Do `a`; whether it was to leave.
 priv fn Stage.act(mut s: Stage, mut app: carrel.app.App, a: carrel.Action) -> bool needs { Needs } {
-    s.stale = true
     carrel.app.update(mut app, mut s.words, a) is .Quit
 }
 

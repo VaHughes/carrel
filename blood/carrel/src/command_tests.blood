@@ -8,7 +8,7 @@ namespace carrel.command
 /// What only the full screen asks for, and no test here reaches.
 priv layer Live = { std.sys.Threads.Live, std.sys.Tty.Live }
 priv layer Screen = {
-    std.sys.Poll.Test, std.sys.Process.Test, std.sys.Signals.Test, std.os.ExitCleanup,
+    std.sys.Poll.Test, std.sys.Process.Test, std.sys.Signals.Test, std.os.ExitCleanup, std.os.EpollSys, std.sys.ProcSys,
 }
 
 priv struct Run { out: str, err: str, code: u8 }
