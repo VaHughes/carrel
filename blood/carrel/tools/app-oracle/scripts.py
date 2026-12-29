@@ -25,7 +25,9 @@ def read(path):
     return out
 
 
-TAKEN = [d for p in sys.argv[4:] for d in read(p) if len(d) < 6000]
+TAKEN = [d for p in sys.argv[4:] for d in read(p)]
+LONG = [d for d in TAKEN if 6000 <= len(d) < 80000]
+TAKEN = [d for d in TAKEN if len(d) < 6000]
 
 
 def words(n):
@@ -81,6 +83,7 @@ def made(n):
 
 def doc():
     c = R.random()
+    if LONG and c < 0.02: return R.choice(LONG)
     if TAKEN and c < 0.35: return R.choice(TAKEN)
     if c < 0.4: return ""
     return made(R.choice([1, 3, 8, 20, 40]))

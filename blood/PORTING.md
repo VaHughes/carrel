@@ -225,6 +225,19 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - A closure kept in a `let` or a `fn(T) -> R` parameter captures nothing. Write
   the parameter `f: T -> R` to accept one that does.
 - `==` on an enum needs `@derive(Eq)`; matching needs nothing.
+- `.clone()` of a `view str` is a view still; `.to_owned()` owns its bytes.
+- An `Option`'s payload cannot be changed in place: `std.Option.take(mut x)`,
+  change it, and put it back.
+- A function type forwards `fails E`. It cannot name a failure or `needs`.
+- A tuple is no default for a field: call a function that returns it.
+- `if (try f()) is .Ok(x)` needs its parentheses, and there is no `if let`.
+- A closure whose parameter the callee moves is written `{ move x => .. }`.
+- `priv fn T.method` is seen in its file only; a bare `fn` in its namespace.
+- `x ?? y` on a field borrows it: clone first.
+- std cannot change the working folder of the program itself, only of one that
+  it starts.
+- `provide` refuses a layer that a bundle beside it brings already.
+- `Show` prints `Pane.Notes` where Rust's `Debug` prints `Notes`.
 - `std.text.fmt_f64_fixed_ties_even(x, n)` prints as Rust's `{:.n}`.
 
 ## Shared state (`state/`)
@@ -402,6 +415,26 @@ things and lends them down, and nothing below it keeps a view of another's.
 - `carrel.app.update(mut app, mut words, action) -> Outcome` is all a loop calls
   to act, and `carrel.dispatch.key_action(mut keys, app, mut words, press)` says
   what a key means. Both loops call that one dispatcher.
+- What each kind of loop work reads and sets in `App`. After setting anything
+  that has a height, call `App.relayout`.
+
+  | Work | When | Sets |
+  |---|---|---|
+  | start | once | `library_root` (`direct_open_root`), `config_dir`, `state_dir`, `cache_dir`, `launch_dir`, `cwd`, `user_home`, `font_px`, `image_kind`, `theme_name`, and the settings from the config |
+  | outboxes | after each action | takes `clipboard`, `theme_cycle`, `goto_home` |
+  | scan | `home.scanning`; when `home.root` moves; every 2 s | `Home.push_many`, `finish_scan`, `begin_rescan`, `abort_scan` |
+  | grep, backlinks | `home.query`; `backlinks` | `home.hits`; `backlinks.rows` |
+  | tags | `tags` is `.Wanted` | `tags` to `.Ready`, then sends `HomeOpenTags` |
+  | reload | the file's time moves | `App.reload`; a watcher sets `sibling` by `newest_sibling` |
+  | pipe | text arrives | `piped`, then `reload_from`; `streaming`, `pipe_stop`, `announce_pipe_stop` |
+  | images | `carrel.images.sync_key` moves | `image_dims`, `image_errors`, from `plan` or `plan_consented` |
+  | diagrams | `parses` moves | `diagram_art`, `diagram_refused`, from `carrel.diagrams.plan` |
+  | clock | `auto_read`; a drag at an edge (`drag_edge`) | sends `AutoTick`, `DragScroll` |
+
+- Decoding, protocols and threads of images are `blood/images`; `App` knows an
+  image by its size in pixels (`image_dims`) or by why there is none.
+- `App.home` is always there and means nothing unless `has_home`: behind a
+  document it waits as it was left, where the Rust has `home_stash`.
 
 - The program is `program/`, one `main` that calls `carrel.command.run(args)`. It
   can move into `carrel` once the reader calls everything there (see
@@ -417,12 +450,15 @@ things and lends them down, and nothing below it keeps a view of another's.
   `src/quoted_table.blood` comes from `tools/gen_quoted.rs`.
 - `tools/app-oracle/run.sh WORK` compares layouts, keys, printed text and the two
   programs with the Rust, and plays scripts of keys and clicks to both `App`s.
-  `compare_app.py WORK FILE.arc N` cuts script N down to what still differs. `against.sh WORK` runs the Rust's own tests of its
-  program (`stdin.rs`, `command_line.rs`, `input_edges.rs`, `terminal_output.rs`,
-  `pty.rs`) on the Blood one: 35 of 83 pass, and the other 48 open the full
-  screen.
-- `tests/places.rs` needs `Place::of`, and so waits for `carrel_state` and not
-  for `App`.
+  `compare_app.py WORK FILE.arc N` cuts script N down to what still differs.
+- `against.sh WORK` runs the Rust's own tests of its program (`stdin.rs`,
+  `command_line.rs`, `input_edges.rs`, `terminal_output.rs`, `pty.rs`) on the
+  Blood one: 35 of 83 pass, and the other 48 open the full screen.
+- On 1 MB of mixed Markdown (`appdump time FILE`, `blood-dump time FILE`) a
+  resize takes 8 ms to the Rust's 6, a fold 9 to 7, a reload 30 to 30, a letter
+  of a search 0.3 to 0.4, and a move under a microsecond on both.
+- A golden script is one that says the same from two folders with different
+  names, since the picker looks for letters in the whole path.
 
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
