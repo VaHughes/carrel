@@ -250,9 +250,15 @@ Blood is pre-alpha. This port is written against 0.0.25.
   A read stalled on a dead mount holds `end`, never `leave`.
 - `in_order` (`crew.blood`) shares files among threads and hands on what they
   find in the files' order. It reads at most 256 files past one that stalls.
-- The user's global git ignore file applies, as it does in the Rust, whose
-  comment in `scan.rs` says otherwise. Taking it out means `gitglobal.blood`.
-- A FIFO named `.gitignore` hangs the Rust walk; here it is passed over.
+- Four defects of the Rust stay in the Rust and are fixed here (owner decision,
+  2026-12-29). Do not port them back to make a comparison agree:
+  - The user's global git ignore file (`core.excludesFile`) hides documents
+    there. Here it is never read, so a walk needs no environment.
+  - A FIFO named `.gitignore` hangs the Rust walk; here it is passed over.
+  - `\textcolor{#aébcd}{x}`, a color cut inside a character, stops the Rust
+    program; here the formula shows as its source.
+  - The filter of a search across files passes over some files that match; see
+    `source_filter_tests` and `grep_tests`.
 - One known difference: a bad rule in an ignore file above the root counts as
   one unreadable entry in Rust and as none here. The files found are the same.
 - Letter case follows Unicode 17.0, as Rust 1.97 has it, not Blood's 18.0. When
