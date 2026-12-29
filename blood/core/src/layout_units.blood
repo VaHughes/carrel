@@ -24,12 +24,21 @@ const MAX_WORD: u64 = 63
 /// and `divide_long` look, so each answers in constant time.
 const LONGEST_WORD: u64 = 4 * MAX_WORD + 32
 
+/// `is_space` of an ASCII character.
+priv fn is_blank_byte(b: u8) -> bool { b == ' ' || (b >= 0x09 && b <= 0x0D) }
+
 /// Where `s` ends without its trailing whitespace.
 priv fn content_len(s: str) -> u64 {
     let end = s.len()
     while end > 0 {
+        let b = s.byte(end - 1)
+        if b < 0x80 {
+            if !is_blank_byte(b) { break }
+            end -= 1
+            continue
+        }
         let at = std.text.char_start_before(s, end)
-        if !is_space(std.text.decode_char(s, at).c) { break }
+        if !is_space(std.text.Char(carrel_core.text.scalar_at(s, at).c)) { break }
         end = at
     }
     end
@@ -66,6 +75,8 @@ priv fn sum_width(s: view str, w: view str -> u16) -> u32 {
 /// word, and a letter follows.
 priv fn leading_hyphen_before(text: str, at: u64) -> bool {
     if at == 0 || at >= text.len() { return false }
+    let last = text.byte(at - 1)
+    if last < 0x80 && last != '-' { return false }
     let hyphen = std.text.char_start_before(text, at)
     let c = std.text.decode_char(text, hyphen).c
     if c != '-' && c != 0x2010 { return false }
