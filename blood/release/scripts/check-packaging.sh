@@ -25,6 +25,7 @@ ok() { printf '  \033[32m✓\033[0m %s\n' "$1"; }
 same() { if [ -n "$2" ] && [ "$2" = "$3" ]; then ok "$1: $2"; else note "$1 is '$2', not '$3'"; fi; } # WHAT IS WANTED
 has() { if grep -F -- "$2" "$1" >/dev/null; then ok "$(basename "$1") $3"; else note "$(basename "$1") does not: it $3"; fi; } # FILE TEXT WHAT
 
+command -v python3 >/dev/null || die "this needs python3"
 P=$(at contrib/packaging)
 DIST=$(at dist-workspace.toml)
 BIN=$P/PKGBUILD-carrel-bin SRC=$P/PKGBUILD-carrel INFO=$P/SRCINFO-carrel SPEC=$P/carrel.spec NIX=$P/carrel-package.nix

@@ -89,7 +89,12 @@ clangStdenv.mkDerivation (finalAttrs: {
   ];
 
   postPatch = "patchShebangs scripts";
-  env.BLOOD_TOOLCHAIN = "local";
+  env = {
+    BLOOD_TOOLCHAIN = "local";
+    # Blood prefers a `clang-23` on PATH to a `clang`; here that is the one
+    # without nix's wrapper, which finds no C library.
+    BLOOD_CC = "${clangStdenv.cc}/bin/clang";
+  };
   preBuild = ''
     export HOME=$TMPDIR/home CARREL_PACKAGES=${finalAttrs.packages}
   '';
