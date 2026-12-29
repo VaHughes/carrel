@@ -49,7 +49,7 @@ test "search runs incrementally on every keystroke" {
     }
 }
 
-test "cancelling a search discards matches and restores the position" {
+test "canceling a search discards matches and restores the position" {
     provide { carrel_state.RealDisk } {
         let r = small_reader()
         let _ = r.go(.Scroll(.Line, 2))

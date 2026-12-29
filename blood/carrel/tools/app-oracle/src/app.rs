@@ -448,7 +448,7 @@ impl World {
             [a.following, a.auto_read, a.focus, a.info, a.show_rendered, a.wrap_tables, a.hints, a.breadcrumb, a.outline_margin, a.hyphenate, a.titles, a.preview, a.setting_unsaved, a.first_run, a.streaming, a.theme_cycle, a.diff_ok, a.pipe_stop_unseen]
                 .iter().map(|b| if *b { '1' } else { '0' }).collect::<String>()).unwrap();
         writeln!(o, "width {} info {} {:?} goto {:?} tags {} {:?}", a.max_width, a.info_scroll, a.info_links.as_ref().map(|c| (c.local, c.external, c.unresolved)),
-            a.goto_home.as_deref().map(Shown), match a.tags { carrel::tags::Request::Idle => 0, carrel::tags::Request::Wanted => 1, _ => 2 }, a.tags_focus).unwrap();
+            a.goto_home.as_deref().map(Shown), match a.tags { carrel::tags::Request::Idle => 0, carrel::tags::Request::Wanted => 1, _ => 2 }, a.tags_focus.as_deref().map(|t| Shown(Path::new(t)))).unwrap();
         text(o, "clip", a.clipboard.as_deref());
         if let Some(m) = &a.matches {
             writeln!(o, "matches {} {:?} {}", m.ranges.len(), m.current, m.ranges.iter().take(9).map(|r| format!("{}-{} ", r.start, r.end)).collect::<String>()).unwrap();

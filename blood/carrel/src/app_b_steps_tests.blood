@@ -1,0 +1,84 @@
+/// Stepping through tasks, and the page that scrolls by itself. From the tests
+/// of `app.rs`.
+namespace carrel.app
+
+/// Which task the note names: the N of `task N of M`, 0 for none.
+priv fn b_task_said(app: App) -> u64 {
+    let note = app.note ?? ""
+    for n in 1..=9u64 { if note.contains(" $n of ") { return n } }
+    0
+}
+
+test "x jumps through tasks and wraps" {
+    provide { carrel_state.RealDisk } {
+        let src = ""
+        for i in 0..30u64 { src.push("filler $i\n\n\n") }
+        src.push("- [ ] one\n\n- [ ] two\n\n- [x] three done\n\n")
+        for i in 0..30u64 { src.push("tail $i\n\n\n") }
+        // Four steps over three tasks: each lands on a task and says which, and
+        // the fourth is around at the first again.
+        let r = carrel.fixture.reader(src, 40, 40)
+        let seen: Vec<u64> = []
+        for _ in 0..4u64 {
+            let _ = r.go(.TaskStep(1))
+            seen.push(b_task_said(r.app))
+            let top = r.app.doc.node_for_block(r.app.top_block())
+            let on_task = if top.prefix is .Some(p) { p.task is .Some(_) } else { false }
+            assert on_task
+        }
+        // The order counts, and not only that they differ: `X` once went
+        // 2, 1, 3, 2 and passed over the first.
+        assert seen == [1, 2, 3, 1]
+
+        // And backward from the top: the last task, then back through them.
+        let r = carrel.fixture.reader(src, 40, 40)
+        let back: Vec<u64> = []
+        for _ in 0..4u64 {
+            let _ = r.go(.TaskStep(-1))
+            back.push(b_task_said(r.app))
+        }
+        assert back == [3, 2, 1, 3]
+    }
+}
+
+test "x on a document without tasks says so" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("nothing here\n", 40, 10)
+        assert r.go(.TaskStep(1)) == .Redraw
+        assert (r.app.note ?? "").contains("no task lists")
+    }
+}
+
+test "auto read ticks drift a row and any motion stops them" {
+    provide { carrel_state.RealDisk } {
+        let src = ""
+        for i in 0..40u64 { src.push("filler $i\n\n") }
+        let r = carrel.fixture.named("a.md", src, 40, 40)
+        let _ = r.go(.AutoToggle)
+        assert r.app.auto_read
+        let before = r.app.view.scroll_row
+        assert r.act(.AutoTick) == .Redraw
+        // One row for each beat.
+        assert r.app.view.scroll_row == before + 1
+
+        // Any scroll of the reader's own ends it.
+        let _ = r.go(.Scroll(.Line, -2))
+        assert !r.app.auto_read
+        let frozen = r.app.view.scroll_row
+        assert r.act(.AutoTick) == .Idle
+        assert r.app.view.scroll_row == frozen
+    }
+}
+
+test "auto read stops itself at the end of the document" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("a.md", "top\n\nbottom\n", 40, 10)
+        let _ = r.go(.GoToEnd)
+        let _ = r.go(.AutoToggle)
+        assert r.app.auto_read
+        // At the end already: the first tick has nowhere to go.
+        let _ = r.act(.AutoTick)
+        assert !r.app.auto_read
+        assert (r.app.note ?? "").contains("the end")
+    }
+}

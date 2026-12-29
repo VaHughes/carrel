@@ -1,0 +1,364 @@
+/// Reading a file, and reading it again when it changed: the place, the
+/// search, the drag and the drawings. From the tests of `app.rs`.
+namespace carrel.app
+
+priv const B_MERMAID: str = "intro paragraph\n\n```mermaid\ngraph TD\n a-->b\n```\n\ntail\n"
+
+/// A reader of `src`, which is also what `f` holds.
+priv fn b_live(f: [u8], src: str, cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(f, std.bytes.of_str(src))?
+    let r = carrel.fixture.named("live.md", src, cols, rows)
+    r.app.file = .Some(f.to_vec())
+    r
+}
+
+/// The file changes and is read again.
+priv fn b_rewrite(mut r: carrel.fixture.Rig, src: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(r.app.file ?? [], std.bytes.of_str(src))?
+    r.app.reload(mut r.words)?
+}
+
+/// How many matches there are, and which is current.
+priv fn b_found(app: App) -> (u64, Option<u64>) { if app.matches is .Some(m) { (m.len(), m.current) } else { (0, .None) } }
+
+/// A FIFO, `/dev/zero` and most of `/proc` say their length is zero, so a guard
+/// on the size let them by: reading a FIFO held the program for good, and
+/// `/dev/zero` until it was out of memory. `[x](./pipe.md)` was enough.
+test "only regular files are opened as documents" {
+    provide { carrel.temp.OnDisk } {
+        let said = match try read_document("/dev/null") { .Ok(_) => "opened", .Err(e) => e.text.clone() }
+        assert said.contains("not a regular file")
+        assert (try read_document("/dev/zero")).is_err()
+        carrel.temp.in_temp { d =>
+            // Nor is a folder a document.
+            assert (try read_document(d)).is_err()
+            // And a real file still opens.
+            let f = carrel.temp.at(d, "real.md")
+            carrel.temp.put(f, "# Real\n")?
+            assert read_document(f)? == "# Real\n"
+        }?
+    }
+}
+
+/// A Windows-1252 file with one stray byte could not be opened at all, though a
+/// pipe of the same bytes could. It opens, with a note that says why it looks
+/// as it does.
+test "a stray byte opens with a note and a folder is called one" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "old.md")
+            let bytes = std.bytes.of_str("# caf")
+            bytes.push(0xe9)
+            bytes.push('\n')
+            carrel.temp.put(f, bytes)?
+            let r = carrel.fixture.reader(B_SRC, 20, 6)
+            r.app.open_path(mut r.words, f)?
+            assert r.app.doc.text.contains("caf\u{FFFD}")
+            assert (r.app.note ?? "").contains("not UTF-8")
+            let said = match try read_document(d) {
+                .Ok(_) => "opened",
+                .Err(e) => carrel_state.text.open_failure_reason(e),
+            }
+            assert said.contains("folder")
+        }?
+    }
+}
+
+test "reload after a truncation clamps instead of panicking" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = b_live(carrel.temp.at(d, "live.md"), B_SRC, 20, 7)?
+            let _ = r.go(.GoToEnd)
+            b_rewrite(mut r, "tiny\n")?
+            assert r.app.view.anchor.to_u64() < std.num.max(r.app.doc.text.len(), 1)
+            // It all fits on one screen.
+            assert r.app.view.scroll_row == 0
+        }?
+    }
+}
+
+test "reload reruns the search and clamps the current index" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = b_live(carrel.temp.at(d, "live.md"), "needle one\n\nneedle two\n", 40, 8)?
+            let _ = r.go(.SearchOpen(.Forward))
+            for c in "needle".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+            let _ = r.go(.SearchKey(.Accept))
+            let _ = r.go(.MatchStep(1))
+            assert b_found(r.app).1 == Option.Some(1)
+            b_rewrite(mut r, "needle alone\n")?
+            let (n, current) = b_found(r.app)
+            assert n == 1
+            assert current == Option.Some(0)
+        }?
+    }
+}
+
+test "reload keeps a drag clears a highlight and a vanished file keeps the doc" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "live.md")
+            let r = b_live(f, B_SRC, 20, 6)?
+            let _ = r.go(.SelectAnchor((0, 1)))
+            let _ = r.go(.SelectDrag((4, 5)))
+            assert r.app.selection is .Some(_)
+
+            // A drag goes on through an append: its bytes still mean the same
+            // text.
+            b_rewrite(mut r, "$B_SRC\nmore\n")?
+            assert r.app.selection == Option.Some(carrel_core.Span { start: 0, end: 5 })
+            // One that is over is a highlight of the old parse, and goes.
+            let _ = r.go(.SelectRelease)
+            b_rewrite(mut r, "$B_SRC\nmore\nand more\n")?
+            assert r.app.selection is .None
+
+            // A file that is gone is an error, and the last good copy stays.
+            carrel_state.remove(f)?
+            assert (try r.app.reload(mut r.words)).is_err()
+            assert !r.app.doc.text.is_empty()
+        }?
+    }
+}
+
+/// `n` copies of a drawing's row.
+priv fn b_drawing(n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..n { out.push("┌─┐") }
+    out
+}
+priv fn b_second() -> carrel_core.BlockIdx { carrel_core.BlockIdx { raw: 1 } }
+
+test "diagram art arrival is just another reflow" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(B_MERMAID, 40, 8)
+        let _ = r.go(.Scroll(.Line, 1))
+        let anchor = r.app.view.anchor
+        let before = r.app.layout.total_rows()
+        r.app.diagram_art.insert(b_second(), b_drawing(12))
+        r.app.relayout(mut r.words)
+        assert r.app.view.anchor == anchor
+        // Twelve rows in place of two.
+        assert r.app.layout.total_rows() > before
+    }
+}
+
+test "m toggles rendered blocks between art and source" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(B_MERMAID, 40, 8)
+        r.app.diagram_art.insert(b_second(), b_drawing(12))
+        r.app.relayout(mut r.words)
+        let with_art = r.app.layout.total_rows()
+
+        let _ = r.go(.RenderedToggle)
+        assert !r.app.show_rendered
+        assert r.app.note == Option.Some("diagrams: as text")
+        assert r.app.layout.total_rows() < with_art
+
+        let _ = r.go(.RenderedToggle)
+        assert r.app.show_rendered
+        assert r.app.note == Option.Some("diagrams: drawn")
+        assert r.app.layout.total_rows() == with_art
+    }
+}
+
+/// The same key is for formulas, so it must move them too: that diagrams move
+/// says nothing of these.
+test "m also flips math between art and source" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("$$$$\\frac{a+b}{c}$$$$\n", 40, 12)
+        let blocks = r.app.math_art.keys()
+        assert blocks.len() == 1
+        let b = blocks[0]
+        assert r.app.math_form(b, 40) is .Display
+        let with_art = r.app.layout.height(b)
+
+        // The source is one line, and the drawing three.
+        let _ = r.go(.RenderedToggle)
+        assert r.app.math_form(b, 40) is .Source
+        assert r.app.layout.height(b) < with_art
+
+        let _ = r.go(.RenderedToggle)
+        assert r.app.math_form(b, 40) is .Display
+        assert r.app.layout.height(b) == with_art
+    }
+}
+
+test "opening another file clears the art" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "other.md")
+            carrel.temp.put(f, "plain\n")?
+            let r = carrel.fixture.reader(B_MERMAID, 40, 8)
+            r.app.diagram_art.insert(b_second(), b_drawing(3))
+            r.app.open_path(mut r.words, f)?
+            assert r.app.diagram_art.is_empty()
+        }?
+    }
+}
+
+test "a resize leaves the match set and current index untouched" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(B_SRC, 20, 6)
+        let _ = r.go(.SearchOpen(.Forward))
+        let _ = r.go(.SearchKey(.Char(std.text.Char('a'))))
+        let _ = r.go(.SearchKey(.Accept))
+        assert r.app.matches is .Some(_)
+        let before = r.app.matches.clone()
+        r.app.on_resize(mut r.words, 11, 6)
+        assert r.app.matches == before
+    }
+}
+
+/// A menu's rows hold bytes of the parse it was opened on: after a reload under
+/// it, `Select word` on "alpha" selected "first".
+test "a reload closes an open menu" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("first paragraph here\n\nsecond alpha word\n", 60, 20)
+        let _ = r.act(.MenuOpen { at: (5, 5), byte: .Some(r.byte_of("alpha")) })
+        assert r.app.menu is .Some(_)
+        r.app.reload_from(mut r.words, "# A brand new heading on top\n\nfirst paragraph here\n\nsecond alpha word\n")
+        assert r.app.menu is .None
+        let _ = r.act(.MenuPick(0))
+        assert r.app.selection is .None
+    }
+}
+
+/// A drawn formula is rows that hold no byte. With one of them on top, a resize
+/// to the same size put the reader on the gap below the drawing. Each of its
+/// rows now comes back as the first.
+test "rows of art on top restore to the art not below it" {
+    let sizes: [(u16, u16); 3] = [(40, 14), (80, 24), (120, 30)]
+    for size in sizes {
+        let cols = size.0
+        let rows = size.1
+        let r = carrel.fixture.reader(carrel.CONFORMANCE, cols, rows)
+        let h = r.app.text_h()
+        let seen: u64 = 0
+        for i in 0..r.app.doc.block_count() {
+            let b = carrel_core.BlockIdx { raw: i.to_u32() }
+            if !(r.app.doc.node_for_block(b).kind is .Math) { continue }
+            let content = r.app.layout.content_height(r.app.doc, b)
+            // On one row, or as its source: no drawing.
+            if content < 2 { continue }
+            let first = r.app.layout.row_start(b)
+            for row in first..first + content {
+                if row > r.app.layout.max_scroll(h) { continue }
+                r.app.view.scroll_to(r.app.doc, r.app.layout, mut r.words, row, h)
+                r.app.on_resize(mut r.words, cols, rows)
+                assert r.app.view.scroll_row == first
+                seen += 1
+            }
+        }
+        // There were some to look at.
+        assert seen > 0
+    }
+}
+
+/// `n` paragraphs, each `Paragraph N ` and `tail`, whose `#` is N too.
+priv fn b_paragraphs(n: u64, tail: str) -> str {
+    let out = ""
+    for i in 0..n {
+        let said = tail.replace("#", "$i")
+        out.push("Paragraph $i $said\n\n")
+    }
+    out
+}
+
+/// `cmd > PLAN.md` empties the file and then writes it. The reload in between
+/// had no paragraph to keep the place by, and the next one began from that: the
+/// reader was back at the top, without marks.
+test "an empty or partial write in between loses neither the place nor the marks" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let full = b_paragraphs(200, "says something distinct about item #.")
+            for cut in [0u64, 1200] {
+                let r = b_live(carrel.temp.at(d, "plan.md"), full, 80, 24)?
+                r.app.view.set_anchor(r.byte_of("Paragraph 100 "))
+                r.app.relayout(mut r.words)
+                r.app.marks = [r.byte_of("Paragraph 50 ")]
+                b_rewrite(mut r, full[..cut])?
+                b_rewrite(mut r, full)?
+                assert r.app.view.anchor == r.byte_of("Paragraph 100 ")
+                assert r.app.marks == [r.byte_of("Paragraph 50 ")]
+            }
+        }?
+    }
+}
+
+/// The hold is let go the moment the reader moves: the new place is theirs, and
+/// no later reload may drag them back.
+test "a reader who moves after a short write keeps where they moved to" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let full = b_paragraphs(200, "here.")
+            let r = b_live(carrel.temp.at(d, "plan.md"), full, 80, 24)?
+            r.app.view.set_anchor(r.byte_of("Paragraph 100 "))
+            r.app.relayout(mut r.words)
+            b_rewrite(mut r, full[..300])?
+            let _ = r.go(.GoToStart)
+            let moved = r.app.view.anchor
+            b_rewrite(mut r, full)?
+            assert r.app.view.anchor == moved
+        }?
+    }
+}
+
+/// Three states of one plan: as it was, with paragraph 30 revised, and that
+/// with a preface put above it all.
+priv fn b_revisions() -> Vec<str> {
+    let v1 = b_paragraphs(60, "says something distinct about item #.").replace("Paragraph 30 says", "Paragraph 30 TARGET says")
+    let v2 = v1.replace("TARGET says", "TARGET (revised) says")
+    let v3 = ""
+    for n in 0..40u64 { v3.push("New preface paragraph $n inserted above everything.\n\n") }
+    v3.push(v2)
+    [move v1, move v2, move v3]
+}
+
+/// The hold is tried first and never alone: a paragraph rewritten for good is
+/// followed by the place that the new text gives.
+test "an edit to the paragraph read then an insert above keeps to that paragraph" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let v = b_revisions()
+            let r = b_live(carrel.temp.at(d, "plan.md"), v[0], 80, 24)?
+            r.app.view.set_anchor(r.byte_of("Paragraph 30 "))
+            r.app.relayout(mut r.words)
+            b_rewrite(mut r, v[1])?
+            assert b_block_with(r.app, r.app.view.anchor) == b_block_with(r.app, r.byte_of("Paragraph 30 "))
+            b_rewrite(mut r, v[2])?
+            assert b_block_with(r.app, r.app.view.anchor) == b_block_with(r.app, r.byte_of("Paragraph 30 "))
+        }?
+    }
+}
+
+test "an edit to a marked paragraph then an insert above keeps the mark on it" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let v = b_revisions()
+            let r = b_live(carrel.temp.at(d, "plan.md"), v[0], 80, 24)?
+            r.app.view.set_anchor(r.byte_of("Paragraph 50 "))
+            r.app.relayout(mut r.words)
+            r.app.marks = [r.byte_of("Paragraph 30 ")]
+            b_rewrite(mut r, v[1])?
+            b_rewrite(mut r, v[2])?
+            assert b_block_with(r.app, r.app.marks[0]) == b_block_with(r.app, r.byte_of("Paragraph 30 "))
+        }?
+    }
+}
+
+priv fn b_kept(n: u32) -> carrel_state.place.Place {
+    let k = carrel_state.place.Kept { hash: n.to_u64(), nth: 0, off: 0 }
+    .Src { src: n, delta: 0, block: .Some(k) }
+}
+
+/// The hold has the reader's own place and the latest few, each once.
+test "a reload hold keeps the first place and the latest" {
+    let held: Vec<carrel_state.place.Place> = []
+    for n in 0..10u32 { held = hold_places(move held, b_kept(n)) }
+    let want = [b_kept(0), b_kept(7), b_kept(8), b_kept(9)]
+    assert held == want
+    held = hold_places(move held, b_kept(9))
+    assert held == want
+    // A place without a block holds nothing.
+    assert hold_places([], .Legacy(3)).is_empty()
+}
