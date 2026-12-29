@@ -275,3 +275,16 @@ test "one read answers every key" {
         places: places(["/p1", "/p2"]),
     }
 }
+
+@timeout(ms: 5000)
+test "a fifo where the config should be neither blocks nor is replaced" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            carrel_state.make_fifo(at(dir, "config"))?
+            assert load_all_in(dir).root is .None && load_gtk_in(dir, "zoom") is .None
+            assert (try save_theme_in(dir, "paper")).is_err()
+            assert (try add_place_in(dir, "/notes")).is_err()
+            assert carrel_state.kind_of(at(dir, "config"))? is .Other
+        }?
+    }
+}

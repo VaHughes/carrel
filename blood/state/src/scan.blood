@@ -1,0 +1,350 @@
+/// Finding markdown files, without ever blocking a frame.
+///
+/// The walk lists a folder, then decides about each name by the ignore files
+/// it has met on the way down, nearest first. Nothing above the root is read
+/// for rules, and no link inside it is followed.
+namespace carrel_state.scan
+
+/// A time as a file system holds one.
+@derive(Copy, Eq, Show)
+pub struct Time { pub secs: i64, pub nanos: u32 }
+
+pub const EPOCH: Time = Time { secs: 0, nanos: 0 }
+
+pub fn Time.cmp(a: Time, b: Time) -> std.Ordering {
+    if a.secs == b.secs { a.nanos.cmp(b.nanos) } else { a.secs.cmp(b.secs) }
+}
+
+/// One markdown file.
+@derive(Eq, Show)
+pub struct Entry { pub path: Vec<u8>, pub mtime: Time }
+
+/// What a background walk reports.
+pub enum Msg {
+    Found { entry: Entry },
+    /// Always the last: `unreadable` folders, and how long the walk took where
+    /// it ran, which is what a periodic rescan paces itself by.
+    Done { unreadable: u64, elapsed_ns: u64 },
+}
+
+/// What a walk came to.
+priv enum Step { File { entry: Entry }, Other, Unreadable }
+
+/// A folder being walked, and the rules in it.
+priv struct Level {
+    priv path: Vec<u8>,
+    priv listed: Vec<carrel_state.Listed>,
+    priv at: u64,
+    /// `.ignore`, `.gitignore` and `.git/info/exclude`, in order of precedence.
+    priv rules: Vec<carrel_state.ignore.Rules>,
+}
+
+priv fn is_markdown(p: [u8]) -> bool {
+    let .Some(x) = carrel_state.path.extension(p) else { return false }
+    std.bytes.eq(x, "md") || std.bytes.eq(x, "markdown")
+}
+
+priv fn time_of(path: [u8], follow: bool) -> Time needs { carrel_state.Disk } {
+    match try carrel_state.modified(path, follow) {
+        .Ok(t) => Time { secs: t.sec, nanos: t.nsec.to_u32() },
+        .Err(_) => EPOCH,
+    }
+}
+
+priv fn file_step(path: [u8]) -> Step needs { carrel_state.Disk } {
+    if is_markdown(path) { .File { entry: Entry { path: path.to_vec(), mtime: time_of(path, true) } } } else { .Other }
+}
+
+priv fn rules_in(path: [u8]) -> carrel_state.ignore.Rules needs { carrel_state.Disk } {
+    match try carrel_state.store.read_regular(path) {
+        .Ok(b) => carrel_state.ignore.parse(b),
+        .Err(_) => carrel_state.ignore.parse([]),
+    }
+}
+
+/// List `path`, and say whether all of it could be.
+priv fn enter(mut stack: Vec<Level>, path: [u8]) -> bool needs { carrel_state.Disk } {
+    let listed: Vec<carrel_state.Listed> = []
+    let whole = (try carrel_state.list_dir(path, mut listed)).is_ok()
+    let none = carrel_state.ignore.parse([])
+    let rules = [none.clone(), none.clone(), none].to_vec()
+    for e in listed {
+        if std.bytes.eq(e.name, ".ignore") {
+            rules[0] = rules_in(carrel_state.path.join(path, ".ignore"))
+        } else if std.bytes.eq(e.name, ".gitignore") {
+            rules[1] = rules_in(carrel_state.path.join(path, ".gitignore"))
+        } else if std.bytes.eq(e.name, ".git") {
+            rules[2] = rules_in(carrel_state.path.join(path, ".git/info/exclude"))
+        }
+    }
+    stack.push(Level { path: path.to_vec(), listed, at: 0, rules })
+    whole
+}
+
+/// Is `path`, a name in the last of `stack`, left out? Each kind of file is
+/// asked from the nearest folder up, and the first that says anything decides;
+/// a name starting with a dot is out unless one keeps it.
+priv fn is_ignored(stack: [Level], user: carrel_state.ignore.Global, path: [u8], hidden: bool, is_dir: bool) -> bool {
+    for kind in 0..3 {
+        let i = stack.len
+        while i > 0 {
+            i -= 1
+            if stack[i].rules[kind].is_empty() { continue }
+            let n = stack[i].path.len()
+            let from = if stack[i].path[n - 1] == '/' { n } else { n + 1 }
+            if stack[i].rules[kind].verdict(path[from..path.len], is_dir) is .Some(out) { return out }
+        }
+    }
+    user.verdict(path, is_dir) ?? hidden
+}
+
+/// Hand everything under `root` that is not ignored to `each` until it says
+/// `false`; whether the walk finished.
+priv fn walk(root: [u8], git: carrel_state.ignore.Git, each: (move Step) -> bool fails E) -> bool
+    needs { carrel_state.Disk } fails E {
+    // The name the crate gives standard input, which is no folder.
+    if std.bytes.eq(root, "-") { return each(.Other)? }
+    let .Ok(kind) = (try carrel_state.lstat(root)).map({ move s => s.kind }) else { return each(.Unreadable)? }
+    if kind is .File { return each(file_step(root))? }
+    if kind is .Symlink {
+        // The root alone is followed: the reader named it.
+        match try carrel_state.stat(root) {
+            .Ok(s) => { if !(s.kind is .Dir) { return each(.Other)? } },
+            .Err(_) => return each(.Other)? && each(.Unreadable)?,
+        }
+    } else if !(kind is .Dir) {
+        return each(.Other)?
+    }
+    let user = carrel_state.ignore.Global.read(git)
+    let stack: Vec<Level> = []
+    if !each(.Other)? { return false }
+    if !enter(mut stack, root) { if !each(.Unreadable)? { return false } }
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let i = stack[top].at
+        if i == stack[top].listed.len() {
+            stack.truncate(top)
+            continue
+        }
+        stack[top].at = i + 1
+        let kind = stack[top].listed[i].kind
+        let is_dir = kind is .Dir
+        let hidden = stack[top].listed[i].name[0] == '.'
+        let path = carrel_state.path.join(stack[top].path, stack[top].listed[i].name)
+        if is_ignored(stack, user, path, hidden, is_dir) { continue }
+        if !each(if kind is .File { file_step(path) } else { .Other })? { return false }
+        if is_dir && !enter(mut stack, path) { if !each(.Unreadable)? { return false } }
+    }
+    true
+}
+
+/// What a walk found and how many places it could not read.
+pub struct Found { pub entries: Vec<Entry>, pub unreadable: u64 }
+
+/// Walk now. Never on the paint path.
+pub fn walk_blocking(root: [u8]) -> Found needs { carrel_state.Disk, std.sys.Env } {
+    let entries: Vec<Entry> = []
+    let unreadable: u64 = 0
+    let _ = walk(root, carrel_state.ignore.Git.from_env(), { move s =>
+        match move s {
+            .File { entry } => entries.push(entry),
+            .Unreadable => { unreadable += 1 },
+            .Other => (),
+        }
+        true
+    })
+    Found { entries, unreadable }
+}
+
+/// Walk now, handing over each file as it is found until `each` says `false`;
+/// whether the walk finished. For a worker thread, never the paint path.
+pub fn walk_while(root: [u8], each: (move Entry) -> bool fails E) -> bool
+    needs { carrel_state.Disk, std.sys.Env } fails E {
+    walk_until(root, std.sync.Atomic.new(false), each)?
+}
+
+/// `walk_while` that also ends, unfinished, once `stop` is set. It is looked at
+/// for everything met, so a folder with no markdown in it can be left too.
+pub fn walk_until(root: [u8], stop: std.sync.Atomic<bool>, each: (move Entry) -> bool fails E) -> bool
+    needs { carrel_state.Disk, std.sys.Env } fails E {
+    walk(root, carrel_state.ignore.Git.from_env(), { move s =>
+        if stop.load(.Relaxed) { return false }
+        match move s { .File { entry } => each(move entry)?, _ => true }
+    })?
+}
+
+/// A walk in the background. It is let go with `end`, which waits for the
+/// worker; `leave` first tells it to stop and does not wait.
+pub linear struct Walking {
+    priv found: std.sync.Channel<Msg>,
+    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
+    priv worker: std.sys.Thread<()>,
+}
+
+priv linear struct Work {
+    priv root: Vec<u8>,
+    priv git: carrel_state.ignore.Git,
+    priv found: std.sync.Sink<Msg>,
+    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+priv fn Work.release(move w: Work) {
+    let Work { found, left, .. } = move w
+    found.release()
+    left.release()
+}
+
+/// Start walking `root` and return at once.
+pub fn spawn(root: [u8]) -> Walking
+    needs { carrel_state.Disk, std.sys.Env, std.sys.Threads } fails { carrel_state.Fault } {
+    let found = std.sync.Channel.unbounded<Msg>()
+    let left = std.sync.Shared.new(std.sync.Atomic.new(false))
+    let work = Work { root: root.to_vec(), git: carrel_state.ignore.Git.from_env(), found: found.sink(), left: left.share() }
+    match std.sys.Thread.spawn(move work, { move w => report(move w) }) {
+        .Ok(worker) => Walking { found: move found, left: move left, worker: move worker },
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            arg.release()
+            left.release()
+            found.release()
+            fail carrel_state.fault(.Other, "could not start a walk: $error")
+        },
+    }
+}
+
+priv fn report(move w: Work) needs { carrel_state.Disk } {
+    let Work { root, git, found, left } = move w
+    defer found.release()
+    defer left.release()
+    let started = std.sys.Clock.now()
+    let unreadable: u64 = 0
+    let whole = walk(root, git, { move s =>
+        if left.with({ l => l.load(.Relaxed) }) { return false }
+        match move s {
+            .File { entry } => found.send(.Found { entry }).is_ok(),
+            .Unreadable => {
+                unreadable += 1
+                true
+            },
+            .Other => true,
+        }
+    })
+    if whole { let _ = found.send(.Done { unreadable, elapsed_ns: std.sys.Clock.now() - started }) }
+}
+
+/// The next message if there is one yet.
+pub fn Walking.poll(w: Walking) -> Option<Msg> {
+    match w.found.try_recv() { .Ok(m) => .Some(m), .Err(_) => .None }
+}
+/// The next message, waited for; `None` once the walk is over.
+pub fn Walking.next(w: Walking) -> Option<Msg> { match try w.found.recv() { .Ok(m) => .Some(m), .Err(_) => .None } }
+pub fn Walking.leave(w: Walking) { w.left.with({ l => l.store(true, .Relaxed) }) }
+/// Has the worker ended, so that `end` would not wait?
+pub fn Walking.is_over(w: Walking) -> bool { w.worker.is_finished() }
+pub fn Walking.end(move w: Walking) {
+    w.leave()
+    let Walking { found, left, worker } = move w
+    worker.join()
+    left.release()
+    found.release()
+}
+
+/// `$XDG_CACHE_HOME/carrel`, else `~/.cache/carrel`.
+pub fn cache_dir() -> Option<Vec<u8>> needs { std.sys.Env } {
+    .Some(carrel_state.path.join(carrel_state.store.base_dir("XDG_CACHE_HOME", ".cache")?, "carrel"))
+}
+
+/// The most cache files kept: one for each root ever opened would only grow.
+const CACHE_CAP: u64 = 32
+
+/// The format, in the file's name: a new one simply does not find the old
+/// files, and they are evicted as it goes.
+priv const CACHE_PREFIX: str = "index-1-"
+
+/// One file for each root. The hash may never change: another build looks the
+/// file up. Two roots may share a name, and see each other's list until the
+/// walk corrects it; the cache is a hint and never the truth.
+fn cache_name(root: [u8]) -> str { "$CACHE_PREFIX${carrel_state.record.hex16(carrel_state.record.fnv1a(root))}" }
+
+priv struct Cached { priv at: Time, priv path: Vec<u8> }
+
+/// Delete all but the newest `CACHE_CAP`. `keep` is one of them whatever its
+/// time: files written within one tick of a coarse clock tie.
+priv fn evict_caches(dir: [u8], keep: str) needs { carrel_state.Disk } {
+    let listed: Vec<carrel_state.Listed> = []
+    if (try carrel_state.list_dir(dir, mut listed)).is_err() && listed.is_empty() { return }
+    let caches: Vec<Cached> = []
+    for e in listed {
+        let name = std.text.from_utf8_lossy(e.name)
+        if !name.starts_with(CACHE_PREFIX) || name == keep { continue }
+        let path = carrel_state.path.join(dir, e.name)
+        caches.push(Cached { at: time_of(path, false), path })
+    }
+    caches.sort_by({ a, b => if a.at == b.at { carrel_state.path.cmp(a.path, b.path) } else { b.at.cmp(a.at) } })
+    // One that will not go is tried again by the next save.
+    for i in CACHE_CAP - 1..std.num.max(caches.len(), CACHE_CAP - 1) {
+        if (try carrel_state.remove(caches[i].path)).is_err() { continue }
+    }
+}
+
+/// The list as the last walk of `root` left it in `dir`. A line that does not
+/// read costs only itself, and a file that does not is no cache.
+pub fn load_cache_in(dir: [u8], root: [u8]) -> Vec<Entry> needs { carrel_state.Disk } {
+    let out: Vec<Entry> = []
+    let .Ok(bytes) = try carrel_state.store.read_regular(carrel_state.path.join(dir, cache_name(root))) else { return out }
+    if !std.bytes.is_valid_utf8(bytes) { return out }
+    let text = std.text.from_utf8_lossy(bytes)
+    for line in carrel_state.record.text_lines(text) {
+        let .Some(f) = carrel_state.record.cut(line, '\t') else { continue }
+        // A time past what the clock counts to is no time.
+        let .Some(secs) = carrel_state.record.parse_unsigned(f.0, 9223372036854775807) else { continue }
+        let path = std.bytes.of_str(carrel_state.record.unescape_field(f.1))
+        out.push(Entry { path, mtime: Time { secs: secs.to_i64(), nanos: 0 } })
+    }
+    out
+}
+
+/// `load_cache_in` from the real directory. No writer matches it: see
+/// `config.load_all`.
+pub fn load_cache(root: [u8]) -> Vec<Entry> needs { carrel_state.Disk, std.sys.Env } {
+    match cache_dir() { .Some(d) => load_cache_in(d, root), .None => Vec.new() }
+}
+
+/// Keep the list of `root` in `dir`: whole seconds and a path to a line. A save
+/// that fails is not worth a word, because the next run walks again.
+pub fn save_cache_in(dir: [u8], root: [u8], entries: [Entry]) needs { carrel_state.Disk } {
+    if (try carrel_state.make_dirs(dir)).is_err() { return }
+    let text = std.text.with_capacity(entries.len * 64)
+    for e in entries {
+        let secs = std.num.max(e.mtime.secs, 0)
+        let path = carrel_state.record.escape_field(std.text.from_utf8_lossy(e.path))
+        text.push("$secs\t$path\n")
+    }
+    let name = cache_name(root)
+    if (try carrel_state.store.write_atomic(carrel_state.path.join(dir, name), text)).is_err() {
+        // An old list is still a hint.
+    }
+    evict_caches(dir, name)
+}
+
+/// How much of a file a preview reads: a screenful, several times over.
+pub const HEAD_BYTES: u64 = 8192
+
+/// How far a frontmatter block may run before its opening fence is taken for a
+/// rule.
+pub const FRONTMATTER_MAX: u64 = 65536
+
+/// The first lines of a regular file as text, whole ones only when the file
+/// goes on. `None` for anything that is not a regular file or cannot be read.
+pub fn head_of(path: [u8]) -> Option<str> needs { carrel_state.Disk } {
+    let .Ok(file) = try carrel_state.store.open_regular(path) else { return .None }
+    defer file.close()
+    let .Ok(bytes) = try carrel_state.read_past(file.fd, HEAD_BYTES) else { return .None }
+    let cut = bytes.len() > HEAD_BYTES
+    if cut { bytes.truncate(HEAD_BYTES) }
+    let text = std.text.from_utf8_lossy(bytes)
+    if cut {
+        if std.bytes.rfind_byte(text, '\n') is .Some(at) { text = text[0..at + 1].clone() }
+    }
+    .Some(text)
+}

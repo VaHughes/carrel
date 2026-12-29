@@ -1,0 +1,123 @@
+namespace carrel_state.links
+
+priv fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
+
+test "a scheme is two or more letters before a colon" {
+    for yes in ["https://x", "mailto:a@b", "javascript:alert(1)", "x-y.z+w:1"] { assert has_scheme(yes) }
+    for no in ["C:\\x", "notes.md", "a/b:c", "1x:y", ":x", "", "dir/http://x"] { assert !has_scheme(no) }
+}
+
+test "a url is copied clean and only up to the cap" {
+    assert copyable_url("https://x/\u{1b}[31m?a") == Option.Some("https://x/[31m?a")
+    let at_cap = "https://x/${"a".repeat(MAX_URL - 10)}"
+    assert copyable_url(at_cap) == Option.Some(at_cap.clone())
+    assert copyable_url("${at_cap}a") is .None
+    assert copyable_url("\u{7}") is .None
+}
+
+test "an image address names a local file or nothing" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            for name in ["pic.png", "my pic.png"] { carrel_state.put(at(dir, name), [])? }
+            let here = Option.Some(dir.clone())
+            for c in [
+                ("pic.png", "pic.png"), ("pic.png?raw=true", "pic.png"), ("pic.png#frame", "pic.png"),
+                ("my%20pic.png", "my pic.png"),
+                // A missing file is still named, so the reader can say so.
+                ("gone.png", "gone.png"), ("../up.png", "../up.png"), ("/abs/x.png", "/abs/x.png"),
+            ] {
+                assert local_image(here, c.0) == Option.Some(at(dir, c.1))
+            }
+            for remote in [
+                "https://x/a.png", "data:image/png;base64,AA", "file:///etc/x.png", "//cdn.example/a.png", "#only", "",
+                "%2F%2Fcdn.example/a.png", "?x", "#x", "%68ttps://x/a.png",
+            ] {
+                assert local_image(here, remote) is .None
+            }
+            carrel_state.put(at(dir, "issue#12.png"), [])?
+            assert local_image(here, "issue#12.png") == Option.Some(at(dir, "issue#12.png"))
+            // No folder, as in a pipe: a relative address names nothing.
+            assert local_image(.None, "pic.png") is .None
+            assert local_image(.None, "/abs/x.png") == Option.Some(carrel_state.bytes("/abs/x.png"))
+        }?
+    }
+}
+
+test "a target through a symlink out of the root escapes it" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let root = at(dir, "root")
+            carrel_state.make_dirs(root)?
+            carrel_state.put(at(dir, "out.png"), [])?
+            carrel_state.put(at(root, "in.png"), [])?
+            carrel_state.link(at(dir, "out.png"), at(root, "link.png"))?
+            assert escapes_root(at(root, "former-root"), at(root, "in.png"))
+            assert !escapes_root(root, at(root, "in.png"))
+            assert escapes_root(root, at(root, "link.png"))
+            assert escapes_root(root, at(root, "../out.png"))
+            // Missing: not judged here. Opening it says so.
+            assert !escapes_root(root, at(root, "../gone.png"))
+        }?
+    }
+}
+
+priv fn opens(path: [u8]) -> bool needs { carrel_state.Disk } {
+    match try open_canonical_image(path) {
+        .Ok(r) => {
+            r.close()
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+@timeout(ms: 5000)
+test "an image opens only at its canonical path, links and fifos refused" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            carrel_state.make_dirs(at(dir, "real"))?
+            let pic = at(dir, "real/pic.png")
+            carrel_state.put(pic, "png")?
+            let r = open_canonical_image(pic)?
+            let len = r.len
+            r.close()
+            assert len == 3
+            // A folder that may be passed through but not listed.
+            carrel_state.chmod(at(dir, "real"), 0o100)?
+            let passed = opens(pic)
+            carrel_state.chmod(at(dir, "real"), 0o700)?
+            assert passed
+            carrel_state.link(at(dir, "real"), at(dir, "alias"))?
+            carrel_state.link(pic, at(dir, "link.png"))?
+            carrel_state.make_fifo(at(dir, "pipe.png"))?
+            for no in ["alias/pic.png", "link.png", "pipe.png", "real", "real/../real/pic.png", "real/gone.png"] {
+                assert !opens(at(dir, no))
+            }
+            assert !opens("real/pic.png") && !opens("/") && !opens("")
+        }?
+    }
+}
+
+test "an encoded target reads back as the name it was" {
+    for name in ["C# notes.md", "re: plan.md", "a&amp;b.md", "50%20off?.md", "a<b>\\c\n\u{7f}é日.md"] {
+        let written = encode_target(name)
+        for bad in ["#", "?", ":", "&", "<", ">", "\\", "\n"] { assert !written.contains(bad) }
+        assert percent_decoded(written) == Option.Some(name.clone())
+    }
+    assert encode_target("a\n\u{85}") == "a%0A%C2%85"
+}
+
+test "the name as written wins over the decoded one" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            assert candidates("a%20b.md?plain=1") == ["a%20b.md?plain=1", "a b.md?plain=1", "a%20b.md", "a b.md"].to_vec()
+            assert candidates("a.md") == ["a.md"].to_vec()
+            assert percent_decoded("a%ff") is .None
+            assert percent_decoded("100%") == Option.Some("100%")
+            assert resolve_local(dir, "50%20off.md") == at(dir, "50 off.md")
+            carrel_state.put(at(dir, "50%20off.md"), [])?
+            assert resolve_local(dir, "50%20off.md") == at(dir, "50%20off.md")
+            assert stem_of(at(dir, "notes/a.b.md")) == "a.b"
+        }?
+    }
+}

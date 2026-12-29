@@ -20,6 +20,9 @@ pub fn text(s: str) -> str { clean(s, false) }
 /// command line.
 pub fn line(s: str) -> str { clean(s, true) }
 
+/// `char::is_control`.
+fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7F && c <= 0x9F) }
+
 priv fn clean(s: str, one_line: bool) -> str {
     let seen = carrel_core.hidden.strip(s)
     let out = std.text.with_capacity(seen.len())
@@ -28,7 +31,7 @@ priv fn clean(s: str, one_line: bool) -> str {
             !one_line
         } else {
             c != 0xAD && !(c >= 0x202A && c <= 0x202E) && !(c >= 0x2066 && c <= 0x2069)
-                && c >= 0x20 && !(c >= 0x7F && c <= 0x9F)
+                && !is_control(c)
         }
         if keep { std.text.push_scalar(mut out, c) }
     }

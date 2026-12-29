@@ -47,6 +47,43 @@ pub fn stat_open(fd: std.os.Fd) -> std.sys.Stat needs { Disk } fails { Fault } {
     std.sys.stat_meta(fd.fstat() catch { std.os.Errno { code } => fail os_fault(code) })
 }
 
+/// When what is at `path` was last changed; `follow` a final link or not.
+pub fn modified(path: [u8], follow: bool) -> std.os.Timespec needs { Disk } fails { Fault } {
+    let _ = cpath(path)?
+    let st = try { if follow { std.os.stat_bytes(path)? } else { std.os.lstat_bytes(path)? } } catch {
+        std.os.Errno { code } => fail os_fault(code),
+    }
+    std.sys.stat_mtime(st)
+}
+
+/// One name in a folder and what stands there, a link not followed.
+pub struct Listed { pub name: Vec<u8>, pub kind: std.sys.FileKind }
+
+/// Add what `path` holds to `out`, in the order the disk gives it. What was
+/// read before a failure stays in `out`.
+pub fn list_dir(path: [u8], mut out: Vec<Listed>) needs { Disk } fails { Fault } {
+    let _ = cpath(path)?
+    let dir = std.os.DirFd.open_dir_bytes(path) catch { std.os.Errno { code } => fail os_fault(code) }
+    defer dir.close_quiet()
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let next = cursor.next(dir, mut buf, 32768) catch { std.os.Errno { code } => fail os_fault(code) }
+        let .Some(e) = next else { return }
+        let name = buf.view_range(e.name_off, e.name_off + e.name_len).to_vec()
+        if std.bytes.eq(name, ".") || std.bytes.eq(name, "..") { continue }
+        let kind: std.sys.FileKind = match e.dtype {
+            4 => .Dir,
+            8 => .File,
+            10 => .Symlink,
+            // Some file systems do not say.
+            0 => match try lstat(carrel_state.path.join(path, name)) { .Ok(s) => s.kind, .Err(_) => .Other },
+            _ => .Other,
+        }
+        out.push(Listed { name, kind })
+    }
+}
+
 pub fn exists(path: [u8]) -> bool needs { Disk } { (try stat(path)).is_ok() }
 pub fn is_file(path: [u8]) -> bool needs { Disk } {
     match try stat(path) { .Ok(s) => s.kind is .File, .Err(_) => false }

@@ -53,16 +53,11 @@ pub fn kind_of(path: [u8]) -> std.sys.FileKind needs { Disk } fails { Fault } { 
 pub fn failed<T>(r: Result<T, Fault>) -> Option<Kind> { match r { .Ok(_) => .None, .Err(e) => .Some(e.kind) } }
 
 /// The names in `dir`, sorted.
-pub fn names(dir: [u8]) -> Vec<str> needs { Disk } fails { std.os.Errno } {
+pub fn names(dir: [u8]) -> Vec<str> needs { Disk } fails { Fault } {
+    let listed: Vec<Listed> = []
+    list_dir(dir, mut listed)?
     let out: Vec<str> = []
-    let d = std.os.DirFd.open_dir_bytes(dir)?
-    defer d.close_quiet()
-    let cur = std.os.DirCursor.new()
-    let buf = std.bytes.Bytes.new()
-    while cur.next(d, mut buf, 4096)? is .Some(e) {
-        let name = std.text.from_utf8_lossy(buf.view_range(e.name_off, e.name_off + e.name_len))
-        if name != "." && name != ".." { out.push(name) }
-    }
+    for e in listed { out.push(std.text.from_utf8_lossy(e.name)) }
     out.sort()
     out
 }

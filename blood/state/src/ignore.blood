@@ -1,0 +1,454 @@
+/// The rules of a `.gitignore`, as the `ignore` crate reads them.
+///
+/// Blood's own `walk` package is not used: it was not written to agree with
+/// that crate, and where the two differ a document would be listed by one build
+/// of Carrel and missing from the other. The rules below follow `ignore` 0.4.33
+/// and `globset` 0.4.20 (MIT or Unlicense), and are checked against them on
+/// generated trees.
+///
+/// A glob matches the bytes of a path relative to the folder of its file. No
+/// rule here touches the disk.
+namespace carrel_state.ignore
+
+/// One file's rules, in file order.
+pub struct Rules { priv globs: Vec<Glob> = Vec.new() }
+
+priv struct Glob {
+    priv plan: Plan,
+    /// Written with a `!`: what it matches is kept.
+    priv keep: bool,
+    /// Written with a trailing `/`: it matches folders only.
+    priv dirs: bool,
+}
+
+/// How a glob is matched. Nearly every line of a real file is one of the first
+/// four, which are a comparison instead of a machine.
+priv enum Plan {
+    All,
+    /// The whole path.
+    Whole { text: Vec<u8> },
+    /// The path, or what follows one of its slashes.
+    Tail { text: Vec<u8> },
+    Ending { text: Vec<u8> },
+    Machine { ops: Vec<Op>, sets: Vec<Set> },
+}
+
+/// A character class. Classes are of bytes: one holding `é` holds both of its.
+priv struct Set { priv negated: bool, priv ranges: Vec<(u8, u8)> }
+
+/// One step of a nondeterministic machine; the numbers are steps.
+@derive(Copy)
+priv enum Op { Byte { b: u8 }, Any, NotSlash, In { set: u64 }, Split { a: u64, b: u64 }, Jump { to: u64 }, Done }
+
+priv enum Token {
+    Char { c: u32 },
+    Any,
+    Star,
+    /// `**/` at the start, a `/**` at the end, and a `/**/` between.
+    Leading,
+    Trailing,
+    Between,
+    Class { negated: bool, ranges: Vec<(u32, u32)> },
+    Either { parts: Vec<Vec<Token>> },
+}
+
+/// Read a file's rules. A line that is no glob is passed over, and one that is
+/// not UTF-8 ends the reading, as it does for the crate.
+pub fn parse(file: [u8]) -> Rules {
+    let out = Rules { globs: Vec.new() }
+    let from: u64 = 0
+    let first = true
+    while from < file.len {
+        let to = std.bytes.find_byte(file, from, file.len, '\n')
+        let end = if to < file.len && to > from && file[to - 1] == '\r' { to - 1 } else { to }
+        if !std.bytes.is_valid_utf8(file[from..end]) { break }
+        let line = std.text.from_utf8_lossy(file[from..end])
+        if first { while line.starts_with("\u{feff}") { line = line[3..line.len()].clone() } }
+        if glob_of(line) is .Some(g) { out.globs.push(g) }
+        first = false
+        from = to + 1
+    }
+    out
+}
+
+pub fn Rules.is_empty(r: Rules) -> bool { r.globs.is_empty() }
+
+/// What these rules say of `path`: `true` to ignore it, `false` to keep it
+/// whatever else says otherwise, `None` when no rule matches. The last one that
+/// matches decides.
+pub fn Rules.verdict(r: Rules, path: [u8], is_dir: bool) -> Option<bool> {
+    let i = r.globs.len()
+    while i > 0 {
+        i -= 1
+        if r.globs[i].dirs && !is_dir { continue }
+        if matches(r.globs[i].plan, path) { return .Some(!r.globs[i].keep) }
+    }
+    .None
+}
+
+priv fn trim_end(s: str) -> str {
+    let to = s.len()
+    while to > 0 {
+        let at = std.text.char_start_before(s, to)
+        if !carrel_state.record.is_space(std.text.decode_char(s, at).c) { break }
+        to = at
+    }
+    s[0..to].clone()
+}
+
+/// The glob a line holds, if it holds one.
+priv fn glob_of(raw: str) -> Option<Glob> {
+    if raw.starts_with("#") { return .None }
+    let line = if raw.ends_with("\\ ") { raw.clone() } else { trim_end(raw) }
+    if line.is_empty() { return .None }
+    let keep = false
+    let whole = false
+    if line.starts_with("\\!") || line.starts_with("\\#") {
+        line = line[1..line.len()].clone()
+        whole = line.starts_with("/")
+    } else {
+        if line.starts_with("!") {
+            keep = true
+            line = line[1..line.len()].clone()
+        }
+        if line.starts_with("/") {
+            whole = true
+            line = line[1..line.len()].clone()
+        }
+    }
+    let dirs = line.ends_with("/")
+    if dirs {
+        line = line[0..line.len() - 1].clone()
+        if line.ends_with("\\") { line = line[0..line.len() - 1].clone() }
+    }
+    // A line with no slash matches at any depth.
+    if !whole && !line.contains("/") && line != "**" { line = "**/$line" }
+    // What is inside a folder, not the folder itself.
+    if line.ends_with("/**") { line = "$line/*" }
+    let tokens = tokens_of(line)?
+    .Some(Glob { plan: plan_of(tokens), keep, dirs })
+}
+
+/// The reader of one glob: its characters, and the alternation being read. The
+/// innermost branch is the last.
+priv struct Reader {
+    priv chars: Vec<u32>,
+    priv at: u64,
+    priv prev: u32,
+    priv cur: u32,
+    priv branches: Vec<Vec<Token>>,
+    priv opened: Vec<u64>,
+    /// A `[` with no `]` was seen, so no later `[` opens a class either.
+    priv no_class: bool,
+}
+
+/// No character: what stands before the first and after the last.
+priv const NONE: u32 = 4294967295
+
+priv fn Reader.bump(mut r: Reader) -> u32 {
+    r.prev = r.cur
+    r.cur = if r.at < r.chars.len() { r.chars[r.at] } else { NONE }
+    r.at += 1
+    r.cur
+}
+priv fn Reader.peek(r: Reader) -> u32 { if r.at < r.chars.len() { r.chars[r.at] } else { NONE } }
+priv fn Reader.push(mut r: Reader, move t: Token) {
+    let last = r.branches.len() - 1
+    r.branches[last].push(move t)
+}
+
+/// `None` for what is no glob: a brace or a backslash left alone, or a class
+/// whose range runs backward.
+priv fn tokens_of(glob: str) -> Option<Vec<Token>> {
+    let chars: Vec<u32> = []
+    for c: u32 in glob.chars() { chars.push(c) }
+    let none: Vec<Token> = []
+    let r = Reader { chars, at: 0, prev: NONE, cur: NONE, branches: Vec.new(), opened: Vec.new(), no_class: false }
+    r.branches.push(none.clone())
+    while true {
+        let c = r.bump()
+        if c == NONE { break }
+        if c == '?' {
+            r.push(.Any)
+        } else if c == '*' {
+            read_star(mut r)
+        } else if c == '[' && !r.no_class {
+            if !read_class(mut r) { return .None }
+        } else if c == '{' {
+            r.opened.push(r.branches.len())
+            r.branches.push(none.clone())
+        } else if c == '}' {
+            if r.opened.is_empty() { return .None }
+            let start = r.opened.pop() ?? 0
+            let parts: Vec<Vec<Token>> = []
+            for i in start..r.branches.len() { parts.push(r.branches[i].clone()) }
+            r.branches.truncate(start)
+            r.push(.Either { parts })
+        } else if c == ',' && !r.opened.is_empty() {
+            r.branches.push(none.clone())
+        } else if c == '\\' {
+            let next = r.bump()
+            if next == NONE { return .None }
+            r.push(.Char { c: next })
+        } else {
+            r.push(.Char { c })
+        }
+    }
+    if !r.opened.is_empty() { return .None }
+    .Some(r.branches.pop() ?? none)
+}
+
+priv fn read_star(mut r: Reader) {
+    let prev = r.prev
+    if r.peek() != '*' {
+        r.push(.Star)
+        return
+    }
+    let _ = r.bump()
+    let last = r.branches.len() - 1
+    if r.branches[last].is_empty() {
+        if r.peek() != NONE && r.peek() != '/' {
+            r.push(.Star)
+            r.push(.Star)
+        } else {
+            r.push(.Leading)
+            let _ = r.bump()
+        }
+        return
+    }
+    let nested = r.branches.len() > 1
+    if prev != '/' && (!nested || (prev != ',' && prev != '{')) {
+        r.push(.Star)
+        r.push(.Star)
+        return
+    }
+    let next = r.peek()
+    let ends = next == NONE || (nested && (next == ',' || next == '}'))
+    if !ends && next != '/' {
+        r.push(.Star)
+        r.push(.Star)
+        return
+    }
+    if next == NONE || next == '/' { let _ = r.bump() }
+    let before = r.branches[last].pop() ?? Token.Star
+    r.push(match before {
+        .Leading => .Leading,
+        .Trailing => .Trailing,
+        _ => if ends { .Trailing } else { .Between },
+    })
+}
+
+/// `false` for a range that runs backward.
+priv fn read_class(mut r: Reader) -> bool {
+    let at = r.at
+    let prev = r.prev
+    let cur = r.cur
+    let ranges: Vec<(u32, u32)> = []
+    let negated = r.peek() == '!' || r.peek() == '^'
+    if negated { let _ = r.bump() }
+    let first = true
+    let open = false
+    while true {
+        let c = r.bump()
+        if c == NONE {
+            // Never closed: the bracket is itself.
+            r.at = at
+            r.prev = prev
+            r.cur = cur
+            r.no_class = true
+            r.push(.Char { c: '[' })
+            return true
+        }
+        if c == ']' && !first { break }
+        if c == '-' && !first && !open {
+            open = true
+        } else if open {
+            let last = ranges.len() - 1
+            if c < ranges[last].0 { return false }
+            ranges[last] = (ranges[last].0, c)
+            open = false
+        } else {
+            ranges.push((c, c))
+        }
+        first = false
+    }
+    if open { ranges.push(('-', '-')) }
+    r.push(.Class { negated, ranges })
+    true
+}
+
+/// The bytes of tokens `from..`, when every one is a plain character.
+priv fn plain(tokens: [Token], from: u64) -> Option<Vec<u8>> {
+    let out = ""
+    for i in from..tokens.len {
+        match tokens[i] {
+            .Char { c } => std.text.push_scalar(mut out, c),
+            _ => return .None,
+        }
+    }
+    .Some(std.bytes.of_str(out))
+}
+
+priv fn plan_of(tokens: [Token]) -> Plan {
+    if tokens.len == 1 && tokens[0] is .Leading { return .All }
+    if plain(tokens, 0) is .Some(text) { return .Whole { text } }
+    if tokens.len > 1 && tokens[0] is .Leading {
+        if plain(tokens, 1) is .Some(text) { return .Tail { text } }
+        if tokens[1] is .Star {
+            if plain(tokens, 2) is .Some(text) {
+                if std.bytes.find_byte_opt(text, '/') is .None { return .Ending { text } }
+            }
+        }
+    }
+    let ops: Vec<Op> = []
+    let sets: Vec<Set> = []
+    compile(tokens, mut ops, mut sets)
+    ops.push(.Done)
+    .Machine { ops, sets }
+}
+
+/// Any run of bytes, `also` ending it.
+priv fn push_run(mut ops: Vec<Op>, step: Op) {
+    let at = ops.len()
+    ops.push(.Split { a: at + 1, b: at + 3 })
+    ops.push(step)
+    ops.push(.Jump { to: at })
+}
+
+/// A run of folders, or nothing: what ends in a slash.
+priv fn push_folders(mut ops: Vec<Op>) {
+    let at = ops.len()
+    ops.push(.Split { a: at + 1, b: at + 5 })
+    push_run(mut ops, .Any)
+    ops.push(.Byte { b: '/' })
+}
+
+priv fn compile(tokens: [Token], mut ops: Vec<Op>, mut sets: Vec<Set>) {
+    for t in tokens {
+        match t {
+            .Char { c } => for b in std.bytes.of_str(std.text.from_scalar(c)) { ops.push(.Byte { b }) },
+            .Any => ops.push(.NotSlash),
+            .Star => push_run(mut ops, .NotSlash),
+            .Leading => push_folders(mut ops),
+            .Trailing => {
+                ops.push(.Byte { b: '/' })
+                push_run(mut ops, .Any)
+            },
+            .Between => {
+                ops.push(.Byte { b: '/' })
+                push_folders(mut ops)
+            },
+            .Class { negated, ranges } => {
+                ops.push(.In { set: sets.len() })
+                sets.push(Set { negated, ranges: byte_ranges(ranges) })
+            },
+            .Either { parts } => either(parts, mut ops, mut sets),
+        }
+    }
+}
+
+/// One of `parts`. A part that is empty is no part: `{,a}` is `a`.
+priv fn either(parts: [Vec<Token>], mut ops: Vec<Op>, mut sets: Vec<Set>) {
+    let outs: Vec<u64> = []
+    let last_split: Option<u64> = .None
+    for p in parts {
+        let split = ops.len()
+        ops.push(.Jump { to: split + 1 })
+        compile(p, mut ops, mut sets)
+        if ops.len() == split + 1 {
+            ops.truncate(split)
+            continue
+        }
+        if last_split is .Some(at) { ops[at] = .Split { a: at + 1, b: split } }
+        last_split = .Some(split)
+        outs.push(ops.len())
+        ops.push(.Jump { to: 0 })
+    }
+    for at in outs { ops[at] = .Jump { to: ops.len() } }
+}
+
+/// A class of characters as the crate gives it to a byte matcher: each end is
+/// spelled in UTF-8, and only the bytes that meet form a range.
+priv fn byte_ranges(ranges: [(u32, u32)]) -> Vec<(u8, u8)> {
+    let out: Vec<(u8, u8)> = []
+    for r in ranges {
+        let a = std.bytes.of_str(std.text.from_scalar(r.0))
+        if r.0 == r.1 {
+            for b in a { out.push((b, b)) }
+            continue
+        }
+        let z = std.bytes.of_str(std.text.from_scalar(r.1))
+        for i in 0..a.len() - 1 { out.push((a[i], a[i])) }
+        out.push((a[a.len() - 1], z[0]))
+        for i in 1..z.len() { out.push((z[i], z[i])) }
+    }
+    out
+}
+
+priv fn holds(s: Set, x: u8) -> bool {
+    for r in s.ranges { if x >= r.0 && x <= r.1 { return !s.negated } }
+    s.negated
+}
+
+fn ends_with(p: [u8], end: [u8]) -> bool {
+    p.len >= end.len && std.bytes.eq(p[p.len - end.len..p.len], end)
+}
+
+priv fn matches(plan: Plan, path: [u8]) -> bool {
+    match plan {
+        .All => true,
+        .Whole { text } => std.bytes.eq(path, text),
+        .Tail { text } => ends_with(path, text)
+            && (path.len == text.len() || path[path.len - text.len() - 1] == '/'),
+        .Ending { text } => ends_with(path, text),
+        .Machine { ops, sets } => run(ops, sets, path),
+    }
+}
+
+/// The steps a machine is at. `seen` holds the round each was last added in.
+priv struct Front { priv at: Vec<u64>, priv seen: Vec<u64>, priv round: u64, priv todo: Vec<u64> }
+
+/// Add step `to`, and those reached from it without a byte.
+priv fn Front.add(mut f: Front, ops: [Op], to: u64) {
+    f.todo.push(to)
+    while !f.todo.is_empty() {
+        let i = f.todo.pop() ?? 0
+        if f.seen[i] == f.round { continue }
+        f.seen[i] = f.round
+        match ops[i] {
+            .Jump { to } => f.todo.push(to),
+            .Split { a, b } => {
+                f.todo.push(a)
+                f.todo.push(b)
+            },
+            _ => f.at.push(i),
+        }
+    }
+}
+
+/// Every step at once, so a hostile pattern costs its length times the path's
+/// and never more.
+priv fn run(ops: [Op], sets: [Set], path: [u8]) -> bool {
+    let seen: Vec<u64> = []
+    for _ in 0..ops.len { seen.push(0) }
+    let f = Front { at: Vec.new(), seen, round: 1, todo: Vec.new() }
+    f.add(ops, 0)
+    for x in path {
+        if f.at.is_empty() { return false }
+        let now = f.at.clone()
+        f.at.clear()
+        f.round += 1
+        for i in now {
+            let on = match ops[i] {
+                .Byte { b } => b == x,
+                .Any => true,
+                .NotSlash => x != '/',
+                .In { set } => holds(sets[set], x),
+                _ => false,
+            }
+            if on { f.add(ops, i + 1) }
+        }
+    }
+    for i in f.at { if ops[i] is .Done { return true } }
+    false
+}
