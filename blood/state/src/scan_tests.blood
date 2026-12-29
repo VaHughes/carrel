@@ -32,8 +32,8 @@ test "a walk can be stopped where there is no markdown" {
     provide { carrel_state.OnDisk } {
         carrel_state.in_temp { d =>
             carrel_state.put(at(d, "a.txt"), "x")?
-            assert walk_until(d, std.sync.Atomic.new(false), { move e => true })
-            assert !walk_until(d, std.sync.Atomic.new(true), { move e => true })
+            assert walk_until(d, std.sync.Atomic.new(false), { move _e => true })
+            assert !walk_until(d, std.sync.Atomic.new(true), { move _e => true })
         }?
     }
 }
@@ -43,7 +43,7 @@ test "a walk stops when told" {
         carrel_state.in_temp { d =>
             for i in 0..20 { carrel_state.put(at(d, "n$i.md"), "x\n")? }
             let seen: u64 = 0
-            let whole = walk_while(d, { move e =>
+            let whole = walk_while(d, { move _e =>
                 seen += 1
                 seen < 3
             })

@@ -16,9 +16,12 @@ pub shareable extern service Native {
     fn getpid() -> i32 = "getpid";
 }
 
-/// Everything a function here may need of the system. A caller provides it with
-/// `provide { std.os.Libc, carrel_state.Native, std.sys.Clock.Live }`.
+/// Everything a function here may need of the system.
 pub bundle Disk = { std.os.Libc, Native, std.sys.Clock }
+
+/// What a program provides for it. The package of that program needs
+/// `allow_ffi: true` on its dependency here.
+pub layer RealDisk = { std.os.Libc, Native, std.sys.Clock.Live }
 
 /// `path` for C. A NUL inside would name another file, so it is refused.
 fn cpath(path: [u8]) -> Vec<u8> fails { Fault } {

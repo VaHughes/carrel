@@ -408,9 +408,9 @@ priv fn matches(plan: Plan, path: [u8]) -> bool {
 /// The steps a machine is at. `seen` holds the round each was last added in.
 priv struct Front { priv at: Vec<u64>, priv seen: Vec<u64>, priv round: u64, priv todo: Vec<u64> }
 
-/// Add step `to`, and those reached from it without a byte.
-priv fn Front.add(mut f: Front, ops: [Op], to: u64) {
-    f.todo.push(to)
+/// Add `step`, and those reached from it without a byte.
+priv fn Front.add(mut f: Front, ops: [Op], step: u64) {
+    f.todo.push(step)
     while !f.todo.is_empty() {
         let i = f.todo.pop() ?? 0
         if f.seen[i] == f.round { continue }
@@ -435,8 +435,7 @@ priv fn run(ops: [Op], sets: [Set], path: [u8]) -> bool {
     f.add(ops, 0)
     for x in path {
         if f.at.is_empty() { return false }
-        let now = f.at.clone()
-        f.at.clear()
+        let now = std.mem.take(mut f.at)
         f.round += 1
         for i in now {
             let on = match ops[i] {

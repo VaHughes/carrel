@@ -5,7 +5,7 @@ namespace carrel_state
 /// What such a test needs, and the layers that give it.
 pub bundle TestNeeds = { std.sys.Fs, std.sys.Env, Disk, Setup }
 
-pub layer OnDisk = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, Native, Setup }
+pub layer OnDisk = { std.sys.SystemFs, std.sys.SystemEnv, RealDisk, Setup }
 
 /// What a test sets up and the shipped code never does.
 pub shareable extern service Setup {

@@ -1,0 +1,208 @@
+/// The files the Rust build leaves after the same call on the same files, byte
+/// for byte. `NOW` stands for the time of the save. Regenerate from Rust; never
+/// edit an answer by hand.
+namespace carrel_state
+
+priv fn notes() -> Vec<carrel_state.marginalia.Annotation> {
+    let text = "alpha beta gamma delta alpha \"q\" <b> *x*\nsecond line\n\nthird alpha beta"
+    let out: Vec<carrel_state.marginalia.Annotation> = []
+    let spans: [(u32, u32, str); 3] = [(0, 5, "first\nsecond\ttab \\ slash"), (11, 16, ""), (29, 32, "é \"q\"")]
+    for n in spans {
+        if carrel_state.marginalia.Annotation.new(text, carrel_core.Span { start: n.0, end: n.1 }, n.2) is .Some(a) { out.push(a.clone()) }
+    }
+    out
+}
+
+/// `bytes` with every ten digits that name a second since `from` as `NOW`.
+priv fn timeless(bytes: [u8], from: i64) -> Vec<u8> {
+    let out = std.text.from_utf8_lossy(bytes)
+    for s in from..from + 60 { out = out.replace("$s", "NOW") }
+    carrel_state.bytes(out)
+}
+
+test "config: a root over a mixed file" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "config"), b"# mine\r\nroot = /old\r\ntheme=a = b\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\n\ngtk.lamp = dark\nhints = maybe\ntheme = second")?
+            carrel_state.config.save_root_in(d, "/new")?
+            assert carrel_state.get(carrel_state.path.join(d, "config"))? == b"# mine\nroot = /new\ntheme=a = b\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\ngtk.lamp = dark\nhints = maybe\ntheme = second\n"
+        }?
+    }
+}
+
+test "config: a theme kept twice" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "config"), b"# mine\r\nroot = /old\r\ntheme=a = b\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\n\ngtk.lamp = dark\nhints = maybe\ntheme = second")?
+            carrel_state.config.save_theme_in(d, "paper")?
+            assert carrel_state.get(carrel_state.path.join(d, "config"))? == b"# mine\nroot = /old\ntheme = paper\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\ngtk.lamp = dark\nhints = maybe\n"
+        }?
+    }
+}
+
+test "config: a switch" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "config"), b"# mine\r\nroot = /old\r\ntheme=a = b\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\n\ngtk.lamp = dark\nhints = maybe\ntheme = second")?
+            carrel_state.config.save_hints_in(d, false)?
+            assert carrel_state.get(carrel_state.path.join(d, "config"))? == b"# mine\nroot = /old\ntheme=a = b\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\ngtk.lamp = dark\nhints = false\ntheme = second\n"
+        }?
+    }
+}
+
+test "config: a place moves up" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "config"), b"# mine\r\nroot = /old\r\ntheme=a = b\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\n\ngtk.lamp = dark\nhints = maybe\ntheme = second")?
+            carrel_state.config.add_place_in(d, "/two")?
+            assert carrel_state.get(carrel_state.path.join(d, "config"))? == b"# mine\nroot = /old\ntheme=a = b\nfuture = 1\nnonsense\nplace = /two\nplace = /one\ncaf\xc3\xa9 = x\n\ngtk.lamp = dark\nhints = maybe\ntheme = second\n"
+        }?
+    }
+}
+
+test "config: a new key at the end of an unfinished line" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "config"), b"theme = x")?
+            carrel_state.config.save_max_width_in(d, 72)?
+            assert carrel_state.get(carrel_state.path.join(d, "config"))? == b"theme = x\nmax_width = 72\n"
+        }?
+    }
+}
+
+test "config: a desktop setting" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "config"), b"# mine\r\nroot = /old\r\ntheme=a = b\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\n\ngtk.lamp = dark\nhints = maybe\ntheme = second")?
+            carrel_state.config.save_gtk_in(d, "zoom", "1.2")?
+            assert carrel_state.get(carrel_state.path.join(d, "config"))? == b"# mine\nroot = /old\ntheme=a = b\nfuture = 1\nnonsense\nplace = /one\nplace = /two\ncaf\xc3\xa9 = x\ngtk.lamp = dark\nhints = maybe\ntheme = second\ngtk.zoom = 1.2\n"
+        }?
+    }
+}
+
+test "config: a line that is not text is left alone" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "config"), b"theme = x\ncaf\xe9 = 1\n")?
+            assert failed(try carrel_state.config.save_theme_in(d, "y")) == .Some(.InvalidData)
+            assert carrel_state.get(carrel_state.path.join(d, "config"))? == b"theme = x\ncaf\xe9 = 1\n"
+        }?
+    }
+}
+
+test "config: a first save" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.config.save_sort_in(d, "name")?
+            assert carrel_state.get(carrel_state.path.join(d, "config"))? == b"sort = name\n"
+        }?
+    }
+}
+
+test "config: a root that is not text is refused" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            assert failed(try carrel_state.config.save_root_in(d, b"/caf\xe9")) == .Some(.InvalidInput)
+        }?
+    }
+}
+
+test "positions: one kept with its block" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "positions"), b"120\t1700000000\t/old/a.md\ns10+0\t1700000001\t250\t900\t/nowhere/a.md\nbad line\ns10-4\t1700000002\t-\t-\t/n/\\xe9.md\ns1+0\t9\t1\t2\tnew=1\t/x.md\r\ns5+0~00000000deadbeef.2.-1\t1700000003\t5\t6\t/k.md")?
+            let from = std.sys.Clock.wall().ns / 1_000_000_000
+            carrel_state.state.save_position_in(d, "/nowhere/a.md", .Some(.Src { src: 42, delta: 0, block: .Some(carrel_state.place.Kept { hash: 18446744073709551615, nth: 2, off: -7, prev: .None, next: .Some(5) }) }), 500, 99)?
+            assert timeless(carrel_state.get(carrel_state.path.join(d, "positions"))?, from) == b"s42+0@ffffffffffffffff.2-7\tNOW\t500\t99\t/nowhere/a.md\ns10-4\t1700000002\t0\t0\t/n/\\xe9.md\n120\t1700000000\t0\t0\t/old/a.md\nbad line\ns1+0\t9\t1\t2\tnew=1\t/x.md\ns5+0~00000000deadbeef.2.-1\t1700000003\t5\t6\t/k.md\n"
+        }?
+    }
+}
+
+test "positions: one forgotten" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "positions"), b"120\t1700000000\t/old/a.md\ns10+0\t1700000001\t250\t900\t/nowhere/a.md\nbad line\ns10-4\t1700000002\t-\t-\t/n/\\xe9.md\ns1+0\t9\t1\t2\tnew=1\t/x.md\r\ns5+0~00000000deadbeef.2.-1\t1700000003\t5\t6\t/k.md")?
+            carrel_state.state.save_position_in(d, "/nowhere/a.md", .None, 0, 0)?
+            assert carrel_state.get(carrel_state.path.join(d, "positions"))? == b"s10-4\t1700000002\t0\t0\t/n/\\xe9.md\n120\t1700000000\t0\t0\t/old/a.md\nbad line\ns1+0\t9\t1\t2\tnew=1\t/x.md\ns5+0~00000000deadbeef.2.-1\t1700000003\t5\t6\t/k.md\n"
+        }?
+    }
+}
+
+test "positions: a first one" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let from = std.sys.Clock.wall().ns / 1_000_000_000
+            carrel_state.state.save_position_in(d, b"/n/tab\tnew\nback\\\xff.md", .Some(.Src { src: 42, delta: -3, block: .None }), 1000, 1)?
+            assert timeless(carrel_state.get(carrel_state.path.join(d, "positions"))?, from) == b"s42-3\tNOW\t1000\t1\t/n/tab\\tnew\\nback\\\\\\xff.md\n"
+        }?
+    }
+}
+
+test "viewed: one more" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "viewed"), b"1700000000\t/a.md\nbad\n1700000001\t/nowhere/a.md\r\n")?
+            let from = std.sys.Clock.wall().ns / 1_000_000_000
+            carrel_state.state.note_viewed_in(d, "/nowhere/a.md")?
+            assert timeless(carrel_state.get(carrel_state.path.join(d, "viewed"))?, from) == b"NOW\t/nowhere/a.md\n1700000000\t/a.md\nbad\n"
+        }?
+    }
+}
+
+test "bookmarks: replaced" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "bookmarks"), b"/nowhere/a.md\t10,20,s5+0\n/n/b.md\ts1+1\nzz\n\t\n/n/c.md\t7,zz")?
+            carrel_state.state.save_marks_in(d, "/nowhere/a.md", [.Legacy(7), .Src { src: 42, delta: -3, block: .None }, .Src { src: 42, delta: 0, block: .Some(carrel_state.place.Kept { hash: 18446744073709551615, nth: 2, off: -7, prev: .None, next: .Some(5) }) }])?
+            assert carrel_state.get(carrel_state.path.join(d, "bookmarks"))? == b"/n/b.md\ts1+1\nzz\n/n/c.md\t7,zz\n/nowhere/a.md\t7,s42-3,s42+0@ffffffffffffffff.2-7\n"
+        }?
+    }
+}
+
+test "bookmarks: cleared" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "bookmarks"), b"/nowhere/a.md\t10,20,s5+0\n/n/b.md\ts1+1\nzz\n\t\n/n/c.md\t7,zz")?
+            carrel_state.state.save_marks_in(d, "/nowhere/a.md", [])?
+            assert carrel_state.get(carrel_state.path.join(d, "bookmarks"))? == b"/n/b.md\ts1+1\nzz\n/n/c.md\t7,zz\n"
+        }?
+    }
+}
+
+test "folds: replaced" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "folds"), b"/nowhere/a.md\tIntro\n/n/b.md\tA\tB\\n\nlone\n")?
+            carrel_state.state.save_folds_in(d, "/nowhere/a.md", ["Setup", "a\tb\\c\n"])?
+            assert carrel_state.get(carrel_state.path.join(d, "folds"))? == b"/n/b.md\tA\tB\\n\nlone\n/nowhere/a.md\tSetup\ta\\tb\\\\c\\n\n"
+        }?
+    }
+}
+
+test "folds: cleared" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(carrel_state.path.join(d, "folds"), b"/nowhere/a.md\tIntro\n/n/b.md\tA\tB\\n\nlone\n")?
+            carrel_state.state.save_folds_in(d, "/nowhere/a.md", [])?
+            assert carrel_state.get(carrel_state.path.join(d, "folds"))? == b"/n/b.md\tA\tB\\n\nlone\n"
+        }?
+    }
+}
+
+test "notes: three highlights" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.marginalia.save_in(d, "/nowhere/a.md", notes())?
+            assert carrel_state.get(carrel_state.path.join(d, "marginalia/2103b63a67d44b07.notes"))? == b"carrel-marginalia-v1\t2f6e6f77686572652f612e6d64\n0\t5\talpha\tfirst\\nsecond\\ttab \\\\ slash\t\t beta gamma delta alpha \"q\" <b> \n11\t16\tgamma\t\talpha beta \t delta alpha \"q\" <b> *x*\\nsecond \n29\t32\t\"q\"\t\xc3\xa9 \"q\"\talpha beta gamma delta alpha \t <b> *x*\\nsecond line\\n\\nthird alph\n"
+        }?
+    }
+}
+
+test "notes: exported" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let _ = carrel_state.marginalia.export_in(d, "/nowhere/a.md", notes())?
+            assert carrel_state.get(carrel_state.path.join(d, "exports/a-notes-2103b63a.md"))? == b"# Notes\n\nDocument: /nowhere/a.md\n\n## 1\n\n> alpha\n\nfirst\\\nsecond\ttab \\\\ slash\n\n## 2\n\n> gamma\n\n## 3\n\n> \\\"q\\\"\n\n\xc3\xa9 \\\"q\\\"\n"
+        }?
+    }
+}

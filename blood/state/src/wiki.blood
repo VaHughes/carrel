@@ -37,17 +37,17 @@ pub struct Bounds { priv here: Vec<u8>, priv within: Vec<u8> }
 /// `dir` made absolute, its links followed: a place the reader is already in,
 /// so nothing a document chose.
 priv fn absolute(dir: [u8]) -> Vec<u8> needs { carrel_state.Disk } {
-    let dir = if dir.len == 0 { std.bytes.of_str(".") } else { dir.to_vec() }
-    carrel_state.canonicalize(dir) ?? match try carrel_state.canonicalize(".") {
-        .Ok(cwd) => carrel_state.path.join(cwd, dir),
-        .Err(_) => dir,
+    let named = if dir.len == 0 { std.bytes.of_str(".") } else { dir.to_vec() }
+    carrel_state.canonicalize(named) ?? match try carrel_state.canonicalize(".") {
+        .Ok(cwd) => carrel_state.path.join(cwd, named),
+        .Err(_) => named,
     }
 }
 
 pub fn Bounds.new(here: [u8], root: Option<Vec<u8>>) -> Bounds needs { carrel_state.Disk } {
-    let here = absolute(here)
-    let within = match root { .Some(r) => absolute(r), .None => here.clone() }
-    Bounds { here, within }
+    let from = absolute(here)
+    let within = match root { .Some(r) => absolute(r), .None => from.clone() }
+    Bounds { here: from, within }
 }
 
 /// Where `target`, a path as a link writes it, leads when that is inside. No

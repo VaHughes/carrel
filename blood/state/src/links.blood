@@ -116,9 +116,9 @@ pub fn copyable_url(dest: str) -> Option<str> {
 /// asking about? A root that cannot be resolved does; a target that cannot is
 /// left to whoever opens it. An image is loaded only when both resolve.
 pub fn escapes_root(root: [u8], target: [u8]) -> bool needs { carrel_state.Disk } {
-    let .Ok(root) = try carrel_state.canonicalize(root) else { return true }
-    let .Ok(target) = try carrel_state.canonicalize(target) else { return false }
-    !carrel_state.path.starts_with(target, root)
+    let .Ok(inside) = try carrel_state.canonicalize(root) else { return true }
+    let .Ok(real) = try carrel_state.canonicalize(target) else { return false }
+    !carrel_state.path.starts_with(real, inside)
 }
 
 /// Linux's `O_PATH`, which `std.os` does not name: a folder that may be passed

@@ -13,6 +13,7 @@ pub enum Kind {
     NotADirectory,
     IsADirectory,
     DirectoryNotEmpty,
+    FilesystemLoop,
     ReadOnlyFilesystem,
     StorageFull,
     FileTooLarge,
@@ -48,6 +49,7 @@ pub fn os_fault(code: i32) -> Fault {
         36 => .InvalidFilename,
         38 | 95 => .Unsupported,
         39 => .DirectoryNotEmpty,
+        40 => .FilesystemLoop,
         110 => .TimedOut,
         _ => .Other,
     }
