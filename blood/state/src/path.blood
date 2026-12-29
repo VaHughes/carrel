@@ -1,0 +1,162 @@
+/// Paths as the bytes Unix gives them, with the rules of Rust's
+/// `std::path::Path`: the files this package keeps are keyed by path, and both
+/// builds must cut, join and compare one the same way. `std.path` is not used
+/// because it takes text, and `OsPath` compares bytes where `Path` compares
+/// components (`/a//b` is `/a/b`).
+namespace carrel_state.path
+
+/// One component of a path. `Root` and `Here` (a leading `.`) come first only.
+@derive(Copy, Eq, Show)
+pub enum Part { Root, Here, Up, Name { from: u64, to: u64 } }
+
+pub fn is_absolute(p: [u8]) -> bool { p.len > 0 && p[0] == '/' }
+
+/// Bytes before the first component that is not the root or a leading `.`.
+priv fn body_at(p: [u8]) -> u64 {
+    if p.len == 0 { return 0 }
+    if p[0] == '/' { return 1 }
+    if p[0] == '.' && (p.len == 1 || p[1] == '/') { return 1 }
+    0
+}
+
+priv fn is_dot(p: [u8], from: u64, to: u64) -> bool { to == from + 1 && p[from] == '.' }
+priv fn is_up(p: [u8], from: u64, to: u64) -> bool {
+    to == from + 2 && p[from] == '.' && p[from + 1] == '.'
+}
+
+/// The components of `p`: repeated slashes and inner `.` are not components.
+pub fn parts(p: [u8]) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let body = body_at(p)
+    if body == 1 { out.push(if p[0] == '/' { Part.Root } else { Part.Here }) }
+    let from = body
+    while from < p.len {
+        let to = std.bytes.find_byte(p, from, p.len, '/')
+        if to > from && !is_dot(p, from, to) {
+            out.push(if is_up(p, from, to) { Part.Up } else { Part.Name { from, to } })
+        }
+        from = to + 1
+    }
+    out
+}
+
+priv fn same(a: [u8], x: Part, b: [u8], y: Part) -> bool {
+    match (x, y) {
+        (.Root, .Root) => true,
+        (.Here, .Here) => true,
+        (.Up, .Up) => true,
+        (.Name { from: i, to: j }, .Name { from: k, to: l }) => std.bytes.eq(a[i..j], b[k..l]),
+        _ => false,
+    }
+}
+
+/// Does `p` begin with every component of `base`?
+pub fn starts_with(p: [u8], base: [u8]) -> bool {
+    let a = parts(p)
+    let b = parts(base)
+    if b.len() > a.len() { return false }
+    for i in 0..b.len() {
+        if !same(p, a[i], base, b[i]) { return false }
+    }
+    true
+}
+
+/// `PathBuf`'s equality: by component, not by byte.
+pub fn eq(a: [u8], b: [u8]) -> bool {
+    if std.bytes.eq(a, b) { return true }
+    parts(a).len() == parts(b).len() && starts_with(a, b)
+}
+
+/// `PathBuf`'s order. Kinds rank root, `.`, `..`, name.
+pub fn cmp(a: [u8], b: [u8]) -> std.Ordering {
+    let x = parts(a)
+    let y = parts(b)
+    let n = std.num.min(x.len(), y.len())
+    for i in 0..n {
+        if !same(a, x[i], b, y[i]) {
+            return match (x[i], y[i]) {
+                (.Name { from: i, to: j }, .Name { from: k, to: l }) => std.bytes.cmp(a[i..j], b[k..l]),
+                (p, q) => rank(p).cmp(rank(q)),
+            }
+        }
+    }
+    x.len().cmp(y.len())
+}
+
+priv fn rank(p: Part) -> u8 {
+    match p { .Root => 0, .Here => 1, .Up => 2, .Name { .. } => 3 }
+}
+
+/// Where the last component before `end` starts, and where it ends once
+/// trailing slashes and `.` are skipped; `from == to` when only the root, a
+/// leading `.` or nothing is left.
+priv fn last_part(p: [u8], end: u64) -> (u64, u64) {
+    let body = body_at(p)
+    let to = std.num.max(end, body)
+    while to > body {
+        let from = start_of(p, body, to)
+        if from == to || is_dot(p, from, to) {
+            to = cut(body, from)
+        } else {
+            return (from, to)
+        }
+    }
+    (to, to)
+}
+
+priv fn start_of(p: [u8], body: u64, to: u64) -> u64 {
+    let from = to
+    while from > body && p[from - 1] != '/' { from -= 1 }
+    from
+}
+
+/// The end of what stands before a component starting at `from`: its slash goes too.
+priv fn cut(body: u64, from: u64) -> u64 { if from > body { from - 1 } else { from } }
+
+/// `Path::parent`: `None` for the root and for the empty path.
+pub fn parent(p: [u8]) -> Option<Vec<u8>> {
+    let body = body_at(p)
+    let last = last_part(p, p.len)
+    if last.0 == last.1 {
+        return if body == 1 && p[0] == '.' { .Some(Vec.new()) } else { .None }
+    }
+    let rest = last_part(p, cut(body, last.0))
+    .Some(p[0..rest.1].to_vec())
+}
+
+/// `parent`, with `.` where there is none.
+pub fn parent_or_dot(p: [u8]) -> Vec<u8> { parent(p) ?? std.bytes.of_str(".") }
+
+/// `Path::file_name`: the last component if it is a name.
+pub fn file_name(p: [u8]) -> Option<Vec<u8>> {
+    let last = last_part(p, p.len)
+    if last.0 == last.1 || is_up(p, last.0, last.1) { return .None }
+    .Some(p[last.0..last.1].to_vec())
+}
+
+/// Where the last dot splits file name `n`; `None` when it has no extension.
+priv fn dot(n: [u8]) -> Option<u64> {
+    let .Some(at) = std.bytes.rfind_byte(n, '.') else { return .None }
+    if at == 0 { .None } else { .Some(at) }
+}
+
+pub fn file_stem(p: [u8]) -> Option<Vec<u8>> {
+    let .Some(n) = file_name(p) else { return .None }
+    let .Some(at) = dot(n) else { return .Some(n) }
+    .Some(n.view_of()[0..at].to_vec())
+}
+
+pub fn extension(p: [u8]) -> Option<Vec<u8>> {
+    let .Some(n) = file_name(p) else { return .None }
+    let .Some(at) = dot(n) else { return .None }
+    .Some(n.view_of()[at + 1..n.len()].to_vec())
+}
+
+/// `Path::join`: an absolute `b` stands alone.
+pub fn join(a: [u8], b: [u8]) -> Vec<u8> {
+    if is_absolute(b) { return b.to_vec() }
+    let out = a.to_vec()
+    if a.len > 0 && a[a.len - 1] != '/' { out.push('/') }
+    out.push_bytes(b)
+    out
+}

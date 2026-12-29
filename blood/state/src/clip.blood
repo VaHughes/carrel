@@ -1,0 +1,39 @@
+/// What may go on the clipboard. It is pasted into a shell as often as into an
+/// editor, so it must carry what the reader saw and nothing the screen never
+/// showed. Every frontend's clipboard write goes through these two functions.
+namespace carrel_state.clip
+
+/// Multi-line content: a selection, a code block, a quote, notes. Line breaks
+/// and tabs survive; nothing else invisible does:
+///
+/// - Every other control. `ESC [201~` ends a bracketed paste; NAK is Ctrl-U.
+/// - `\r`, always: before `\n` it is a line ending, alone it overwrites.
+/// - The bidi embeddings, overrides and isolates, which reorder what a paste
+///   displays without changing what it runs (CVE-2021-42574). The marks U+200E
+///   and U+200F reorder nothing on their own and stay.
+/// - The soft hyphen, unseen inside a pasted word.
+/// - Everything `carrel_core.hidden` removes.
+pub fn text(s: str) -> str { clean(s, false) }
+
+/// One field that is a single line by nature: a path, a URL, a heading. As
+/// `text`, and `\n` and `\t` go too: a newline in a file name is a second
+/// command line.
+pub fn line(s: str) -> str { clean(s, true) }
+
+/// `char::is_control`.
+fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7F && c <= 0x9F) }
+
+priv fn clean(s: str, one_line: bool) -> str {
+    let seen = carrel_core.hidden.strip(s)
+    let out = std.text.with_capacity(seen.len())
+    for c: u32 in seen.chars() {
+        let keep = if c == '\n' || c == '\t' {
+            !one_line
+        } else {
+            c != 0xAD && !(c >= 0x202A && c <= 0x202E) && !(c >= 0x2066 && c <= 0x2069)
+                && !is_control(c)
+        }
+        if keep { std.text.push_scalar(mut out, c) }
+    }
+    out
+}

@@ -1,0 +1,198 @@
+/// What a document's links and images may make a reader do, and how a link
+/// destination names a file. Both readers call these, so a rule cannot drift
+/// between them.
+///
+/// Finding the documents that link to one waits for the document model.
+namespace carrel_state.links
+
+/// A relative path written as a link destination that reads back as itself:
+/// every character that means something to a reader of destinations is
+/// percent-encoded, and `resolve_local` decodes it.
+pub fn encode_target(rel: str) -> str {
+    let out = std.text.with_capacity(rel.len() + 8)
+    for c: u32 in rel.chars() {
+        if carrel_state.clip.is_control(c) || is_special(c) {
+            for b in std.bytes.of_str(std.text.from_scalar(c)) {
+                out.push("%")
+                out.push(std.text.ascii_upper_str(std.text.fmt_hex_u64(b.to_u64(), 2)))
+            }
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn is_special(c: u32) -> bool {
+    c == '%' || c == '#' || c == '?' || c == ':' || c == '&' || c == '<' || c == '>' || c == '\\'
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// The byte an escape at `i` stands for.
+priv fn escape_at(s: str, i: u64) -> Option<u8> {
+    if s.byte(i) != '%' || i + 2 >= s.len() { return .None }
+    let hi = hex(s.byte(i + 1))?
+    let lo = hex(s.byte(i + 2))?
+    .Some(hi * 16 + lo)
+}
+
+/// `%XX` escapes decoded; `None` when there is no `%` or the result is not
+/// text.
+pub fn percent_decoded(s: str) -> Option<str> {
+    if !s.contains("%") { return .None }
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if escape_at(s, i) is .Some(b) {
+            out.push(b)
+            i += 3
+        } else {
+            out.push(s.byte(i))
+            i += 1
+        }
+    }
+    if std.bytes.is_valid_utf8(out) { .Some(std.text.from_utf8_lossy(out)) } else { .None }
+}
+
+/// The names a relative destination might mean, most literal first: as written,
+/// decoded, then both without a `?query`.
+pub fn candidates(bare: str) -> Vec<str> {
+    let out = [bare.clone()].to_vec()
+    add(mut out, percent_decoded(bare))
+    let at = std.text.find_byte_in(bare, 0, bare.len(), '?')
+    if at < bare.len() {
+        add(mut out, .Some(bare[0..at].clone()))
+        add(mut out, percent_decoded(bare[0..at]))
+    }
+    out
+}
+
+priv fn add(mut out: Vec<str>, name: Option<str>) {
+    let .Some(n) = name else { return }
+    if !n.is_empty() && !out.contains(n) { out.push(n.clone()) }
+}
+
+/// The file a relative destination names: the first of its candidates that
+/// exists. When none does, the decoded form, which is the one worth naming in
+/// the message that says so.
+pub fn resolve_local(dir: [u8], bare: str) -> Vec<u8> needs { carrel_state.Disk } {
+    let names = candidates(bare)
+    for n in names {
+        let p = carrel_state.path.join(dir, n)
+        if carrel_state.exists(p) { return p }
+    }
+    carrel_state.path.join(dir, if names.len() > 1 { names[1].clone() } else { bare.clone() })
+}
+
+/// Does this destination carry a URI scheme? Two characters at least, so a
+/// Windows-shaped `C:\path` stays a path.
+pub fn has_scheme(dest: str) -> bool {
+    let at = std.text.find_byte_in(dest, 0, dest.len(), ':')
+    if at == dest.len() || at < 2 || !std.text.is_ascii_alpha(dest.byte(0)) { return false }
+    for i in 0..at {
+        let c = dest.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' { return false }
+    }
+    true
+}
+
+/// The longest address either reader puts on the clipboard or in a hyperlink.
+pub const MAX_URL: u64 = 2048
+
+/// A link's address as it may go on the clipboard, which is pasted into a shell
+/// as often as into a browser: one line and no control characters.
+pub fn copyable_url(dest: str) -> Option<str> {
+    let url = carrel_state.clip.line(dest)
+    if url.is_empty() || url.len() > MAX_URL { .None } else { .Some(url) }
+}
+
+/// Does following a link to `target` leave the folder `root`, so that it needs
+/// asking about? A root that cannot be resolved does; a target that cannot is
+/// left to whoever opens it. An image is loaded only when both resolve.
+pub fn escapes_root(root: [u8], target: [u8]) -> bool needs { carrel_state.Disk } {
+    let .Ok(inside) = try carrel_state.canonicalize(root) else { return true }
+    let .Ok(real) = try carrel_state.canonicalize(target) else { return false }
+    !carrel_state.path.starts_with(real, inside)
+}
+
+/// Linux's `O_PATH`, which `std.os` does not name: a folder that may be passed
+/// through but not listed can still be opened on the way.
+priv const O_PATH: i32 = 0x200000
+
+priv fn folder_flags() -> i32 {
+    (if std.os.linux() { O_PATH } else { std.os.O_RDONLY }) | std.os.o_directory() | std.os.o_nofollow()
+}
+
+/// The folder `name` in `dir`, unless it is a link.
+priv fn open_folder(dir: std.os.DirFd, name: [u8]) -> std.os.DirFd needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let fd = dir.open_at_bytes(name, folder_flags(), 0) catch {
+        std.os.Errno { code } => fail carrel_state.os_fault(code),
+    }
+    std.os.DirFd.from_raw(std.os.into_raw(move fd))
+}
+
+/// Open the canonical path authorized for an image. Every folder on the way is
+/// opened by itself with no link followed, so one put there after the path was
+/// judged cannot send the decoder elsewhere.
+pub fn open_canonical_image(path: [u8]) -> carrel_state.store.Regular
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let parts = carrel_state.path.parts(path)
+    if !carrel_state.path.is_absolute(path) || parts.contains(carrel_state.path.Part.Up) {
+        fail carrel_state.fault(.InvalidInput, "expected a canonical image path")
+    }
+    if parts.len() < 2 { fail carrel_state.fault(.InvalidInput, "expected an image file") }
+    let _ = carrel_state.cpath(path)?
+    let dir = std.os.DirFd.from_raw(std.os.into_raw(carrel_state.open("/", folder_flags(), 0)?))
+    defer dir.close_quiet()
+    for i in 1..parts.len() - 1 {
+        if parts[i] is .Name { from, to } {
+            let next = open_folder(dir, path[from..to])?
+            let old = std.mem.replace(mut dir, move next)
+            old.close_quiet()
+        }
+    }
+    let .Name { from, to } = parts[parts.len() - 1] else {
+        fail carrel_state.fault(.InvalidInput, "expected an image file")
+    }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(path[from..to], flags, 0) catch {
+        std.os.Errno { code } => fail carrel_state.os_fault(code),
+    }
+    carrel_state.store.checked_regular(move fd)?
+}
+
+/// The file an image's address names, beside a document in `dir`; `None` when
+/// it names no local file.
+///
+/// An address with a scheme or a host is never fetched: the reader sends
+/// nothing anywhere. The caller resolves the answer and the document's root
+/// before it authorizes a read.
+pub fn local_image(dir: Option<Vec<u8>>, url: str) -> Option<Vec<u8>> needs { carrel_state.Disk } {
+    let bare = before(url, '#')
+    // Judged as a file system would read it, so `%2F%2Fhost` is a host.
+    let path = before(bare, '?')
+    if percent_decoded(path) is .Some(p) { path = p }
+    if path.is_empty() || is_remote(url) || is_remote(path) { return .None }
+    let within: Vec<u8> = if path.starts_with("/") { Vec.new() } else { dir.clone()? }
+    // The name as written wins, `#` and all.
+    if bare != url {
+        let whole = resolve_local(within, url)
+        if carrel_state.exists(whole) { return .Some(whole) }
+    }
+    .Some(resolve_local(within, bare))
+}
+
+priv fn is_remote(p: str) -> bool { has_scheme(p) || p.starts_with("//") }
+
+priv fn before(s: str, c: u8) -> str { s[0..std.text.find_byte_in(s, 0, s.len(), c)].clone() }
+
+/// What a link to `target` would have to mention: its name without `.md`.
+pub fn stem_of(target: [u8]) -> str {
+    std.text.from_utf8_lossy(carrel_state.path.file_stem(target) ?? Vec.new())
+}

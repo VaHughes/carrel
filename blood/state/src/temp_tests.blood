@@ -1,0 +1,69 @@
+/// What every test that touches the disk stands on: a fresh directory, gone
+/// when the test ends, and the system calls and nothing else.
+namespace carrel_state
+
+/// What such a test needs, and the layers that give it.
+pub bundle TestNeeds = { std.sys.Fs, std.sys.Env, Disk, Setup }
+
+pub layer OnDisk = { std.sys.SystemFs, std.sys.SystemEnv, RealDisk, Setup }
+
+/// What a test sets up and the shipped code never does.
+pub shareable extern service Setup {
+    fn mkfifo(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkfifo";
+    fn chmod(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    fn symlink(@ptr target: [u8], @ptr path: [u8]) -> i32 fails { std.os.Errno } = "symlink";
+}
+
+/// Run `body` in a new directory, handed over canonical.
+pub fn in_temp(body: (Vec<u8>) -> () fails E) needs { TestNeeds } fails { Fault, std.sys.IoError, E } {
+    let t = std.r#test.TempDir.with_prefix("carrel")?
+    defer t.close() ?? ()
+    let dir = canonicalize(t.path())?
+    body(dir)?
+}
+
+/// Write `bytes` as a new file, or over an old one.
+pub fn put(path: [u8], bytes: [u8]) needs { Disk } fails { Fault } {
+    let fd = open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o644)?
+    defer close(move fd)
+    write_synced(fd, bytes)?
+}
+
+/// A file's bytes.
+pub fn get(path: [u8]) -> Vec<u8> needs { Disk } fails { Fault } {
+    let fd = open(path, std.os.O_RDONLY, 0)?
+    defer close(move fd)
+    read_past(fd, 1 << 40)?
+}
+
+pub fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+pub fn text(path: [u8]) -> str needs { Disk } fails { Fault } { std.text.from_utf8_lossy(get(path)?) }
+
+pub fn make_fifo(path: [u8]) needs { Setup } fails { Fault, std.os.Errno } { let _ = Setup.mkfifo(cpath(path)?, 0o600)? }
+pub fn chmod(path: [u8], mode: u32) needs { Setup } fails { Fault, std.os.Errno } { let _ = Setup.chmod(cpath(path)?, mode)? }
+pub fn link(target: [u8], at: [u8]) needs { Setup } fails { Fault, std.os.Errno } {
+    let _ = Setup.symlink(cpath(target)?, cpath(at)?)?
+}
+pub fn mode_of(path: [u8]) -> u32 needs { Disk } fails { Fault } { stat(path)?.mode.to_u32() & 0o7777 }
+/// `.Other` is what a FIFO is.
+pub fn kind_of(path: [u8]) -> std.sys.FileKind needs { Disk } fails { Fault } { lstat(path)?.kind }
+
+/// The kind of failure in `r`, if it is one.
+pub fn failed<T>(r: Result<T, Fault>) -> Option<Kind> { match r { .Ok(_) => .None, .Err(e) => .Some(e.kind) } }
+
+/// The names in `dir`, sorted.
+pub fn names(dir: [u8]) -> Vec<str> needs { Disk } fails { Fault } {
+    let listed: Vec<Listed> = []
+    list_dir(dir, mut listed)?
+    let out: Vec<str> = []
+    for e in listed { out.push(std.text.from_utf8_lossy(e.name)) }
+    out.sort()
+    out
+}
+
+/// Run `entry` on a thread of its own.
+pub fn in_thread<A: std.Portable, T: ?Discard + std.Portable>(move arg: A, entry: (move A) -> T) -> std.sys.Thread<T>
+    needs { std.sys.Threads } fails { std.sys.IoError } {
+    match std.sys.Thread.spawn(move arg, entry) { .Ok(t) => t, .Err(e) => fail e.error }
+}

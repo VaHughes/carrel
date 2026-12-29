@@ -1,0 +1,287 @@
+/// Persisted settings: flat `key = value` lines, one setting each, with `place`
+/// the only key that repeats. Unknown keys are ignored and every line is kept
+/// through a rewrite, so two readers of different versions can share the file.
+///
+/// A key is never renamed or given another meaning, and one the desktop reader
+/// adds for itself is prefixed `gtk.`. Values are bare and literal, because
+/// people write this file too: the first value that needs quoting is the time
+/// for a real format, not for a home-grown escape.
+namespace carrel_state.config
+
+/// Every setting in the file. `None` is a key that is absent, or that names a
+/// value this version does not know; the caller applies its own default.
+@derive(Eq, Show, Default)
+pub struct Config {
+    pub root: Option<Vec<u8>> = .None,
+    pub theme: Option<str> = .None,
+    pub hints: Option<bool> = .None,
+    pub breadcrumb: Option<bool> = .None,
+    pub outline_margin: Option<bool> = .None,
+    pub titles: Option<bool> = .None,
+    /// Divide long words to fill narrow rows. Absent means on.
+    pub hyphenate: Option<bool> = .None,
+    /// The file list's order: `newest`, `name` or `read`, kept as the word.
+    pub sort: Option<str> = .None,
+    /// Show the selected document beside the file list. Absent means on.
+    pub preview: Option<bool> = .None,
+    /// Pointer capture; `false` hands the pointer back to the terminal.
+    pub mouse: Option<bool> = .None,
+    /// The reading measure, no less than `MIN_MEASURE`; 0 means off.
+    pub max_width: Option<u16> = .None,
+    /// Favorite roots, newest first, each once, no more than `PLACE_CAP`.
+    pub places: Vec<Vec<u8>> = Vec.new(),
+}
+
+/// A short menu rather than a history.
+pub const PLACE_CAP: u64 = 8
+
+/// The default reading measure: the top of the comfortable 45 to 90.
+pub const DEFAULT_MEASURE: u16 = 90
+
+/// Below this a measure is a typo in a config file.
+pub const MIN_MEASURE: u16 = 20
+
+/// Read the whole config. A missing or unreadable file has every key absent;
+/// `store.unreadable` says why when a frontend wants to.
+pub fn load_all_in(dir: [u8]) -> Config needs { carrel_state.Disk } {
+    let bytes = carrel_state.store.read_regular(carrel_state.path.join(dir, "config")) ?? Vec.new()
+    parse_all(readable_lines(bytes))
+}
+
+/// The lines that are UTF-8. One that is not costs only itself: its value is
+/// absent rather than guessed at, since a lossy path names another folder.
+priv fn readable_lines(b: [u8]) -> str {
+    let out = std.text.with_capacity(b.len + 1)
+    let from: u64 = 0
+    while from <= b.len {
+        let to = std.bytes.find_byte(b, from, b.len, '\n')
+        if std.bytes.is_valid_utf8(b[from..to]) {
+            out.push(std.text.from_utf8_lossy(b[from..to]))
+            out.push("\n")
+        }
+        from = to + 1
+    }
+    out
+}
+
+/// The config's text for a writer about to rewrite it. Only "no such file" is
+/// nothing to keep; anything that could not be carried through the rewrite
+/// unchanged is refused, and the writer writes nothing.
+priv fn existing_text(path: [u8]) -> str needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let bytes = carrel_state.store.read_state(path)?
+    if !std.bytes.is_valid_utf8(bytes) {
+        fail carrel_state.fault(
+            .InvalidData,
+            "the config has a line that is not UTF-8, so it is left as it is",
+        )
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// `key` and `value`, trimmed, of a line that has a `=`.
+priv fn setting(line: str) -> Option<(view str, view str)> {
+    let halves = carrel_state.record.cut(line, '=')?
+    .Some((carrel_state.record.trim(halves.0), carrel_state.record.trim(halves.1)))
+}
+
+/// Every key takes the first line that sets it, but for `place`, whose lines
+/// all count.
+fn parse_all(text: str) -> Config {
+    let c = Config {}
+    // Some editors begin a file with a byte-order mark, which is not white
+    // space and would be read into the first key.
+    let bom: u64 = if text.starts_with("\u{FEFF}") { 3 } else { 0 }
+    let body = text[bom..text.len()].clone()
+    for line in carrel_state.record.text_lines(body) { read_line(mut c, line) }
+    c
+}
+
+priv fn read_line(mut c: Config, line: str) {
+    if carrel_state.record.trim(line).starts_with("#") { return }
+    let .Some(kv) = setting(line) else { return }
+    let v = kv.1
+    if v.is_empty() { return }
+    match kv.0 {
+        "place" => {
+            if c.places.len() < PLACE_CAP && !has_place(c.places, v) {
+                c.places.push(std.bytes.of_str(v))
+            }
+        },
+        "root" => { if c.root is .None { c.root = .Some(std.bytes.of_str(v)) } },
+        "theme" => { if c.theme is .None { c.theme = .Some(v.to_owned()) } },
+        "sort" => { if c.sort is .None { c.sort = .Some(std.text.ascii_lower_str(v.to_owned())) } },
+        "hints" => { c.hints = first(c.hints, v, true) },
+        "breadcrumb" => { c.breadcrumb = first(c.breadcrumb, v, true) },
+        "outline_margin" => { c.outline_margin = first(c.outline_margin, v, false) },
+        "titles" => { c.titles = first(c.titles, v, false) },
+        "hyphenate" => { c.hyphenate = first(c.hyphenate, v, true) },
+        "preview" => { c.preview = first(c.preview, v, true) },
+        "mouse" => { c.mouse = first(c.mouse, v, true) },
+        // What is no number stays absent: zero is a real setting.
+        "max_width" => {
+            if c.max_width is .None && carrel_state.record.parse_unsigned(v, 65535) is .Some(n) {
+                c.max_width = .Some(if n == 0 { 0 } else { std.num.max(n.to_u16(), MIN_MEASURE) })
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn has_place(places: [Vec<u8>], p: [u8]) -> bool {
+    for q in places { if carrel_state.path.eq(q, p) { return true } }
+    false
+}
+
+/// What a boolean key already said, else this line's reading of it.
+priv fn first(had: Option<bool>, v: str, default: bool) -> Option<bool> {
+    if had is .Some(_) { had } else { .Some(flag(v, default)) }
+}
+
+/// The one reading of a boolean. A typo leaves the screen as it always was.
+priv fn flag(v: str, default: bool) -> bool {
+    match std.text.ascii_lower_str(v) {
+        "true" | "1" | "yes" => true,
+        "false" | "0" | "no" => false,
+        _ => default,
+    }
+}
+
+/// `$XDG_CONFIG_HOME/carrel`, else `~/.config/carrel`.
+pub fn config_dir() -> Option<Vec<u8>> needs { std.sys.Env } {
+    let base = carrel_state.store.base_dir("XDG_CONFIG_HOME", ".config")?
+    .Some(carrel_state.path.join(base, "carrel"))
+}
+
+/// The config in the real directory. There is no writer to match: one is how a
+/// test run once replaced a developer's own settings.
+pub fn load_all() -> Config needs { carrel_state.Disk, std.sys.Env } {
+    match config_dir() { .Some(d) => load_all_in(d), .None => Config {} }
+}
+
+priv fn refuse(why: str) -> carrel_state.Fault { carrel_state.fault(.InvalidInput, why) }
+
+/// A path as a config value. A lossy spelling would name a different folder, so
+/// one that is not UTF-8 is refused.
+priv fn path_value(p: [u8]) -> str fails { carrel_state.Fault } {
+    if !std.bytes.is_valid_utf8(p) { fail refuse("its name is not valid UTF-8") }
+    std.text.from_utf8_lossy(p)
+}
+
+/// Refuse a value one line cannot carry back unchanged: one with a line break
+/// or any control character, which could add settings nobody wrote, or with
+/// white space at an end, which reading trims.
+priv fn one_line(value: str) fails { carrel_state.Fault } {
+    for c: u32 in value.chars() {
+        if c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x2028 || c == 0x2029 {
+            fail refuse("its name has a line break or control character")
+        }
+    }
+    if carrel_state.record.trim(value) != value { fail refuse("its name starts or ends with a space") }
+}
+
+/// Write or replace one key, keeping every other line that is not blank.
+fn upsert_key_in(dir: [u8], key: str, value: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    one_line(value)?
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    let path = carrel_state.path.join(dir, "config")
+    let existing = existing_text(path)?
+    let out = ""
+    let written = false
+    for line in carrel_state.record.text_lines(existing) {
+        if key_of(line) == key {
+            if !written { out.push("$key = $value\n") }
+            written = true
+        } else if !carrel_state.record.trim(line).is_empty() {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    if !written { out.push("$key = $value\n") }
+    carrel_state.store.write_atomic(path, out)?
+}
+
+/// The key a line sets, or nothing. A key with no name is no key of ours.
+priv fn key_of(line: str) -> str {
+    match setting(line) { .Some(kv) => kv.0.to_owned(), .None => "" }
+}
+
+/// A setting that is the desktop reader's alone: the value of `gtk.<name>`.
+pub fn load_gtk_in(dir: [u8], name: str) -> Option<str> needs { carrel_state.Disk } {
+    let text = existing_text(carrel_state.path.join(dir, "config")) ?? ""
+    // Every mark at the front goes, where `parse_all` takes one.
+    while text.starts_with("\u{FEFF}") { text = text[3..text.len()].clone() }
+    for line in carrel_state.record.text_lines(text) {
+        if setting(line) is .Some(kv) && kv.0 == "gtk.$name" { return .Some(kv.1.to_owned()) }
+    }
+    .None
+}
+
+pub fn save_gtk_in(dir: [u8], name: str, value: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "gtk.$name", value)?
+}
+
+/// The folder a `place` line names.
+priv fn place_of(line: str) -> Option<str> {
+    let kv = setting(line)?
+    if kv.0 == "place" && !kv.1.is_empty() { .Some(kv.1.to_owned()) } else { .None }
+}
+
+/// Put `root` at the head of the favorite places: ahead of every older one,
+/// itself among them once, the oldest dropped past the cap.
+pub fn add_place_in(dir: [u8], root: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let me = path_value(root)?
+    one_line(me)?
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    let path = carrel_state.path.join(dir, "config")
+    let existing = existing_text(path)?
+    let out = ""
+    let elders: u64 = 0
+    for line in carrel_state.record.text_lines(existing) {
+        if place_of(line) is .Some(p) {
+            if p == me { continue }
+            if elders == 0 { out.push("place = $me\n") }
+            elders += 1
+            if elders >= PLACE_CAP { continue }
+        }
+        out.push(line)
+        out.push("\n")
+    }
+    if elders == 0 { out.push("place = $me\n") }
+    carrel_state.store.write_atomic(path, out)?
+}
+
+pub fn save_root_in(dir: [u8], root: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "root", path_value(root)?)?
+}
+pub fn save_theme_in(dir: [u8], name: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "theme", name)?
+}
+pub fn save_sort_in(dir: [u8], sort: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "sort", sort)?
+}
+pub fn save_hints_in(dir: [u8], on: bool) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "hints", "$on")?
+}
+pub fn save_breadcrumb_in(dir: [u8], on: bool) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "breadcrumb", "$on")?
+}
+pub fn save_hyphenate_in(dir: [u8], on: bool) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "hyphenate", "$on")?
+}
+pub fn save_preview_in(dir: [u8], on: bool) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "preview", "$on")?
+}
+pub fn save_outline_margin_in(dir: [u8], on: bool) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "outline_margin", "$on")?
+}
+pub fn save_titles_in(dir: [u8], on: bool) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "titles", "$on")?
+}
+/// The terminal's reading measure, in cells; 0 turns it off.
+pub fn save_max_width_in(dir: [u8], w: u16) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    upsert_key_in(dir, "max_width", "$w")?
+}

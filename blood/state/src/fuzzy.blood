@@ -1,0 +1,92 @@
+/// Fuzzy subsequence scoring for the pickers: fzf's idea, at the size this
+/// project will carry.
+///
+/// A needle matches when every one of its characters appears in order, in any
+/// letter case. The score prefers matches that start at a boundary, runs of
+/// consecutive characters, and needles found tightly rather than scattered. A
+/// small dynamic program finds the best alignment rather than the first.
+namespace carrel_state.fuzzy
+
+/// Rewarded when a match lands at a word-like edge.
+priv const BOUNDARY: i64 = 16
+/// Rewarded for each adjacent pair inside a matched run.
+priv const CONSECUTIVE: i64 = 8
+/// "No alignment". Scores are i64 here and i32 in Rust, whose checked sums give
+/// this up only for a haystack of half a billion characters.
+priv const FLOOR: i64 = -536870912
+
+/// The bonus for matching at haystack index `i`.
+priv fn bonus_at(hay: [u32], i: u64) -> i64 {
+    if i == 0 { return BOUNDARY }
+    let prev = hay[i - 1]
+    if prev == '/' || prev == '_' || prev == '-' || prev == '.' || prev == ' ' || prev == '#' {
+        BOUNDARY
+    } else if carrel_state.cased.is_lowercase(prev) && carrel_state.cased.is_uppercase(hay[i]) {
+        // A camel hump is a boundary too, just a quieter one.
+        BOUNDARY / 2
+    } else {
+        0
+    }
+}
+
+/// Score `needle` against `haystack`: `None` when it is not an in-order
+/// subsequence in any case, else a score where bigger is better.
+pub fn score(haystack: str, needle: str) -> Option<i32> {
+    let hay: Vec<u32> = []
+    let low: Vec<u32> = []
+    for c: u32 in haystack.chars() {
+        hay.push(c)
+        low.push(carrel_state.cased.lower_first(c))
+    }
+    let ned: Vec<u32> = []
+    for c: u32 in needle.chars() { ned.push(carrel_state.cased.lower_first(c)) }
+    let n = ned.len()
+    let m = low.len()
+    if n == 0 { return .Some(0) }
+    if n > m { return .None }
+    // Cheap rejection before any table work.
+    let seen: u64 = 0
+    for c in low { if seen < n && c == ned[seen] { seen += 1 } }
+    if seen < n { return .None }
+
+    // `prev[i]`: the best score of an alignment of the needle so far whose last
+    // match sits exactly on `i`.
+    let prev: Vec<i64> = Vec.filled(m, FLOOR)
+    let cur: Vec<i64> = Vec.filled(m, FLOOR)
+    // The bonus the run ending at `i` opened with. A character that extends a
+    // run earns the larger of its own bonus and that one: fzf's rule, without
+    // which `e_x_a_c_t.md` outranks `exact.md`.
+    let prev_lead: Vec<i64> = Vec.filled(m, 0i64)
+    let cur_lead: Vec<i64> = Vec.filled(m, 0i64)
+    for j in 0..n {
+        // The running best of `prev[k] + k` over `k < i`: a gap costs one a
+        // character, so one lookup answers for every earlier match.
+        let run = FLOOR
+        for i in 0..m {
+            cur[i] = FLOOR
+            if low[i] == ned[j] {
+                let base = bonus_at(hay, i)
+                cur_lead[i] = base
+                if j == 0 {
+                    cur[i] = base
+                } else if i > 0 {
+                    let spread = if run > FLOOR { run - (i - 1).to_i64() } else { FLOOR }
+                    let lead = std.num.max(base, prev_lead[i - 1])
+                    let adjacent = if prev[i - 1] > FLOOR { prev[i - 1] + CONSECUTIVE + lead } else { FLOOR }
+                    if adjacent > FLOOR && adjacent >= spread + base {
+                        cur_lead[i] = lead
+                        cur[i] = adjacent
+                    } else if spread > FLOOR {
+                        cur[i] = base + spread
+                    }
+                }
+            }
+            run = std.num.max(run, prev[i] + i.to_i64())
+        }
+        std.mem.swap(mut prev, mut cur)
+        std.mem.swap(mut prev_lead, mut cur_lead)
+    }
+    let best = FLOOR
+    for v in prev { best = std.num.max(best, v) }
+    if best > FLOOR { .Some(best.to_i32()) } else { .None }
+}

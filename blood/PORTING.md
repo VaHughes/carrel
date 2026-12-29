@@ -88,6 +88,46 @@ Blood is pre-alpha. This port is written against 0.0.25.
   changes to the state do not meet.
 - `Map` is not seeded, so an author can pick keys that collide. Use
   `std.BTreeMap` for keys that come from a document.
+- `try f() is .Ok(_)` does not parse: write `let .Ok(x) = try f() else {..}`, a
+  `match`, or `(try f()).is_ok()`. `try` holds one failure type only.
+- Only `main`, a test, or a package with an `ffi:` entry can `provide` a C
+  service. A library names what it needs in a `pub bundle` and offers a
+  `pub layer`; a program using that layer needs `ffi: Ffi { symbols: [] }` and
+  `allow_ffi: true` on the dependency.
+- `std.sys.Env` cannot be read on another thread: read it before spawning.
+  `std.sys.Thread` is linear and cannot be detached: every one is joined.
+- `Vec.pop`, `insert` and `remove` fail with `NotFound`; they give no `Option`.
+- A `const` array of `str` pairs is refused: use a function returning a `Vec`.
+  A tuple literal of numbers needs its type written out.
+- A local named like a namespace (`path`) hides it.
+- `std.sys.Env.arg(0)` is the first argument, not the program.
+- Lint `sleep_in_test` cannot be silenced. Two lock tests in `state` really
+  sleep, to show that a save waits: those two warnings are the only ones allowed.
+- `blood pkg fetch` once per checkout, for `verify`, which only tests use.
+- A path dependency must be a member of a workspace at a common ancestor.
+
+## Shared state (`state/`)
+
+- Both builds share a user's files. After changing `state/`, regenerate nothing
+  by hand: `files_golden`, `ignore_golden` and `literal_golden` tests hold what
+  Rust answered.
+- Paths are bytes. Files go through `std.os.Libc` and three C calls of our own
+  (`realpath`, `readlink`, `getpid`), because `std.sys.Fs` takes some paths as
+  text and has neither the lock's flags nor a non-blocking open.
+- The `walk` package was not used: `ignore.blood` ports the rules of the Rust
+  crates `ignore` and `globset`.
+- Left out on purpose: the loaders of single config keys (`load_all_in` has
+  them all), and `save_theme(name)` and `save_cache(root)`, which write to the
+  real folders without the caller naming one.
+- A walk on another thread (`scan.Walking`) must be ended, and ending waits for
+  the folder being read. Rust drops the receiver and does not wait.
+- The user's global git ignore file applies, as it does in the Rust, whose
+  comment in `scan.rs` says otherwise. Taking it out means `gitglobal.blood`.
+- A FIFO named `.gitignore` hangs the Rust walk; here it is passed over.
+- One known difference: a bad rule in an ignore file above the root counts as
+  one unreadable entry in Rust and as none here. The files found are the same.
+- Letter case follows Unicode 17.0, as Rust 1.97 has it, not Blood's 18.0. When
+  the Rust side moves on, change `cased.blood` with it.
 
 ## Where the port differs on purpose
 
@@ -118,7 +158,9 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `core/document.rs`, `html.rs` | | needs `cmark`, `latex` |
 | `core/search.rs`, `source_filter.rs` | | needs `document` |
 | `core/highlight.rs` (syntect) | | to do; `syntax` covers ten languages |
-| `carrel-state` | | to do |
+| `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
+| `carrel-state`: state, marginalia, wiki, scan, links | `state/` | done but for what takes a `Document`: `block_hash`, `Place::of/kept/resolve`, `found`, titles, fragments, backlinks |
+| `carrel-state`: grep, tags | | needs `document` |
 | `carrel` (terminal) | | to do |
 | Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
 | `carrel-gtk` | | to do |

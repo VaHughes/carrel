@@ -1,0 +1,8 @@
+Package {
+    name: "carrel_state"
+    caps: [.Clock, .Env]
+    test_caps: [.Fs, .Scheduler]
+    deps: [Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi { symbols: ["realpath", "readlink", "getpid", "mkfifo", "chmod", "symlink"] }
+}
