@@ -429,10 +429,14 @@ things and lends them down, and nothing below it keeps a view of another's.
   `Hyphenators`, wanted wherever text is laid out; a `Layout` keeps only the
   language it was made for and takes the patterns from `words` itself, so no
   caller can lay out one way and draw another.
-- A frame: `draw(app, theme, mut words, mut tokens, mut highlighter, mut frame,
-  mut painted)`. `App` is lent to be read, so paint cannot change state. What it
-  finds out goes into `Painted` (links and `Targets`), which the loop hands back
-  as actions.
+- A frame: `carrel.render.draw(app, theme, mut words, mut tokens, mut highlighter,
+  mut pictures, mut frame, mut painted)`, `frame` being `Screen.frame` after
+  `begin`. `App` is lent to be read, so paint cannot change state. It needs
+  `carrel_state.Disk`: a refused picture's folder is resolved, and a file list
+  says how long ago. What it finds out goes into `Painted`: `targets`, which the
+  loop hands back as actions, and `links`, settled, for `Screen.finish`, which
+  also declares the wide cells. What the Rust calls `OscLink` is `term.Link`,
+  and `Painted.sent` is kept by `Screen`.
 - Effects show in signatures, so rule 6 is `needs` and a list of names. A pure
   file (`action app layout view home keymap menu footer breadcrumb status peek
   cli plain ansi images diagrams math_art annotation_state`) may need

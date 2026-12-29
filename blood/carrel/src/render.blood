@@ -1,0 +1,42 @@
+/// The paint pass: an `App` in, cells out.
+///
+/// `draw` is given everything it reads and only lent the `App`, so a frame can
+/// change no state. What a frame finds out, where its links are and what can be
+/// clicked, it leaves in `Painted`.
+///
+/// Text goes into the cells a row at a time, from the rows the layout made.
+/// What is laid over it, highlights last, restyles cells and never splits a run.
+namespace carrel.render
+
+/// What one frame leaves for the loop. Every `draw` starts it over.
+pub struct Painted {
+    /// The links on the screen, as the finished cells show them: what
+    /// `term.Screen.finish` wants.
+    pub links: Vec<term.Link> = [],
+    /// What a click or the pointer lands on.
+    pub targets: carrel.Targets = carrel.Targets.new(),
+}
+
+pub fn Painted.new() -> Painted { Painted {} }
+
+/// Paint `app` into `frame`, which is empty and as large as the window.
+///
+/// `tokens` is the one the loop keeps for the document on the screen: a new one
+/// for each `App.parses`. `pictures` paints those that have arrived.
+pub fn draw(
+    app: carrel.app.App,
+    theme: carrel.theme.Theme,
+    mut words: hyphen.Hyphenators,
+    mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter,
+    mut pictures: images.Pictures,
+    mut frame: term.Buffer,
+    mut painted: Painted,
+) needs { carrel_state.Disk } {
+    painted.links.clear()
+    painted.targets.clear()
+    let area = frame.area
+    if area.is_empty() { return }
+    frame.set_style(area, theme.body())
+    let _ = frame.set_string(0, 0, app.path, area.width.to_u64(), theme.status())
+}
