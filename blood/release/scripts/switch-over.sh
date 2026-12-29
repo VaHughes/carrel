@@ -30,8 +30,8 @@ git ls-files -z blood/release | while IFS= read -r -d '' f; do
   git mv -f "$f" "$to"
 done
 rm -rf blood/release
-if left=$(git grep -nE '(^|[^a-z])(cargo (build|test|run|clippy|fmt)|crates/carrel|frontends/|blood/release)' -- . \
-  ':!CHANGELOG.md' ':!docs/STATUS.md' ':!blood/*/tools' ':!blood/PORTING.md' ':!blood/*_tests.blood'); then
+if left=$(git grep -nE '(^|[^a-z])(cargo (build|test|run|clippy|fmt)|crates/carrel[-/]|frontends/|blood/release/)' -- . \
+  ':!CHANGELOG.md' ':!docs/STATUS.md' ':(exclude,glob)blood/**/tools/**' ':!blood/PORTING.md' ':(exclude,glob)blood/**/*_tests.blood' ':!scripts/lib.sh'); then
   echo "These still name what is gone:" >&2
   printf '%s\n' "$left" >&2
 fi

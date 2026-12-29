@@ -33,7 +33,7 @@ v=$(sed -n 's/^  version = "\([^"]*\)".*/\1/p' carrel-package.nix | head -1)
 
 # Each edit must land once: a recipe whose shape changed would otherwise be left
 # unstamped with nothing said.
-edit() { perl -0777 -i -pe '$n += '"$2"'; END { exit $n != 1 }' "$1" || die "$1 did not take its checksum: has its shape changed?"; }
+edit() { perl -0777 -i -pe '$n += '"$2"'; END { exit($n != 1) }' "$1" || die "$1 did not take its checksum: has its shape changed?"; }
 edit PKGBUILD-carrel 's/^(sha256sums=\(\x27)[0-9a-f]{64}(\x27\s+\x27)[0-9a-f]{64}\x27/$1$ENV{T}$2$ENV{P}\x27/m'
 edit SRCINFO-carrel 's/^(\tsha256sums = )[0-9a-f]{64}(\n\tsha256sums = )[0-9a-f]{64}$/$1$ENV{T}$2$ENV{P}/m'
 edit PKGBUILD-carrel-bin 's/^(sha256sums_x86_64=\(\x27)[0-9a-f]{64}/$1$ENV{X}/m'
