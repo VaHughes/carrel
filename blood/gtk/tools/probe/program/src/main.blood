@@ -19,7 +19,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let mode = if args.len() > 0 { args[0].clone() } else { "" }
     let with = if args.len() > 1 { args[1].clone() } else { "" }
     provide { gtk.Linked } {
-        let ui = match try gtk.open("org.carrel.Probe") {
+        let ui = match try gtk.open("org.carrel.Probe", "probe") {
             .Ok(ui) => move ui,
             .Err(e) => { say("no display: ${e.why}"); return 1 }
         }

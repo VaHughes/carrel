@@ -32,7 +32,7 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
         for f in FONT_FILES { if !gtk.add_font(carrel_state.path.join(fonts, f)) { all = false } }
         if all { faces = font_faces(fonts) }
     }
-    let ui = match try gtk.open(APP_ID) {
+    let ui = match try gtk.open(APP_ID, "carrel-gtk") {
         .Ok(ui) => move ui,
         .Err(e) => {
             std.sys.Stdio.eprintln("carrel-gtk: ${e.why}")

@@ -8,6 +8,7 @@
 
 [GLib]
 g_free
+g_set_prgname
 g_error_free
 g_main_context_iteration
 g_main_context_wakeup

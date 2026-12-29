@@ -83,7 +83,7 @@ class Screen:
 
     def word(self, text):
         for letter in text:
-            self.keys("space" if letter == " " else letter)
+            self.keys({" ": "space", "/": "slash", ".": "period"}.get(letter, letter))
 
     def move(self, x, y):
         xtest.fake_input(self.x, X.MotionNotify, x=x, y=y)
@@ -294,8 +294,11 @@ def reading(screen, app, folder, first):
     app.wait("Reloaded — the file changed", n + 3)
     time.sleep(0.6)
 
-    # The context menu has two items and no more.
-    screen.click(600, 500, 3)
+    # The context menu has two items and no more. A double click marks a word.
+    screen.click(600, 510)
+    screen.click(600, 510)
+    time.sleep(0.3)
+    screen.click(600, 510, 3)
     time.sleep(0.6)
     shot("12-menu")
     screen.keys("Escape")
@@ -312,8 +315,10 @@ def reading(screen, app, folder, first):
     app.window("Open a document")
     time.sleep(0.5)
     screen.keys("Control_L", "l")
-    screen.word("typed.md")
-    time.sleep(0.5)
+    # The dialog completes the one name that begins so.
+    screen.word("t")
+    time.sleep(0.8)
+    screen.keys("End")
     screen.keys("Return")
     app.window("typed.md — Carrel")
     time.sleep(0.8)

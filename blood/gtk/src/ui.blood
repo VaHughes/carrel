@@ -110,8 +110,11 @@ priv fn bytes_at(at: u64) -> Vec<u8> needs { Toolkit } {
     out
 }
 
-/// Start the toolkit. Call it once, on the program's first thread.
-pub fn open(app_id: str) -> Ui needs { Toolkit } fails { NoDisplay } {
+/// Start the toolkit for the program `name`. Call it once, on the program's
+/// first thread.
+pub fn open(app_id: str, name: str) -> Ui needs { Toolkit } fails { NoDisplay } {
+    // What GTK calls the program to the desktop and in the list of recent files.
+    provide { std.mem.Arena } { C.g_set_prgname(cstr(name)) }
     if C.gtk_init_check() == 0 { fail NoDisplay { why: "no display could be opened" } }
     provide { std.mem.Arena } {
         let app = C.gtk_application_new(.Some(cstr(app_id)), APPLICATION_FLAGS_NON_UNIQUE)

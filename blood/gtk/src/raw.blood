@@ -9,6 +9,7 @@ namespace gtk
 pub shareable extern service C {
     // GLib
     fn g_free(mem: u64) = "g_free"
+    fn g_set_prgname(prgname: std.ffi.CStr) = "g_set_prgname"
     fn g_error_free(error: Obj) = "g_error_free"
     fn g_main_context_iteration(context: Option<Obj>, may_block: i32) -> i32 = "g_main_context_iteration"
     fn g_main_context_wakeup(context: Option<Obj>) = "g_main_context_wakeup"
