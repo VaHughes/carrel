@@ -321,10 +321,13 @@ out gives the terminal back.
   `Highlighter` and `Hyphenators` for its life, and a `Tokens` for each document
   open, which highlights a block at its first paint. A new document takes a new
   `Tokens`.
-- `document_events` goes over the parser's events with no catch-all arm, there
+- `document_events.blood` goes over the parser's events with no catch-all arm, there
   or in `opening` and `closing` of `diff_settle.blood`: a new kind must be placed.
-- `cmark` and `latex` own what they parse; only `document_events` asks them.
+- Formulas are rendered as they are met: `Document.text` holds the result.
 - `tag_pass_cost`, a measurement the Rust ignores by default, is not ported.
 
 `core/tools/layout-oracle/run.sh WORK` compares the text layer with the Rust,
-and `golden.py WORK` rewrites its golden tests.
+and `golden.py WORK` rewrites its golden tests. `core/tools/document-oracle/`
+does the same for all that `Document` says, rows, searches, tokens and diffs, on
+real files, this repo's history and random documents: `run.sh WORK 20` tries a
+million of those. `describe_tests.blood` explains what it writes.
