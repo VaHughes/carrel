@@ -1,0 +1,127 @@
+namespace carrel_state.tags
+
+priv fn doc(path: str, secs: i64, tags: [str]) -> Tagged {
+    Tagged { path: std.bytes.of_str(path), mtime: carrel_state.scan.Time { secs, nanos: 0 }, tags: tags.to_vec(), title: .None }
+}
+
+/// Each group as `name depth docs total`, the documents by their numbers.
+priv fn shape(tagged: Vec<Tagged>) -> str {
+    let out: Vec<str> = []
+    for g in groups(Index { tagged: tagged.clone() }) {
+        let docs: Vec<str> = []
+        for d in g.docs { docs.push("$d") }
+        out.push("${g.name} ${g.depth} [${std.text.join(docs, ",")}] ${g.total}")
+    }
+    std.text.join(out, "\n")
+}
+
+test "accented tags sort among their letters" {
+    let index = Index {
+        tagged: [doc("a.md", 1, ["under_score"]), doc("b.md", 1, ["émoji"]), doc("c.md", 1, ["zebra"]), doc("d.md", 1, ["emu"]), doc("e.md", 1, ["Łódź"])],
+    }
+    let names: Vec<str> = []
+    for g in groups(index) { names.push(g.name.clone()) }
+    assert names == ["émoji", "emu", "Łódź", "under_score", "zebra"].to_vec()
+    assert collate("ą\u{17f}ž") == "asz"
+    assert collate("æçðþß÷øÿ-x") == "aecdthss÷oy-x"
+}
+
+test "tags group without regard to case most used first" {
+    let tagged = [doc("/r/a.md", 1, ["Rust", "notes"]), doc("/r/b.md", 3, ["rust"]), doc("/r/c.md", 2, ["rust", "ideas"])].to_vec()
+    assert shape(tagged) == "rust 0 [1,2,0] 3\nideas 0 [2] 1\nnotes 0 [0] 1"
+}
+
+test "documents of one time are in the order of their paths" {
+    assert shape([doc("/r/b.md", 1, ["x"]), doc("/r/a.md", 1, ["x"]), doc("/r/c.md", 2, ["x"])].to_vec()) == "x 0 [2,1,0] 3"
+}
+
+test "the spelling shown does not depend on scan order" {
+    let a = doc("/r/a.md", 1, ["API"])
+    let b = doc("/r/b.md", 2, ["api"])
+    assert groups(Index { tagged: [a.clone(), b.clone()] })[0].name == "API"
+    assert groups(Index { tagged: [b, a] })[0].name == "API"
+}
+
+test "the document has a section per tag and a link per document" {
+    let titled = doc("/r/sub dir/b.md", 3, ["rust"])
+    titled.title = .Some("On *Rust*")
+    let page = render(std.bytes.of_str("/r"), Index { tagged: [doc("/r/a.md", 1, ["rust", "notes"]), titled], read: 9 })
+    assert page == std.text.join([
+        "# Tags\n\n_2 tags in 2 documents of the 9 read. Most used first; under each tag, newest first._\n",
+        // Newest first, and the title where there is one.
+        "## rust (2)\n\n- [On \\*Rust\\*](<sub dir/b.md>)\n- [a\\.md](<a.md>)\n",
+        "## notes (1)\n\n- [a\\.md](<a.md>)\n\n",
+    ].to_vec(), "\n")
+}
+
+/// Each of these would else be a link, a heading, an image, emphasis or raw
+/// HTML in a page the reader trusts as Carrel's own.
+test "a hostile tag cannot write markdown into the document" {
+    let tags = ["[click](http://evil.example)", "# not a heading", "![x](y.png)", "<script>", "`code`", "*bold*"]
+    let page = render(std.bytes.of_str("/r"), Index { tagged: [doc("/r/<a>\n\n# b.md", 1, tags)], read: 1 })
+    let parsed = carrel_core.Document.parse(page)
+    assert page.contains("- [\\<a\\>  \\# b\\.md](<")
+    // One link to a section, the file's, and none from a tag.
+    assert parsed.links.len() == 6
+    for l in parsed.links { assert l.dest == parsed.links[0].dest }
+    let headings: Vec<str> = []
+    for i in 0..parsed.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        if parsed.node_for_block(b).kind is .Heading(_) { headings.push(parsed.block_text(b).to_owned()) }
+    }
+    // `# Tags`, one to a tag, and the parent of the one that holds slashes.
+    assert headings.len() == 8
+    for literal in ["[click](http: (1)", "[click](http:/evil.example) (1)", "<script> (1)", "*bold* (1)", "# not a heading (1)"] {
+        let found = false
+        for h in headings { if h == literal { found = true } }
+        assert found
+    }
+}
+
+test "tag keys nest at slashes and ignore case and blanks" {
+    assert key("Project/Alpha") == "project/alpha"
+    assert key("project//alpha/") == "project/alpha"
+    assert key(" project / alpha ") == "project/alpha"
+    assert key("rust") == "rust"
+    assert key("//") == "//"
+}
+
+test "nested tags group under their parents with totals" {
+    let tagged = [
+        doc("/r/a.md", 1, ["project/alpha"]),
+        doc("/r/b.md", 2, ["Project/Beta", "project"]),
+        doc("/r/c.md", 3, ["project/alpha/v2", "rust"]),
+        doc("/r/d.md", 4, ["project/alpha", "project/alpha//"]),
+        doc("/r/e.md", 5, ["zebra"]),
+        doc("/r/f.md", 6, ["zebra", "//"]),
+    ].to_vec()
+    assert shape(tagged) == std.text.join([
+        "project 0 [1] 4",
+        "project/alpha 1 [3,0] 3",
+        "project/alpha/v2 2 [2] 1",
+        "Project/Beta 1 [1] 1",
+        "zebra 0 [5,4] 2",
+        "// 0 [5] 1",
+        "rust 0 [2] 1",
+    ].to_vec(), "\n")
+    let page = render(std.bytes.of_str("/r"), Index { tagged })
+    for line in ["## project (4)\n", "### project\\/alpha (3)\n", "#### project\\/alpha\\/v2 (1)\n", "### Project\\/Beta (1)\n", "## rust (1)\n"] {
+        assert page.contains(line)
+    }
+}
+
+test "a parent exists when only its children are used" {
+    assert shape([doc("/r/a.md", 1, ["area/home"])].to_vec()) == "area 0 [] 1\narea/home 1 [0] 1"
+}
+
+test "nesting deeper than markdown headings stays on the page" {
+    let page = render(std.bytes.of_str("/r"), Index { tagged: [doc("/r/a.md", 1, ["a/b/c/d/e/f/g"])], read: 1 })
+    let parsed = carrel_core.Document.parse(page)
+    let headings: u64 = 0
+    for n in parsed.nodes { if n.kind is .Heading(_) { headings += 1 } }
+    assert headings == 8 && parsed.links.len() == 1
+}
+
+test "a capped scan says so" {
+    assert render(std.bytes.of_str("/r"), Index { tagged: [doc("/r/a.md", 1, ["x"])], read: 1, capped: true }).contains("Stopped at 5000")
+}

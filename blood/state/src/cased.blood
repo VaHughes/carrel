@@ -7,7 +7,7 @@
 namespace carrel_state.cased
 
 /// Is `c` in `table`, a sorted list of `lo, hi` pairs?
-priv fn holds(table: [u32], c: u32) -> bool {
+fn holds(table: [u32], c: u32) -> bool {
     let lo: u64 = 0
     let hi = table.len / 2
     while lo < hi {

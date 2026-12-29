@@ -1,0 +1,190 @@
+/// The documents that link to a document.
+namespace carrel_state.links
+
+/// A larger file is passed over, as the content search does.
+priv const MAX_BYTES: u64 = 4 * 1024 * 1024
+
+/// The search stops after this many: the pane answers "who points here".
+pub const MAX_HITS: u64 = 200
+
+/// How much of a line is quoted, in characters.
+priv const LINE_CHARS: u64 = 200
+
+/// One document that links to the target.
+@derive(Eq, Show)
+pub struct Backlink {
+    pub path: Vec<u8>,
+    /// The first line that mentions the target, trimmed.
+    pub line: str,
+}
+
+/// What a search reports. Each message carries the `generation` it was started
+/// with, and the caller ignores a stale one.
+@derive(Eq, Show)
+pub enum Msg {
+    Found { hit: Backlink, generation: u64 },
+    /// The search stopped at `MAX_HITS` with files unread. Comes before `Done`.
+    Capped { generation: u64 },
+    Done { generation: u64 },
+}
+
+/// Do two paths, spelled how they may be, name one file?
+priv fn same_file(a: [u8], b: [u8]) -> bool needs { carrel_state.Disk } {
+    let .Ok(x) = try carrel_state.canonicalize(a) else { return carrel_state.path.eq(a, b) }
+    let .Ok(y) = try carrel_state.canonicalize(b) else { return carrel_state.path.eq(a, b) }
+    x == y
+}
+
+/// Does `src`, the text of the file `from`, link to `target`? Every link is
+/// resolved as the reader would.
+pub fn links_to(src: str, from: [u8], target: [u8], index: [carrel_state.scan.Entry]) -> bool needs { carrel_state.Disk } {
+    links_to_within(src, from, target, index, .None)
+}
+
+/// `links_to` for a file in a library rooted at `root`.
+///
+/// `src` is as untrusted as the document being read. A link in it that leads
+/// out of the library (or, with no root, out of its own folder) is not followed
+/// to see where it goes, since comparing it would ask the disk about a path that
+/// document chose. See `wiki.Bounds`.
+pub fn links_to_within(
+    src: str,
+    from: [u8],
+    target: [u8],
+    index: [carrel_state.scan.Entry],
+    root: Option<Vec<u8>>,
+) -> bool needs { carrel_state.Disk } {
+    let doc = carrel_core.Document.parse(src)
+    let dir = carrel_state.path.parent_or_dot(from)
+    let names = carrel_state.wiki.Resolver.new(dir, root)
+    let bounds: Option<carrel_state.wiki.Bounds> = .None
+    for link in doc.links {
+        let leads: Option<Vec<u8>> = .None
+        if link.wiki {
+            leads = names.resolve(link.dest, index)
+        } else {
+            // Relative to the file that carries it. What has a scheme is no
+            // local link.
+            if link.dest.contains("://") || link.dest.starts_with("#") { continue }
+            let bare = before(before(link.dest, '#'), '?')
+            if bare.is_empty() { continue }
+            if bounds is .None { bounds = .Some(carrel_state.wiki.Bounds.new(dir, root)) }
+            if bounds is .Some(b) { leads = b.admit(bare) }
+        }
+        if leads is .Some(p) { if same_file(p, target) { return true } }
+    }
+    false
+}
+
+/// The first line of `src` that mentions `stem`, for the context row.
+priv fn context_line(src: str, stem: str) -> str {
+    for line in carrel_state.record.text_lines(src) {
+        if line.contains(stem) {
+            return carrel_state.scan.first_chars(carrel_state.record.trim(line).to_owned(), LINE_CHARS)
+        }
+    }
+    ""
+}
+
+/// The file at `path` as a backlink to `target`, if it is one.
+priv fn backlink(path: [u8], target: [u8], stem: str, root: Option<Vec<u8>>) -> Option<Backlink> needs { carrel_state.Disk } {
+    // A document is not its own backlink.
+    if same_file(path, target) { return .None }
+    let .Ok(file) = try carrel_state.store.open_regular(path) else { return .None }
+    defer file.close()
+    if file.len > MAX_BYTES { return .None }
+    let .Ok(bytes) = try carrel_state.read_past(file.fd, MAX_BYTES) else { return .None }
+    bytes.truncate(std.num.min(bytes.len(), MAX_BYTES))
+    // Nearly every file ends here, unparsed.
+    if std.bytes.find(bytes, 0, bytes.len(), stem) == bytes.len() || !std.bytes.is_valid_utf8(bytes) { return .None }
+    let src = std.text.from_utf8_lossy(bytes)
+    if !links_to_within(src, path, target, [], root) { return .None }
+    .Some(Backlink { path: path.to_vec(), line: context_line(src, stem) })
+}
+
+priv struct Listed { priv entries: Vec<carrel_state.scan.Entry>, priv target: Vec<u8>, priv generation: u64 }
+
+/// Search the files `entries`, in order.
+pub fn spawn(entries: Vec<carrel_state.scan.Entry>, target: [u8], generation: u64) -> carrel_state.Job<Msg>
+    needs { carrel_state.Disk, std.sys.Threads } fails { carrel_state.Fault } {
+    let ask = Listed { entries: entries.clone(), target: target.to_vec(), generation }
+    carrel_state.start_job(move ask, { move p => search_listed(move p) })?
+}
+
+priv fn search_listed(move p: carrel_state.Post<Listed, Msg>) needs { carrel_state.Disk } {
+    defer p.release()
+    let generation = p.ask.generation
+    let stem = stem_of(p.ask.target)
+    let sent: u64 = 0
+    if !stem.is_empty() {
+        for e in p.ask.entries {
+            if p.is_left() { return }
+            if sent >= MAX_HITS {
+                let _ = p.send(.Capped { generation })
+                break
+            }
+            if backlink(e.path, p.ask.target, stem, .None) is .Some(hit) {
+                if !p.send(.Found { hit, generation }) { return }
+                sent += 1
+            }
+        }
+    }
+    let _ = p.send(.Done { generation })
+}
+
+priv struct Walked {
+    priv near: Vec<u8>,
+    priv root: Vec<u8>,
+    priv target: Vec<u8>,
+    priv generation: u64,
+    priv git: carrel_state.ignore.Git,
+}
+
+/// Search each file as a walk reaches it: first under `near`, the document's
+/// own folder, where an answer is likeliest, then under the rest of `root`.
+pub fn spawn_under(near: [u8], root: [u8], target: [u8], generation: u64) -> carrel_state.Job<Msg>
+    needs { carrel_state.Disk, std.sys.Env, std.sys.Threads } fails { carrel_state.Fault } {
+    let ask = Walked {
+        near: near.to_vec(),
+        root: root.to_vec(),
+        target: target.to_vec(),
+        generation,
+        git: carrel_state.ignore.Git.from_env(),
+    }
+    carrel_state.start_job(move ask, { move p => search_walked(move p) })?
+}
+
+/// How far a walked search has come.
+@derive(Copy)
+priv struct Tally { priv sent: u64, priv capped: bool }
+
+priv fn search_walked(move p: carrel_state.Post<Walked, Msg>) needs { carrel_state.Disk } {
+    defer p.release()
+    let generation = p.ask.generation
+    let stem = stem_of(p.ask.target)
+    let t = Tally { sent: 0, capped: false }
+    if !stem.is_empty() {
+        let whole = walk_for(p, p.ask.near, stem, false, mut t)
+        if whole && !same_file(p.ask.near, p.ask.root) { let _ = walk_for(p, p.ask.root, stem, true, mut t) }
+    }
+    if t.capped { let _ = p.send(.Capped { generation }) }
+    let _ = p.send(.Done { generation })
+}
+
+/// Search the files under `from`; whether the walk finished. With `rest`, those
+/// under `near` have been searched.
+priv fn walk_for(p: carrel_state.Post<Walked, Msg>, from: [u8], stem: str, rest: bool, mut t: Tally) -> bool
+    needs { carrel_state.Disk } {
+    carrel_state.scan.walk_asking(from, p.ask.git, { => p.is_left() }, { move e =>
+        if rest && carrel_state.path.starts_with(e.path, p.ask.near) { return true }
+        if t.sent >= MAX_HITS {
+            // The document itself is not a file left unread.
+            if same_file(e.path, p.ask.target) { return true }
+            t.capped = true
+            return false
+        }
+        let .Some(hit) = backlink(e.path, p.ask.target, stem, .Some(p.ask.root.clone())) else { return true }
+        t.sent += 1
+        p.send(.Found { hit, generation: p.ask.generation })
+    })
+}

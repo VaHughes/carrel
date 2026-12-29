@@ -1,0 +1,443 @@
+/// Which tags a library holds, answered with a document to read: a section to
+/// a tag and a link to each document that carries it.
+///
+/// A tag is `tags:` (or `tag:`) in a document's frontmatter, in the three
+/// spellings people write (a flow list, a block list, a bare scalar), or a
+/// `#tag` in its body by the reader's own parse, so the page lists exactly the
+/// tags that the reader paints as buttons. A file is parsed only when a scan of
+/// its bytes cannot rule an inline tag out.
+///
+/// `project/alpha` is `alpha` inside `project`: a section inside its parent's,
+/// and a parent counts every document under it once.
+namespace carrel_state.tags
+
+/// How much of a file is read for its tags. A longer note is a dump, and a
+/// hostile file costs one bounded parse.
+priv const BODY_MAX: u64 = 1024 * 1024
+
+/// Tags kept to a document. A longer list is data, not labeling.
+priv const MAX_TAGS_PER_FILE: u64 = 32
+
+/// Tagged documents collected before the scan stops, which the page then says.
+pub const MAX_TAGGED: u64 = 5000
+
+/// At most this many workers to a scan.
+priv const WORKERS: u64 = 8
+
+/// One document that has tags.
+@derive(Eq, Show)
+pub struct Tagged {
+    pub path: Vec<u8>,
+    pub mtime: carrel_state.scan.Time,
+    /// As written, in order, each once whatever its case.
+    pub tags: Vec<str>,
+    /// The document's title, when titles were asked for and it has one.
+    pub title: Option<str>,
+}
+
+/// All that one scan learned.
+@derive(Eq, Show)
+pub struct Index {
+    pub tagged: Vec<Tagged> = [],
+    /// How many files were read, tagged or not.
+    pub read: u64 = 0,
+    /// The scan stopped at `MAX_TAGGED` with files still unread.
+    pub capped: bool = false,
+}
+
+/// Where the home screen's request for tags stands. One value, because a flag
+/// and a slot could disagree.
+@derive(Eq, Show)
+pub enum Request {
+    Idle,
+    /// The tags are being read. Whatever the reader does next withdraws this: a
+    /// document must not open itself under someone who moved on.
+    Wanted,
+    Ready { index: Index },
+}
+
+/// Which documents to read.
+@derive(Eq, Show)
+pub enum Source {
+    /// The file list there already is.
+    Entries { entries: Vec<carrel_state.scan.Entry> },
+    /// A folder to walk first.
+    Walk { root: Vec<u8> },
+}
+
+/// What a scan reports. Each message carries the `generation` it was started
+/// with, and the caller ignores a stale one.
+@derive(Eq, Show)
+pub enum Msg {
+    Found { doc: Tagged, generation: u64 },
+    Done { read: u64, capped: bool, generation: u64 },
+}
+
+priv struct Ask { source: Source, titles: bool, generation: u64, git: carrel_state.ignore.Git }
+
+/// Read the tags of every document of `source`; those that have any arrive in
+/// the source's order. With `titles`, each comes with its title.
+pub fn spawn(source: Source, titles: bool, generation: u64) -> carrel_state.Job<Msg>
+    needs { carrel_state.Disk, std.sys.Env, std.sys.Threads } fails { carrel_state.Fault } {
+    let ask = Ask { source: source.clone(), titles, generation, git: carrel_state.ignore.Git.from_env() }
+    carrel_state.start_job(move ask, { move p => scan(move p) })?
+}
+
+priv fn scan(move p: carrel_state.Post<Ask, Msg>) needs { carrel_state.Disk, std.sys.Threads } {
+    defer p.release()
+    let generation = p.ask.generation
+    let entries: Vec<carrel_state.scan.Entry> = match p.ask.source {
+        .Entries { entries } => entries.clone(),
+        .Walk { root } => listed_under(p, root),
+    }
+    let titles = p.ask.titles
+    let (ended, read) = carrel_state.in_order(entries, p.left, WORKERS, MAX_TAGGED, { => titles }, { move w => work(move w) },
+        { move doc => p.send(.Found { doc, generation }) })
+    if !(ended is .Gone) { let _ = p.send(.Done { read, capped: ended is .Capped, generation }) }
+}
+
+/// The documents under `root`, in the order of `scan.walk_blocking`; those so
+/// far when the scan is left.
+priv fn listed_under(p: carrel_state.Post<Ask, Msg>, root: [u8]) -> Vec<carrel_state.scan.Entry> needs { carrel_state.Disk } {
+    let out: Vec<carrel_state.scan.Entry> = []
+    let _ = carrel_state.scan.walk_asking(root, p.ask.git, { => p.is_left() }, { move e =>
+        out.push(e)
+        true
+    })
+    out
+}
+
+/// One worker's life; what it is asked is whether to read titles.
+priv fn work(move w: carrel_state.Worker<bool, Tagged>) needs { carrel_state.Disk } {
+    let _ = carrel_state.serve(move w, { titles, e =>
+        let tags = tags_of(e.path)
+        if tags.is_empty() {
+            Option.None
+        } else {
+            let title: Option<str> = if titles { carrel_state.scan.title_of(e.path) } else { .None }
+            Option.Some(Tagged { path: e.path.clone(), mtime: e.mtime, tags, title })
+        }
+    })
+}
+
+/// The tags of the file at `path`: its frontmatter's, then those in its body.
+/// None when it is no regular file, cannot be read or is binary.
+pub fn tags_of(path: [u8]) -> Vec<str> needs { carrel_state.Disk } {
+    let .Ok(file) = try carrel_state.store.open_regular(path) else { return [] }
+    defer file.close()
+    let .Ok(bytes) = try carrel_state.read_past(file.fd, BODY_MAX) else { return [] }
+    let cut = bytes.len() >= BODY_MAX
+    bytes.truncate(std.num.min(bytes.len(), BODY_MAX))
+    match as_text(bytes, cut) { .Some(t) => tags_in(t), .None => [] }
+}
+
+/// `bytes` as the reader opens them, or `None` for a binary, which it does not:
+/// a stray `#z` in one must not list a document that a click then refuses. A
+/// `cut` read may end inside a character, and that tail is dropped, not judged.
+priv fn as_text(bytes: Vec<u8>, cut: bool) -> Option<str> {
+    let end = bytes.len()
+    if cut {
+        let good = carrel_state.text.valid_to(bytes, 0)
+        if carrel_state.text.is_cut(bytes, good) { end = good }
+    }
+    match try carrel_state.text.decode_document(bytes[0..end]) { .Ok(d) => .Some(d.text), .Err(_) => .None }
+}
+
+/// The tags in `text`, a document's source.
+pub fn tags_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if carrel_core.document.frontmatter(text) is .Some(f) { out = parse_tags(carrel_core.text.cut(text, f.body), f.format) }
+    if may_hold_inline_tag(text) {
+        let doc = carrel_core.Document.parse(text)
+        for r in doc.tags { push_tag(mut out, doc.tag_name(r)) }
+    }
+    out
+}
+
+/// Could `text` hold an inline tag? `false` is certain, `true` means that only
+/// the parse can say. So it refuses only what no markup can turn into a tag: a
+/// `#` before a character that starts no name and that the reader shows as it
+/// is, and one glued to a letter or digit before it.
+pub fn may_hold_inline_tag(text: [u8]) -> bool {
+    let at = std.bytes.find_byte(text, 0, text.len, '#')
+    while at + 1 < text.len {
+        let glued = at > 0 && std.text.is_ascii_alnum(text[at - 1])
+        if !glued && may_start_name(text[at + 1]) { return true }
+        at = std.bytes.find_byte(text, at + 1, text.len, '#')
+    }
+    false
+}
+
+/// Markup that vanishes (`*`, `_`, `^`, `~`, `<`, `!`, `\`, `&`) may: `#^x^` is
+/// `#x` once shown.
+priv fn may_start_name(b: u8) -> bool {
+    match b {
+        ' ' | '\t' | '\n' | '\r' | 12 => false,
+        '#' | '[' | ']' | '(' | ')' | '{' | '}' | '.' | ',' | ';' | ':' | '?' | '"' | '\'' => false,
+        '/' | '=' | '+' | '@' | '%' | '|' | '$' | '`' => false,
+        _ => true,
+    }
+}
+
+/// The tags in a frontmatter body: what its `tags` and `tag` keys hold.
+///
+///     tags: [rust, "web dev"]      a flow list, which may run over lines
+///     tags:                        a block list, an item to a line
+///       - rust
+///     tags: rust, web              a scalar with commas is split on them
+///     tags: rust web               one without is split on spaces
+///     tags = ["rust", "web dev"]   TOML
+pub fn parse_tags(body: str, format: carrel_core.MetaFormat) -> Vec<str> {
+    let lines = carrel_state.record.text_lines(body)
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        // What the core calls a key line, so a tag is read only from a line
+        // that the card shows as a key.
+        let line = lines[i].to_owned()
+        let .Some(m) = carrel_core.meta_split(line, format) else { continue }
+        if !is_tags_key(line[0..m.key_end]) { continue }
+        let value = tidy(line[m.value..line.len()])
+        if value.starts_with("[") {
+            let flow = value[1..value.len()].clone()
+            let next = i + 1
+            while !flow.contains("]") && next < lines.len() {
+                flow.push(" ")
+                flow.push(uncomment(lines[next].to_owned()))
+                next += 1
+            }
+            let inner = flow[0..std.text.find_byte_in(flow, 0, flow.len(), ']')]
+            for item in split_outside_quotes(inner) { push_tag(mut out, item) }
+        } else if value.is_empty() {
+            for l in lines[i + 1..lines.len()] {
+                let item = tidy(l.to_owned())
+                if item.is_empty() { continue }
+                if item == "-" { continue }
+                if !item.starts_with("- ") { break }
+                push_tag(mut out, item[2..item.len()])
+            }
+        } else if is_quoted(value) {
+            push_tag(mut out, value)
+        } else if value.contains(",") {
+            for item in value.split(",") { push_tag(mut out, item) }
+        } else {
+            for item in words(value) { push_tag(mut out, item) }
+        }
+    }
+    out
+}
+
+/// `line` with no comment and no white space around it.
+priv fn tidy(line: str) -> str { carrel_state.record.trim(uncomment(line)).to_owned() }
+
+/// A tag and where a frontmatter body spells it.
+@derive(Eq, Show)
+pub struct Place { pub at: carrel_core.Span, pub tag: str }
+
+/// Where each tag is written in a frontmatter body, in order, so that the tags
+/// on a card can be clicked.
+///
+/// The tags are `parse_tags`'s own, looked for in the lines that belong to a
+/// `tags` key: the longest first, so that `rust` does not claim the middle of
+/// `rustlang`, and only between word edges.
+pub fn spans(body: str, format: carrel_core.MetaFormat) -> Vec<Place> {
+    let tags = parse_tags(body, format)
+    if tags.is_empty() { return [] }
+    let pieces: Vec<carrel_core.Span> = []
+    let inside = false
+    let at: u64 = 0
+    while at < body.len() {
+        let next = std.num.min(std.text.find_byte_in(body, at, body.len(), '\n') + 1, body.len())
+        let line = body[at..next].clone()
+        let from: u64 = 0
+        if carrel_core.meta_split(line, format) is .Some(m) {
+            inside = is_tags_key(line[0..m.key_end])
+            if inside { from = m.sep_end }
+        }
+        if inside {
+            let kept = std.num.max(uncomment(line).len(), from)
+            pieces.push(span(at + from, at + kept))
+        }
+        at = next
+    }
+    std.slice.sort_by(mut tags, { a, b => b.len().cmp(a.len()) })
+    let out: Vec<Place> = []
+    for tag in tags {
+        for piece in pieces {
+            if free_place(body, piece, tag, out) is .Some(found) {
+                out.push(Place { at: found, tag: tag.clone() })
+                break
+            }
+        }
+    }
+    std.slice.sort_by(mut out, { a, b => a.at.start.cmp(b.at.start) })
+    out
+}
+
+priv fn span(from: u64, to: u64) -> carrel_core.Span { carrel_core.Span { start: from.to_u32(), end: to.to_u32() } }
+
+/// The first place in `piece` that spells `tag`, stands alone, and is not
+/// `taken`.
+priv fn free_place(body: str, piece: carrel_core.Span, tag: str, taken: Vec<Place>) -> Option<carrel_core.Span> {
+    let text = carrel_core.text.cut(body, piece)
+    let from: u64 = 0
+    while find_spaced(text, tag, from) is .Some(f) {
+        let s = piece.start.to_u64() + f.0
+        let e = piece.start.to_u64() + f.1
+        if is_edge_before(body, s) && is_edge_after(body, e) {
+            let free = true
+            for t in taken { if s < t.at.end.to_u64() && t.at.start.to_u64() < e { free = false } }
+            if free { return .Some(span(s, e)) }
+        }
+        from = f.0 + std.text.decode_char(text, f.0).len
+    }
+    .None
+}
+
+priv fn is_word(c: u32) -> bool { c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+priv fn is_edge_before(s: str, at: u64) -> bool {
+    at == 0 || !is_word(std.text.decode_char(s, std.text.char_start_before(s, at)).c)
+}
+priv fn is_edge_after(s: str, at: u64) -> bool { at == s.len() || !is_word(std.text.decode_char(s, at).c) }
+
+/// `tags` or `tag`, in any case, quoted or not.
+priv fn is_tags_key(key: str) -> bool {
+    let k = std.text.ascii_lower_str(unquote_key(key).to_owned())
+    k == "tags" || k == "tag"
+}
+
+/// A key without the quotes that YAML and TOML both allow around it.
+pub fn unquote_key(key: str) -> view str {
+    let n = key.len()
+    if n < 2 || key.byte(0) != key.byte(n - 1) || (key.byte(0) != '"' && key.byte(0) != '\'') { return key[0..n] }
+    key[1..n - 1]
+}
+
+/// Where `text` spells `tag`, from `from` on. A tag is kept with its white space
+/// closed up, so a space in it stands for any run: `"web  dev"` is `web dev`,
+/// and must be found as itself or `dev` claims the end of it.
+priv fn find_spaced(text: str, tag: str, from: u64) -> Option<(u64, u64)> {
+    let parts = words(tag)
+    if parts.is_empty() { return .None }
+    let at = from
+    while std.text.find_sub_in(text, at, text.len(), parts[0]) is .Some(start) {
+        let end = start + parts[0].len()
+        let whole = for part in parts[1..parts.len()] {
+            let next = skip_space(text, end)
+            if next == end || !text[next..text.len()].starts_with(part) { break false }
+            end = next + part.len()
+        } else {
+            true
+        }
+        if whole { return .Some((start, end)) }
+        at = start + std.text.decode_char(text, start).len
+    }
+    .None
+}
+
+priv fn skip_space(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !carrel_state.record.is_space(d.c) { break }
+        at += d.len
+    }
+    at
+}
+
+/// `str::split_whitespace`.
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = skip_space(s, 0)
+    while at < s.len() {
+        let end = at
+        while end < s.len() {
+            let d = std.text.decode_char(s, end)
+            if carrel_state.record.is_space(d.c) { break }
+            end += d.len
+        }
+        out.push(s[at..end].clone())
+        at = skip_space(s, end)
+    }
+    out
+}
+
+/// Reads along a line, telling what stands in quotes. A quote opens only where
+/// a value starts; inside a word it is an apostrophe, and reading one there
+/// would swallow every comma and comment after it.
+@derive(Copy)
+priv struct Quotes { open: u32 = 0, last: u32 = ' ' }
+
+/// Take `c`; whether it stands outside quotes and is none.
+priv fn step(mut q: Quotes, c: u32) -> bool {
+    let plain = false
+    if q.open != 0 {
+        if c == q.open { q.open = 0 }
+    } else if (c == '"' || c == '\'') && (carrel_state.record.is_space(q.last) || q.last == '[' || q.last == ',' || q.last == ':' || q.last == '=') {
+        q.open = c
+    } else {
+        plain = true
+    }
+    q.last = c
+    plain
+}
+
+/// `line` up to a trailing comment. A `#` opens one only after white space or
+/// at the start, and outside quotes, which is what keeps `"#rust"` and `c#`.
+priv fn uncomment(line: str) -> str {
+    let q = Quotes {}
+    let at: u64 = 0
+    while at < line.len() {
+        let d = std.text.decode_char(line, at)
+        let spaced = carrel_state.record.is_space(q.last)
+        if step(mut q, d.c) && d.c == '#' && spaced { return line[0..at].clone() }
+        at += d.len
+    }
+    line.clone()
+}
+
+priv fn is_quoted(s: str) -> bool {
+    let n = s.len()
+    n >= 2 && s.byte(0) == s.byte(n - 1) && (s.byte(0) == '"' || s.byte(0) == '\'')
+}
+
+/// `s` split at the commas that stand outside quotes.
+priv fn split_outside_quotes(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let q = Quotes {}
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if step(mut q, d.c) && d.c == ',' {
+            out.push(s[start..at].clone())
+            start = at + 1
+        }
+        at += d.len
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+/// Clean one item as written and keep it, unless it is empty, a YAML null, or
+/// there already in some case.
+priv fn push_tag(mut out: Vec<str>, item: str) {
+    let raw = carrel_state.record.trim(item).to_owned()
+    if is_quoted(raw) { raw = carrel_state.record.trim(raw[1..raw.len() - 1]).to_owned() }
+    // Obsidian writes tags with their `#`; the name is what follows it.
+    let from: u64 = 0
+    while from < raw.len() && raw.byte(from) == '#' { from += 1 }
+    // It goes into Markdown and onto the screen: one bounded line with no
+    // control characters.
+    let tag = ""
+    let n: u64 = 0
+    for c: u32 in std.text.join(words(raw[from..raw.len()]), " ").chars() {
+        if n == carrel_core.document.MAX_TAG_CHARS { break }
+        if carrel_state.clip.is_control(c) { continue }
+        std.text.push_scalar(mut tag, c)
+        n += 1
+    }
+    if tag.is_empty() || tag == "null" || tag == "~" || out.len() >= MAX_TAGS_PER_FILE { return }
+    let lower = carrel_state.cased.lower(tag)
+    for t in out { if carrel_state.cased.lower(t) == lower { return } }
+    out.push(tag)
+}

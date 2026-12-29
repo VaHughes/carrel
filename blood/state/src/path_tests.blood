@@ -1,0 +1,13 @@
+namespace carrel_state.path
+
+/// Each answer is the Rust's own.
+test "a prefix comes off by components" {
+    for (p, base, want) in [
+        ("/a/b/c.md", "/a", "b/c.md"), ("/a//b/./c.md/", "/a/", "b/./c.md"), ("/a/b", "/a/b", ""), ("/a/b", "/a/c", "-"),
+        ("/ab/c", "/a", "-"), ("a/b", "a", "b"), ("./a/b", ".", "a/b"), ("./a/b", "", "./a/b"), ("/a/b", "", "/a/b"),
+        ("/a/b", "/", "a/b"), ("/a/../b", "/a", "../b"), ("//a", "/", "a"), ("a", "./a", "-"), (".", ".", ""), ("", "", ""),
+    ] {
+        let got = match strip_prefix(std.bytes.of_str(p), std.bytes.of_str(base)) { .Some(r) => std.text.from_utf8_lossy(r), .None => "-" }
+        assert "$p less $base is $got" == "$p less $base is $want"
+    }
+}

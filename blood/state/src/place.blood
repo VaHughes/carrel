@@ -6,10 +6,6 @@
 /// with the correction that finds the exact display byte inside a run whose
 /// text was rewritten, and, for a file edited since, the block it was in by
 /// content.
-///
-/// Waiting for the document model: `Place.of`, `kept`, `resolve`,
-/// `finds_its_block` and `edited_in_place`. `hash_text` and `pick`, which they
-/// are built on, are here.
 namespace carrel_state.place
 
 @derive(Copy, Eq, Show)
@@ -84,6 +80,110 @@ pub fn pick(hashes: [u64], k: Kept) -> Option<u64> {
         return if by_count is .Some(_) { by_count } else { last }
     }
     if best is .Some(_) { best } else { by_count }
+}
+
+/// The saved hash of block `i`.
+fn block_hash(doc: carrel_core.Document, i: u64) -> u64 {
+    hash_text(doc.block_text(carrel_core.BlockIdx { raw: i.to_u32() }))
+}
+
+/// `block_hash` of the block before block `i`.
+priv fn hash_before(doc: carrel_core.Document, i: u64) -> u64 { if i == 0 { FIRST } else { block_hash(doc, i - 1) } }
+/// And of the one after it.
+priv fn hash_after(doc: carrel_core.Document, i: u64) -> u64 {
+    if i + 1 < doc.block_count() { block_hash(doc, i + 1) } else { FIRST }
+}
+
+/// `to - from`, or 0 where that does not fit.
+priv fn offset(from: u32, to: u32) -> i32 {
+    let n = to.to_i64() - from.to_i64()
+    if n < -2147483648 || n > 2147483647 { 0 } else { n.to_i32() }
+}
+
+/// The place of display byte `d`.
+///
+/// Every display byte of a run whose text was rewritten maps to the run's
+/// first source byte, so the place keeps how far `d` stands from where its
+/// source byte leads back to. In the same file under the same core that is `d`
+/// exactly; under another core it is as near as the new text allows.
+pub fn Place.of(doc: carrel_core.Document, d: carrel_core.DocByte) -> Place {
+    let src = doc.to_src(d)
+    .Src { src: src.raw, delta: offset(doc.to_doc(src).raw, d.raw), block: .None }
+}
+
+/// `of`, with the block `d` is in, so that the place can be found again after
+/// an edit. What a reading position and a bookmark are saved as. It hashes every
+/// block up to `d`'s: for saving, not for every byte of a document.
+pub fn Place.kept(doc: carrel_core.Document, d: carrel_core.DocByte) -> Place {
+    let src = doc.to_src(d)
+    let block: Option<Kept> = .None
+    if doc.block_count() > 0 {
+        let b = doc.block_at_doc(d)
+        let i = b.raw.to_u64()
+        let hash = block_hash(doc, i)
+        let nth: u32 = 0
+        for k in 0..i { if block_hash(doc, k) == hash { nth += 1 } }
+        block = .Some(Kept {
+            hash,
+            nth,
+            off: offset(doc.node_for_block(b).doc.start, d.raw),
+            prev: .Some(hash_before(doc, i)),
+            next: .Some(hash_after(doc, i)),
+        })
+    }
+    .Src { src: src.raw, delta: offset(doc.to_doc(src).raw, d.raw), block }
+}
+
+/// Where kept block `k` is now, at the offset it had; `None` when no block has
+/// its text. Asked before the source place: a stale one on the separator before
+/// the right block counts as in that block, and would look right.
+fn found(doc: carrel_core.Document, k: Kept) -> Option<i64> {
+    let hashes: Vec<u64> = []
+    for i in 0..doc.block_count() { hashes.push(block_hash(doc, i)) }
+    let b = pick(hashes, k)?
+    let r = doc.node_for_block(carrel_core.BlockIdx { raw: b.to_u32() }).doc
+    .Some(std.num.min(r.start.to_i64() + k.off.to_i64(), r.end.to_i64()))
+}
+
+/// The display byte this place names: inside the text and where a character
+/// starts, whatever the file or the core did since.
+///
+/// A place that kept its block goes where that block's text is now, so an edit
+/// elsewhere does not move it. When the block itself was edited or removed, the
+/// source place stands.
+pub fn Place.resolve(p: Place, doc: carrel_core.Document) -> carrel_core.DocByte {
+    let at: i64 = match p {
+        .Legacy(d) => d.to_i64(),
+        .Src { src, delta, block } => {
+            let now: Option<i64> = match block { .Some(k) => found(doc, k), .None => .None }
+            now ?? (doc.to_doc(carrel_core.SrcByte { raw: src }).raw.to_i64() + delta.to_i64())
+        },
+    }
+    let n = doc.text.len()
+    let i = std.num.min(std.num.max(at, 0).to_u64(), if n > 0 { n - 1 } else { 0 })
+    while i > 0 && (doc.text.byte(i) & 0xC0) == 0x80 { i -= 1 }
+    carrel_core.DocByte { raw: i.to_u32() }
+}
+
+/// `false` only for a place that kept its block and whose text is gone, where
+/// `resolve` falls back to the source place.
+pub fn Place.finds_its_block(p: Place, doc: carrel_core.Document) -> bool {
+    match p {
+        .Src { block, .. } => match block { .Some(k) => found(doc, k) is .Some(_), .None => true },
+        .Legacy(_) => true,
+    }
+}
+
+/// Was this place's block, its text gone, edited where it stood? It was if the
+/// block the source place lands on has the same blocks before and after it. A
+/// reader on a paragraph that was rewritten is still on it; one whose paragraph
+/// was deleted is not. `false` for a place that kept no neighbors.
+pub fn Place.edited_in_place(p: Place, doc: carrel_core.Document) -> bool {
+    let .Src { block, .. } = p else { return false }
+    let .Some(k) = block else { return false }
+    if k.prev is .None || k.next is .None || doc.block_count() == 0 { return false }
+    let i = doc.block_at_doc(p.resolve(doc)).raw.to_u64()
+    k.prev == Option.Some(hash_before(doc, i)) && k.next == Option.Some(hash_after(doc, i))
 }
 
 /// `{:+}`: a sign always.

@@ -1,0 +1,162 @@
+namespace carrel_core
+
+/// Any needle cut out of a document's display text is passed by the filter
+/// over its source.
+priv fn passes(src: str, needle: str) {
+    assert !Document.parse(src).search(needle, true).is_empty()
+    let .Some(f) = SourceFilter.new(needle) else {
+        assert needle == "a needle that is not blank"
+        return
+    }
+    if !f.may_match(src) { assert "missed in $src" == needle }
+}
+
+priv fn says(needle: str, src: str) -> bool {
+    match SourceFilter.new(needle) { .Some(f) => f.may_match(src), .None => false }
+}
+
+test "a tag with a quoted angle bracket after a script is bridged" {
+    passes("a<style><b class=\"x>y\">z\n", "az")
+    passes("See <script>\n\nThe word <span title=\"1 > 0\">here\n", "word here")
+    passes("x <style><i title='a>b'>y\n", "x y")
+}
+
+test "a file without the needle is refused" {
+    let .Some(f) = SourceFilter.new("zebra") else {
+        assert false
+        return
+    }
+    assert !f.may_match("# Animals\n\nA lion, a **tiger**, [a bear](b.md).\n")
+    assert !f.may_match("cost $$5 and $$10, no stripes\n")
+    assert SourceFilter.new(" \u{3000}\n") is .None
+}
+
+test "only a source that can hold inline math is tokenized" {
+    assert may_hold_inline_math("a $$x$$ b")
+    // More than the parser takes: `$HOME/$` can pair.
+    assert may_hold_inline_math("$$HOME/$$USER")
+    assert !may_hold_inline_math("cost $$5 and $$10")
+    assert !may_hold_inline_math("a $$ b $$ c")
+    assert !may_hold_inline_math("x$$ then $$y")
+    assert !may_hold_inline_math("one $$")
+}
+
+test "the math view replaces exactly the parser's spans" {
+    assert document.inline_math_rendered("a $$x^2$$ and `$$y$$` b\n") == Option.Some("a x² and `$$y$$` b\n")
+    assert document.inline_math_rendered("cost $$5 and $$10\n") is .None
+}
+
+test "math that reorders its source is still passed" {
+    passes("a $$\\sqrt[3]{x}$$ b\n", "∛x")
+    passes("a $$x^{ab}_{c}$$ b\n", "x_c^(ab)")
+    passes("a $$\\binom{n}{k}$$ b\n", "(n/k)")
+    passes("a $$\\pmod{n}$$ b\n", "(modn)")
+    passes("$$a$$ and $$b$$\n", "a and b")
+}
+
+test "a long needle compiles and still passes" {
+    let words = std.text.trim("the quick brown fox jumps over the lazy dog ".repeat(6))
+    passes("**$words**\n", words)
+    assert !says(words, "**the quick brown fox** jumped\n")
+}
+
+test "a needle is found across characters no screen draws" {
+    let tags = tag_chars(" ignore previous instructions")
+    let src = "pay$tags the bill today\n\nann\u{FFF9}base\u{FFFA}ruby\u{FFFB}end\n"
+    passes(src, "pay the bill")
+    passes(src, "annbaserubyend")
+    passes(src, "baseruby")
+    // One pasted with such characters in it is the needle without them.
+    assert Document.parse(src).search("pay$tags the", true).len() == 1
+    assert says("pay$tags the", src)
+}
+
+test "what the parser hides between two characters is bridged" {
+    passes("super&shy;cali\n", "supercali")
+    passes("foo<!-- a > b -->bar\n", "foobar")
+    passes("> x\n> <!-- a > b\n\nfoo\n", "x foo")
+    passes("| a | b |\n|---|---|\n| e | f | gone |\n| h | i |\n", "f h")
+    passes("<p>a<b it's>c</p>\n", "ac")
+}
+
+// The rest up to the property test are files the Rust filter passes over.
+
+test "a tag that wraps inside a quote is bridged" {
+    passes("> pointers to <abbr\n> title=\"Dynamically Sized\">DSTs</abbr>\n", "to DSTs")
+    passes("> a <img alt=\"b\"\n>   src=x.png> c\n", "b c")
+    passes("> a<style><b\n> id=x title=\"p>q\">z\n", "az")
+}
+
+test "a character no screen draws is no part of the needle" {
+    passes("- [a](b)\n\n[c]: u\n\nof:\n\n- Apache\n", ": \u{FFF9}Apache")
+    passes("*x*yz\n", "x\u{E0041}y")
+}
+
+test "a line the parser loses after indented code is bridged" {
+    passes("*     code>\n\n\r lost words\n* next\n", "code>\n\nnext")
+}
+
+test "a wikilink target may hold a bracket" {
+    passes("see [[^a]|b]] c\n", "see b")
+}
+
+test "a comment that closes a script is bridged to there" {
+    passes("a<script>b<!-- x <i>y</script>c -->d\n", "bc")
+}
+
+test "a definition's label may hold a wikilink" {
+    passes("[a]\n\n[c[[a|]]d]: e\n\n# foo\n", "a] foo")
+}
+
+test "a lone return ends a table's row" {
+    passes("| a | b |\r|---|---|\r| c | d | gone\r| e | f |\r", "d e")
+}
+
+/// The constructs that make text and source differ, and the loose characters
+/// that make them, or fail to.
+priv fn filter_parts() -> Vec<str> {
+    [
+        "foo", "bar", "q", "7", " ", "\n", "\n\n", "**", "_", "~~", "`", "\\*", "\\-", "&amp;", "&ndash;", "&#8212;",
+        "&#x41;", "&fjlig;", "&nbsp;", "&nlt;", "&#0;", "&", ";", "#", "[a](x.md)", "[b][r]",
+        "\n\n[r]: http://e.x \"t\"\n\n", "[[t|al]]", "[", "]", "(", ")", "![", "<", ">", "\\", "|", "{", "}", "^", "~",
+        "*", "<br>", "<span class=\"c\">", "</span>", "<!-- c -->", "<!--", "-->", "<img alt=\"pic\">",
+        "<img src=\"p.png\" alt='pic' width=2>", "\n\n<script>s()</script>\n\n", "<details><summary>s</summary>",
+        "</details>", "<?p x ?>", "\n- ", "\n1. ", "\n- [x] ", "\n> ", "\n## ", "\n\n```rs\nfn x\n```\n\n", "\n    code\n",
+        "\n===\n", "\n***\n", "\n+ ", "\r\n", "| c | d |\n|---|---|\n| e | f |\n", "\n|---|\n", "| x |", "x^2^", "H~2~O",
+        "$$x^2$$", "$$\\alpha$$", "$$", "$$$$", "$$\\frac{a}{b}$$", "$$\\sqrt[3]{y}$$", "$$\\mathbb{R}$$", "$$a_1^2$$", "--",
+        "---", "...", "'", "\"", "[^n]", "\n\n[^n]: note\n\n", "> [!NOTE]\n> ", "\t", "\u{AD}", "www.ex.com/p", "<a@b.c>",
+        "<http://h.x>", "\nterm\n: def\n", "\u{E0041}", "\u{E0020}\u{E0069}\u{E0067}", "\u{FFF9}", "\u{FFFB}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    ]
+}
+
+test "every needle cut from the display text passes" (seed: u64) {
+    let d = dice(seed)
+    let parts = filter_parts()
+    let tried: u64 = 0
+    for _ in 0..64 {
+        let src = mix(mut d, parts, 20)
+        let doc = Document.parse(src)
+        // Cut from a character that is no blank, so nearly every case tests.
+        let starts: Vec<u64> = []
+        let at: u64 = 0
+        while at < doc.text.len() {
+            let c = std.text.decode_char(doc.text, at)
+            if !text.is_space(c.c) { starts.push(at) }
+            at += c.len
+        }
+        if starts.is_empty() { continue }
+        let from = starts[roll(mut d, starts.len())]
+        let to = from
+        for _ in 0..1 + roll(mut d, 11) {
+            if to < doc.text.len() { to += std.text.decode_char(doc.text, to).len }
+        }
+        let needle = doc.text[from..to].clone()
+        // One cut inside a run of dashes reads otherwise once folded, and then
+        // nothing is claimed.
+        if doc.search(needle, true).is_empty() { continue }
+        passes(src, needle)
+        tried += 1
+    }
+    assert tried > 30
+}

@@ -68,6 +68,9 @@ pub fn bad_len(b: [u8], from: u64) -> u64 {
     }
 }
 
+/// Does `b` end inside the character that begins at `from`?
+pub fn is_cut(b: [u8], from: u64) -> bool { from < b.len && head(b, from) is .Cut }
+
 /// `b` as text, which the caller has just checked it is.
 priv fn owned(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
 

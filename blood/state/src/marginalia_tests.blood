@@ -207,9 +207,30 @@ test "unresolved annotations round trip and export quote and note" {
     }
 }
 
-// `an_exported_note_reads_back_as_the_text_that_was_typed` parses each of
-// these, and so waits for the document model. What it types is recorded here
-// as the markdown the Rust module makes of it.
+/// The notes are read back through carrel's own parser. A hard break is a new
+/// line in the display text, and so is what parts two paragraphs, so a blank
+/// line in the note is one there. The markdown keeps it.
+test "an exported note reads back as the text that was typed" {
+    for note in [
+        "keep the <details> tag and <br> here", "first line\nsecond line\nthird",
+        "*not emphasis* and _not_ either, `not code`", "# not a heading", "- not a list\n+ nor this\n1. nor this\n2) nor this",
+        "> not a quote", ": not a definition", "[[not a wiki link]] and [not](a link) and ![not](an image)",
+        "a & b &amp; c, ~~not struck~~, x^2^, $$not math$$, a | b", "        not code, just indented",
+        "a backslash \\ and one at the end\\", "one paragraph\n\nand another", "3.14 is a number, and so is 10",
+        "e.g. this, i.e. that", "don't \"quote\" -- dash... end", "<!-- c -->", "Setext\n---", "a --- b ---- c .... d",
+    ] {
+        let md = literal(note)
+        assert md.contains("\n\n") == note.contains("\n\n")
+        let shown = carrel_core.Document.parse(md).text
+        while shown.ends_with("\n") { shown = shown[0..shown.len() - 1].clone() }
+        assert shown == note.replace("\n\n", "\n")
+    }
+    // A leading tab is kept as one: the parser would read it as an indent.
+    assert literal("\tindented") == "&#9;indented"
+    // Prose with no syntax in it is left as it was typed.
+    assert literal("e.g. this, i.e. that") == "e.g. this, i.e. that"
+}
+
 test "typed text is escaped exactly as Rust escapes it" {
     for c in golden_literal() { assert literal(c.0) == c.1 }
 }

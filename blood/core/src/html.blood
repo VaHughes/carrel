@@ -1,0 +1,328 @@
+/// A passive HTML page of the document's blocks, and the table that ties it
+/// back to `Document.text`.
+///
+/// Only the emitter writes markup; the document's text only ever becomes text
+/// nodes. Every text node of the page is one entry of `Page.segments`, in
+/// order: a range of the text whose bytes ARE that node's data. A search hit is
+/// such a range and a browser's is a pair of offsets into text nodes, and the
+/// table turns one into the other with no layout involved.
+///
+/// Four rules of HTML parsing would quietly break that, and each is met here:
+///
+/// - One newline right after `<pre>` is dropped, so every `<pre>` is followed
+///   by one to drop.
+/// - A carriage return becomes a line feed, so `\r` is a character reference.
+/// - Adjacent text is one node, so two runs with no tag between them are one
+///   segment.
+/// - NUL becomes U+FFFD, so U+FFFD is written: both are one UTF-16 unit.
+///
+/// Decoration, a list marker or a task box, is an attribute that CSS paints
+/// (`data-p`), which makes no text node. A link has no destination: its `href`
+/// is `#carrel-link-<id>` and the frontend looks the id up in `Document.links`,
+/// so a document cannot put an address in the page.
+namespace carrel_core.html
+
+/// The page and its map.
+@derive(Eq, Show)
+pub struct Page {
+    /// What goes in the body: block elements, no `<html>` or `<body>`.
+    pub html: str,
+    /// The range of every text node, in order, apart, none empty.
+    pub segments: Vec<carrel_core.Span>,
+}
+
+/// The `href` of link `id`: a fragment of the page itself, which a frontend
+/// intercepts.
+pub fn link_href(id: u32) -> str { "#$LINK$id" }
+
+priv const LINK: str = "carrel-link-"
+
+/// The link that a fragment, without its `#`, names.
+pub fn link_of_fragment(fragment: str) -> Option<u32> {
+    if !fragment.starts_with(LINK) { return .None }
+    // As the Rust reads a number: one `+` may lead.
+    let at = LINK.len()
+    if fragment[at..].starts_with("+") { at += 1 }
+    if at == fragment.len() { return .None }
+    let n: u64 = 0
+    for i in at..fragment.len() {
+        let c = fragment.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+        if n > 0xFFFF_FFFF { return .None }
+    }
+    .Some(n.to_u32())
+}
+
+priv struct Emitter {
+    html: str,
+    segments: Vec<carrel_core.Span> = [],
+    /// The last thing written was text that ends here: a run that starts here
+    /// would join its node.
+    open_text: Option<u32> = .None,
+}
+
+priv fn tag(mut o: Emitter, markup: str) {
+    o.html.push(markup)
+    o.open_text = .None
+}
+
+/// The text of `r` as one node, or as the tail of the last.
+priv fn text(mut o: Emitter, doc: carrel_core.Document, r: carrel_core.Span) {
+    if r.is_empty() { return }
+    let done = r.start.to_u64()
+    let end = r.end.to_u64()
+    for i in done..end {
+        let code = match doc.text.byte(i) {
+            0 => "\u{fffd}",
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '\r' => "&#13;",
+            _ => continue,
+        }
+        o.html.push(doc.text[done..i])
+        o.html.push(code)
+        done = i + 1
+    }
+    o.html.push(doc.text[done..end])
+    let joins = o.open_text == Option.Some(r.start) && !o.segments.is_empty()
+    if joins { o.segments[o.segments.len() - 1].end = r.end } else { o.segments.push(r) }
+    o.open_text = .Some(r.end)
+}
+
+/// The elements of a style, outermost first.
+priv fn elements() -> Vec<(carrel_core.Style, str)> {
+    [
+        (carrel_core.Style.EMPHASIS, "em"),
+        (carrel_core.Style.STRONG, "strong"),
+        (carrel_core.Style.CODE, "code"),
+        (carrel_core.Style.STRIKETHROUGH, "s"),
+        (carrel_core.Style.SUPERSCRIPT, "sup"),
+        (carrel_core.Style.SUBSCRIPT, "sub"),
+    ]
+}
+
+/// `r` of a block with its styles and links.
+priv fn inlines(mut o: Emitter, doc: carrel_core.Document, node: carrel_core.Node, r: carrel_core.Span) {
+    let at = r.start
+    let i = node.inlines[..].partition_point({ x => x.doc.end <= r.start })
+    let styles = elements()
+    while i < node.inlines.len() && node.inlines[i].doc.start < r.end {
+        let run = node.inlines[i]
+        i += 1
+        let start = std.num.max(run.doc.start, r.start)
+        let end = std.num.min(run.doc.end, r.end)
+        if start >= end { continue }
+        text(mut o, doc, carrel_core.Span { start: at, end: start })
+        if run.link is .Some(id) { tag(mut o, "<a href=\"${link_href(id.raw)}\">") }
+        for s in styles { if run.style.contains(s.0) { tag(mut o, "<${s.1}>") } }
+        text(mut o, doc, carrel_core.Span { start: start, end: end })
+        for k in 0..styles.len() {
+            let s = styles[styles.len() - 1 - k]
+            if run.style.contains(s.0) { tag(mut o, "</${s.1}>") }
+        }
+        if run.link is .Some(_) { tag(mut o, "</a>") }
+        at = end
+    }
+    text(mut o, doc, carrel_core.Span { start: at, end: r.end })
+}
+
+/// A code block's text, its tokens as spans with a class.
+priv fn tokens(
+    mut o: Emitter,
+    doc: carrel_core.Document,
+    mut h: carrel_core.highlight.Highlighter,
+    b: carrel_core.BlockIdx,
+    r: carrel_core.Span,
+) {
+    let at = r.start
+    for t in doc.tokens(mut h, b) {
+        let start = std.num.max(t.doc.start, at)
+        let end = std.num.min(t.doc.end, r.end)
+        if start >= end { continue }
+        text(mut o, doc, carrel_core.Span { start: at, end: start })
+        tag(mut o, "<span class=\"t-${token_class(t.kind)}\">")
+        text(mut o, doc, carrel_core.Span { start: start, end: end })
+        tag(mut o, "</span>")
+        at = end
+    }
+    text(mut o, doc, carrel_core.Span { start: at, end: r.end })
+}
+
+/// The class of a token. The stylesheet gives it a color; the core names scopes
+/// and never colors.
+priv fn token_class(k: carrel_core.highlight.TokenKind) -> str {
+    match k {
+        .Keyword => "keyword",
+        .String => "string",
+        .Comment => "comment",
+        .Number => "number",
+        .Function => "function",
+        .Type => "type",
+        .Punctuation => "punctuation",
+        .Inserted => "inserted",
+        .Deleted => "deleted",
+        .Meta => "meta",
+        .InsertedWord => "inserted-word",
+        .DeletedWord => "deleted-word",
+        .Plain => "plain",
+    }
+}
+
+priv fn table(mut o: Emitter, doc: carrel_core.Document, b: carrel_core.BlockIdx, cols: u64, starts: [u32]) {
+    let node = doc.node_for_block(b)
+    tag(mut o, "<table data-b=\"${b.raw}\">")
+    for row in 0..starts.len / std.num.max(cols, 1) {
+        let cell = if row == 0 { "th" } else { "td" }
+        tag(mut o, if row == 0 { "<thead><tr>" } else { "<tr>" })
+        for col in 0..cols {
+            let i = row * cols + col
+            let from = starts[i].to_u64()
+            let to = std.num.max((if i + 1 < starts.len { starts[i + 1] } else { node.doc.end }).to_u64(), from)
+            // The padding, the tab between cells and the row's end are layout.
+            while to > from && (doc.text.byte(to - 1) == ' ' || doc.text.byte(to - 1) == '\t' || doc.text.byte(to - 1) == '\n') { to -= 1 }
+            while from < to && doc.text.byte(from) == ' ' { from += 1 }
+            tag(mut o, "<$cell>")
+            inlines(mut o, doc, node, carrel_core.Span { start: from.to_u32(), end: to.to_u32() })
+            tag(mut o, "</$cell>")
+        }
+        tag(mut o, if row == 0 { "</tr></thead>" } else { "</tr>" })
+    }
+    tag(mut o, "</table>")
+}
+
+/// What stands in the margin before a block.
+priv fn marker(p: carrel_core.Prefix) -> str {
+    // The text forms and not the emoji, which is what VS15 asks for.
+    if p.task is .Some(done) { return if done { "\u{2611}\u{fe0e}" } else { "\u{2610}\u{fe0e}" } }
+    let shown = p.text[..carrel_core.text.space_tail(p.text, 0)].clone()
+    // A list's `- ` is a dot. A footnote's `[^1]: ` rides on a bullet too, and
+    // is shown as it is.
+    if p.marker is .Bullet && shown == "-" { "\u{2022}" } else { shown }
+}
+
+/// The attributes every block may carry. All but `data-p` is numbers and words
+/// of our own.
+priv fn attributes(node: carrel_core.Node, b: carrel_core.BlockIdx) -> str {
+    let out = " data-b=\"${b.raw}\""
+    let style: Vec<str> = []
+    if node.indent > 0 { style.push("--indent:${node.indent}") }
+    if node.quote_depth > 0 {
+        out.push(" data-q=\"${node.quote_depth}\"")
+        style.push("--quote:${node.quote_depth}")
+        // Where each bar stands, the innermost three: a quote in a list item
+        // hangs at the item's indent and not at the margin.
+        let n = node.quote_cols.len()
+        let from = if n > 3 { n - 3 } else { 0 }
+        for i in from..n { style.push("--b${i - from + 1}:${node.quote_cols[i]}") }
+    }
+    if node.alert is .Some(k) { out.push(" data-alert=\"${std.text.lower(k.label())}\"") }
+    if node.prefix is .Some(p) {
+        out.push(" data-p=\"${attr(marker(p))}\"")
+        style.push("--pw:${p.width}")
+    }
+    if !style.is_empty() { out.push(" style=\"${std.text.join(style, ";")}\"") }
+    out
+}
+
+priv fn block(
+    mut o: Emitter,
+    doc: carrel_core.Document,
+    mut h: carrel_core.highlight.Highlighter,
+    b: carrel_core.BlockIdx,
+    slugs: [carrel_core.Slug],
+    image: view str -> Option<str>,
+) {
+    let node = doc.node_for_block(b)
+    let attrs = attributes(node, b)
+    match node.kind {
+        .Heading(level) => {
+            let n = std.num.clamp(level, 1, 6)
+            let i = slugs.partition_point({ s => s.heading.raw < node.id.raw })
+            let id = if i < slugs.len && slugs[i].heading == node.id { " id=\"${attr(slugs[i].slug)}\"" } else { "" }
+            tag(mut o, "<h$n$id$attrs>")
+            inlines(mut o, doc, node, node.doc)
+            tag(mut o, "</h$n>")
+        },
+        .CodeBlock(lang) => {
+            let named = match lang { .Some(l) => " data-lang=\"${attr(l)}\"", .None => "" }
+            // The newline is the one that is dropped.
+            tag(mut o, "<pre class=\"code\"$named$attrs>\n")
+            tokens(mut o, doc, mut h, b, node.doc)
+            tag(mut o, "</pre>")
+        },
+        .Math => plain_pre(mut o, doc, node, "math", attrs),
+        .Metadata { .. } => plain_pre(mut o, doc, node, "meta", attrs),
+        .Table { cols, cell_starts } => table(mut o, doc, b, cols.len(), cell_starts),
+        .Rule => tag(mut o, "<hr$attrs>"),
+        .Image(url) => {
+            // The caption is the alt text. The source is what the frontend
+            // vouched for, if anything: the core does not decide what a
+            // document may load.
+            let img = match image(url) { .Some(src) => "<img src=\"${attr(src)}\" alt=\"\">", .None => "" }
+            tag(mut o, "<figure$attrs>$img<figcaption>")
+            text(mut o, doc, node.doc)
+            tag(mut o, "</figcaption></figure>")
+        },
+        .AlertLabel(_) => paragraph(mut o, doc, node, " class=\"alert-label\"", attrs),
+        .Item => paragraph(mut o, doc, node, " class=\"item\"", attrs),
+        .DefTerm => paragraph(mut o, doc, node, " class=\"dt\"", attrs),
+        .DefDetails => paragraph(mut o, doc, node, " class=\"dd\"", attrs),
+        .Root | .List { .. } | .BlockQuote | .Paragraph => paragraph(mut o, doc, node, "", attrs),
+    }
+}
+
+priv fn plain_pre(mut o: Emitter, doc: carrel_core.Document, node: carrel_core.Node, class: str, attrs: str) {
+    tag(mut o, "<pre class=\"$class\"$attrs>\n")
+    text(mut o, doc, node.doc)
+    tag(mut o, "</pre>")
+}
+
+priv fn paragraph(mut o: Emitter, doc: carrel_core.Document, node: carrel_core.Node, class: str, attrs: str) {
+    tag(mut o, "<p$class$attrs>")
+    inlines(mut o, doc, node, node.doc)
+    tag(mut o, "</p>")
+}
+
+/// The value of an attribute. It is quoted with `"`, so `"` and `&` are
+/// escaped, and `<` for whatever reads it back as markup.
+priv fn attr(value: str) -> str {
+    let out = std.text.with_capacity(value.len())
+    let done: u64 = 0
+    for i in 0..value.len() {
+        let code = match value.byte(i) {
+            '&' => "&amp;",
+            '"' => "&quot;",
+            '<' => "&lt;",
+            0 => "\u{fffd}",
+            _ => continue,
+        }
+        out.push(value[done..i])
+        out.push(code)
+        done = i + 1
+    }
+    out.push(value[done..])
+    out
+}
+
+/// The reading page of `doc`, with no image shown. `h` is the program's own.
+pub fn page(doc: carrel_core.Document, mut h: carrel_core.highlight.Highlighter) -> Page {
+    page_with(doc, mut h, { _ => .None })
+}
+
+/// `page`, with `image` asked for each image: given the address as written, it
+/// answers with the `src` to load, or `None` for the caption only.
+pub fn page_with(
+    doc: carrel_core.Document,
+    mut h: carrel_core.highlight.Highlighter,
+    image: view str -> Option<str>,
+) -> Page {
+    let slugs = doc.heading_slugs()
+    let o = Emitter { html: std.text.with_capacity(doc.text.len() * 2) }
+    for i in 0..doc.block_count() {
+        block(mut o, doc, mut h, carrel_core.BlockIdx { raw: i.to_u32() }, slugs, { u => image(u) })
+    }
+    let Emitter { html, segments, .. } = move o
+    Page { html, segments }
+}

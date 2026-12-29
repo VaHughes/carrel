@@ -1,0 +1,380 @@
+namespace carrel_state.tags
+
+priv fn write(d: [u8], name: str, body: str) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = carrel_state.path.join(d, name)
+    carrel_state.put(path, body)?
+    path
+}
+
+priv fn entry(path: [u8]) -> carrel_state.scan.Entry { carrel_state.scan.Entry { path: path.to_vec(), mtime: carrel_state.scan.EPOCH } }
+
+/// The tags of a YAML body, with ` ; ` between.
+priv fn yaml(body: str) -> str { std.text.join(parse_tags(body, .Yaml), " ; ") }
+priv fn toml(body: str) -> str { std.text.join(parse_tags(body, .Toml), " ; ") }
+
+test "the three spellings people write are all read" {
+    for body in ["tags: [rust, web dev]\n", "tags: [rust, \"web dev\"]\n", "tags:\n  - rust\n  - web dev\n", "tags:\n- rust\n- web dev\n", "tags: rust, web dev\n"] {
+        assert yaml(body) == "rust ; web dev"
+    }
+    assert toml("tags = [\"rust\", \"web dev\"]\n") == "rust ; web dev"
+}
+
+test "a scalar without commas splits on spaces" {
+    assert yaml("tags: rust web\n") == "rust ; web"
+    assert yaml("tags: \"web dev\"\n") == "web dev"
+    assert yaml("tag: solo\n") == "solo"
+}
+
+test "a flow list may span lines" {
+    assert yaml("title: x\ntags: [rust,\n  notes, # why\n  ideas]\ndate: 2026\n") == "rust ; notes ; ideas"
+}
+
+test "a block list ends at the next key" {
+    assert yaml("tags:\n  - rust\n\n  -\n  - notes\ntitle: not a tag\n- stray\n") == "rust ; notes"
+}
+
+test "only the top level key counts" {
+    assert yaml("meta:\n  tags: [inner]\n") == ""
+    assert yaml("hashtags: [no]\nmytags: no\n") == ""
+    assert yaml("Tags: [Yes]\n") == "Yes"
+    assert yaml("'tags': [a]\n\"TAG\": b\n'tags\": c\n") == "a ; b"
+}
+
+test "nothing is a tag" {
+    for body in ["tags:\n", "tags: []\n", "tags: null\n", "tags: ~\n", "tags: [ , ]\n", "tags: # nothing yet\n", "title: no tags here\n", "tags: \"\n", ""] {
+        assert parse_tags(body, .Yaml).len() == (if body == "tags: \"\n" { 1 } else { 0 })
+    }
+}
+
+test "a hash is a comment only where yaml says so" {
+    assert yaml("tags: [rust, notes] # my tags\n") == "rust ; notes"
+    assert yaml("tags:\n  - rust # the language\n") == "rust"
+    // Obsidian's spelling.
+    assert yaml("tags: [\"#rust\", '#notes']\n") == "rust ; notes"
+    assert yaml("tags:\n  - \"#rust\"\n") == "rust"
+    assert yaml("tags: [c#, f#]\n") == "c# ; f#"
+}
+
+test "a comma inside quotes does not split" { assert yaml("tags: [\"a, b\", c]\n") == "a, b ; c" }
+
+/// Otherwise one possessive swallows every comma and comment after it.
+test "an apostrophe inside a word is not a quote" {
+    assert yaml("tags: [valentine's day, gifts]\n") == "valentine's day ; gifts"
+    assert yaml("tags: [don't, stop]  # believing\n") == "don't ; stop"
+    assert yaml("tags:\n  - valentine's day # x\n") == "valentine's day"
+    assert yaml("tags: [rock'n'roll, jazz]\n") == "rock'n'roll ; jazz"
+    assert parse_tags("tags: ['it''s', \"a, b\"]\n", .Yaml).len() == 2
+}
+
+@timeout(ms: 5000)
+test "a pipe named like a document is not read" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let pipe = carrel_state.path.join(d, "pipe.md")
+            carrel_state.make_fifo(pipe)?
+            assert tags_of(pipe).is_empty()
+        }?
+    }
+}
+
+test "one document holds a tag once whatever its case" {
+    assert yaml("tags: [Rust, rust, RUST, notes]\n") == "Rust ; notes"
+    assert yaml("tags: [ÉCOLE, école, ΟΔΟΣ, οδος]\n") == "ÉCOLE ; ΟΔΟΣ"
+}
+
+test "a tag is one bounded line with no control characters" {
+    let tags = parse_tags("tags: [\"a\u{7}b\", \"  spaced   out  \", ${"é".repeat(200)}]\n", .Yaml)
+    assert tags[0] == "ab" && tags[1] == "spaced out"
+    assert tags[2] == "é".repeat(carrel_core.document.MAX_TAG_CHARS)
+    let many: Vec<str> = []
+    for i in 0..100 { many.push("t$i") }
+    assert parse_tags("tags: [${std.text.join(many, ", ")}]\n", .Yaml).len() == MAX_TAGS_PER_FILE
+}
+
+/// The body of the frontmatter that opens `text`, and whether it is TOML.
+priv fn front(text: str) -> Option<(str, bool)> {
+    let .Some(f) = carrel_core.document.frontmatter(text) else { return .None }
+    .Some((carrel_core.text.cut(text, f.body).to_owned(), f.format is .Toml))
+}
+
+test "frontmatter must open the file and be closed" {
+    assert front("---\ntags: [a]\n---\nbody") == Option.Some(("tags: [a]\n", false))
+    assert front("+++\ntags = [\"a\"]\n+++\n") == Option.Some(("tags = [\"a\"]\n", true))
+    assert front("---\na: b\n...\n") == Option.Some(("a: b\n", false))
+    assert front("\u{FEFF}---\na: b\n---\n") == Option.Some(("a: b\n", false))
+    for none in ["---\ntags: [a]\n\nnever closed\n", "\n---\ntags: [a]\n---\n", "# Title\n\ntags: [a]\n", "---"] {
+        assert front(none) is .None
+    }
+}
+
+/// Openings that are frontmatter, and that are not.
+priv fn tricky() -> Vec<str> {
+    [
+        "---\ntags: [a]\ntitle: T\n---\n",
+        "---\n\ntags: [a]\ntitle: T\n---\n",
+        "---\n---\n",
+        "---\n---\ntags: [a]\n---\n",
+        "---\ntags: [a]\ntitle: T\n---\t\n",
+        "---\t\ntags: [a]\ntitle: T\n---\n",
+        "--- \ntags: [a]\ntitle: T\n---\n",
+        "---\ntags: [a]\ntitle: T\n---  \n",
+        "\u{feff}---\ntags: [a]\ntitle: T\n---\n",
+        "---\ntags: [a]\ntitle: T\n...\n",
+        "+++\ntags: [a]\ntitle: T\n...\n",
+        "+++\ntags = [\"a\"]\ntitle = \"T\"\n+++\n",
+        "+++\ntags: [a]\ntitle: T\n+++\n",
+        "---\ntags = [a]\ntitle = T\n---\n",
+        "+++\ntags = [\"a\"]\n---\n+++\n",
+        "---\r\ntags: [a]\r\ntitle: T\r\n---\r\n",
+        " ---\ntags: [a]\ntitle: T\n---\n",
+        "----\ntags: [a]\ntitle: T\n----\n",
+        "---\ntags: [a]\ntitle: T\n",
+        "---\ntags: [a]\ntitle: T\n---",
+        "---\ntags:[a]\ntitle:T\n---\n",
+        "---\n  tags: [a]\n  title: T\n---\n",
+        "---\n# a comment\ntags: [a]\n---\n",
+        "---\nmeta:\n  title: Nested\ntags:\n\t- a\n---\n# Heading\n",
+        "---\ntags: [a]\n---\n\n---\ntags: [b]\ntitle: Later\n---\n",
+        "# Title\n\n---\ntags: [a]\ntitle: T\n---\n",
+        "\n---\ntags: [a]\ntitle: T\n---\n",
+        "---\n\"tags\": [q]\n'title': Quoted key\n---\n",
+        "+++\n\"tags\" = [\"q\"]\ntitle=\"Tight\"\n+++\n",
+        "---",
+        "",
+    ]
+}
+
+priv fn sorted(move tags: Vec<str>) -> Vec<str> {
+    std.slice.sort(mut tags)
+    tags
+}
+
+/// The scans read frontmatter exactly where the reader shows a card, and read
+/// from it what the card holds, in the card's own dialect.
+test "the tag and title scans agree with the reader" {
+    let cards: u64 = 0
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            for src in tricky() {
+                let path = write(d, "a.md", src)?
+                let doc = carrel_core.Document.parse(src)
+                let tags: Vec<str> = []
+                let title: Option<str> = .None
+                if doc.block_count() > 0 {
+                    let first = carrel_core.BlockIdx { raw: 0 }
+                    let node = doc.node_for_block(first)
+                    if node.kind is .Metadata { format, .. } {
+                        cards += 1
+                        let .Some(source) = doc.copy_text(node.doc) else { assert false; return }
+                        tags = parse_tags(source, format)
+                        title = carrel_state.scan.frontmatter_title(source, format)
+                        let buttons: Vec<str> = []
+                        for p in spans(doc.block_text(first).to_owned(), format) { buttons.push(p.tag.clone()) }
+                        assert sorted(buttons) == sorted(tags.clone())
+                    }
+                }
+                assert tags_of(path) == tags
+                let scanned = carrel_state.scan.title_of(path)
+                if title is .Some(_) {
+                    assert scanned == title
+                } else if scanned is .Some(s) {
+                    // Then it is a heading the reader shows.
+                    let shown = false
+                    for b in 0..doc.block_count() {
+                        let at = carrel_core.BlockIdx { raw: b.to_u32() }
+                        if doc.node_for_block(at).kind is .Heading(_) { if doc.block_text(at) == s { shown = true } }
+                    }
+                    assert shown
+                }
+            }
+        }?
+    }
+    assert cards >= 8 && cards < tricky().len() - 8
+}
+
+test "a file that does not open as text has no tags" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let path = carrel_state.path.join(d, "bin.md")
+            let junk = [0xFFu8, 0xFE, 0].to_vec()
+            for b in std.bytes.of_str(" junk #zeta more") { junk.push(b) }
+            carrel_state.put(path, junk)?
+            assert tags_of(path).is_empty()
+            assert tags_of(write(d, "ok.md", "café #zeta")?) == ["zeta"].to_vec()
+            // A stray Latin-1 byte opens in the reader, so it lists here too.
+            carrel_state.put(path, ['c', 'a', 'f', 0xE9, ' ', '#', 'z', 'e', 't', 'a'])?
+            assert tags_of(path) == ["zeta"].to_vec()
+        }?
+    }
+    // A read cut by the size limit may end inside a character.
+    assert as_text([0xC3], true) == Option.Some("")
+    assert as_text([0xFF, 0xFF, 0xFF, 0xFF], false) is .None
+}
+
+test "a file is read for its frontmatter and its tags and nothing else" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            assert tags_of(write(d, "a.md", "---\ntags: [rust]\n---\n\n# A\n")?) == ["rust"].to_vec()
+            // The body's `tags:` line is not frontmatter; its #tag is a tag.
+            assert tags_of(write(d, "b.md", "# B\n\ntags: [nope]\n#inline tag\n")?) == ["inline"].to_vec()
+            assert tags_of(write(d, "c.md", "---\n\ntags: [nope]\n\nprose\n")?).is_empty()
+            assert tags_of(carrel_state.path.join(d, "missing.md")).is_empty()
+        }?
+    }
+}
+
+test "frontmatter is read whole however long and the body to its limit" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let filler = "note: ${"x".repeat(100)}\n".repeat(90)
+            assert tags_of(write(d, "a.md", "---\n${filler}tags:\n  - late\n  - later\n---\nbody\n")?) == ["late", "later"].to_vec()
+            let pad = "x".repeat(BODY_MAX - 6)
+            assert tags_of(write(d, "a.md", "$pad #end")?).len() == 1
+            assert tags_of(write(d, "a.md", "${pad}xxxxx #end")?).is_empty()
+            assert tags_of(write(d, "a.md", "${"x".repeat(BODY_MAX - 4)} #abc")?) == ["ab"].to_vec()
+            // The limit falls inside the last character.
+            assert tags_of(write(d, "a.md", "#a ${"x".repeat(BODY_MAX - 4)}é")?) == ["a"].to_vec()
+        }?
+    }
+}
+
+priv fn hear(move j: carrel_state.Job<Msg>, stamp: u64) -> Index {
+    let out = Index {}
+    let done = false
+    while j.next() is .Some(m) {
+        assert !done
+        match move m {
+            .Found { doc, generation } => {
+                assert generation == stamp
+                out.tagged.push(doc)
+            },
+            .Done { read, capped, generation } => {
+                assert generation == stamp
+                out.read = read
+                out.capped = capped
+                done = true
+            },
+        }
+    }
+    j.end()
+    assert done
+    out
+}
+
+test "the scan reports tagged documents and how many it read" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let entries = [
+                entry(write(d, "a.md", "---\ntitle: Alpha\ntags: [rust]\n---\n")?),
+                entry(write(d, "b.md", "no frontmatter\n")?),
+                entry(write(d, "c.md", "---\ntags: [rust, notes]\n---\n# Gamma\n")?),
+            ].to_vec()
+            let index = hear(spawn(.Entries { entries: entries.clone() }, false, 1)?, 1)
+            assert index.read == 3 && index.tagged.len() == 2 && !index.capped
+            for t in index.tagged { assert t.title is .None }
+            let titled = hear(spawn(.Entries { entries }, true, 2)?, 2)
+            assert titled.tagged[0].title == Option.Some("Alpha") && titled.tagged[1].title == Option.Some("Gamma")
+        }?
+    }
+}
+
+test "a folder can be walked when there is no file list" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let _ = write(d, "a.md", "---\ntags: [rust]\n---\n")?
+            let _ = write(d, "b.md", "plain\n")?
+            let index = hear(spawn(.Walk { root: d.clone() }, false, 1)?, 1)
+            assert index.read == 2 && index.tagged.len() == 1
+        }?
+    }
+}
+
+/// Each place as the text that stands there, `=` and the tag.
+priv fn placed(body: str, format: carrel_core.MetaFormat) -> str {
+    let out: Vec<str> = []
+    for p in spans(body, format) { out.push("${carrel_core.text.cut(body, p.at)}=${p.tag}") }
+    std.text.join(out, " ; ")
+}
+
+test "each tag is found where it is written" {
+    // Only inside the tags key.
+    assert placed("title: About tags\ntags: [rust, web dev]\ndate: rust\n", .Yaml) == "rust=rust ; web dev=web dev"
+    // The short one does not claim part of the long one.
+    assert placed("tags:\n  - rustlang\n  - rust\n", .Yaml) == "rustlang=rustlang ; rust=rust"
+    assert placed("tags = [\"notes\", \"#inbox\"]\n", .Toml) == "notes=notes ; inbox=inbox"
+    // `dev` is the second one, not the end of the first.
+    assert placed("tags: [\"web  dev\", dev, Rust]\n", .Yaml) == "web  dev=web dev ; dev=dev ; Rust=Rust"
+    // The item, not the comment.
+    assert spans("tags: # about rust\n  - rust\n", .Yaml)[0].at.start == 23
+    assert placed("tag: rust\ntitle: x\ntags: [web, rust]\n", .Yaml) == "rust=rust ; web=web"
+    assert spans("tags: [rust, rust]\n", .Yaml).len() == 1
+    assert placed("title: no tags\n", .Yaml) == "" && placed("tags: []\n", .Yaml) == ""
+    assert spans("tags: [dev-x, dev]\n", .Yaml)[1].at.start == 14
+    assert spans("tags: [null, nul]\n", .Yaml)[0].at.start == 13
+    assert placed("tags: [éa, a, b_a]\n", .Yaml) == "éa=éa ; a=a ; b_a=b_a"
+}
+
+test "inline tags join the frontmatter ones once each" {
+    assert tags_in("---\ntags: [Rust]\n---\n\nOn #rust and #notes/daily.\n") == ["Rust", "notes/daily"].to_vec()
+    assert tags_in("# C# notes\n\nissue #42, `#code`, #fff, a ## b\n\n```\n#tag\n```\n").is_empty()
+    // A hostile file is still one bounded list.
+    let many = ""
+    for i in 0..100_000 { many.push("#t$i ") }
+    assert tags_in(many).len() == MAX_TAGS_PER_FILE
+}
+
+test "the byte scan rules out only what cannot be a tag" {
+    for no in ["# Heading\n\n## Part\n\nprose\n", "C# and F#, page#frag\n", "#[derive(Debug)]\n#{x} #(y) #/usr\n", "a # b ##\n", "", "#"] {
+        assert !may_hold_inline_tag(no)
+    }
+    for maybe in ["#tag", "a #tag", "a\n#1st", "x\u{a0}#nbsp", "**#bold**", "|#cell|"] { assert may_hold_inline_tag(maybe) }
+}
+
+/// Or the page would silently lose a tag that the reader shows.
+test "the byte scan never hides a tag the reader shows" {
+    for src in ["#a", "x #a", "x\u{a0}#a", "x\u{3000}#日本", "| #cell |\n|-|\n", "- #item", "x\\\n#after", "x\t#tab", "**#bold**",
+        "_#em_", "|a|#cell|\n|-|-|\n", ">#quote", "<b>#html</b>", "x #\\_esc", "x #&eacute;t", "x\u{a0}#nb", "#1st"] {
+        assert !carrel_core.Document.parse(src).tags.is_empty()
+        assert may_hold_inline_tag(src)
+    }
+}
+
+/// The same promise over generated Markdown.
+test "the byte scan never hides a tag in generated markdown" {
+    let alphabet = ["#", "a", "1", " ", "\n", "*", "_", "\\", "&", "`", "[", "]", "(", ")", "|", ">", "-", "é", ";", "/", "!", "<", "~",
+        "^", "$$", ":", "&#35;", "&amp;", "\u{a0}", "![x](u)", "[x]", "[x]: u\n", "<b>", "{", "=", "@", "%", "+", "\"", "'", ".", ",",
+        "?", "[^1]", "[[w]]", "}"]
+    let state: u64 = 0x2545F4914F6CDD1D
+    let tagged: u64 = 0
+    for _ in 0..50_000 {
+        let src = ""
+        for _ in 0..1 + roll(mut state, 14) { src.push(alphabet[roll(mut state, alphabet.len)]) }
+        if carrel_core.Document.parse(src).tags.is_empty() { continue }
+        tagged += 1
+        assert may_hold_inline_tag(src)
+    }
+    assert tagged > 100
+}
+
+@overflow(wrap)
+priv fn roll(mut state: u64, n: u64) -> u64 {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    (state >> 8) % n
+}
+
+/// A scan that is left says nothing, not even of files that have no tags.
+test "a scan that is left ends without reading everything" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let entries: Vec<carrel_state.scan.Entry> = []
+            for i in 0..400 { entries.push(entry(write(d, "$i.md", "${"word ".repeat(20000)}${if i == 0 { "#a" } else { "" }}")?)) }
+            let j = spawn(.Entries { entries }, false, 1)?
+            assert j.next() is .Some(.Found { .. })
+            j.leave()
+            assert j.next() is .None
+            j.end()
+        }?
+    }
+}

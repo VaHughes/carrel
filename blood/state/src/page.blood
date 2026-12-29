@@ -1,0 +1,9 @@
+/// What the pages this package writes have in common.
+namespace carrel_state
+
+fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+/// `path` as a page under `root` names it.
+fn relative(path: [u8], root: [u8]) -> str {
+    std.text.from_utf8_lossy(carrel_state.path.strip_prefix(path, root) ?? path.to_vec())
+}
