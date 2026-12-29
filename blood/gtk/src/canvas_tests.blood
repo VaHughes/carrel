@@ -1,0 +1,47 @@
+/// The layouts GTK has not, worked out without it.
+namespace gtk
+
+priv fn like(n: i32) -> Wish { Wish { least: n, likes: n } }
+priv fn split(width: i32, share: f64, shown: bool) -> Plan { .Split { width, share, shown, narrow: 780, handle: 8, least: 210 } }
+
+test "a wide split sits side by side and a narrow one lies over" {
+    let across = [like(100), like(50), like(8)]
+    assert spots(split(300, 1.0, true), 1000, 600, across, []) == [
+        Spot { x: 300, y: 0, w: 700, h: 600 }, Spot { x: 0, y: 0, w: 300, h: 600 }, Spot { x: 296, y: 0, w: 8, h: 600 },
+    ]
+    let narrow = spots(split(300, 1.0, true), 500, 600, across, [])
+    assert narrow[0] == Spot { x: 0, y: 0, w: 500, h: 600 } && narrow[1].w == 300
+}
+
+test "a drawer on its way moves the room and is gone at the end" {
+    let across = [like(100), like(50), like(8)]
+    let half = spots(split(300, 0.5, false), 1000, 600, across, [])
+    assert half[0] == Spot { x: 150, y: 0, w: 1000, h: 600 } && half[1] == Spot { x: -150, y: 0, w: 300, h: 600 } && half[2].w == 0
+    let shut = spots(split(300, 0.0, false), 1000, 600, across, [])
+    assert shut[0] == Spot { x: 0, y: 0, w: 1000, h: 600 } && shut[1].w == 0
+}
+
+test "a drawer leaves some of the room and keeps what it needs" {
+    let across = [like(100), like(50), like(8)]
+    assert spots(split(560, 1.0, true), 400, 600, across, [])[1].w == 352
+    assert spots(split(560, 1.0, true), 100, 600, across, [])[1].w == 210
+    assert spots(split(210, 1.0, true), 1000, 600, [like(100), like(400), like(8)], [])[1].w == 400
+}
+
+test "a fold shows its share and a column keeps to the middle" {
+    let f = Plan.Fold { share: 0.25 }
+    assert wish(f, [like(200)], false) == like(50) && wish(f, [like(200)], true) == like(200)
+    assert spots(f, 300, 50, [like(10)], [like(200)]) == [Spot { x: 0, y: 0, w: 300, h: 200 }]
+    let c = Plan.Column { widest: 600 }
+    assert spots(c, 1000, 50, [like(10)], [like(20)]) == [Spot { x: 200, y: 0, w: 600, h: 50 }]
+    assert room_for(c, 1000, false) == 600 && room_for(c, -1, false) == -1
+    assert wish(c, [Wish { least: 10, likes: 900 }], true) == Wish { least: 10, likes: 600 }
+}
+
+test "a layout with children missing places what there is" {
+    assert spots(split(300, 1.0, true), 1000, 600, [], []) == []
+    assert spots(.Fold { share: 0.5 }, 10, 10, [], []) == []
+    assert wish(split(300, 1.0, true), [], true) == like(0)
+}
+
+test "a length follows the room" { assert Len { px: 2.0, w: 0.5, h: -1.0 }.in_(100.0, 10.0) == 42.0 }

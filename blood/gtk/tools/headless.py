@@ -1,0 +1,42 @@
+"""A display, a D-Bus session and a home that are nobody's.
+
+A tool that opens windows calls `enter` first. That starts the tool again
+inside xvfb-run and dbus-run-session, with a new environment whose home and
+XDG folders all lie in a scratch folder, so that nothing of the person's
+desktop, clipboard or files is touched. A core limit of 1 keeps a crash from
+being dumped and announced.
+"""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+MARK = "BLOOD_GTK_HEADLESS"
+
+
+def enter(folder, seconds, **more):
+    """Return inside the private session; outside it, run it and exit."""
+    if MARK in os.environ:
+        return
+    folder = Path(folder).resolve()
+    env = {"PATH": "/usr/bin", "LANG": "C.UTF-8", "HOME": str(folder / "home"), MARK: "1",
+           "GDK_BACKEND": "x11", "GSK_RENDERER": "cairo", "LIBGL_ALWAYS_SOFTWARE": "1", "GTK_A11Y": "none",
+           "GSETTINGS_BACKEND": "memory", "GDK_DEBUG": "no-portals", "NO_AT_BRIDGE": "1", "GIO_USE_VFS": "local"}
+    for name, sub in (("CONFIG_HOME", "config"), ("STATE_HOME", "state"), ("CACHE_HOME", "cache"),
+                      ("DATA_HOME", "data"), ("RUNTIME_DIR", "run")):
+        env["XDG_" + name] = str(folder / sub)
+        (folder / sub).mkdir(parents=True, exist_ok=True)
+    (folder / "home").mkdir(exist_ok=True)
+    (folder / "run").chmod(0o700)
+    env.update(more)
+    sys.exit(subprocess.call(["prlimit", "--core=1:1", "timeout", "-k", "5", str(seconds), "dbus-run-session", "--",
+                              "xvfb-run", "-a", "-s", "-screen 0 1280x900x24", sys.executable, "-I", *sys.argv],
+                             env=env))
+
+
+def complaints(log):
+    """The lines in which GTK, WebKit or Blood said something was wrong. The
+    private session has no accessibility bus, which WebKit mentions."""
+    return [line for line in log.splitlines()
+            if any(w in line for w in ("CRITICAL", "WARNING", "blood failure", "Sanitizer")) and "atspi" not in line and "a11y" not in line]

@@ -1,0 +1,7 @@
+Package {
+    name: "probe"
+    entry: "probe.main"
+    caps: [.Env, .Stdio, .Clock]
+    deps: [Dep { name: "gtk", source: .Path { path: "../gtk" }, caps: [], allow_ffi: true }]
+    ffi: Ffi {}
+}

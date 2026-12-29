@@ -149,3 +149,9 @@ pub fn wake() needs { Toolkit } { C.g_main_context_wakeup(.None) }
 fn Ui.hook(ui: Ui, s: Scope, tag: u32) -> u64 {
     std.hot.box_new<Hook>(Hook { queue: ui.queue, scope: s.n, tag })
 }
+
+/// Have `Fired`, in scope `s`, when the last hold on the object is let go,
+/// here or in GTK.
+pub fn Ui.on_gone<T>(ui: Ui, id: Id<T>, s: Scope, tag: u32) needs { Toolkit } {
+    C.g_object_set_data_full(ui.of(id), c"blood-gone", ui.hook(s, tag), Own.gone())
+}

@@ -12,6 +12,9 @@ pub fn on_unhook_1(data: u64) { let _ = std.hot.try_box_drop<Hook>(data) }
 @c_fn("blood_gtk_fired")
 pub fn on_fired(_o: Obj, data: u64) { post(data, .Fired) }
 
+@c_fn("blood_gtk_gone")
+pub fn on_object_gone(data: u64) { once(data, .Fired) }
+
 /// `notify::x` and an action's `activate` bring one thing more.
 @c_fn("blood_gtk_fired_3")
 pub fn on_fired_3(_o: Obj, _with: Option<Obj>, data: u64) { post(data, .Fired) }

@@ -39,6 +39,7 @@ pub shareable extern service Own {
 
     @c_symbol("blood_gtk_unhook") fn unhook() -> std.ffi.CFn<fn(u64, Obj) -> ()>
     @c_symbol("blood_gtk_unhook_1") fn unhook_1() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_gone") fn gone() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("blood_gtk_fired") fn fired() -> std.ffi.CFn<fn(Obj, u64) -> ()>
     @c_symbol("blood_gtk_fired_3") fn fired_3() -> std.ffi.CFn<fn(Obj, Option<Obj>, u64) -> ()>
     @c_symbol("blood_gtk_row") fn row() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>

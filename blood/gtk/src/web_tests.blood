@@ -1,0 +1,51 @@
+/// What a web view may load, and which keys are taken. No display is needed.
+namespace gtk
+
+priv const PAGE: str = "file:///a/b.md?carrel-page=3"
+
+test "only the load just asked for goes through, and once" {
+    let expect: Option<str> = .Some(PAGE.clone())
+    let page: Option<str> = .Some(PAGE.clone())
+    assert decide(mut expect, page, "", PAGE, .Plain) == .Allow
+    assert expect is .None
+    assert decide(mut expect, page, PAGE, PAGE, .Plain) == .Refuse
+}
+
+test "what anyone else asks for is refused, and uses nothing up" {
+    let expect: Option<str> = .Some(PAGE.clone())
+    let page: Option<str> = .Some(PAGE.clone())
+    for uri in ["https://example.org/", "file:///etc/passwd", "file:///a/b.md", "javascript:alert(1)", "about:blank", "data:text/html,x", ""] {
+        for asker in [Asker.Plain, Asker.Page, Asker.NewWindow] { assert decide(mut expect, page, "", uri, asker) == .Refuse }
+    }
+    assert decide(mut expect, page, "", PAGE, .Page) == .Refuse
+    assert decide(mut expect, page, "", PAGE, .NewWindow) == .Refuse
+    assert expect == .Some(PAGE.clone())
+}
+
+test "a link within the page in view is told of and not followed" {
+    let expect: Option<str> = .None
+    let page: Option<str> = .Some(PAGE.clone())
+    let click = "$PAGE#carrel-link-4"
+    assert decide(mut expect, page, PAGE, click, .Page) == .Within { page: PAGE.clone(), name: "carrel-link-4" }
+    // WebKit may have a fragment in its own address.
+    assert decide(mut expect, page, "$PAGE#x", click, .Page) == .Within { page: PAGE.clone(), name: "carrel-link-4" }
+    assert decide(mut expect, page, PAGE, click, .NewWindow) == .Refuse
+    // The page has changed since, here or there.
+    assert decide(mut expect, page, "file:///old", click, .Page) == .Refuse
+    assert decide(mut expect, .Some("file:///new"), PAGE, click, .Page) == .Refuse
+    assert decide(mut expect, .None, PAGE, click, .Page) == .Refuse
+}
+
+test "a key is taken by its rule alone" {
+    let rules = [KeyRule { key: KEY_SLASH, without: MODIFIER_TYPE_CONTROL_MASK }, KeyRule { key: KEY_RETURN, with: MODIFIER_TYPE_SHIFT_MASK }]
+    assert takes(rules, KEY_SLASH, 0) && takes(rules, KEY_SLASH, MODIFIER_TYPE_SHIFT_MASK)
+    assert !takes(rules, KEY_SLASH, MODIFIER_TYPE_CONTROL_MASK)
+    assert takes(rules, KEY_RETURN, MODIFIER_TYPE_SHIFT_MASK) && !takes(rules, KEY_RETURN, 0)
+    assert !takes(rules, KEY_DOWN, 0)
+}
+
+test "a color is read from its six digits" {
+    assert rgba("#ff0080") == Rgba { red: 1.0, green: 0.0, blue: 128.0 / 255.0, alpha: 1.0 }
+    assert rgba("#FF0080") == rgba("#ff0080")
+    assert rgba("red") == Rgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 }
+}
