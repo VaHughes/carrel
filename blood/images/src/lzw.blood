@@ -1,0 +1,244 @@
+/// Undoing the LZW coding of GIF files, a part at a time.
+///
+/// A port of the `weezl` crate 0.1.12 (MIT OR Apache-2.0; see
+/// `notices/images.txt`), least significant bit first. It looks at up to six
+/// codes at once and refuses a stream for a bad one among them, even if the
+/// picture was full before it. That decides which damaged files are shown, so
+/// it does the same here.
+namespace images
+
+@derive(Copy, Eq)
+enum LzwStatus { Going, Stuck, Ended, Broken }
+
+/// What one go came to: bytes read and written.
+struct LzwGo { read: u64, written: u64, status: LzwStatus }
+
+priv const MOST: u64 = 4096
+
+struct Lzw {
+    priv min: u64,
+    /// For each code: the one it goes on from, its last byte, its first byte
+    /// and its length.
+    priv before: Vec<u16>,
+    priv byte: Vec<u8>,
+    priv first: Vec<u8>,
+    priv depth: Vec<u16>,
+    /// The next code to be made.
+    priv next: u64,
+    /// The code before the coming one.
+    priv last: Option<u64>,
+    /// Bytes there was no room for.
+    priv held: Vec<u8>,
+    priv held_at: u64,
+    priv bits: u64,
+    priv count: u64,
+    priv size: u64,
+    priv ended: bool,
+}
+
+/// `min` is from 1 to 11.
+fn Lzw.new(min: u64) -> Lzw {
+    Lzw {
+        min, before: [], byte: [], first: [], depth: [], next: (1u64 << min) + 2, last: .None,
+        held: [], held_at: 0, bits: 0, count: 0, size: min + 1, ended: false,
+    }
+}
+
+fn Lzw.has_ended(z: Lzw) -> bool { z.ended }
+
+/// Forget all codes but the first ones.
+priv fn Lzw.start(mut z: Lzw) {
+    let n = 1u64 << z.min
+    z.size = z.min + 1
+    z.next = n + 2
+    if z.byte.is_empty() {
+        for i in 0..n + 2 {
+            let b = if i < n { (i & 255).to_u8() } else { 0u8 }
+            z.before.push(0)
+            z.byte.push(b)
+            z.first.push(b)
+            z.depth.push(if i < n { 1 } else { 0 })
+        }
+    } else {
+        z.before.truncate(n + 2)
+        z.byte.truncate(n + 2)
+        z.first.truncate(n + 2)
+        z.depth.truncate(n + 2)
+    }
+}
+
+@inline
+priv fn Lzw.refill(mut z: Lzw, input: [u8], mut pos: u64) {
+    let n = std.num.min((64 - z.count) / 8, input.len() - pos)
+    for _ in 0..n {
+        z.bits |= input[pos].to_u64() << z.count
+        z.count += 8
+        pos += 1
+    }
+}
+
+@inline
+priv fn Lzw.drop(mut z: Lzw, n: u64) {
+    z.count -= n
+    z.bits = if n >= 64 { 0 } else { z.bits >> n }
+}
+
+/// A new code: `from`'s bytes, and one more.
+@inline
+priv fn Lzw.make(mut z: Lzw, from: u64, byte: u8) {
+    let first = z.first[from]
+    let depth = z.depth[from] + 1
+    z.before.push(from.to_u16())
+    z.byte.push(byte)
+    z.first.push(first)
+    z.depth.push(depth)
+}
+
+/// Write out what a code stands for, from its end.
+@inline
+priv fn Lzw.spell(z: Lzw, code: u64, mut out: Vec<u8>, at: u64) {
+    let c = code
+    let i = at + z.depth[code].to_u64()
+    while i > at {
+        i -= 1
+        out[i] = z.byte[c]
+        c = z.before[c].to_u64()
+    }
+}
+
+priv fn Lzw.hold(mut z: Lzw, code: u64) {
+    let n = z.depth[code].to_u64()
+    let b = Vec.filled(n, 0u8)
+    z.spell(code, mut b, 0)
+    z.held = move b
+    z.held_at = 0
+}
+
+/// Go on with what `input` holds, writing at `began` and no further than `to`.
+fn Lzw.advance(mut z: Lzw, input: [u8], mut out: Vec<u8>, began: u64, to: u64) -> LzwGo {
+    if z.ended { return LzwGo { read: 0, written: 0, status: .Ended } }
+    let (pos, at) = (0u64, began)
+    let status = LzwStatus.Going
+    let clear = 1u64 << z.min
+    let link = z.last
+    z.last = .None
+
+    if link.is_none() {
+        if z.count < z.size { z.refill(input, mut pos) }
+        if z.count < z.size {
+            status = .Stuck
+        } else {
+            let code = z.bits & ((1u64 << z.size) - 1)
+            let n = z.size
+            z.drop(n)
+            if code >= z.next {
+                status = .Broken
+            } else if code == clear {
+                z.start()
+            } else if code == clear + 1 {
+                z.ended = true
+                status = .Ended
+            } else {
+                if z.byte.is_empty() { z.start() }
+                z.hold(code)
+                link = .Some(code)
+            }
+        }
+    }
+
+    // Whether anything of `input` is still to make sense.
+    let nothing_yet = false
+    if link.is_some() {
+        let n = z.held.len() - z.held_at
+        if n > to - at {
+            if at == to { status = .Stuck }
+            for _ in at..to {
+                out[at] = z.held[z.held_at]
+                z.held_at += 1
+                at += 1
+            }
+        } else if n == 0 {
+            status = .Stuck
+            nothing_yet = true
+        } else {
+            for _ in 0..n {
+                out[at] = z.held[z.held_at]
+                z.held_at += 1
+                at += 1
+            }
+        }
+    }
+
+    while z.held_at == z.held.len() {
+        let Some(prior) = link else { break }
+        z.refill(input, mut pos)
+        let codes = std.num.min(z.count / z.size, 6)
+        if codes == 0 {
+            if nothing_yet { status = .Stuck }
+            break
+        }
+        link = .None
+        nothing_yet = false
+        // Codes are taken together while they are plain ones, there is room
+        // for what they stand for and their size stays.
+        let mask = (1u64 << z.size) - 1
+        let same = mask.saturating_sub(z.next)
+        let limit = z.next
+        let taken: u64 = 0
+        let code: u64 = 0
+        let bits = z.bits
+        loop {
+            code = bits & mask
+            bits >>= z.size
+            taken += 1
+            if taken > same || taken == codes || code == clear || code == clear + 1 || code >= limit { break }
+            let n = z.depth[code].to_u64()
+            if to - at < n { break }
+            z.spell(code, mut out, at)
+            at += n
+            z.make(prior, z.first[code])
+            z.next += 1
+            prior = code
+        }
+        let n = z.size * taken
+        z.drop(n)
+
+        if code == clear {
+            z.start()
+            // The next code is the first of a new table.
+            break
+        }
+        if code == clear + 1 {
+            z.ended = true
+            status = .Ended
+            break
+        }
+        if code > z.next {
+            status = .Broken
+            break
+        }
+        let new = code == z.next
+        let byte = z.first[if new { prior } else { code }]
+        let n = if new { z.depth[prior].to_u64() + 1 } else { z.depth[code].to_u64() }
+        let held = n > to - at
+        if held {
+            z.hold(if new { prior } else { code })
+            if new { z.held.push(byte) }
+        } else {
+            z.spell(if new { prior } else { code }, mut out, at)
+            if new { out[at + n - 1] = byte }
+            at += n
+        }
+        if z.byte.len() < MOST {
+            z.make(prior, byte)
+            if z.next >= (1u64 << z.size) - 1 && z.size < 12 { z.size += 1 }
+            z.next += 1
+        }
+        link = .Some(code)
+        if held || at == to { break }
+    }
+
+    if pos > 0 && status == .Stuck { status = .Going }
+    z.last = link
+    LzwGo { read: pos, written: at - began, status }
+}
