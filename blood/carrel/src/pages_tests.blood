@@ -1,0 +1,7 @@
+namespace carrel.pages
+
+test "the pages end where they should" {
+    assert USAGE.starts_with("carrel — a quiet place to read your markdown\n\nUSAGE:\n")
+    assert USAGE.ends_with("git config core.pager carrel\n") && WELCOME.starts_with("# Reading in carrel\n")
+    assert !WELCOME.ends_with("\n\n") && WELCOME.ends_with("\n")
+}

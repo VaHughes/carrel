@@ -201,7 +201,7 @@ pub fn Reader.enter(mut r: Reader, mut a: App, root: Option<Vec<u8>>) needs { De
     r.slow = r.walk
     a.ui.after(r.scope, 120, T_WALK_SLOW)
 }
-priv fn App.dirs(a: App) -> Dirs { Dirs { state: a.state.clone(), config: a.config.clone(), home: a.home.clone(), git: a.git.clone() } }
+priv fn App.dirs(a: App) -> Dirs { Dirs { state: a.state.clone(), config: a.config.clone(), home: a.home.clone() } }
 
 /// Walk the folder again, unless a walk is under way.
 fn Reader.look(mut r: Reader, mut a: App) needs { Desktop } {

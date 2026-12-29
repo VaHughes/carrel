@@ -63,7 +63,13 @@ priv fn ends_line(c: u32) -> bool {
 priv fn line_end(text: str, at: u64) -> u64 {
     let end = at
     while end < text.len() {
-        let d = std.text.decode_char(text, end)
+        let b = text.byte(end)
+        if b < 0x80 {
+            end += 1
+            if b >= '\n' && b <= 0x0C { break }
+            continue
+        }
+        let d = carrel_core.text.scalar_at(text, end)
         end += d.len
         if ends_line(d.c) { break }
     }

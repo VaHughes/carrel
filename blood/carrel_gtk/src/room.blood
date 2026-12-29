@@ -36,7 +36,6 @@ pub struct Dirs {
     pub state: Option<Vec<u8>>,
     pub config: Option<Vec<u8>>,
     pub home: Option<Vec<u8>>,
-    pub git: carrel_state.ignore.Git,
 }
 
 /// What was read before, wherever it is.
@@ -106,7 +105,7 @@ pub fn survey(root: Option<Vec<u8>>, dirs: Dirs, mut known: std.Map<Vec<u8>, Kno
                 // through a link is walked by its real one.
                 let real = carrel_state.canonicalize(root) ?? root.clone()
                 let found: Vec<Found> = []
-                let whole = carrel_state.scan.walk_asking(real, dirs.git, { => nobody_waits(left) }, { move e =>
+                let whole = carrel_state.scan.walk_asking(real, { => nobody_waits(left) }, { move e =>
                     found.push(Found { path: e.path, modified: e.mtime, bytes: 0 })
                     true
                 })

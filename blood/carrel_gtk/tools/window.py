@@ -407,6 +407,11 @@ def library():
     (LIB / "guides/one.md").write_text("# One\n\nA guide.\n")
     (LIB / "guides/deep/two.md").write_text("# Two\n\nDeeper.\n")
     (LIB / "plans/plan.md").write_text("# The plan\n\nIt begins.\n\n" + "## Step\n\n" + "More of it, a line.\n\n" * 150)
+    # Neither hides a document: git's ignore file for every folder is not read,
+    # and a pipe that calls itself one must not hang the walk.
+    (FOLDER / "config" / "git").mkdir(parents=True, exist_ok=True)
+    (FOLDER / "config" / "git" / "ignore").write_text("*.md\n")
+    os.mkfifo(LIB / ".gitignore")
     shutil.rmtree(FOLDER / "state", ignore_errors=True)
     CONFIG.parent.mkdir(parents=True, exist_ok=True)
     CONFIG.write_text(f"root = {LIB}\nplace = {LIB}\nplace = {other}\nplace = {FOLDER / 'gone'}\n")
@@ -541,6 +546,27 @@ def home(screen, app, other):
     screen.keys("Control_L", "w")
 
 
+def dark_far_from_the_lamp(screen):
+    """Whether the dark has reached the window's far lower corner."""
+    raw = screen.root.get_image(100, 780, 1, 1, X.ZPixmap, 0xffffffff).data
+    return sum(raw[:3]) < 300
+
+
+def still(screen, app, moves):
+    """The lamp's light spreads, unless the desktop asks for less motion."""
+    app.window("Carrel")
+    time.sleep(1.5)
+    assert not dark_far_from_the_lamp(screen)
+    screen.keys("Control_L", "l")
+    time.sleep(0.12)
+    assert dark_far_from_the_lamp(screen) != moves, "the light spread as it should not"
+    time.sleep(1.5)
+    assert dark_far_from_the_lamp(screen)
+    screen.keys("Control_L", "l")
+    time.sleep(1)
+    screen.keys("Control_L", "w")
+
+
 def hostile(screen, app):
     app.window("hostile.md — Carrel")
     app.wait("ready: true")
@@ -596,6 +622,13 @@ def main():
     run(screen, "hostile", [bad], lambda app: hostile(screen, app))
     other = library()
     run(screen, "home", [], lambda app: home(screen, app, other))
+    settings = FOLDER / "config" / "gtk-4.0" / "settings.ini"
+    settings.parent.mkdir(exist_ok=True)
+    for wish, moves in (("gtk-interface-reduced-motion=no-preference", True), ("gtk-interface-reduced-motion=reduce", False),
+                        ("gtk-enable-animations=0", False)):
+        settings.write_text(f"[Settings]\n{wish}\n")
+        run(screen, f"motion-{moves}", [], lambda app: still(screen, app, moves))
+    settings.unlink()
     CONFIG.unlink()
     run(screen, "churn", [first], lambda app: churn(screen, app, folder, 100))
 

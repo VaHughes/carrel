@@ -1,0 +1,85 @@
+/// What the Blood side says, for run.sh to compare: see ../../src/main.rs.
+namespace appdump
+
+fn le(b: [u8], i: u64) -> u64 { (b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)).to_u64() }
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, carrel_state.RealDisk, std.sys.SystemFs } {
+        let a = std.os.args()
+        if a[0] == "keys" {
+            std.sys.Stdio.write_out(carrel.oracle.keys())?
+            return
+        }
+        let data = std.sys.Fs.read(a[1])?
+        let b: [u8] = data
+        let words = hyphen.Hyphenators.new()
+        if a[0] == "time" {
+            time(std.text.from_utf8_slice(b)?, mut words)?
+            return
+        }
+        let want: Option<u64> = if a.len() > 2 { .Some(std.text.parse_u64(a[2]) ?? 0) } else { .None }
+        let out = ""
+        let i: u64 = 0
+        let k: u64 = 0
+        while i < b.len() {
+            let n = le(b, i)
+            if want is .None || want == .Some(k) {
+                let src = std.text.from_utf8_slice(b[i + 8..i + 8 + n])?
+                let said = if a[0] == "text" { carrel.oracle.text(src, mut words) } else { carrel.oracle.layout(src, mut words) }
+                if want is .Some(_) { out.push(said) } else { out.push("${std.text.fmt_hex_u64(carrel.oracle.hash(said), 16)}\n") }
+                if out.len() > 60000 {
+                    std.sys.Stdio.write_out(out)?
+                    out.clear()
+                }
+            }
+            i += 8 + n
+            k += 1
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+}
+
+fn time(src: str, mut words: hyphen.Hyphenators) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let doc = carrel_core.Document.parse(src)
+    let o = "${src.len()} bytes, ${doc.block_count()} blocks\n"
+    for (name, page) in [
+        ("80", carrel.layout.Page { width: 80, measure: 80 }),
+        ("200/90", carrel.layout.Page { width: 200, measure: 90 }),
+        ("40 en", carrel.layout.Page { width: 40, measure: 40, language: .English }),
+    ] {
+        let best = std.u64.MAX
+        let rows: u32 = 0
+        for _ in 0..15 {
+            let t = std.perf.now_ns()
+            let l = carrel.layout.Layout.build(doc, mut words, page, Map.new(), Set.new())
+            best = std.num.min(best, std.perf.now_ns() - t)
+            rows = l.total_rows()
+        }
+        o.push("layout $name: ${best / 1000} us, $rows rows\n")
+    }
+    let l = carrel.layout.Layout.new(doc, mut words, 80)
+    let narrow = carrel.layout.Layout.new(doc, mut words, 60)
+    let v = carrel.view.ViewState.new()
+    let best = std.u64.MAX
+    for _ in 0..15 {
+        v.scroll_to(doc, l, mut words, l.total_rows() / 2, 40)
+        let t = std.perf.now_ns()
+        v.restore(doc, narrow, mut words, 40)
+        best = std.num.min(best, std.perf.now_ns() - t)
+    }
+    o.push("restore: $best ns\n")
+    let rows: Vec<carrel.layout.Row> = []
+    best = std.u64.MAX
+    for _ in 0..15 {
+        let t = std.perf.now_ns()
+        let at = l.total_rows() / 2
+        for _ in 0..50 {
+            let b = l.block_at_row(at)
+            let _ = l.rows_window(doc, mut words, b, at - l.row_start(b), 50, mut rows)
+            at = l.row_start(b) + l.height(b)
+        }
+        best = std.num.min(best, std.perf.now_ns() - t)
+    }
+    o.push("rows of 50 blocks: $best ns\n")
+    std.sys.Stdio.write_out(o)?
+}

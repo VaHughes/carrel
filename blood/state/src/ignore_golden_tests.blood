@@ -121,7 +121,7 @@ test "each rule leaves out the files the Rust walk leaves out" {
             }
             for r in rules() {
                 carrel_state.put(at(d, ".gitignore"), r.0)?
-                let f = found(d)
+                let f = walk_blocking(d)
                 let out: Vec<str> = []
                 for p in tree() {
                     let file = at(d, p)

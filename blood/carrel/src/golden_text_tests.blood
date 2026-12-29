@@ -1,0 +1,341 @@
+/// Written by blood/carrel/tools/app-oracle/golden.py from the Rust's answers.
+/// Do not edit.
+///
+/// Each case is a document and the hash of all that oracle_text_tests.blood says
+/// of it.
+namespace carrel.oracle
+
+priv fn text_agrees(src: str, want: str) needs { TextNeeds } {
+    let words = hyphen.Hyphenators.new()
+    assert "$src: ${std.text.fmt_hex_u64(hash(text(src, mut words)), 16)}" == "$src: $want"
+}
+
+test "text of paragraphs and breaks matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("", "48caabf469fccd19")
+        text_agrees("\n\n", "5704876164f1c0a5")
+        text_agrees("one\ntwo\n\nthree\n", "2ba29376a82a8876")
+        text_agrees("a  \nb\\\nc<br>d\n", "f1f473cbddf17451")
+        text_agrees("a\r\nb\r\rc\r\n", "e356e825342f2c44")
+        text_agrees("a\tb\tc\n\td\n", "2752ede11efc5805")
+        text_agrees("\u{feff}x\n", "43359e5b08b90c4a")
+        text_agrees("caf\u{e9} \u{4e2d}\u{6587} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} e\u{301}\n", "aeee5e02f6fb23fe")
+        text_agrees("a\u{0}b\n", "105837608dbe961d")
+        text_agrees("a\u{200b}b \u{ad}c\u{2028}d\u{fff9}e\n", "e1085b3e9bfcdac6")
+    }
+}
+
+test "text of headings matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("# A\n\ntext\n\n## B\n\n### B\n\n# A\n", "e97c09bbb509471a")
+        text_agrees("Setext\n===\n\nTwo\n---\n", "7782edf1a278b648")
+        text_agrees("# \n", "de3c58d9a4b4ed1a")
+        text_agrees("#\n\n###### six ######\n", "74bb6bf33ec7c26d")
+        text_agrees("# `c` *e* [l](u) $$x^2$$\n", "80c6b6678193805d")
+        text_agrees("# 1.2 Caf\u{e9} & Co. -- _x_\n\n[go](#12-caf\u{e9}--co----x)\n", "79d26c88bbdb984c")
+        text_agrees("> # quoted\n\n- # in an item\n", "c6762810831b44ed")
+        text_agrees("# a\n## b\n#### c\n## d\n# e\n", "b4da6ad8ac7b215b")
+    }
+}
+
+test "text of inline styles matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("*a* **b** ***c*** ~~d~~ `e` _f_ __g__\n", "40f01050c874fb12")
+        text_agrees("**a *b* c** ~~*d*~~\n", "7b622ab90a33e36b")
+        text_agrees("x^2^ H~2~O a^b c^ ~d\n", "ed21ec6380e17f22")
+        text_agrees("`x^2^` ``a`b``\n", "ff061d806674eb5e")
+        text_agrees("\"quoted\" 'it' don't -- --- ... \\-- \\\"\n", "eb2e65ffd873398e")
+        text_agrees("&amp; &lt; &copy; &#35;x &#0; &NotEqualTilde;\n", "b4aa3f9e13d10c7c")
+        text_agrees("\\*a\\* \\# \\[x\\]\n", "8cf0e05a2219f84a")
+        text_agrees("<kbd>Ctrl</kbd>+<b>C</b> x<sup>2</sup>\n", "148e99e748be9c1e")
+    }
+}
+
+test "text of links and addresses matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("[a](u) [b](u \"t\") [c][r] [r] [r][]\n\n[r]: /x 'y'\n", "129e09e6e546ba99")
+        text_agrees("<https://a.b/c> <me@x.org>\n", "8966d93a9f1bbbf4")
+        text_agrees("see https://x.example/a--b. and www.example.com/x_(y), ok\n", "414e7cdfda77c267")
+        text_agrees("https://a.b/c?d=e&amp;f=\"g\" (http://q.r/s)\n", "dfe2d04d3d4619ed")
+        text_agrees("**https://a.b/c** `https://a.b`\n", "96f8cae1f69e374a")
+        text_agrees("[https://a.b](https://c.d)\n", "d968666cf318a840")
+        text_agrees("xhttps://a.b www. http:// www.a\n", "e58aa86efbedcc61")
+        text_agrees("[a [b](c) d](e)\n", "a14bf60c72057a73")
+        text_agrees("[a](<b c>) [a](b(c)d) [a](javascript:x)\n", "0c1cffb66e3ca4e6")
+    }
+}
+
+test "text of wikilinks matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("[[Page]] [[Page|label]] [[a#b]] [[a b]]\n", "1ed4bcaa71ba7149")
+        text_agrees("[[x|]] abc\n", "c09336e6a719e0cc")
+        text_agrees("[[]] [[|]] [[a\n", "63b0b6629700d0d0")
+        text_agrees("`[[x]]` ![[pic.png]]\n", "419a03993ef960cc")
+        text_agrees("| [[a\\|b]] | c |\n|---|---|\n", "ce57070f089d2f98")
+        text_agrees("[[x|]]\n[[x|]]\n[word#\n", "630167efc09c2a9f")
+        text_agrees("*[[x|y]]* **[[z]]**\n", "b86452815cdfc0a0")
+    }
+}
+
+test "text of tags matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("#tag and #a/b, not#this #1 #1a\n", "d5cf4224e05cb397")
+        text_agrees("# head #tag\n\n\\#no `#no` #yes.\n", "bf1038a4b9a77411")
+        text_agrees("#caf\u{e9} #\u{4e2d}\u{6587} #e\u{301}x\n", "bac6fd99e3576f27")
+        text_agrees("(#a) [#b](u) #c-d_e #f#g\n", "0b4bc79cc4f16b90")
+        text_agrees("#1e1e2e #fff #ffg #-x #x-\n", "989b21dd739d66a8")
+        text_agrees("https://a.b#c #d\n", "e9114a5635e5c56f")
+    }
+}
+
+test "text of lists matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("- a\n- b\n  - c\n    1. d\n    2. e\n", "74b09f5de89a2b19")
+        text_agrees("9. a\n10. b\n11. c\n", "be6ea8f9955e7052")
+        text_agrees("- [ ] a\n- [x] b\n  - [X] c\n", "456950b265c9ad49")
+        text_agrees("- a\n\n  b\n\n- c\n", "3a08c795e3423638")
+        text_agrees("1) a\n1) b\n\n* c\n+ d\n", "3c9bed63393ea807")
+        text_agrees("- ```sh\n  ls\n  ```\n- > q\n- # h\n", "90f499b48777f46a")
+        text_agrees("-\n- \n- x\n", "9f6c9b18dd21eb92")
+        text_agrees("- a\n\n      code\n", "6dc7c086225dc792")
+        text_agrees("0. a\n", "74d49a780d86d942")
+        text_agrees("999999999. a\n", "42bad17e7943153c")
+    }
+}
+
+test "text of quotes and alerts matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("> a\n> b\n>\n> c\n", "412122bbc9c506f4")
+        text_agrees("> > a\n> b\n\nc\n", "16215fef6215a61d")
+        text_agrees("> [!NOTE]\n> text\n", "aa5628b755557626")
+        text_agrees("> [!warning]\n> - a\n>   b\n", "c273657d3b9f2459")
+        text_agrees("> [!TIP]\n", "d10f3a566153a818")
+        text_agrees("> - > a\n>   > b\n", "0dd04f2787ccd9ef")
+        text_agrees("> [!IMPORTANT]\n> > [!CAUTION]\n> > x\n", "a713a41e328000c5")
+    }
+}
+
+test "text of code matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("```rust\nfn main() {}\n```\n", "c2be1e99a6f850ed")
+        text_agrees("```\n\na\n\n```\n", "a9b1ccfda7fd3349")
+        text_agrees("    a\n\tb\n", "bbd705ea7a3f5908")
+        text_agrees("```diff extra\n+a\n-b\n```\n", "7aa194d987848179")
+        text_agrees("~~~\n```\n~~~\n", "4eca45f360458f95")
+        text_agrees("```x\nnever closed\n", "f8613101d3f37172")
+        text_agrees("```\n```\n", "91f71ea6ed68b6e0")
+        text_agrees("```c++ {.a}\nx\ty\n```\n", "3670d09e079bdf8a")
+    }
+}
+
+test "text of tables matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("| a | b |\n|---|--:|\n| 1 | 22 |\n| 333 | 4 |\n", "7abf16b5742b859b")
+        text_agrees("|a|b|\n|:-:|-|\n|\u{4e2d}|x|y|\n|z|\n", "fc1b820a785eaf00")
+        text_agrees("|a|\n|-|\n|`x\\|y`|\n|**b** [l](u)|\n", "e4d91130a6e4fa84")
+        text_agrees("> |a|b|\n> |-|-|\n> |c|d|\n", "053646e2a483e045")
+        text_agrees("|a|b|\n|-|-|\n||\n", "d599f9bf623d4c31")
+        text_agrees("|a<br>b|\n|-|\n|$$x^2$$ x^2^|\n", "b32482f05a64550d")
+        text_agrees("a|b\n-|-\n\u{200b}c|\u{301}d\n", "a3d47a155d8bdd01")
+    }
+}
+
+test "text of footnotes matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("a[^1] b[^n]\n\n[^1]: one\n[^n]: two\n\n    more\n", "c620850f12a625e8")
+        text_agrees("a[^x]\n", "481cf1ad3a3bdb18")
+        text_agrees("[^1]: only\n", "f6fa9abd828f24ce")
+        text_agrees("a[^1]`[^1]`\n\n[^1]: b[^1]\n", "f3192905544cb0fe")
+        text_agrees("- a[^q]\n\n[^q]: - x\n    - y\n", "b9a24a9d342f10e3")
+    }
+}
+
+test "text of frontmatter matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("---\ntitle: x\ntags: [a, b]\n---\n\n# H\n", "4d6fa6bbe2d3da97")
+        text_agrees("+++\na = 1\n+++\nb\n", "63ab61e2b3492bf8")
+        text_agrees("---\na: b\nlonger_key: c\n  - d\n---\n", "39451ac3619d9382")
+        text_agrees("---\nnot closed\n", "56f783bb3dbb301f")
+        text_agrees("---\n---\nx\n", "7cd25ed613e8421f")
+        text_agrees("---\nkey:\tv\nwww.a.b: c #t\n---\n", "966cae1743d815f2")
+        text_agrees("\u{feff}---\na: b\n---\n", "aa139df6f1199937")
+        text_agrees("---\na: b\n...\nc\n", "71a4914b19dd0c16")
+        text_agrees("x\n\n---\na: b\n---\n", "0d9babcd34b8ede2")
+    }
+}
+
+test "text of HTML and details matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("<div>\na *b*\n</div>\n", "32603c041d99c24b")
+        text_agrees("<div>\n\na *b*\n\n</div>\n", "232a028975beeac7")
+        text_agrees("<details>\n<summary>S</summary>\n\nbody\n\n</details>\n\nafter\n", "4dbdfb3f410a4306")
+        text_agrees("<details><summary>A *b*</summary>c</details>\n", "6c430aaa954a512f")
+        text_agrees("<details>\n\n<details>\n<summary>in</summary>\n\nx\n\n</details>\n\n</details>\n", "c7c94d78560175d8")
+        text_agrees("<!-- a -->\nb <!-- c --> d\n", "54da0163accedc2e")
+        text_agrees("<script>\nx\n</script>\ny\n", "8122a35c98056481")
+        text_agrees("<img alt=\"A b\" src=\"c\"> <img src=x>\n", "1ec2832574820f16")
+        text_agrees("<a id=\"q\"></a>\n\nx <a name='r'>s</a>\n", "7c3e3b063a6df6e2")
+        text_agrees("<p align=\"center\">\n  <b>x</b><br>\n  y\n</p>\n", "b77c6129c0806623")
+        text_agrees("a < b > c <1>\n", "03b43b71e1ec7bcd")
+    }
+}
+
+test "text of math matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("$$x^2$$ and $$\\frac{a}{b}$$\n", "48d542cf5ca0ab0e")
+        text_agrees("$$$$\n\\sum_{i=1}^n i\n$$$$\n", "26cdbc80e9aef016")
+        text_agrees("$$5 and $$6\n", "074b71f466b52285")
+        text_agrees("$$$$x$$$$ in $$$$y$$$$ text\n", "4a0e1942cfcbd9f4")
+        text_agrees("$$\\bad{$$ `$$x$$`\n", "8b3c5942e9be36d2")
+        text_agrees("- $$$$a+b$$$$\n", "897db5e2fc8d4b10")
+        text_agrees("$$\\alpha$$\u{301}\n&Tab;x\n", "aa090d41a242b62f")
+    }
+}
+
+test "text of images, rules and definitions matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("![alt](u.png)\n", "263968caa36e4d19")
+        text_agrees("a ![b *c*](d) e\n", "bfa51864e0078b64")
+        text_agrees("![](u)\n", "921549123d86b2d8")
+        text_agrees("[![a](b)](c)\n", "ccc45264f967f4fc")
+        text_agrees("***\n---\n- - -\n", "e52a4620a4532c23")
+        text_agrees("T\n: D\n: E\n\nU\n\n: F\n\n  G\n", "46b704372e470fce")
+        text_agrees("![a](b) ![c](d)\n", "ca9eb890f79adcf4")
+        text_agrees("> ---\n", "7faf973f4a9e0f06")
+    }
+}
+
+test "text of random documents, 1 on matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("+++\na = 1\n+++\n<br>#foo\\_bark:\tv\n", "12fa478c309db7ca")
+        text_agrees("# c\na\u{a0}: b\na:\u{3000}\na\u{a0}: b\na:\u{3000}\na:\u{3000}\n# c\n# c\n", "b5af908da59c48db")
+        text_agrees("a:\u{3000}\na:\u{3000}\na:\u{3000}\n---\n", "4f9460fd408ec195")
+        text_agrees("\\\\\\\\`\\''\\'`'", "7bb1182c019209b4")
+        text_agrees("|]]\"$$\\)\n ", "029eff93d54e65c5")
+        text_agrees("%\"[a]: \"[a]: [a]: \"", "f460e20c12334652")
+        text_agrees("b$$$$x$$$$$$$$x$$$$- \t", "1ba5202fc16258de")
+        text_agrees("\t&#35;\n\\|[l](u)a\\|", "1c1e5775fb56e1be")
+        text_agrees("/\"$$](u)](u)](u)a$$*1$$_", "67695d48eba121f1")
+        text_agrees("<!-- c -->[[a|]]<!-- c -->![alt](u.png)| \u{4e2d} | b\\|c |\n</script>| \u{4e2d} | b\\|c |\n- [x] ", "0ab5755095278bd2")
+        text_agrees("<STYLE>\"https://x.y\"Term\n: Def\n", "7e26108fd965e5a6")
+        text_agrees("<img alt=\"A b\">~|~<img alt=\"A b\">", "c3f07747aa137ffb")
+        text_agrees("\u{b}- <br>\u{b}\u{b}<br>- $$$$x$$$$\u{b}\u{b}<br>https://x/a--b<br>\u{b}**b**$$$$x$$$$<br>\u{b}- ", "bfabf1ad39e4931e")
+        text_agrees("[[a\\|]][[a\\|]][[a\\|]]x^2^", "d866b3e9e853ba5b")
+        text_agrees("1. <p>\n- > [!TIP]\nbT\n: b\t- ", "f3bcef71ef63f95b")
+        text_agrees("---\n\u{e9}: \u{4e2d}\n\u{e9}: \u{4e2d}\n\"q: r\": s\nkey:\tvalue\n\n\r\n\u{feff}t: #x\nwww.a.b\na: \u{a0}\n x: y\n\t\t", "97b97ba99d00935f")
+        text_agrees("www.https://http://'[)\n\\ )]](/. '\u{e9}x\n\\||https://*\"www.x---~ahttps://_\n ...\"www.\\_\n", "b03fd1b585c7feb4")
+        text_agrees("\"q: r\": s\n\"q: r\": s\n\r\n", "82eadf82ef0f995f")
+        text_agrees("<a id=\"q\">\t-->", "bc81bd3cdb43627f")
+        text_agrees("\"\\|`c`https://a.ba", "a7f7bfb48518f590")
+        text_agrees("<a id=\"x\">[a]: word [b]: /u \"t\"\u{df}\u{4e2d}| \u{4e2d} | b\\|c |\n...\\(<me@x.org>", "b598cd348b849e8f")
+        text_agrees("k = 1\nk = 1\n- i\n- i\n", "bf54ea4c2f22d4db")
+        text_agrees(" x: y\nlonger_key_than_sixteen: z\na :  b\na :  b\n~\n", "6b920ddd17d7ac29")
+        text_agrees("T\na1. T\n1. a1. a1. a1. aa", "36df8a5830f69235")
+        text_agrees("\\\n1<x y>\n", "5cf83677c01413b3")
+        text_agrees("<a id=\"x\"><STYLE>`[^n]`[l](u)[^n]", "2f397957a0e52425")
+        text_agrees("+++\nlonger_key_than_sixteen: z\n", "14b4b3dde99578d7")
+        text_agrees("b\"'](\"~!b|!a--x~bx<b~<\u{2018}a|(.\"--!].!|.|x\u{2018}]\"~!\u{2018}--\u{2018}\u{201c}]!]", "acc0b716a162f056")
+        text_agrees("<details></p><details><br>", "69a493473bfd1405")
+        text_agrees("T\n---\n[^n]: ", "b685e25712eb3f16")
+        text_agrees("![i](u)x^2^[[a\\|b]]https://a.b", "691e819726e5a0e3")
+        text_agrees("\n...\n...\n~\n...\n", "f07db899da4df7bb")
+        text_agrees("www.x.ywww.x.y_", "d4a99e0255090724")
+        text_agrees("$$$$ |]][[$$|]]**$$^|]] [ ^****|]] |]]^^[ $$", "f2a98ca7b4044787")
+        text_agrees("\u{fff9}\u{fff9}- i\n- i\n~\n- i\n~\n\u{fff9}~\n- i\n- i\n\u{fff9}- i\n- i\n- i\n- i\n- i\n\u{fff9}~\n\u{fff9}~\n\u{fff9}\u{fff9}~\n~\n- i\n- i\n~\n", "23b1a7bd3b0292d8")
+        text_agrees("99999999. ```\n&#35;     ", "2b7f46b099a2f217")
+        text_agrees("<div>- <summary><script><script>a<div><!--\n<div>\n", "6fe4b96264fd0a98")
+        text_agrees("bb~&amp;a_", "9001f3eb574ca0f3")
+        text_agrees("<img alt=\"x\">", "1462820f2fab099c")
+        text_agrees("~\u{a0}| a | b |\n|---|---|\n#a/b---&amp;\u{0}don't<h2 name=\"y z\">> [!NOTE]\n#a/b", "8111b596c8537013")
+    }
+}
+
+test "text of random documents, 41 on matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees("[l](u)<br>$$$$x$$$$", "97b3345dc94ceb58")
+        text_agrees("</script>> [!WARNING]\n> \u{3000}www.a.b/x(y)#1e1e2e---\ntitle: x\n---\n\t", "f88fcd2dff0124ea")
+        text_agrees("$$$$x$$$$\r# H\n\r$$$$x$$$$$$$$x$$$$$$$$x$$$$# H\n\r\r$$$$x$$$$$$$$x$$$$\r# H\n\r$$$$x$$$$$$$$x$$$$# H\n\r\r$$$$x$$$$$$$$x$$$$\r", "b1861bf6726fc5c3")
+        text_agrees("\u{2018}~---)\u{e9}]...'</?)!]", "3c681ac04f5a3337")
+        text_agrees("\\)...--\\\\/", "2a5323c64657e13c")
+        text_agrees("\u{200b}\\\r\nC#\\)10. <img alt=\"A b\">\\\n[l](u)]]>]]>", "7f57a7c477180f84")
+        text_agrees("key: v\n#a/b", "eb6a2c38054651bc")
+        text_agrees("<p>\n- [x] ", "b4631fc27ceb93c6")
+        text_agrees("b# h\n$$$$x$$$$\n\n[^n]: T\n# h\n", "71bdd256ea33fc4d")
+        text_agrees("[|]][a]: \u{e9}", "d1e7993e7d562469")
+        text_agrees("longer_key_than_sixteen: z\n+++\nk = 1\nlonger_key_than_sixteen: z\n", "8ad8981b66d2d701")
+        text_agrees("|-*](u)https://a.b#c*bhttps://a.b#c", "f296c4f6dc4a81a9")
+        text_agrees("&#35;`c`[[a\\|]]", "cb58fa75a84aa398")
+        text_agrees("\"a: b\": c\n", "0b110bcedfa74d67")
+        text_agrees("&#35;\\| $$$$x$$$$![i](u)<details> ", "cadc266901dc02eb")
+        text_agrees("Setup\n===\n", "67829d5d805c6ddb")
+        text_agrees("[a]: [a]: [a]: [a]: ", "99c08c8862557426")
+        text_agrees("](u)a&num;x^2^\u{e9}&num;\\#1x^2^x^2^/](u)$$&#35;[&num;", "dd7f584e40b76f70")
+        text_agrees("\"|[a]: '%||~[['xx#t]([", "a23aeeb9c282ff5f")
+        text_agrees("\"|-|-|\n\n[[a\\|b]]`c`", "357e82df95523940")
+        text_agrees("b![a](u)$$$$x$$$$bbb![a](u)$$$$x$$$$$$$$x$$$$![a](u)$$$$x$$$$bb$$$$x$$$$", "6c2be32e7402e1cf")
+        text_agrees("\u{3000}^H~2~O```diff\n+a\n-b\n```\n\"https://x.y\"", "1f39790595306a24")
+        text_agrees("\n](- ^\n\"|]]|]]\n[[[[\\[[\u{e9} $$|]]$$x \\'](\n\u{e9}\u{e9}\n*|\n$$*x\\^\\x~ \u{e9}\n[[[[~", "371f448b145e99dd")
+        text_agrees("`[^n]`\"b\"", "0de40dab9da621ff")
+        text_agrees("</p></details>\n", "4e3280c69fb46141")
+        text_agrees("https://a.b#c\\\\#https://a.b#c\\\\#https://a.b#c\\https://a.b#c\\#https://a.b#c", "930419a280016968")
+        text_agrees("a: \u{a0}\n+++\n# c\n\n", "94b0549b24268746")
+        text_agrees("|a|b|\n|-|-|\n\u{4e2d}", "1e8e300112e0e22e")
+        text_agrees("~~/~//aa/~/~//a~/~", "e2fd4210e3401016")
+        text_agrees("&num;\u{4e2d}b&num;", "555fe49e00ba4128")
+        text_agrees("![a](u)|a|\n|-|\n    # h\n1. \t- [x] [^n]: > [!TIP]\n$$$$x$$$$- [ ] $$$$x$$$$- - - [x] \n\n---\n", "9bdcad03947f9789")
+        text_agrees(" #https://a.b#c", "d4885b4eaff32b91")
+        text_agrees("`\\- |]])\n*](--[[[a]: ", "e89f7b96cf270863")
+        text_agrees("~~~~~\\$$$$~$$$$\\~~$$$$$$\\\\~~\\$$\\~\\~~~\\$$$$$$$$\\~\\\\\\$$~$$~$$\\$$~\\~~", "894c80cbf72def74")
+        text_agrees("\t# h\n> [^n]---\n# h\n$$$$x$$$$-     1. ", "27c28828128ed313")
+        text_agrees("|]]$$$$\\frac{a}{b}$$$$## Setup 1\nhttps://x/a--b## Setup 1\n<summary>S</summary>- - -[l](u)", "83fa185d91be9714")
+        text_agrees("<a id=\"q\"></details><!--", "6031ff196399c6e5")
+        text_agrees("a :  b\n\u{e9}: \u{4e2d}\n\u{fff9}\u{e9}: \u{4e2d}\n---\nwww.a.b\n\u{feff}a\u{a0}: b\na: b\na:\u{3000}\n# c\na :  b\nt: #x\n---\n- i\na :  b\n x: y\n", "45a00d8844966bca")
+        text_agrees("x^2^https://a.b#cx^2^_[", "697ef67c0e489f8c")
+        text_agrees("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}$$$$x$$$$**b**<br>![i](u)x^2^[l](u)", "3ca0e291a6b161cb")
+    }
+}
+
+test "text of random documents, 81 on matches the Rust" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        text_agrees(".../||||]|\\... ", "ac003447cdec2b22")
+        text_agrees("&num;&num;\\#\u{e9}b/\\#", "6b824ec98b457ed0")
+        text_agrees("['[[<a>\\[#t]]#t[a]: \u{e9}]]$$%[a]: '|$$\n\\", "2b9c5393544421b1")
+        text_agrees("&#35;\\#`\u{301}/-`a\\-\u{301}\\](u)__\"-", "e13154f24e52cb5d")
+        text_agrees("$$x$$[l](u)\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}[[a\\|]]![i](u)a\n$$x$$\thttps://a.b\n\u{fff9}", "faf27ac96be9205f")
+        text_agrees("```\n```\n- > ", "8076236d2387cdff")
+        text_agrees("`&#35;\u{301}\u{301}1*1*\\\u{301}`***\u{301}1&#35;", "eabe59e89fca6b91")
+        text_agrees("\na\u{a0}: b\na\u{a0}: b\n", "cf9c35f638ed3fba")
+        text_agrees("||]][$$'\u{e9}*", "0cc3fe583eae56a9")
+        text_agrees("\u{fff9}[l](u)\u{fff9}[l](u)\u{fff9}\u{4e2d}|-|-|\n\u{4e2d}", "c50e989d86aa737c")
+        text_agrees("Term\n: Def\nC#Setup\n===\nSetup\n===\n*[[x|]]*Setup\n===\n# H\n", "a3525e0a2f1d5de1")
+        text_agrees(" \t#t</summary><script><p>| > --></summary>#t<div>", "2cfa4f160459edb8")
+        text_agrees("</details></details>> <summary>", "7367037f4fd3bbcb")
+        text_agrees("</details>- <!--</script>", "0f2bb48665e437f5")
+        text_agrees("\n\n#t\u{e9}~*%$$[<a>]]\\#t%x[#t]]](]]- \n](`- [` #t$$<a>^#txx- ", "638c8d34ab5556b8")
+        text_agrees("a\u{a0}: b\n\u{fff9}k = 1\nk = 1\nk = 1\na\u{a0}: b\nk = 1\na\u{a0}: b\n\u{fff9}k = 1\nk = 1\n\u{fff9}k = 1\n\u{fff9}k = 1\n\u{fff9}a\u{a0}: b\na\u{a0}: b\nk = 1\n", "ec6351a8c9d5e31c")
+        text_agrees("k = 1\na: \u{a0}\n\u{feff}www.a.b\nkey:\tvalue\n", "e9f0409c4dece083")
+        text_agrees("|a|b|\n|-|-|\n<br>", "4c2f52a62dc66c71")
+        text_agrees("\u{e9}: \u{4e2d}\na:\u{3000}\na\u{a0}: b\nlonger_key_than_sixteen: z\n", "9b35bd2ab1315097")
+        text_agrees("</summary>", "ab9ebec763e07870")
+        text_agrees("- [ ] <!--\\\n<me@x.org>", "39b0a211902a43fd")
+        text_agrees("~//!'*[www.~\n/a/https://", "167003f467c245e2")
+        text_agrees("_>https://www..<https://\u{201c}", "619209e311c74444")
+        text_agrees("www.a.bwww.a.b/x(y)www.a.b/x(y)www.a.bwww.a.b/x(y)www.a.bhttps://x.com/a", "a7046443ab1e72df")
+        text_agrees("&#35;`c`$$$$x$$$$", "eda8c8acd232e9da")
+        text_agrees("    code\n[[a|b]]\u{3a3}", "bac863a972f7fa12")
+        text_agrees("\u{2018}\\www. http://b*(", "3b7519efdbbb9050")
+        text_agrees("a\n![i](u)[l](u)\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}|a[l](u)#t**b**\"\t|a|b|\n|-|-|\n\\|x^2^#t\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}[[a\\|b]]\"$$x$$[[a\\|]]", "4da91464d1be0d83")
+        text_agrees("https://a.b#c$$", "24621694850878ce")
+        text_agrees("a_/b\\https://a.b#c-  &#35;_", "f79a5f9dd9500ece")
+        text_agrees("a?]_\n--\u{201c}\n*._.*\nx)\u{2018}].", "4ae5c9c704679f69")
+        text_agrees("a: b\na: b\n", "3eeba7e388acc575")
+        text_agrees("|\"](u)#&#35; [1www.x.yhttps://a.b#c\\\n&num;_&num;[](u)x^2^ ", "e6e2e70dfe4dd80a")
+        text_agrees("a[^n]: # h\n[^n]: \nT\n# h\n", "7f30a7c9b19417b5")
+        text_agrees(" <details></summary>\u{e9}\u{e9}", "3f7eda693d223ef6")
+        text_agrees("#t#t#t\u{e9}#t", "8ddf7fbc7fcf40be")
+        text_agrees("t: #x\n x: y\n# c\n\"q: r\": s\nt: #x\n", "89225ebb8f5ec31e")
+        text_agrees(" \\\n[a]: \u{e9}<a>^x**\" ]]`<a>[#t^['](\u{e9}\\^)\n ", "341cd6718e529678")
+        text_agrees("x^2^-_\u{301}\\#www.x.y_", "718c6e10d5e2fee6")
+        text_agrees("www.a.b/x(y)x^2^|a|\n|-|\nwww.a.b/x(y)x^2^[l](u)[l](u)", "1c25d8b2b4555883")
+    }
+}

@@ -1,8 +1,8 @@
 /// The Rust reader's tests of a walk, and of what a walk remembers.
 namespace carrel_gtk
 
-priv fn nowhere(state: Option<Vec<u8>>, config: Option<Vec<u8>>) -> Dirs needs { std.sys.Env } {
-    Dirs { state: state.clone(), config: config.clone(), home: .None, git: carrel_state.ignore.Git.from_env() }
+priv fn nowhere(state: Option<Vec<u8>>, config: Option<Vec<u8>>) -> Dirs {
+    Dirs { state: state.clone(), config: config.clone(), home: .None }
 }
 /// One walk of `root`, or `.None` when it was told to stop.
 priv fn survey_of(root: [u8], dirs: Dirs, mut known: std.Map<Vec<u8>, Known>, stopped: bool) -> Option<Survey> needs { OnDisk } {

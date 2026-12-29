@@ -64,8 +64,6 @@ pub linear struct App {
     pub home: Option<Vec<u8>>,
     pub config: Option<Vec<u8>>,
     pub state: Option<Vec<u8>>,
-    /// The ignore files of git that hold in every folder.
-    pub git: carrel_state.ignore.Git,
     pub debug: bool,
     /// What outlives every window: its timer is the writer's.
     pub all: gtk.Scope,

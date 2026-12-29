@@ -137,19 +137,17 @@ priv struct Walked {
     priv root: Vec<u8>,
     priv target: Vec<u8>,
     priv generation: u64,
-    priv git: carrel_state.ignore.Git,
 }
 
 /// Search each file as a walk reaches it: first under `near`, the document's
 /// own folder, where an answer is likeliest, then under the rest of `root`.
 pub fn spawn_under(near: [u8], root: [u8], target: [u8], generation: u64) -> carrel_state.Job<Msg>
-    needs { carrel_state.Disk, std.sys.Env, std.sys.Threads } fails { carrel_state.Fault } {
+    needs { carrel_state.Disk, std.sys.Threads } fails { carrel_state.Fault } {
     let ask = Walked {
         near: near.to_vec(),
         root: root.to_vec(),
         target: target.to_vec(),
         generation,
-        git: carrel_state.ignore.Git.from_env(),
     }
     carrel_state.start_job(move ask, { move p => search_walked(move p) })?
 }
@@ -175,7 +173,7 @@ priv fn search_walked(move p: carrel_state.Post<Walked, Msg>) needs { carrel_sta
 /// under `near` have been searched.
 priv fn walk_for(p: carrel_state.Post<Walked, Msg>, from: [u8], stem: str, rest: bool, mut t: Tally) -> bool
     needs { carrel_state.Disk } {
-    carrel_state.scan.walk_asking(from, p.ask.git, { => p.is_left() }, { move e =>
+    carrel_state.scan.walk_asking(from, { => p.is_left() }, { move e =>
         if rest && carrel_state.path.starts_with(e.path, p.ask.near) { return true }
         if t.sent >= MAX_HITS {
             // The document itself is not a file left unread.

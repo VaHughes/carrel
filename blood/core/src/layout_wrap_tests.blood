@@ -368,3 +368,13 @@ test "a forced cut in a run of spaces cuts at the spaces" {
         }
     }
 }
+
+test "ascii takes the quick way to the answer the slow one gives" {
+    for b in 0u8..0x80 {
+        assert is_blank_byte(b) == is_space(std.text.Char(b.to_u32()))
+        let s = "a"
+        std.text.push_scalar(mut s, b.to_u32())
+        s.push("c")
+        assert line_end(s, 0) == (if ends_line(b.to_u32()) { 2u64 } else { 3 })
+    }
+}

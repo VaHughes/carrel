@@ -12,7 +12,47 @@ pub fn main() -> u8
     provide { gtk.Linked, carrel_state.RealDisk, std.sys.Threads.Live } { run() }
 }
 
+/// What the command line asks for.
+@derive(Eq, Show)
+enum Command {
+    /// These files and folders, by name or address; the home page when none.
+    Show(Vec<Vec<u8>>),
+    Help,
+    Unknown(str),
+}
+/// Whatever begins with a dash is an option, up to a bare `--`.
+fn command(args: [Vec<u8>]) -> Command {
+    let files: Vec<Vec<u8>> = []
+    let plain = false
+    for a in args {
+        if plain || a.len() < 2 || a[0] != 45 {
+            files.push(a.clone())
+            continue
+        }
+        match std.text.from_utf8_lossy(a) {
+            "--" => { plain = true }
+            "-h" | "--help" => { return .Help }
+            _ => { return .Unknown(shown(a)) }
+        }
+    }
+    .Show(files)
+}
+priv const USAGE: str = "Usage:\n  carrel-gtk [OPTION…] [FILE_OR_FOLDER…]\n\nEach opens in a window of its own; without one there is the home page.\n\nOptions:\n  -h, --help   Show this help\n"
+
 priv fn run() -> u8 needs { Desktop, std.sys.Env } {
+    let given: Vec<Vec<u8>> = []
+    for a in std.os.args_bytes() { given.push(a.view_of().to_vec()) }
+    let args: Vec<Vec<u8>> = match command(given) {
+        .Help => {
+            std.sys.Stdio.write_out(std.bytes.of_str(USAGE)) ?? ()
+            return 0
+        }
+        .Unknown(what) => {
+            std.sys.Stdio.eprintln("Unknown option $what")
+            return 1
+        }
+        .Show(files) => files,
+    }
     // The fonts and icons, unpacked; without a place for them, installed fonts
     // stand in. A font added after GTK's first text is laid out is not found.
     let data: Option<Vec<u8>> = .None
@@ -53,7 +93,6 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
         home: match std.sys.Env.var_bytes("HOME") { .Some(h) => Option<Vec<u8>>.Some(h.view_of().to_vec()), .None => Option<Vec<u8>>.None },
         config,
         state: carrel_state.state.state_dir(),
-        git: carrel_state.ignore.Git.from_env(),
         debug: std.sys.Env.var("CARREL_GTK_DEBUG").is_some(),
         all,
         writer: Writer {},
@@ -63,11 +102,10 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
     a.ui.dress(style, window_css(a.lit))
 
     let readers: Vec<Reader> = []
-    let args = std.os.args_bytes()
     if args.is_empty() { readers.push(Reader.new(mut a, true)) }
     for arg in args {
         let r = Reader.new(mut a, false)
-        match gtk.named_file(arg.view_of()) {
+        match gtk.named_file(arg) {
             .Some(path) => if carrel_state.is_dir(path) {
                 r.enter(mut a, .Some(path))
                 r.go_home(mut a)

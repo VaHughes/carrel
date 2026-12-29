@@ -325,6 +325,22 @@ test "inline math is found as it renders" {
 }
 
 /// A kept view answers only for the file as it was.
+/// Each of these the Rust search passes over, though its reader finds the text.
+test "files the Rust search misses are found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "> pointers to <abbr\n> title=\"Dynamically Sized\">DSTs</abbr>\n", "to DSTs")?
+            agrees(d, "> a <img alt=\"b\"\n>   src=x.png> c\n", "b c")?
+            agrees(d, "- [a](b)\n\n[c]: u\n\nof:\n\n- Apache\n", ": \u{FFF9}Apache")?
+            agrees(d, "*     code>\n\n\r lost words\n* next\n", "code>\n\nnext")?
+            agrees(d, "see [[^a]|b]] c\n", "see b")?
+            agrees(d, "a<script>b<!-- x <i>y</script>c -->d\n", "bc")?
+            agrees(d, "[a]\n\n[c[[a|]]d]: e\n\n# foo\n", "a] foo")?
+            agrees(d, "| a | b |\r|---|---|\r| c | d | gone\r| e | f |\r", "d e")?
+        }?
+    }
+}
+
 test "a kept math view is dropped when the file changes" {
     provide { carrel_state.OnDisk } {
         carrel_state.in_temp { d =>

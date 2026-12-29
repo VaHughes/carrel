@@ -1,8 +1,8 @@
 /// Finding markdown files, without ever blocking a frame.
 ///
 /// The walk lists a folder, then decides about each name by the ignore files
-/// it has met on the way down, nearest first. Nothing above the root is read
-/// for rules, and no link inside it is followed.
+/// it has met on the way down, nearest first. Nothing outside the root is read
+/// for rules, git's own configuration included, and no link inside it is followed.
 namespace carrel_state.scan
 
 /// A time as a file system holds one.
@@ -84,7 +84,7 @@ priv fn enter(mut stack: Vec<Level>, path: [u8]) -> bool needs { carrel_state.Di
 /// Is `path`, a name in the last of `stack`, left out? Each kind of file is
 /// asked from the nearest folder up, and the first that says anything decides;
 /// a name starting with a dot is out unless one keeps it.
-priv fn is_ignored(stack: [Level], user: carrel_state.ignore.Global, path: [u8], hidden: bool, is_dir: bool) -> bool {
+priv fn is_ignored(stack: [Level], path: [u8], hidden: bool, is_dir: bool) -> bool {
     for kind in 0..3 {
         let i = stack.len
         while i > 0 {
@@ -95,12 +95,12 @@ priv fn is_ignored(stack: [Level], user: carrel_state.ignore.Global, path: [u8],
             if stack[i].rules[kind].verdict(path[from..path.len], is_dir) is .Some(out) { return out }
         }
     }
-    user.verdict(path, is_dir) ?? hidden
+    hidden
 }
 
 /// Hand everything under `root` that is not ignored to `each` until it says
 /// `false`; whether the walk finished.
-priv fn walk(root: [u8], git: carrel_state.ignore.Git, each: (move Step) -> bool fails E) -> bool
+priv fn walk(root: [u8], each: (move Step) -> bool fails E) -> bool
     needs { carrel_state.Disk } fails E {
     // The name the crate gives standard input, which is no folder.
     if std.bytes.eq(root, "-") { return each(.Other)? }
@@ -115,7 +115,6 @@ priv fn walk(root: [u8], git: carrel_state.ignore.Git, each: (move Step) -> bool
     } else if !(kind is .Dir) {
         return each(.Other)?
     }
-    let user = carrel_state.ignore.Global.read(git)
     let stack: Vec<Level> = []
     if !each(.Other)? { return false }
     if !enter(mut stack, root) { if !each(.Unreadable)? { return false } }
@@ -131,7 +130,7 @@ priv fn walk(root: [u8], git: carrel_state.ignore.Git, each: (move Step) -> bool
         let is_dir = kind is .Dir
         let hidden = stack[top].listed[i].name[0] == '.'
         let path = carrel_state.path.join(stack[top].path, stack[top].listed[i].name)
-        if is_ignored(stack, user, path, hidden, is_dir) { continue }
+        if is_ignored(stack, path, hidden, is_dir) { continue }
         if !each(if kind is .File { file_step(path) } else { .Other })? { return false }
         if is_dir && !enter(mut stack, path) { if !each(.Unreadable)? { return false } }
     }
@@ -142,10 +141,10 @@ priv fn walk(root: [u8], git: carrel_state.ignore.Git, each: (move Step) -> bool
 pub struct Found { pub entries: Vec<Entry>, pub unreadable: u64 }
 
 /// Walk now. Never on the paint path.
-pub fn walk_blocking(root: [u8]) -> Found needs { carrel_state.Disk, std.sys.Env } {
+pub fn walk_blocking(root: [u8]) -> Found needs { carrel_state.Disk } {
     let entries: Vec<Entry> = []
     let unreadable: u64 = 0
-    let _ = walk(root, carrel_state.ignore.Git.from_env(), { move s =>
+    let _ = walk(root, { move s =>
         match move s {
             .File { entry } => entries.push(entry),
             .Unreadable => { unreadable += 1 },
@@ -159,25 +158,24 @@ pub fn walk_blocking(root: [u8]) -> Found needs { carrel_state.Disk, std.sys.Env
 /// Walk now, handing over each file as it is found until `each` says `false`;
 /// whether the walk finished. For a worker thread, never the paint path.
 pub fn walk_while(root: [u8], each: (move Entry) -> bool fails E) -> bool
-    needs { carrel_state.Disk, std.sys.Env } fails E {
+    needs { carrel_state.Disk } fails E {
     walk_until(root, std.sync.Atomic.new(false), each)?
 }
 
 /// `walk_while` that also ends, unfinished, once `stop` is set. It is looked at
 /// for everything met, so a folder with no markdown in it can be left too.
 pub fn walk_until(root: [u8], stop: std.sync.Atomic<bool>, each: (move Entry) -> bool fails E) -> bool
-    needs { carrel_state.Disk, std.sys.Env } fails E {
-    walk(root, carrel_state.ignore.Git.from_env(), { move s =>
+    needs { carrel_state.Disk } fails E {
+    walk(root, { move s =>
         if stop.load(.Relaxed) { return false }
         match move s { .File { entry } => each(move entry)?, _ => true }
     })?
 }
 
-/// `walk_until` for a worker thread, which cannot read the environment: `git` is
-/// read before it starts, and `stopped` is asked at everything met.
-pub fn walk_asking(root: [u8], git: carrel_state.ignore.Git, stopped: () -> bool, each: (move Entry) -> bool) -> bool
+/// `walk_until` where `stopped` is asked at everything met.
+pub fn walk_asking(root: [u8], stopped: () -> bool, each: (move Entry) -> bool) -> bool
     needs { carrel_state.Disk } {
-    walk(root, git, { move s =>
+    walk(root, { move s =>
         if stopped() { return false }
         match move s { .File { entry } => each(move entry), _ => true }
     })
@@ -193,7 +191,6 @@ pub linear struct Walking {
 
 priv linear struct Work {
     priv root: Vec<u8>,
-    priv git: carrel_state.ignore.Git,
     priv found: std.sync.Sink<Msg>,
     priv left: std.sync.Shared<std.sync.Atomic<bool>>,
 }
@@ -206,10 +203,10 @@ priv fn Work.release(move w: Work) {
 
 /// Start walking `root` and return at once.
 pub fn spawn(root: [u8]) -> Walking
-    needs { carrel_state.Disk, std.sys.Env, std.sys.Threads } fails { carrel_state.Fault } {
+    needs { carrel_state.Disk, std.sys.Threads } fails { carrel_state.Fault } {
     let found = std.sync.Channel.unbounded<Msg>()
     let left = std.sync.Shared.new(std.sync.Atomic.new(false))
-    let work = Work { root: root.to_vec(), git: carrel_state.ignore.Git.from_env(), found: found.sink(), left: left.share() }
+    let work = Work { root: root.to_vec(), found: found.sink(), left: left.share() }
     match std.sys.Thread.spawn(move work, { move w => report(move w) }) {
         .Ok(worker) => Walking { found: move found, left: move left, worker: move worker },
         .Err(e) => {
@@ -223,12 +220,12 @@ pub fn spawn(root: [u8]) -> Walking
 }
 
 priv fn report(move w: Work) needs { carrel_state.Disk } {
-    let Work { root, git, found, left } = move w
+    let Work { root, found, left } = move w
     defer found.release()
     defer left.release()
     let started = std.sys.Clock.now()
     let unreadable: u64 = 0
-    let whole = walk(root, git, { move s =>
+    let whole = walk(root, { move s =>
         if left.with({ l => l.load(.Relaxed) }) { return false }
         match move s {
             .File { entry } => found.send(.Found { entry }).is_ok(),

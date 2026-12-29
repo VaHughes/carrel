@@ -1,0 +1,18 @@
+/// The command line.
+namespace carrel_gtk
+
+priv fn asked(words: str) -> Command {
+    let all: Vec<Vec<u8>> = []
+    for w in words.split(" ") { if !w.is_empty() { all.push(std.bytes.of_str(w)) } }
+    command(all)
+}
+priv fn files(words: str) -> Command { asked("-- $words") }
+
+test "an option is an option until a bare double dash" {
+    assert asked("") == .Show([]) && asked("a.md b") == files("a.md b")
+    assert asked("--help") == .Help && asked("a.md -h") == .Help
+    assert asked("--version") == .Unknown("--version") && asked("-x a.md") == .Unknown("-x")
+    assert asked("a.md -- --odd.md") == files("a.md --odd.md")
+    // A lone dash is a name.
+    assert asked("-") == files("-")
+}
