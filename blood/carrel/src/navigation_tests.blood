@@ -5,8 +5,6 @@
 /// before it leaves, `App.location`. These tests are about the model holding when
 /// the kinds are mixed.
 ///
-/// The cells of the status row wait for the painter; what it decides to put there
-/// is asked of `carrel.status`. The two tests of the scroll bar's notches wait.
 namespace carrel.app
 
 /// `a.md` → `b.md` → `c.md`, each linking to the next.
@@ -177,15 +175,21 @@ test "returning to the file list ends the trail" {
 }
 
 /// Pointing at a link says where it goes, before it is followed.
-test "pointing at a link shows its destination on the status row (what is drawn waits)" {
+test "pointing at a link shows its destination on the status row" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = trail_chain(d)?
             r.app.on_resize(mut r.words, 80, 20)
             let to_b = r.byte_of("to b")
             let (x, y) = carrel.steps.cell_of(mut r, to_b)
+            let before = carrel.frames.shot(mut r)
+            assert before.click(x, y) == .Some(.Do(.LinkOpen(0)))
+            assert before.text().contains("T theme")
             let _ = r.act(.Hover((x, y)))
             assert r.app.hovered_link(mut r.words) == Option.Some(carrel_core.LinkId { raw: 0 })
+            // In place of the usual right end of the row.
+            let status = carrel.frames.shot(mut r).line(18)
+            assert status.contains("b.md") && !status.contains("T theme")
 
             // Off the link, it is gone; and a pane over the link means that the
             // pointer is on the pane.
@@ -367,7 +371,7 @@ test "back never rests past the last screenful" {
     }
 }
 
-// --- what the status row decides before it is painted ---
+// --- the status row ---
 
 /// A trail with one document behind and one ahead: here is `b.md`.
 priv fn trail_middle(dir: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
@@ -379,13 +383,13 @@ priv fn trail_middle(dir: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig need
     r
 }
 
-test "every part of the status row is a button on its own text (what is drawn waits)" {
+test "every part of the status row is a button on its own text" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = trail_middle(d, 100, 20)?
             let name = carrel.steps.shown_name(r.app)
             assert name == "b.md"
-            let row = carrel.status.row(r.app, mut r.words, name, 97)
+            let row = carrel.status.row(r.app, mut r.words, name, 98)
             // The house and both arrows, and the trail before the name.
             assert row.icons
             assert carrel.status.icons_width(r.app) == 6
@@ -395,11 +399,23 @@ test "every part of the status row is a button on its own text (what is drawn wa
             assert row.left == "b.md"
             let buttons = [(c.text.clone(), c.action) for c in row.right if c.action is .Some(_)]
             assert buttons == [("T theme", Option.Some(carrel.Action.ThemeCycle)), ("q quit", Option.Some(carrel.Action.Do(.CloseFile)))]
+
+            // And that is what is painted, each button over its own words.
+            let s = carrel.frames.shot(mut r)
+            let y = s.status_row() ?? 0
+            let seen: Vec<(str, carrel.Action)> = []
+            for t in s.painted.targets.as_slice() { if t.zone.y == y && !(t.action is .MenuOpen { .. }) { seen.push((s.label(t.zone), t.action)) } }
+            seen.sort_by({ a, b => std.Ord.cmp(a.0, b.0) })
+            assert seen == [
+                ("T theme", carrel.Action.ThemeCycle), ("a.md", carrel.Action.Do(.BackTo(0))), ("q quit", carrel.Action.Do(.CloseFile)),
+                ("‹", carrel.Action.Do(.Back)), ("›", carrel.Action.Do(.Forward)), ("⌂", carrel.Action.Do(.GoHome)),
+            ]
+            assert s.line(y).ends_with("≡") && s.line(y).contains("a.md › b.md")
         }?
     }
 }
 
-test "a document opened on its own shows no arrows and no trail (what is drawn waits)" {
+test "a document opened on its own shows no arrows and no trail" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = trail_chain(d)?
@@ -408,29 +424,42 @@ test "a document opened on its own shows no arrows and no trail (what is drawn w
             // room at the head of the row.
             assert carrel.status.icons_width(r.app) == 2
             assert carrel.status.trail(r.app).is_empty()
+            let s = carrel.frames.shot(mut r)
+            assert s.zones(.Do(.Back)).is_empty() && s.zones(.Do(.Forward)).is_empty() && s.zones(.Do(.BackTo(0))).is_empty()
         }?
     }
 }
 
-test "the status row never overlaps itself at any width (what is drawn waits)" {
+test "the status row never overlaps itself at any width" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             for cols in 12..121u16 {
                 let r = trail_middle(d, cols, 20)?
                 // The row's own room: the window less the menu's button.
-                let row = carrel.status.row(r.app, mut r.words, "b.md", cols - 3)
-                assert row.width(carrel.status.icons_width(r.app)) <= cols - 3
+                let row = carrel.status.row(r.app, mut r.words, "b.md", cols - 2)
+                assert row.width(carrel.status.icons_width(r.app)) <= cols - 2
                 // No button is over blank cells.
                 for c in row.trail { assert !c.text.trim().is_empty() }
                 for c in row.right { assert !c.text.trim().is_empty() }
                 // The name of the document survives every width with room for it.
                 if cols >= 20 { assert row.left == "b.md" }
+
+                let s = carrel.frames.shot(mut r)
+                let .Some(y) = s.status_row() else { continue }
+                let zones = [t.zone for t in s.painted.targets.as_slice() if t.zone.y == y]
+                zones.sort_by({ a, b => std.Ord.cmp(a.x, b.x) })
+                for i in 0..zones.len() {
+                    let end = zones[i].x + zones[i].w
+                    assert end <= (if i + 1 < zones.len() { zones[i + 1].x } else { cols })
+                    assert !std.text.trim(s.label(zones[i])).is_empty()
+                }
+                if cols >= 20 { assert s.line(y).contains("b.md") }
             }
         }?
     }
 }
 
-test "the arrows come as a pair and only the live one is a button (what is drawn waits)" {
+test "the arrows come as a pair and only the live one is a button" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = trail_chain(d)?
@@ -441,7 +470,63 @@ test "the arrows come as a pair and only the live one is a button (what is drawn
             assert carrel.status.icons_width(r.app) == 6
             assert r.app.history.is_empty()
             assert r.app.future.len() == 1
-            assert carrel.status.row(r.app, mut r.words, "a.md", 97).trail.is_empty()
+            assert carrel.status.row(r.app, mut r.words, "a.md", 98).trail.is_empty()
+            let s = carrel.frames.shot(mut r)
+            assert s.text().contains("‹ › a.md")
+            assert s.zones(.Do(.Forward)).len() == 1
+            // With nothing behind, the back arrow is not a button.
+            assert s.zones(.Do(.Back)).is_empty()
         }?
+    }
+}
+
+// --- the notches of the scroll bar ---
+
+priv fn many_sections(n: u64, level: str, lines: u64) -> str {
+    let out = ""
+    for i in 1..n + 1 {
+        out.push("$level Section $i\n\n")
+        for j in 0..lines { out.push("paragraph $j of section $i\n\n") }
+    }
+    out
+}
+
+/// The rows of the scroll bar that have a notch, from its top.
+priv fn notches_of(mut r: carrel.fixture.Rig) -> Vec<u16> needs { carrel_state.Disk } {
+    let s = carrel.frames.shot(mut r)
+    let top = r.app.text_y()
+    [y - top for y in top..top + r.app.text_h() if s.buf.symbol(r.app.cols - 1, y) == "┤"]
+}
+
+test "the scrollbar is notched where sections begin" {
+    provide { carrel_state.RealDisk } {
+        // Four sections of one length, so the notches are evenly spaced.
+        let r = carrel.fixture.named("d.md", many_sections(4, "#", 20), 60, 30)
+        let at = notches_of(mut r)
+        // The first is at the top, under the thumb, which wins.
+        assert at.len() == 3
+        let (one, two) = (at[1] - at[0], at[2] - at[1])
+        assert one <= two + 1 && two <= one + 1
+        // Each is where dragging the thumb would put that heading.
+        let third = r.app.layout.row_start(r.app.headings()[2]).to_u64()
+        assert at[1].to_u64() == third * (r.app.text_h().to_u64() - 1) / (r.app.layout.total_rows().to_u64() - 1)
+    }
+}
+
+test "a document that fits or has too many sections has no notches" {
+    provide { carrel_state.RealDisk } {
+        let cases: Vec<(str, bool)> = [
+            // Nowhere to scroll.
+            ("# One\n\nshort\n\n# Two\n\nshort\n", false),
+            // Sixty on a bar of 26 rows would be a solid line.
+            (many_sections(60, "#", 2), false),
+            // Only the top two levels count.
+            (many_sections(6, "####", 12), false),
+            (many_sections(6, "##", 12), true),
+        ]
+        for (src, want) in cases {
+            let r = carrel.fixture.named("d.md", src, 60, 30)
+            assert notches_of(mut r).is_empty() != want
+        }
     }
 }

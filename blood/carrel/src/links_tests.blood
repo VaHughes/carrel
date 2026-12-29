@@ -1,5 +1,5 @@
 /// Links that lead nowhere, and links in a document opened by name. From
-/// tests/links.rs. The strike through a dead link waits for the painter.
+/// tests/links.rs.
 namespace carrel.app
 
 priv const LINKS_SRC: str = "# Home\n\n[there](other.md) and [gone](missing.md) and [web](https://example.com/x)\n\n[up](#home) and [nowhere](#no-such-heading) and [line](#L3)\n\n[[other]] and [[absent]] and [spaced](my%20notes.md)\n\n[outside](../elsewhere/secret.md) and [sub](sub/deep.md#part)\n"
@@ -127,16 +127,26 @@ test "the note a click produced survives the button coming up" {
     }
 }
 
-test "a dead link is struck through and a live one is not (what is drawn waits)" {
+test "a dead link is struck through and a live one is not" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = links_folder(d)?
+            let s = carrel.frames.shot(mut r)
             for label in ["gone", "nowhere", "absent"] {
-                assert r.app.dead_links.contains(carrel_core.LinkId { raw: links_labeled(r.app, label) })
+                let id = links_labeled(r.app, label)
+                assert r.app.dead_links.contains(carrel_core.LinkId { raw: id })
+                let z = s.zones(.Do(.LinkOpen(id)))[0]
+                for x in z.x..z.x + z.w { assert s.is(x, z.y, term.CROSSED_OUT) }
             }
             for label in ["there", "web", "up", "line", "other", "spaced", "outside", "sub"] {
-                assert !r.app.dead_links.contains(carrel_core.LinkId { raw: links_labeled(r.app, label) })
+                let id = links_labeled(r.app, label)
+                assert !r.app.dead_links.contains(carrel_core.LinkId { raw: id })
+                let z = s.zones(.Do(.LinkOpen(id)))[0]
+                for x in z.x..z.x + z.w { assert !s.is(x, z.y, term.CROSSED_OUT) }
             }
+            // Nor is a dead one handed to the terminal as a link.
+            assert [l.url.clone() for l in s.painted.links if l.url.contains("missing.md")].is_empty()
+            assert ![l.url.clone() for l in s.painted.links if l.url.contains("other.md")].is_empty()
         }?
     }
 }

@@ -164,12 +164,20 @@ test "with nothing changed the key says so" {
     }
 }
 
-test "a changed block is barred in the margin and counted on the status row (what is drawn waits)" {
+test "a changed block is barred in the margin and counted on the status row" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = plan_in(d, 80, 24)?
             rewrite(mut r, d, PLAN.replace("Second paragraph.", "Second, rewritten."))?
             assert changed_texts(r.app) == ["Second, rewritten."]
+
+            let s = carrel.frames.shot(mut r)
+            let barred = [l.clone() for l in s.lines() if l.contains("▎")]
+            assert barred.len() == 1
+            // In the margin, left of the text and never on it.
+            assert std.text.trim_start(barred[0]).starts_with("▎Second, rewritten.")
+            let chip = s.zones(.Do(.ChangeStep(1)))
+            assert chip.len() == 1 && s.label(chip[0]) == "1 changed"
         }?
     }
 }
@@ -217,13 +225,16 @@ test "a document dated in the future is not news" {
     }
 }
 
-test "the chip opens the document and back returns (what is drawn waits)" {
+test "the chip opens the document and back returns" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             let r = plan_in(d, 100, 24)?
             let other = carrel.temp.at(d, "CHANGELOG.md")
             carrel.temp.put(other, std.bytes.of_str("# Changes\n\nthe other document\n"))?
             r.app.sibling = .Some(Sibling { path: other.clone(), more: 2 })
+            let s = carrel.frames.shot(mut r)
+            let chip = s.zones(.Do(.SiblingOpen))
+            assert chip.len() == 1 && s.label(chip[0]) == "● CHANGELOG.md changed (+2)"
 
             let _ = r.go(.SiblingOpen)
             assert r.app.file == .Some(other)
