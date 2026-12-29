@@ -1,0 +1,111 @@
+/// What the Blood says, for run.sh to compare: the same modes as src/main.rs.
+///
+/// - `html`: the page, an image vouched for when its address has an odd length,
+///   and the segments.
+/// - `filter`, `filters`: whether the source filter passes needles cut from
+///   the case's own text and from the case before, and whether the reader finds
+///   them. They are printed as they are, and
+///   a needle found and not passed is a MISS on standard error.
+namespace dump
+
+struct Dice { state: u64 }
+
+@overflow(wrap)
+fn roll(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state * 0x5851f42d4c957f2d + 0x14057b7ef767814f
+    (d.state >> 33) % n
+}
+
+fn html(mut o: str, src: str, mut h: carrel_core.highlight.Highlighter) {
+    let d = carrel_core.Document.parse(src)
+    let p = carrel_core.html.page_with(d, mut h, { u => if u.len() % 2 == 1 { Option.Some("file:///$u") } else { .None } })
+    o.push(p.html)
+    for s in p.segments { o.push("\n${s.start}-${s.end}") }
+}
+
+fn needles(text: str, mut d: Dice, n: u64, mut out: Vec<str>) {
+    let at: Vec<u64> = []
+    let i: u64 = 0
+    while i < text.len() {
+        at.push(i)
+        i += std.text.decode_char(text, i).len
+    }
+    at.push(i)
+    for _ in 0..n {
+        let a = roll(mut d, at.len())
+        let b = std.num.min(a + 1 + roll(mut d, 12), at.len() - 1)
+        out.push(text[at[std.num.min(a, b)]..at[b]].clone())
+    }
+}
+
+fn filter(mut o: str, src: str, before: str, n: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let doc = carrel_core.Document.parse(src)
+    let d = Dice { state: src.len() }
+    let asked: Vec<str> = []
+    needles(doc.text, mut d, n, mut asked)
+    needles(before, mut d, n, mut asked)
+    for needle in asked {
+        let .Some(f) = carrel_core.SourceFilter.new(needle) else {
+            o.push("-")
+            continue
+        }
+        let found = !doc.search(needle, true).is_empty()
+        let may = f.may_match(src)
+        o.push(if may { "1" } else { "0" })
+        o.push(if found { "y" } else { "n" })
+        if found && !may { std.sys.Stdio.write_err_bytes("MISS $needle IN $src\n")? }
+    }
+}
+
+fn le(b: [u8], i: u64) -> u64 {
+    (b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)).to_u64()
+}
+
+@overflow(wrap)
+fn fnv(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()) * 0x100000001b3 }
+    h
+}
+
+fn one(mode: str, src: str, before: str, mut h: carrel_core.highlight.Highlighter) -> str
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let o = ""
+    match mode {
+        "html" => html(mut o, src, mut h),
+        "filter" => filter(mut o, src, before, 1)?,
+        "filters" => filter(mut o, src, before, 12)?,
+        _ => o.push("no such mode"),
+    }
+    o
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let data = std.sys.Fs.read(a[1])?
+        let b: [u8] = data
+        let h = carrel_core.highlight.Highlighter.new()
+        let want: Option<u64> = if a.len() > 2 { .Some(std.text.parse_u64(a[2]) ?? 0) } else { .None }
+        let i: u64 = 0
+        let k: u64 = 0
+        let before = ""
+        let out = ""
+        while i < b.len() {
+            let n = le(b, i)
+            let src = std.text.from_utf8_slice(b[i + 8..i + 8 + n])?
+            if want is .None || want == .Some(k) {
+                let o = one(a[0], src, before, mut h)?
+                if want is .Some(_) { out.push(o) } else if a[0].starts_with("filter") { out.push("$o\n") } else { out.push("${std.text.fmt_hex_u64(fnv(o), 1)}\n") }
+                if out.len() > 60000 {
+                    std.sys.Stdio.write_out(out)?
+                    out = ""
+                }
+            }
+            before = src
+            i += 8 + n
+            k += 1
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+}

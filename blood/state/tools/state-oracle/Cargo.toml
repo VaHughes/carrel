@@ -1,0 +1,9 @@
+# Built by run.sh inside a scratch copy of the crates, never in place.
+[package]
+name = "dump"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+carrel-core = { path = "../crates/carrel-core" }
+carrel-state = { path = "../crates/carrel-state" }

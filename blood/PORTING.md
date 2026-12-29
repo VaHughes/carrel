@@ -304,7 +304,7 @@ out gives the terminal back.
 | `core/document.rs` | `core/src/document*.blood`, `text.blood` | done, all tests |
 | `core/search.rs`, `regex` | `core/src/search.blood`, package `regex` | done, all tests |
 | `core/source_filter.rs` | `core/src/source_filter.blood` | done, all tests |
-| `core/html.rs` | | to do; needs only what is here |
+| `core/html.rs` | `core/src/html.blood` | done, all tests; `page` borrows the program's `Highlighter` |
 | `core/highlight.rs` | `core/src/highlight.blood` | done, all tests |
 | `syntect` 5.3.0 (parsing), `fancy-regex` 0.16.2 | `grammars/` | done for the 75 bundled languages; see "The grammar engine" |
 | `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
