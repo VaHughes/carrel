@@ -440,3 +440,16 @@ and `golden.py WORK` rewrites its golden tests. `core/tools/document-oracle/`
 does the same for all that `Document` says, rows, searches, tokens and diffs, on
 real files, this repo's history and random documents: `run.sh WORK 20` tries a
 million of those. `describe_tests.blood` explains what it writes.
+
+## Releases, not started
+
+`blood build --release --target T` was tried on the terminal layer's smoke
+program for all six of Carrel's targets (Blood 0.0.25, 2026-12-29). Each one
+compiled. Only `x86_64-unknown-linux-gnu` could be linked on that machine:
+
+- musl wants `crt1.o` and `libc.a`: `musl-dev`, or `BLOOD_MUSL_SYSROOT`.
+- `aarch64` Linux and both macOS targets want a linker for that system, so
+  build each on a runner of its own kind, as `release.yml` does now.
+- A GNU binary asks for the glibc it was linked with (2.42 there). Build on the
+  oldest system Carrel supports.
+- Nothing has run on macOS or `aarch64` yet.
