@@ -18,6 +18,8 @@ pub enum Refused {
 const CONTINUED: u32 = 0x8000_0000
 /// Drawn in a color of its own: a blank like that is not trimmed.
 const COLORED: u32 = 0x4000_0000
+/// Part of a line between boxes, and so in the way of a box it lies on.
+const LINE: u32 = 0x2000_0000
 const CHAR: u32 = 0x001F_FFFF
 
 pub struct Canvas { pub width: i64, pub height: i64, priv cells: Vec<u32> }
@@ -107,6 +109,48 @@ pub fn Canvas.frame(mut v: Canvas, x: i64, y: i64, right: i64, bottom: i64, corn
     }
 }
 
+pub fn Canvas.mark(mut v: Canvas, x: i64, y: i64, c: u32) { v.put(x, y, c, COLORED | LINE) }
+
+pub fn Canvas.mark_text(mut v: Canvas, x: i64, y: i64, s: str) {
+    let at = x
+    for c in s.chars() {
+        v.mark(at, y, c)
+        at += char_cells(c)
+    }
+}
+
+/// Lays a row on the canvas with its left end at `x`.
+pub fn Canvas.lay(mut v: Canvas, x: i64, y: i64, r: Row) {
+    for i in 0..r.cells.len() {
+        let c = r.cells[i]
+        if c & CONTINUED == 0 { v.put(x + i.to_i64(), y, c & CHAR, c & (COLORED | LINE)) }
+    }
+}
+
+/// Is this part of both canvases the same?
+pub fn Canvas.agrees(v: Canvas, with: Canvas, x: i64, y: i64, width: i64, height: i64) -> bool {
+    for row in y..std.num.min(y + height, v.height) {
+        for col in x..std.num.min(x + width, v.width) {
+            let i = (row * v.width + col).to_u64()
+            if v.cells[i] != with.cells[i] { return false }
+        }
+    }
+    true
+}
+
+/// The rows, without the blanks at their ends that nothing drew.
+pub fn Canvas.rows(v: Canvas) -> Vec<Row> {
+    let out: Vec<Row> = []
+    if v.width == 0 { return out }
+    for y in 0..v.height {
+        let from = (y * v.width).to_u64()
+        let to = from + v.width.to_u64()
+        while to > from && v.cells[to - 1] == ' ' { to -= 1 }
+        out.push(Row { cells: v.cells[from..to].to_vec() })
+    }
+    out
+}
+
 /// The drawing as text, each row ended by a line feed.
 pub fn Canvas.finish(v: Canvas, trim: bool) -> str {
     let out = std.text.with_capacity((v.width * v.height).to_u64() + v.height.to_u64())
@@ -143,6 +187,8 @@ pub fn lines_of(s: view str) -> Vec<str> {
 /// One row of a drawing, as long as what is in it.
 pub struct Row { priv cells: Vec<u32> = [] }
 
+pub fn Row.new() -> Row { Row {} }
+
 pub fn Row.blank(width: i64) -> Row { Row { cells: Vec.filled(std.num.max(width, 0).to_u64(), ' ') } }
 
 pub fn Row.len(r: Row) -> i64 { r.cells.len().to_i64() }
@@ -169,6 +215,29 @@ pub fn Row.push(mut r: Row, s: str) {
         for _k in 1..char_cells(c) { r.cells.push(CONTINUED | ' ') }
     }
 }
+
+/// Puts text after the end, blanks and all.
+pub fn Row.paint(mut r: Row, s: str) {
+    for d in s.chars() {
+        let c: u32 = d
+        r.cells.push(c | COLORED)
+        for _k in 1..char_cells(c) { r.cells.push(CONTINUED | ' ') }
+    }
+}
+
+pub fn Row.painted(s: str) -> Row {
+    let r = Row {}
+    r.paint(s)
+    r
+}
+
+pub fn Row.space(mut r: Row, n: i64) { for _k in 0..n { r.cells.push(' ') } }
+
+/// `n` cells of `c`.
+pub fn Row.run(mut r: Row, c: u32, n: i64) { for _k in 0..n { r.cells.push(c | COLORED) } }
+
+/// The columns the text takes, where a combining mark has none of its own.
+pub fn Row.width(r: Row) -> i64 { cells(r.text()) }
 
 /// Puts `over` on top, from column `x`.
 pub fn Row.lay(mut r: Row, x: i64, over: Row) {

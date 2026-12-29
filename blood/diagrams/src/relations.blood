@@ -1,0 +1,750 @@
+/// Boxes with relations between them, as class and entity relationship
+/// diagrams have: merman-ascii's `relation_graph.rs` and what is under it.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+///
+/// Boxes stand in levels, and a line runs from each to the ones below. Where
+/// lines would cross, or run into a box, there are none: the boxes stand in a
+/// column, with a list of the relations under them.
+namespace diagram_art.relations
+
+/// Between boxes of one level.
+const GAP: i64 = 4
+
+const DOWN: u32 = '│'
+const ACROSS: u32 = '─'
+const DOTTED_DOWN: u32 = '┆'
+const DOTTED_ACROSS: u32 = '╌'
+const JUNCTION: u32 = '┼'
+
+pub struct Box { pub id: str, pub rows: Vec<diagram_art.Row>, pub width: i64 }
+
+/// A relation, from the box above to the one below.
+pub struct Link {
+    pub top: str,
+    pub bottom: str,
+    pub label: Vec<str> = [],
+    pub top_label: Vec<str> = [],
+    pub bottom_label: Vec<str> = [],
+    /// What stands at the ends of the line, if anything does.
+    pub top_mark: str = "",
+    pub bottom_mark: str = "",
+    pub dotted: bool = false,
+    /// Marks of an entity relationship: both are there, clear of the boxes.
+    pub crow: bool = false,
+    /// For the list: the names, and the relation in ASCII.
+    pub top_name: str = "",
+    pub bottom_name: str = "",
+    pub sign: str = "",
+}
+
+/// A label's lines, none if there is nothing to read in it.
+pub fn label_of(raw: view str) -> Vec<str> {
+    let s = diagram_art.trimmed(raw)
+    if s.is_empty() { [] } else { diagram_art.label_lines(s) }
+}
+
+priv fn border(left: str, right: str, width: i64) -> diagram_art.Row {
+    let r = diagram_art.Row.painted(left)
+    r.run(ACROSS, width)
+    r.paint(right)
+    r
+}
+
+priv fn content(line: str, width: i64) -> diagram_art.Row {
+    let r = diagram_art.Row.painted("│")
+    r.space(1)
+    r.paint(line)
+    r.space(diagram_art.less(width, 1 + diagram_art.cells(line)))
+    r.paint("│")
+    r
+}
+
+pub fn Box.of_sections(id: str, sections: Vec<Vec<str>>) -> Box {
+    let width: i64 = 1
+    for s in sections { width = std.num.max(width, diagram_art.widest(s)) }
+    width += 2
+    let rows: Vec<diagram_art.Row> = [border("┌", "┐", width)]
+    for i in 0..sections.len() {
+        if i > 0 { rows.push(border("├", "┤", width)) }
+        for line in sections[i] { rows.push(content(line, width)) }
+    }
+    rows.push(border("└", "┘", width))
+    Box { id: id.clone(), rows: rows, width: width + 2 }
+}
+
+pub fn Box.of_rows(id: str, rows: Vec<diagram_art.Row>) -> Box {
+    let width: i64 = 0
+    for r in rows { width = std.num.max(width, r.width()) }
+    Box { id: id.clone(), rows: rows.clone(), width: width }
+}
+
+/// A box with a title and other boxes in it.
+pub fn Box.around(id: str, title: str, inner: Vec<Box>) -> Box {
+    let width = diagram_art.cells(title)
+    for b in inner { width = std.num.max(width, b.width) }
+    width += 2
+    let rows: Vec<diagram_art.Row> = [border("┌", "┐", width), content(title, width), border("├", "┤", width)]
+    for i in 0..std.num.max(inner.len(), 1) {
+        if i > 0 || inner.is_empty() {
+            let r = diagram_art.Row.painted("│")
+            r.run(' ', width)
+            r.paint("│")
+            rows.push(move r)
+        }
+        if i >= inner.len() { break }
+        for line in inner[i].rows {
+            let r = diagram_art.Row.painted("│")
+            r.space(1)
+            r.append(line)
+            r.space(diagram_art.less(width, 1 + inner[i].width))
+            r.paint("│")
+            rows.push(move r)
+        }
+    }
+    rows.push(border("└", "┘", width))
+    Box { id: id.clone(), rows: rows, width: width + 2 }
+}
+
+/// The rows as text, cut at the widest.
+pub fn finished(rows: Vec<diagram_art.Row>) -> str {
+    let width: i64 = 0
+    for r in rows { width = std.num.max(width, r.width()) }
+    let v = diagram_art.Canvas.new(width, rows.len().to_i64())
+    for i in 0..rows.len() { v.lay(0, i.to_i64(), rows[i]) }
+    v.finish(true)
+}
+
+pub fn stacked(boxes: Vec<Box>) -> Vec<diagram_art.Row> {
+    let out: Vec<diagram_art.Row> = []
+    for i in 0..boxes.len() {
+        if i > 0 { out.push(diagram_art.Row.new()) }
+        for r in boxes[i].rows { out.push(r.clone()) }
+    }
+    out
+}
+
+/// The boxes in a column, then the relations as a list.
+pub fn listed(boxes: Vec<Box>, links: Vec<Link>) -> Vec<diagram_art.Row> {
+    let out = stacked(boxes)
+    if links.is_empty() { return out }
+    if !out.is_empty() { out.push(diagram_art.Row.new()) }
+    out.push(diagram_art.Row.painted("relations:"))
+    let top: i64 = 0
+    let sign: i64 = 0
+    let bottom: i64 = 0
+    for l in links {
+        top = std.num.max(top, diagram_art.cells(l.top_name))
+        sign = std.num.max(sign, diagram_art.cells(l.sign))
+        bottom = std.num.max(bottom, diagram_art.cells(l.bottom_name))
+    }
+    for l in links {
+        let r = padded(l.top_name, top + 1)
+        r.append(padded(l.sign, sign + 1))
+        r.append(padded(l.bottom_name, bottom))
+        for i in 0..l.label.len() {
+            if i > 0 {
+                r = diagram_art.Row.new()
+                r.run(' ', top + sign + bottom + 5)
+            } else {
+                r.paint(" : ")
+            }
+            r.paint(l.label[i])
+            out.push(r.clone())
+        }
+        if l.label.is_empty() { out.push(move r) }
+    }
+    out
+}
+
+priv fn padded(s: str, width: i64) -> diagram_art.Row {
+    let r = diagram_art.Row.painted(s)
+    r.run(' ', width - diagram_art.cells(s))
+    r
+}
+
+/// A set of boxes that relations hold together, and the relations.
+priv struct Part { boxes: Vec<u64>, links: Vec<u64> }
+
+pub fn drawn(boxes: Vec<Box>, links: Vec<Link>) -> Vec<diagram_art.Row> fails { diagram_art.Refused } {
+    // Two boxes may have one id, and then the first stands for both.
+    let first: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let same: Vec<u64> = []
+    for i in 0..boxes.len() {
+        if !first.contains(boxes[i].id) { first.insert(boxes[i].id.clone(), i) }
+        same.push(first.get_cloned(boxes[i].id) ?? i)
+    }
+    let near: Vec<Vec<u64>> = Vec.filled(boxes.len(), [])
+    let from: Vec<u64> = []
+    for l in links {
+        let .Some(a) = first.get_cloned(l.top) else { fail .NotDrawable }
+        let .Some(b) = first.get_cloned(l.bottom) else { fail .NotDrawable }
+        near[a].push(b)
+        near[b].push(a)
+        from.push(a)
+    }
+    let part_of: Vec<Option<u64>> = Vec.filled(boxes.len(), .None)
+    let parts: Vec<Part> = []
+    for start in from {
+        if part_of[start] is .Some(_) { continue }
+        let n = parts.len()
+        part_of[start] = .Some(n)
+        let queue: Vec<u64> = [start]
+        let at: u64 = 0
+        while at < queue.len() {
+            for b in near[queue[at]] {
+                if part_of[b] is .None {
+                    part_of[b] = .Some(n)
+                    queue.push(b)
+                }
+            }
+            at += 1
+        }
+        parts.push(Part { boxes: [], links: [] })
+    }
+    let related = parts.len()
+    for i in 0..boxes.len() {
+        if part_of[same[i]] is .Some(p) { parts[p].boxes.push(i) } else { parts.push(Part { boxes: [i], links: [] }) }
+    }
+    for i in 0..links.len() { if part_of[from[i]] is .Some(p) { parts[p].links.push(i) } }
+    if parts.len() == 1 { return one_part(boxes, links)? }
+
+    let out: Vec<diagram_art.Row> = []
+    let done: u64 = 0
+    if related >= 2 {
+        let some: Vec<Box> = []
+        for i in 0..boxes.len() { if part_of[same[i]] is .Some(_) { some.push(boxes[i].clone()) } }
+        if layered(some, links)? is .Some(rows) {
+            out = rows.clone()
+            done = related
+        } else {
+            let simple = true
+            for p in parts[0..related] {
+                if p.links.len() != 1 || links[p.links[0]].top == links[p.links[0]].bottom { simple = false }
+            }
+            if !simple {
+                out = listed(some, links)
+                done = related
+            }
+        }
+    }
+    for p in parts[done..parts.len()] {
+        let some: Vec<Box> = []
+        for i in p.boxes { some.push(boxes[i].clone()) }
+        let held: Vec<Link> = []
+        for i in p.links { held.push(links[i].clone()) }
+        if !out.is_empty() { out.push(diagram_art.Row.new()) }
+        for r in one_part(some, held)? { out.push(r.clone()) }
+    }
+    out
+}
+
+priv fn one_part(boxes: Vec<Box>, links: Vec<Link>) -> Vec<diagram_art.Row> fails { diagram_art.Refused } {
+    if links.is_empty() { return stacked(boxes) }
+    let l = links[0].clone()
+    let alike = true
+    for m in links { if m.top != l.top || m.bottom != l.bottom { alike = false } }
+    if !alike { return layered(boxes, links)? ?? listed(boxes, links) }
+    let .Some(top) = named(boxes, l.top) else { fail .NotDrawable }
+    let .Some(bottom) = named(boxes, l.bottom) else { fail .NotDrawable }
+    if l.top == l.bottom { return loops(top, links) }
+    if links.len() > 1 { return lanes(top, bottom, links) }
+    one_link(top, bottom, l)
+}
+
+priv fn named(boxes: Vec<Box>, id: str) -> Option<Box> {
+    for b in boxes { if b.id == id { return .Some(b.clone()) } }
+    .None
+}
+
+priv fn Link.line(l: Link) -> str { if l.dotted { "┆" } else { "│" } }
+
+/// The rows between two boxes, from the top: the marks, the labels, the line.
+priv fn Link.rows(l: Link, in_lane: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if l.crow || !l.top_mark.is_empty() { out.push(l.top_mark.clone()) } else { out.push(l.line()) }
+    for s in l.label { out.push(s.clone()) }
+    if l.label.is_empty() && in_lane { out.push("") }
+    if l.crow {
+        out.push(l.line())
+        out.push(l.bottom_mark.clone())
+    } else if !l.bottom_mark.is_empty() {
+        out.push(l.bottom_mark.clone())
+    } else if in_lane || !l.top_mark.is_empty() || !l.label.is_empty() {
+        out.push(l.line())
+    }
+    out
+}
+
+/// `middle` between the two boxes, all of them centered on one column.
+priv fn between(top: Box, bottom: Box, center: i64, middle: Vec<diagram_art.Row>) -> Vec<diagram_art.Row> {
+    let out: Vec<diagram_art.Row> = []
+    for r in top.rows { out.push(shifted(r, diagram_art.less(center, top.width / 2))) }
+    for r in middle { out.push(r.clone()) }
+    for r in bottom.rows { out.push(shifted(r, diagram_art.less(center, bottom.width / 2))) }
+    out
+}
+
+priv fn shifted(r: diagram_art.Row, by: i64) -> diagram_art.Row {
+    let out = diagram_art.Row.new()
+    out.space(by)
+    out.append(r)
+    out
+}
+
+priv fn one_link(top: Box, bottom: Box, l: Link) -> Vec<diagram_art.Row> {
+    let lines: Vec<str> = []
+    for s in l.top_label { lines.push(s.clone()) }
+    for s in l.rows(false) { lines.push(s.clone()) }
+    for s in l.bottom_label { lines.push(s.clone()) }
+    let center = std.num.max(std.num.max(top.width, bottom.width), diagram_art.widest(lines)) / 2
+    let rows: Vec<diagram_art.Row> = []
+    for s in lines { rows.push(shifted(diagram_art.Row.painted(s), diagram_art.less(center, diagram_art.cells(s) / 2))) }
+    between(top, bottom, center, rows)
+}
+
+/// Several relations between the same two boxes, side by side.
+priv fn lanes(top: Box, bottom: Box, links: Vec<Link>) -> Vec<diagram_art.Row> {
+    let above = false
+    let below = false
+    for l in links {
+        if !l.top_label.is_empty() { above = true }
+        if !l.bottom_label.is_empty() { below = true }
+    }
+    let all: Vec<Vec<str>> = []
+    let widths: Vec<i64> = []
+    let height: u64 = 0
+    let whole: i64 = -2
+    for l in links {
+        let lane = l.top_label.clone()
+        if lane.is_empty() && above { lane.push("") }
+        for s in l.rows(true) { lane.push(s.clone()) }
+        for s in l.bottom_label { lane.push(s.clone()) }
+        if l.bottom_label.is_empty() && below { lane.push("") }
+        let w = std.num.max(diagram_art.widest(lane), 1)
+        height = std.num.max(height, lane.len())
+        whole += w + 2
+        widths.push(w)
+        all.push(move lane)
+    }
+    let center = std.num.max(std.num.max(top.width / 2, bottom.width / 2), whole / 2)
+    let rows: Vec<diagram_art.Row> = []
+    for y in 0..height {
+        let r = diagram_art.Row.new()
+        r.space(diagram_art.less(center, whole / 2))
+        for i in 0..all.len() {
+            if i > 0 { r.space(2) }
+            let s = if y < all[i].len() { all[i][y].clone() } else { "" }
+            let free = widths[i] - diagram_art.cells(s)
+            r.space(free / 2)
+            r.paint(s)
+            r.space(free - free / 2)
+        }
+        rows.push(move r)
+    }
+    between(top, bottom, center, rows)
+}
+
+/// Relations of a box with itself: lines out of its right side and back in
+/// from below.
+priv fn loops(b: Box, links: Vec<Link>) -> Vec<diagram_art.Row> {
+    let half = b.width / 2
+    let far = b.width + 3
+    for i in 0..links.len() {
+        let l = links[i].clone()
+        let w = diagram_art.widest(l.label)
+        far = std.num.max(far, loop_label_at(b, w, if i > 0 { l.loop_prefix() } else { "" }) + w + 2)
+        far = std.num.max(far, half + diagram_art.cells(l.loop_mark()) + 3)
+    }
+    let out = b.rows.clone()
+    while out.len() < 3 { out.push(diagram_art.Row.blank(b.width)) }
+    for i in 0..links.len() {
+        let l = links[i].clone()
+        if i == 0 {
+            out[1].run(l.across(), diagram_art.less(far, b.width))
+            out[1].paint(if l.crow { l.top_mark } else { "+" })
+            for y in 2..out.len() {
+                out[y].space(diagram_art.less(far, b.width))
+                out[y].paint(l.line())
+            }
+        }
+        for k in 0..l.label.len() {
+            let prefix = if i > 0 && k == 0 { l.loop_prefix() } else { "" }
+            let r = diagram_art.Row.new()
+            let w = diagram_art.cells(l.label[k])
+            let at = loop_label_at(b, w, prefix)
+            if prefix.is_empty() {
+                r.space(at)
+            } else {
+                let pw = diagram_art.cells(prefix)
+                r.space(diagram_art.less(at, pw + 1))
+                r.paint(prefix)
+                r.space(at - diagram_art.less(at, pw + 1) - pw)
+            }
+            r.paint(l.label[k])
+            r.space(diagram_art.less(far, at + w))
+            r.paint(l.line())
+            out.push(move r)
+        }
+        let r = diagram_art.Row.new()
+        r.space(half)
+        r.paint(l.loop_mark())
+        r.run(l.across(), diagram_art.less(far, half + diagram_art.cells(l.loop_mark())))
+        r.paint("+")
+        out.push(move r)
+    }
+    out
+}
+
+priv fn Link.across(l: Link) -> u32 { if l.dotted { DOTTED_ACROSS } else { ACROSS } }
+
+priv fn Link.loop_prefix(l: Link) -> str { if l.crow { l.top_mark.clone() } else { "" } }
+
+priv fn Link.loop_mark(l: Link) -> str {
+    if !l.bottom_mark.is_empty() { return l.bottom_mark.clone() }
+    if l.top_mark.is_empty() { l.line() } else { l.top_mark.clone() }
+}
+
+priv fn loop_label_at(b: Box, width: i64, prefix: str) -> i64 {
+    let at = if width >= b.width { 1 } else { (b.width - width) / 2 + 1 }
+    if prefix.is_empty() { at } else { std.num.max(at, diagram_art.cells(prefix) + 1) }
+}
+
+/// Where a line runs.
+@derive(Copy)
+priv struct Route {
+    from_x: i64,
+    to_x: i64,
+    start: i64,
+    top_mark: i64,
+    turn: i64,
+    bottom_mark: i64,
+    end: i64,
+}
+
+@derive(Copy)
+priv struct Placed { x: i64, y: i64, width: i64, height: i64 }
+
+priv fn Placed.center(p: Placed) -> i64 { p.x + p.width / 2 }
+priv fn Placed.right(p: Placed) -> i64 { p.x + diagram_art.less(p.width, 1) }
+priv fn Placed.last(p: Placed) -> i64 { p.y + diagram_art.less(p.height, 1) }
+
+/// The boxes in levels with their relations drawn, or none where that will
+/// not go.
+priv fn layered(boxes: Vec<Box>, links: Vec<Link>) -> Option<Vec<diagram_art.Row>> fails { diagram_art.Refused } {
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..boxes.len() { index.insert(boxes[i].id.clone(), i) }
+    if index.len() != boxes.len() { fail .NotDrawable }
+    let ends: Vec<(u64, u64)> = []
+    let lines: Vec<i64> = []
+    for l in links {
+        let .Some(a) = index.get_cloned(l.top) else { fail .NotDrawable }
+        let .Some(b) = index.get_cloned(l.bottom) else { fail .NotDrawable }
+        ends.push((a, b))
+        lines.push(l.label.len().to_i64())
+    }
+    let level = levels_of(boxes.len(), ends)
+    let .Some(rows) = ordered(level, ends) else { return .None }
+
+    // Relations of the same two boxes run side by side.
+    let count: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+    let most: i64 = 1
+    let half: i64 = 0
+    let long = false
+    for i in 0..ends.len() {
+        let k = pair_key(ends[i])
+        let c = (count.get_cloned(k) ?? 0) + 1
+        count.insert(k, c)
+        most = std.num.max(most, c)
+        half = std.num.max(half, diagram_art.widest(links[i].label) / 2)
+        if apart(level, ends[i]) > 1 { long = true }
+    }
+    let width = half * 2 + 1
+    let wide: i64 = 0
+    let row_width: Vec<i64> = []
+    for row in rows {
+        let w = GAP * diagram_art.less(row.len().to_i64(), 1)
+        for b in row {
+            w += boxes[b].width
+            wide = std.num.max(wide, boxes[b].width / 2)
+        }
+        row_width.push(w)
+        width = std.num.max(width, w)
+    }
+    if long { width += (wide + 3) * 2 }
+    width += (most - 1) * 3 * 2
+    let gaps = gaps_of(rows.len(), level, ends, lines)
+    let placed: Vec<Placed> = Vec.filled(boxes.len(), Placed { x: 0, y: 0, width: 0, height: 0 })
+    let middle = width / 2
+    let y: i64 = 0
+    let height: i64 = 0
+    for i in 0..rows.len() {
+        let x = diagram_art.less(middle, row_width[i] / 2)
+        let tallest: i64 = 0
+        for b in rows[i] {
+            let h = boxes[b].rows.len().to_i64()
+            placed[b] = Placed { x: x, y: y, width: boxes[b].width, height: h }
+            x += boxes[b].width + GAP
+            width = std.num.max(width, x - GAP)
+            tallest = std.num.max(tallest, h)
+        }
+        height = y + tallest
+        y += tallest + gaps[i]
+    }
+    if width * height > diagram_art.MAX_ART_CELLS { return .None }
+
+    let v = diagram_art.Canvas.new(width, height)
+    for row in rows { for i in row {
+        for k in 0..boxes[i].rows.len() { v.lay(placed[i].x, placed[i].y + k.to_i64(), boxes[i].rows[k]) }
+    } }
+    let clean = v.clone()
+    let seen: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+    let order: Vec<(i64, u64)> = []
+    for i in 0..ends.len() {
+        let k = pair_key(ends[i])
+        let at = seen.get_cloned(k) ?? 0
+        seen.insert(k, at + 1)
+        order.push(((at * 2 - ((count.get_cloned(k) ?? 1) - 1)) * 3, i))
+    }
+    order.sort_by { a, b => std.num.max(a.0, -a.0).cmp(std.num.max(b.0, -b.0)) }
+    let routes: Vec<Route> = []
+    for o in order {
+        let l = links[o.1].clone()
+        let r = route(placed, ends[o.1], o.0, l)
+        routes.push(r)
+        draw_route(mut v, r, l.dotted)
+    }
+    for i in 0..boxes.len() { if !v.agrees(clean, placed[i].x, placed[i].y, placed[i].width, placed[i].height) { return .None } }
+    for i in 0..order.len() { draw_words(mut v, routes[i], links[order[i].1]) }
+    for i in 0..boxes.len() { if !v.agrees(clean, placed[i].x, placed[i].y, placed[i].width, placed[i].height) { return .None } }
+    .Some(v.rows())
+}
+
+priv fn pair_key(e: (u64, u64)) -> u64 { std.num.min(e.0, e.1) * 0x1_0000_0000 + std.num.max(e.0, e.1) }
+
+priv fn apart(level: Vec<u64>, e: (u64, u64)) -> u64 {
+    let a = level[e.0]
+    let b = level[e.1]
+    if a > b { a - b } else { b - a }
+}
+
+/// Each box below all that relate to it, as far as a circle lets it be.
+priv fn levels_of(n: u64, ends: Vec<(u64, u64)>) -> Vec<u64> {
+    let below: Vec<Vec<u64>> = Vec.filled(n, [])
+    for e in ends { below[e.0].push(e.1) }
+    let level: Vec<u64> = Vec.filled(n, 0)
+    let queue: Vec<u64> = []
+    for i in 0..n { queue.push(i) }
+    while !queue.is_empty() {
+        let next: Vec<u64> = []
+        for b in queue {
+            let l = level[b] + 1
+            if l >= n { continue }
+            for c in below[b] {
+                if level[c] < l {
+                    level[c] = l
+                    next.push(c)
+                }
+            }
+        }
+        queue = move next
+    }
+    level
+}
+
+/// The levels, each in an order in which no two lines cross, if one is found
+/// by moving boxes toward the middle of those they relate to.
+priv fn ordered(level: Vec<u64>, ends: Vec<(u64, u64)>) -> Option<Vec<Vec<u64>>> {
+    let top: u64 = 0
+    for l in level { top = std.num.max(top, l) }
+    let base: Vec<Vec<u64>> = Vec.filled(top + 1, [])
+    for i in 0..level.len() { base[level[i]].push(i) }
+    if !crosses(level, ends, base) { return .Some(move base) }
+    let up: Vec<Vec<u64>> = Vec.filled(level.len(), [])
+    let down: Vec<Vec<u64>> = Vec.filled(level.len(), [])
+    for e in ends {
+        if level[e.0] + 1 != level[e.1] { continue }
+        up[e.1].push(e.0)
+        down[e.0].push(e.1)
+    }
+    let sweeps = (top + 1) * 2
+    for first_down in [true, false] {
+        let rows = base.clone()
+        let still: u64 = 0
+        for i in 0..sweeps {
+            let moved = false
+            if first_down == (i % 2 == 0) {
+                for l in 1..top + 1 { if swept(mut rows, l, l - 1, up) { moved = true } }
+            } else {
+                for k in 0..top { if swept(mut rows, top - 1 - k, top - k, down) { moved = true } }
+            }
+            // Neither way moves anything any more.
+            still = if moved { 0 } else { still + 1 }
+            if still == 2 { break }
+            if moved && !crosses(level, ends, rows) { return .Some(move rows) }
+        }
+    }
+    .None
+}
+
+/// Puts one level in the order of the middle of what each box in it relates
+/// to in another. Says whether that moved any.
+priv fn swept(mut rows: Vec<Vec<u64>>, at: u64, by: u64, near: Vec<Vec<u64>>) -> bool {
+    let place: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..rows[by].len() { place.insert(rows[by][i], i) }
+    let keyed: Vec<(u64, u64)> = []
+    for b in rows[at] {
+        let sum: u64 = 0
+        for o in near[b] { sum += place.get_cloned(o) ?? 0 }
+        keyed.push((if near[b].is_empty() { std.u64.MAX } else { sum * 2 / near[b].len() }, b))
+    }
+    keyed.sort_by { a, b => a.0.cmp(b.0) }
+    let moved = false
+    for i in 0..keyed.len() {
+        if rows[at][i] != keyed[i].1 {
+            moved = true
+            rows[at][i] = keyed[i].1
+        }
+    }
+    moved
+}
+
+/// Do two relations between the same two levels cross?
+priv fn crosses(level: Vec<u64>, ends: Vec<(u64, u64)>, rows: Vec<Vec<u64>>) -> bool {
+    let place: Vec<u64> = Vec.filled(level.len(), 0)
+    for row in rows { for i in 0..row.len() { place[row[i]] = i } }
+    let keyed: Vec<(u64, u64, u64)> = []
+    for e in ends { keyed.push((level[e.0] * 0x1_0000_0000 + level[e.1], place[e.0], place[e.1])) }
+    keyed.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    let i: u64 = 0
+    // The furthest that any line from further left has reached.
+    let reach: Option<u64> = .None
+    while i < keyed.len() {
+        let far: u64 = 0
+        let j = i
+        while j < keyed.len() && keyed[j].0 == keyed[i].0 && keyed[j].1 == keyed[i].1 {
+            if reach is .Some(r) && keyed[j].2 < r { return true }
+            far = std.num.max(far, keyed[j].2)
+            j += 1
+        }
+        reach = if j < keyed.len() && keyed[j].0 == keyed[i].0 { .Some(std.num.max(far, reach ?? 0)) } else { .None }
+        i = j
+    }
+    false
+}
+
+/// The rows under each level but the last.
+priv fn gaps_of(n: u64, level: Vec<u64>, ends: Vec<(u64, u64)>, lines: Vec<i64>) -> Vec<i64> {
+    let out: Vec<i64> = Vec.filled(n, 3)
+    for i in 0..ends.len() {
+        let a = level[ends[i].0]
+        let b = level[ends[i].1]
+        for l in std.num.min(a, b)..std.num.max(a, b) { out[l] = std.num.max(out[l], 3 + lines[i]) }
+    }
+    out[n - 1] = 0
+    out
+}
+
+/// The column a relation keeps to, off the middle, to pass the boxes between
+/// its two.
+priv fn passing(placed: Vec<Placed>, e: (u64, u64), lane: i64) -> i64 {
+    let a = std.num.min(placed[e.0].y, placed[e.1].y)
+    let b = std.num.max(placed[e.0].last(), placed[e.1].last())
+    let center = placed[e.0].center()
+    let some = false
+    let clear: i64 = 0
+    let left: i64 = std.i64.MAX
+    let right: i64 = 0
+    let is_left = false
+    for p in placed {
+        if p.y <= a || p.last() >= b { continue }
+        some = true
+        clear = std.num.max(clear, p.width / 2)
+        left = std.num.min(left, p.x)
+        right = std.num.max(right, p.right())
+        if center < p.center() { is_left = true }
+    }
+    if !some { return lane }
+    let span = std.num.max(std.num.max(placed[e.0].width, clear * 2), placed[e.1].width) / 2 + 3
+    let left_free = true
+    let right_free = true
+    for p in placed {
+        if p.y <= a || p.last() >= b { continue }
+        let x = std.num.max(center + lane - span, 0)
+        if x >= p.x && x <= p.right() { left_free = false }
+        let z = std.num.max(center + lane + span, 0)
+        if z >= p.x && z <= p.right() { right_free = false }
+    }
+    if left_free && (!right_free || lane < 0 || is_left) { return lane - span }
+    if right_free { return lane + span }
+    if is_left { diagram_art.less(left, 2) - center } else { right + 2 - center }
+}
+
+priv fn route(placed: Vec<Placed>, e: (u64, u64), lane: i64, l: Link) -> Route {
+    let off = passing(placed, e, lane)
+    let a_top = placed[e.0].y
+    let a_end = placed[e.0].last()
+    let b_top = placed[e.1].y
+    let b_end = placed[e.1].last()
+    let gap = std.num.max(l.top_label.len(), l.bottom_label.len()).to_i64()
+    let clear: i64 = if l.crow { 2 } else { 1 }
+    let short = clear - 1
+    let from_x = std.num.max(placed[e.0].center() + off, 0)
+    let to_x = std.num.max(placed[e.1].center() + off, 0)
+    if b_top > a_end + clear {
+        return Route {
+            from_x: from_x, to_x: to_x,
+            start: a_end + clear + gap, top_mark: a_end + 1 + gap,
+            turn: diagram_art.less(b_top, clear + gap), bottom_mark: diagram_art.less(b_top, 1 + gap), end: diagram_art.less(b_top, short + gap),
+        }
+    }
+    let up = a_top > b_end + clear
+    Route {
+        from_x: from_x, to_x: to_x,
+        start: if up { diagram_art.less(a_top, clear + gap) } else { a_end + clear + gap },
+        top_mark: if up { diagram_art.less(a_top, 1 + gap) } else { a_end + 1 + gap },
+        turn: (if up { b_end } else { std.num.max(a_end, b_end) }) + clear + gap,
+        bottom_mark: b_end + 1 + gap,
+        end: b_end + short + gap,
+    }
+}
+
+priv fn is_line(c: u32) -> bool { c == DOWN || c == ACROSS || c == DOTTED_DOWN || c == DOTTED_ACROSS || c == JUNCTION }
+
+priv fn put_line(mut v: diagram_art.Canvas, x: i64, y: i64, c: u32) {
+    let was = v.get(x, y) ?? ' '
+    v.mark(x, y, if was != c && is_line(was) { JUNCTION } else { c })
+}
+
+priv fn draw_route(mut v: diagram_art.Canvas, r: Route, dotted: bool) {
+    let down = if dotted { DOTTED_DOWN } else { DOWN }
+    for y in std.num.min(r.start, r.turn)..std.num.max(r.start, r.turn) + 1 { put_line(mut v, r.from_x, y, down) }
+    if r.from_x != r.to_x {
+        for x in std.num.min(r.from_x, r.to_x)..std.num.max(r.from_x, r.to_x) + 1 {
+            put_line(mut v, x, r.turn, if dotted { DOTTED_ACROSS } else { ACROSS })
+        }
+    }
+    if r.turn <= r.end {
+        for y in r.turn..r.end { put_line(mut v, r.to_x, y, down) }
+    } else {
+        for y in r.end + 1..r.turn + 1 { put_line(mut v, r.to_x, y, down) }
+    }
+}
+
+priv fn centered(mut v: diagram_art.Canvas, x: i64, y: i64, lines: Vec<str>) {
+    for i in 0..lines.len() { v.mark_text(diagram_art.less(x, diagram_art.cells(lines[i]) / 2), y + i.to_i64(), lines[i]) }
+}
+
+priv fn draw_words(mut v: diagram_art.Canvas, r: Route, l: Link) {
+    let label_y = if r.top_mark <= r.bottom_mark {
+        std.num.min(r.top_mark + 1, r.turn)
+    } else {
+        std.num.max(diagram_art.less(r.top_mark, 1), r.turn)
+    }
+    centered(mut v, r.from_x, diagram_art.less(r.top_mark, l.top_label.len().to_i64()), l.top_label)
+    if l.crow { centered(mut v, r.from_x, r.top_mark, [l.top_mark.clone()]) }
+    centered(mut v, (r.from_x + r.to_x) / 2, label_y, l.label)
+    if !l.crow && !l.top_mark.is_empty() { centered(mut v, r.from_x, r.top_mark, [l.top_mark.clone()]) }
+    if !l.bottom_mark.is_empty() { centered(mut v, r.to_x, r.bottom_mark, [l.bottom_mark.clone()]) }
+    centered(mut v, r.to_x, r.bottom_mark + 1, l.bottom_label)
+}

@@ -1,0 +1,496 @@
+/// State diagrams: merman-core's `state/{parse,db}.rs` and merman-ascii's
+/// `state/adapter.rs`. Copyright (c) 2026 merman contributors, MIT OR
+/// Apache-2.0; see diagrams/LICENSE-merman.
+///
+/// They are drawn as flowcharts are. Colors are read only to be counted.
+namespace diagram_art.state
+
+priv struct State {
+    id: str,
+    sort: Sort = .Plain,
+    texts: Vec<str> = [],
+    doc: Option<Vec<Stmt>> = .None,
+    note: Option<Note> = .None,
+    class: Option<str> = .None,
+    start: Option<bool> = .None,
+}
+
+priv struct Note { left: bool, text: str }
+
+priv enum Stmt {
+    Nothing,
+    State(State),
+    Relation(State, State, Option<str>),
+    ClassDef(str, str), Class(str, str), Style(str, str), Dir(str), Click(str),
+    AccTitle(str), AccDescr(str),
+}
+
+priv struct Reader { toks: Vec<Tok>, at: u64 = 0, dividers: u64 = 0, made: u64 = 0 }
+
+priv fn Reader.peek(r: Reader) -> Tok { if r.at < r.toks.len() { r.toks[r.at].clone() } else { .Nothing } }
+
+priv fn Reader.next(mut r: Reader) -> Tok {
+    let t = r.peek()
+    r.at += 1
+    move t
+}
+
+priv fn read_script(s: view str) -> Vec<Stmt> fails { diagram_art.Refused } {
+    let r = Reader { toks: read_words(s)? }
+    while r.peek() is .Newline { r.at += 1 }
+    if !(r.next() is .Diagram) { fail .NotDrawable }
+    let doc = items(mut r)?
+    if r.at < r.toks.len() { fail .NotDrawable }
+    doc
+}
+
+priv fn items(mut r: Reader) -> Vec<Stmt> fails { diagram_art.Refused } {
+    let out: Vec<Stmt> = []
+    while r.at < r.toks.len() && !(r.peek() is .Close) {
+        if r.peek() is .Newline { r.at += 1 } else { out.push(statement_of(mut r)?) }
+    }
+    out
+}
+
+priv fn block(mut r: Reader) -> Option<Vec<Stmt>> fails { diagram_art.Refused } {
+    if !(r.peek() is .Open) { return .None }
+    r.at += 1
+    let doc = items(mut r)?
+    if !(r.next() is .Close) { fail .NotDrawable }
+    .Some(move doc)
+}
+
+priv fn named(move t: Tok) -> Option<State> {
+    match t {
+        .Id(id) => .Some(State { id: id.clone() })
+        .Edge => .Some(State { id: "[*]" })
+        .Styled(id, class) => .Some(State { id: id.clone(), class: .Some(class.clone()) })
+        _ => .None
+    }
+}
+
+priv fn descr(mut r: Reader) -> Option<str> {
+    if r.peek() is .Descr(d) {
+        r.at += 1
+        .Some(d.clone())
+    } else {
+        .None
+    }
+}
+
+priv fn statement_of(mut r: Reader) -> Stmt fails { diagram_art.Refused } {
+    let t = r.next()
+    if named(t.clone()) is .Some(one) {
+        let s = one.clone()
+        if r.peek() is .Arrow {
+            r.at += 1
+            let .Some(other) = named(r.next()) else { fail .NotDrawable }
+            return .Relation(move s, move other, descr(mut r))
+        }
+        if descr(mut r) is .Some(d) { s.texts.push(d.clone()) }
+        return .State(move s)
+    }
+    match t {
+        .Nothing => .Nothing
+        .ClassDef(a, b) => .ClassDef(a.clone(), b.clone())
+        .Class(a, b) => .Class(a.clone(), b.clone())
+        .Style(a, b) => .Style(a.clone(), b.clone())
+        .Dir(d) => .Dir(d.clone())
+        .AccTitle(d) => .AccTitle(d.clone())
+        .AccDescr(d) => .AccDescr(d.clone())
+        .State(id) => {
+            let doc = block(mut r)?
+            if doc is .None { .Nothing } else { .State(State { id: id.clone(), doc: move doc }) }
+        }
+        .Long(text) => {
+            if !(r.next() is .As) { fail .NotDrawable }
+            let .Id(full) = r.next() else { fail .NotDrawable }
+            let doc = block(mut r)?
+            let texts: Vec<str> = [diagram_art.trimmed(text).to_owned()]
+            let id = full.clone()
+            if full.find_sub_in(0, full.len(), ":") is .Some(at) {
+                id = full[0..at].clone()
+                texts.push(diagram_art.trimmed(full[at + 1..full.len()]).to_owned())
+            }
+            .State(State { id: move id, texts: move texts, doc: move doc })
+        }
+        .Sorted(id, sort) => .State(State { id: id.clone(), sort: sort })
+        .Concurrent => {
+            r.dividers += 1
+            .State(State { id: "divider-id-${r.dividers}", sort: .Divider })
+        }
+        .Note => {
+            match r.next() {
+                .NoteText(_) => {
+                    // A floating note is not drawn.
+                    if !(r.next() is .As) || !(r.next() is .Id(_)) { fail .NotDrawable }
+                    .Nothing
+                }
+                .LeftOf => .State(noted(mut r, true)?)
+                .RightOf => .State(noted(mut r, false)?)
+                _ => fail .NotDrawable
+            }
+        }
+        .Click => {
+            let .Some(on) = named(r.next()) else { fail .NotDrawable }
+            if r.peek() is .Href { r.at += 1 } else if !(r.next() is .Quoted(_)) { fail .NotDrawable }
+            if !(r.next() is .Quoted(_)) { fail .NotDrawable }
+            .Click(on.id.clone())
+        }
+        _ => fail .NotDrawable
+    }
+}
+
+priv fn noted(mut r: Reader, left: bool) -> State fails { diagram_art.Refused } {
+    let .Id(id) = r.next() else { fail .NotDrawable }
+    let .NoteText(text) = r.next() else { fail .NotDrawable }
+    State { id: id.clone(), note: .Some(Note { left: left, text: text.clone() }) }
+}
+
+/// Gives `[*]` the name of the start or the end it is, and puts what stands
+/// between two `--` in a block of its own.
+priv fn translated(move doc: Vec<Stmt>, parent: str, mut made: u64) -> Vec<Stmt> {
+    let out: Vec<Stmt> = []
+    for st in doc {
+        out.push(match st {
+            .Relation(a, b, text) => .Relation(resolved(a.clone(), parent, true), resolved(b.clone(), parent, false), text.clone())
+            .State(s) => {
+                let one = resolved(s.clone(), parent, true)
+                if one.doc is .Some(inner) { one.doc = .Some(translated(sections(inner.clone(), mut made), one.id, mut made)) }
+                .State(move one)
+            }
+            _ => st.clone()
+        })
+    }
+    out
+}
+
+priv fn resolved(move s: State, parent: str, first: bool) -> State {
+    let id = diagram_art.trimmed(s.id).to_owned()
+    if id == "[*]" {
+        s.id = "${parent}_${if first { "start" } else { "end" }}"
+        s.start = .Some(first)
+    } else {
+        s.id = move id
+    }
+    move s
+}
+
+priv fn sections(move doc: Vec<Stmt>, mut made: u64) -> Vec<Stmt> {
+    let out: Vec<Stmt> = []
+    let current: Vec<Stmt> = []
+    for st in doc {
+        if st is .State(s) {
+            if s.sort == .Divider {
+                out.push(.State(State { id: s.id.clone(), sort: .Divider, doc: .Some(std.mem.take(mut current)) }))
+                continue
+            }
+        }
+        current.push(st.clone())
+    }
+    if out.is_empty() { return move current }
+    if !current.is_empty() {
+        made += 1
+        // No source can hold this name.
+        out.push(.State(State { id: "\n$made", sort: .Divider, doc: .Some(move current) }))
+    }
+    out
+}
+
+/// What the outermost block says of a state, for its weight.
+priv struct Record { texts: u64 = 0, classes: Vec<str> = [], styles: u64 = 0 }
+
+priv struct Entry {
+    id: str,
+    shape: diagram_art.graph.Shape,
+    label: Vec<str>,
+    described: bool = false,
+    group: bool = false,
+    divider: bool = false,
+    /// The box of a note, which is no group though it holds one.
+    note: bool = false,
+    dir: Option<diagram_art.graph.Dir> = .None,
+    parent: Option<str> = .None,
+}
+
+priv struct Link { from: str, to: str, label: str = "", note: bool = false }
+
+priv struct Build {
+    config: diagram_art.Config,
+    entries: Vec<Entry> = [],
+    index: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    links: Vec<Link> = [],
+    counted: u64 = 0,
+}
+
+priv fn Build.put(mut b: Build, move e: Entry) {
+    if b.index.get_cloned(e.id) is .Some(i) {
+        b.entries[i] = move e
+    } else {
+        b.index.insert(e.id.clone(), b.entries.len())
+        b.entries.push(move e)
+    }
+}
+
+priv fn dir_of(name: view str) -> diagram_art.graph.Dir {
+    if name == "LR" { .Right } else if name == "RL" { .Left } else if name == "BT" { .Up } else { .Down }
+}
+
+/// The last direction a block names.
+priv fn block_dir(doc: Vec<Stmt>) -> diagram_art.graph.Dir {
+    let dir: diagram_art.graph.Dir = .Down
+    for st in doc { if st is .Dir(d) { dir = dir_of(d) } }
+    dir
+}
+
+priv fn walk(mut b: Build, doc: Vec<Stmt>, parent: Option<str>) {
+    for st in doc {
+        match st {
+            .State(s) => {
+                visit(mut b, s, parent)
+                if s.doc is .Some(inner) { walk(mut b, inner, .Some(s.id.clone())) }
+            }
+            .Relation(from, to, text) => {
+                visit(mut b, from, parent)
+                visit(mut b, to, parent)
+                b.links.push(Link { from: from.id.clone(), to: to.id.clone(), label: diagram_art.sanitized(text ?? "", b.config) })
+                b.counted += 1
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn visit(mut b: Build, s: State, parent: Option<str>) {
+    if s.id == "root" || s.id.is_empty() { return }
+    let clean = diagram_art.sanitized(s.id, b.config)
+    let e = if b.index.get_cloned(s.id) is .Some(i) {
+        b.entries[i].clone()
+    } else {
+        let shape: diagram_art.graph.Shape = match s.sort {
+            // Which way it lies is known at the end.
+            .Fork | .Join => .ForkJoinAcross
+            .Choice => .Choice
+            _ => if s.start is .Some(first) { if first { .StateStart } else { .StateEnd } } else { .Rect }
+        }
+        Entry { id: s.id.clone(), shape: shape, label: [clean.clone()] }
+    }
+    let changed = false
+    for text in s.texts {
+        if diagram_art.is_blank(text) { continue }
+        changed = true
+        if !e.described && e.label[0].is_empty() {
+            e.shape = .Rect
+            e.label = [text.clone()]
+            continue
+        }
+        e.shape = .Rect
+        if !e.described && e.label[0] == clean { e.label = [text.clone()] } else { e.label.push(text.clone()) }
+        e.described = true
+    }
+    if changed {
+        for i in 0..e.label.len() { e.label[i] = diagram_art.sanitized(e.label[i], b.config) }
+        if e.described && e.label.len() == 1 && e.group { e.shape = .Rounded }
+    }
+    if !e.group && s.doc is .Some(inner) {
+        e.group = true
+        e.dir = .Some(block_dir(inner))
+        e.divider = s.sort == .Divider
+        e.shape = .Rounded
+    }
+    if parent is .Some(p) { if p != "root" { e.parent = .Some(p.clone()) } }
+    if s.note is .Some(n) {
+        let holder = "${s.id}----parent"
+        b.put(Entry { id: holder.clone(), shape: .Rounded, label: [diagram_art.sanitized(n.text, b.config)], group: true, note: true })
+        b.links.push(if n.left { Link { from: move holder, to: s.id.clone(), note: true } } else { Link { from: s.id.clone(), to: move holder, note: true } })
+        b.counted += 1
+    }
+    b.put(move e)
+}
+
+/// The graph a state diagram draws.
+pub fn read(src: diagram_art.Source) -> diagram_art.graph.Graph fails { diagram_art.Refused } {
+    let made: u64 = 0
+    let doc = translated(read_script(src.code)?, "root", mut made)
+    let dir = block_dir(doc)
+    let b = Build { config: src.config.clone() }
+    walk(mut b, doc, .None)
+    for e in b.entries { if e.group && e.label.len() > 1 { fail .NotDrawable } }
+    weigh(doc, b).check()?
+
+    let g = diagram_art.graph.Graph.new(dir)
+    g.roots_by_edges = true
+    let members: std.BTreeMap<str, Vec<u32>> = std.BTreeMap.new()
+    for e in b.entries {
+        if e.parent is .Some(p) {
+            let row = members.get_cloned(p) ?? []
+            row.push(g.id(e.id))
+            members.insert(p.clone(), move row)
+        }
+    }
+    let groups: Vec<(u64, u64)> = []
+    for i in 0..b.entries.len() {
+        let e = b.entries[i].clone()
+        if e.group && !e.note && members.contains(e.id) {
+            groups.push((depth_of(b, e), i))
+            continue
+        }
+        if e.divider { fail .NotDrawable }
+        let shape = e.shape
+        if shape == .ForkJoinAcross && within(b, e, dir).across() { shape = .ForkJoinDown }
+        g.nodes.push(diagram_art.graph.Node { id: g.id(e.id), label: if shape.is_sign() { "" } else { label_of(e) }, shape: shape })
+    }
+    // Innermost first.
+    groups.sort_by { x, y => (y.0 * 65536 + x.1).cmp(x.0 * 65536 + y.1) }
+    for (_, i) in groups {
+        let e = b.entries[i].clone()
+        let turned: Option<diagram_art.graph.Dir> = if e.dir is .Some(d) { .Some(if d.across() { .Right } else { .Down }) } else { .None }
+        g.groups.push(diagram_art.graph.Group {
+            id: g.id(e.id), title: if e.divider { "" } else { label_of(e) }, divider: e.divider, dir: turned,
+            members: members.get_cloned(e.id) ?? [],
+        })
+    }
+    for l in b.links {
+        let text = diagram_art.trimmed(l.label).to_owned()
+        g.edges.push(diagram_art.graph.Edge { from: g.id(l.from), to: g.id(l.to), label: if text.is_empty() { .None } else { .Some(move text) }, arrow: !l.note })
+    }
+    g
+}
+
+priv fn label_of(e: Entry) -> str {
+    let lines: Vec<str> = []
+    for l in e.label { if !diagram_art.is_blank(l) { lines.push(diagram_art.trimmed(l).to_owned()) } }
+    if lines.is_empty() { e.id.clone() } else { diagram_art.joined(lines, "\n") }
+}
+
+/// The direction of the block an entry is in.
+priv fn within(b: Build, e: Entry, dir: diagram_art.graph.Dir) -> diagram_art.graph.Dir {
+    if e.parent is .Some(p) { if b.index.get_cloned(p) is .Some(i) { return b.entries[i].dir ?? dir } }
+    dir
+}
+
+priv fn depth_of(b: Build, e: Entry) -> u64 {
+    let depth: u64 = 0
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let up = e.parent.clone()
+    while up is .Some(p) {
+        let id = p.clone()
+        if !seen.insert(id.clone()) { break }
+        depth += 1
+        up = if b.index.get_cloned(id) is .Some(i) { b.entries[i].parent.clone() } else { .None }
+    }
+    depth
+}
+
+/// What the Rust counts in its model of the diagram, colors and all.
+priv fn weigh(doc: Vec<Stmt>, b: Build) -> diagram_art.Weight {
+    let w = diagram_art.Weight { depth: 3 }
+    let records: std.BTreeMap<str, Record> = std.BTreeMap.new()
+    let looks: std.BTreeMap<str, (u64, u64, u64)> = std.BTreeMap.new()
+    let clicks: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let loops: std.BTreeSet<str> = std.BTreeSet.new()
+    let docs: std.BTreeSet<str> = std.BTreeSet.new()
+    for st in doc {
+        match st {
+            .State(s) => {
+                record(mut records, s)
+                if s.doc is .Some(inner) { if docs.insert(s.id.clone()) { weigh_doc(inner, 4, mut w) } }
+            }
+            .Relation(x, y, _) => {
+                record(mut records, x)
+                record(mut records, y)
+                if x.id != y.id || loops.insert(x.id.clone()) { w.items += 1 }
+            }
+            .ClassDef(id, looks_raw) => {
+                let (n, colors, bytes) = looks.get_cloned(id) ?? (0, 0, 0)
+                for part in diagram_art.split_byte(looks_raw, ',') {
+                    let end = part.find_sub_in(0, part.len(), ";") ?? part.len()
+                    if diagram_art.is_blank(part[0..end]) { continue }
+                    n += 1
+                    bytes += end
+                    if part.contains("color") { colors += 1 }
+                }
+                looks.insert(id.clone(), (n, colors, bytes))
+            }
+            .Class(ids, name) => {
+                for id in diagram_art.split_byte(ids, ',') {
+                    if diagram_art.is_blank(id) { continue }
+                    let key = diagram_art.trimmed(id).to_owned()
+                    let r = records.get_cloned(key) ?? Record {}
+                    r.classes.push(name.clone())
+                    records.insert(move key, move r)
+                }
+            }
+            .Style(ids, raw) => {
+                let n: u64 = 0
+                for part in diagram_art.split_byte(raw.replace(";", ""), ',') { if !diagram_art.is_blank(part) { n += 1 } }
+                for id in diagram_art.split_byte(ids, ',') {
+                    if diagram_art.is_blank(id) { continue }
+                    let key = diagram_art.trimmed(id).to_owned()
+                    let r = records.get_cloned(key) ?? Record {}
+                    r.styles = n
+                    records.insert(move key, move r)
+                }
+            }
+            .Click(id) => clicks.insert(id.clone(), (clicks.get_cloned(id) ?? 0) + 1)
+            _ => {}
+        }
+    }
+    for e in b.entries {
+        w.items += 1
+        for l in e.label { w.text += l.len() }
+        if e.described { w.items += e.label.len() - 1 }
+        let of = if e.note { e.id[0..e.id.len() - 10].clone() } else { e.id.clone() }
+        let r = records.get_cloned(of) ?? Record {}
+        for names in r.classes {
+            for one in diagram_art.words_of(names) {
+                let (n, _, bytes) = looks.get_cloned(one) ?? (0, 0, 0)
+                w.items += n
+                w.text += bytes + one.len()
+            }
+        }
+        if !e.note { w.items += r.styles }
+    }
+    // Each note is a node of its own, inside its box.
+    for l in b.links {
+        w.items += if l.note { 2 } else { 1 }
+        w.text += l.label.len()
+    }
+    for (_, r) in records.entries_cloned() { w.items += 1 + r.texts + r.classes.len() + r.styles }
+    for (_, l) in looks.entries_cloned() { w.items += 1 + l.0 + l.1 }
+    for (_, n) in clicks.entries_cloned() { w.items += 1 + if n > 1 { n } else { 0 } }
+    w
+}
+
+priv fn record(mut records: std.BTreeMap<str, Record>, s: State) {
+    let r = records.get_cloned(s.id) ?? Record {}
+    for t in s.texts {
+        let bare = diagram_art.trimmed(t).to_owned()
+        while bare.starts_with(":") {
+            let rest = bare[1..bare.len()].clone()
+            bare = move rest
+        }
+        if !diagram_art.is_blank(bare) { r.texts += 1 }
+    }
+    if s.class is .Some(c) { r.classes.push(c.clone()) }
+    records.insert(s.id.clone(), move r)
+}
+
+/// A block as the Rust keeps it, statement by statement, `depth` lists deep.
+priv fn weigh_doc(doc: Vec<Stmt>, depth: u64, mut w: diagram_art.Weight) {
+    w.depth = std.num.max(w.depth, depth - 1)
+    for st in doc {
+        w.items += 1
+        let (items, deep) = match st {
+            .State(s) => (6u64 + if s.class is .Some(_) { 1 } else { 0 }, 2u64)
+            .Relation(x, y, _) => (10u64 + if x.class is .Some(_) { 1 } else { 0 } + if y.class is .Some(_) { 1 } else { 0 }, 3u64)
+            .ClassDef(_, _) | .Class(_, _) | .Style(_, _) => (3u64, 1u64)
+            .Dir(_) => (2u64, 1u64)
+            .Click(_) => (4u64, 1u64)
+            _ => (0u64, 0u64)
+        }
+        w.items += items
+        w.depth = std.num.max(w.depth, depth + deep - 1)
+        if st is .State(s) { if s.doc is .Some(inner) { weigh_doc(inner, depth + 2, mut w) } }
+    }
+}

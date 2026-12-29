@@ -204,3 +204,12 @@ pub fn plain_number(n: f64) -> str {
     out.push(digits[point.to_u64()..digits.len()])
     out
 }
+
+pub fn joined(parts: Vec<str>, between: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(between) }
+        out.push(parts[i])
+    }
+    out
+}

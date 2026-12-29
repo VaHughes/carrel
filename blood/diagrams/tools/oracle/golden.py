@@ -1,8 +1,8 @@
 """Writes src/golden_NAME_tests.blood: diagrams with the Rust renderer's art.
 
-    python3 -I golden.py NAME ANSWERS.. < SOURCES..
+    python3 -I golden.py NAME CASES.hex ANSWERS [CASES.hex ANSWERS ..]
 
-is spelled `golden.py NAME CASES.hex ANSWERS [CASES.hex ANSWERS ..]`, both from
+Both files come from
 the Rust dumper in this folder; the drawings are a fixed sample of the small ones.
 """
 import os

@@ -9,7 +9,10 @@ pub fn render(src: view str) -> Vec<str> fails { Refused } {
     let s = Source.read(src)?
     let art = match s.kind {
         .Flowchart => diagram_art.graph.draw(diagram_art.flow.read(s)?, MAX_ART_CELLS)?
+        .State => diagram_art.graph.draw(diagram_art.state.read(s)?, MAX_ART_CELLS)?
         .Sequence => diagram_art.sequence.draw(s)?
+        .Class => diagram_art.class.draw(s)?
+        .Er => diagram_art.er.draw(s)?
         _ => fail .NotDrawable
     }
     let cells: i64 = 0
