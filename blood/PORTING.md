@@ -267,10 +267,15 @@ Blood is pre-alpha. This port is written against 0.0.25.
   places, titles, backlinks, grep and tags with the Rust, on the documents of
   `core/tools/document-oracle` and on random trees. `golden.py WORK` rewrites the
   golden tests.
-- `dump time LIST NEEDLE..` and `blood-dump time LIST NEEDLE..` time a search.
-  Over 6,500 files (70 MB) one that finds nothing or fills the cap takes 1 to 3
-  times what the Rust takes, and one whose loose pattern starts with a common
-  letter 3 to 12 times.
+- `tools/state-oracle/speed.py WORK` times 28 searches of 6,500 files (70 MB)
+  against the Rust, after `build.sh WORK`. Run it after any change to
+  `source_loose.blood`, `grep.blood` or `crew.blood`. One letter that fills the
+  cap, or a sign that any entity may stand for, takes what the Rust takes, give
+  or take 2 ms; every other search takes less, and two common words about a tenth.
+- The source filter's loose pass is a machine of its own (`source_loose.blood`),
+  not the Rust's regular expression, on which `regex` took 0.4 microseconds a
+  byte. The expression is kept in `source_loose_tests.blood`, which holds the
+  machine to it. A new kind of hidden text goes in both.
 
 ## Where the port differs on purpose
 
@@ -293,8 +298,10 @@ Blood is pre-alpha. This port is written against 0.0.25.
   finds the needle in them are passed here: a tag that wraps inside a quote, a
   needle holding a character no screen draws, a wikilink's target with a `]` in
   it, a definition's label with a wikilink in it, a comment holding the closer
-  of a script left open, a table row that ends in a bare `\r`, and a line that
-  starts with one after indented code, which both parsers lose.
+  of a script left open, a table row that ends in a bare `\r`, a line that
+  starts with one after indented code, which both parsers lose, a wikilink whose
+  `|` is inside code, a formula or an image, which is then shown whole, and a
+  script or comment left open in a `<? .. ?>`.
 - `grep`: a search that found its 500th file with others unread says that it
   stopped. The Rust sometimes says so and sometimes not, when none of the
   others matches, by how far its workers have come.

@@ -61,6 +61,22 @@ pub fn Document.search(doc: Document, pattern: str, flexible_ws: bool) -> Matche
     Matches { pattern: pattern.clone(), flexible_ws: flexible_ws, ranges: ranges, current: .None }
 }
 
+/// A needle compiled for whoever searches many documents: to compile it costs
+/// more than to search a short one.
+pub struct Needle { priv plain: Pattern, priv soft: Pattern }
+
+/// `None` when the needle is blank, and then no document holds it.
+pub fn Needle.new(pattern: str, flexible_ws: bool) -> Option<Needle> {
+    let .Some(plain) = content_pattern(pattern, flexible_ws) else { return .None }
+    let .Some(soft) = content_pattern_soft(pattern, flexible_ws) else { return .None }
+    .Some(Needle { plain: move plain, soft: move soft })
+}
+
+/// The ranges that `Document.search` finds for the same needle.
+pub fn Document.find(doc: Document, needle: Needle) -> Vec<Span> {
+    if doc.text.contains(SOFT_HYPHEN) { needle.soft.find_in(doc.text) } else { needle.plain.find_in(doc.text) }
+}
+
 /// A compiled needle, for whoever searches many texts: it finds in a file what
 /// the reader will find once the file is open.
 pub struct Pattern { matcher: regex.Matcher }
