@@ -1,0 +1,327 @@
+/// Reading WebP files.
+///
+/// A port of `image-webp` 0.2.4 as the `image` crate 0.25.10 uses it (both MIT
+/// OR Apache-2.0; see `notices/images.txt`): the picture, or an animation's
+/// first frame laid on a transparent canvas.
+namespace images
+
+/// A piece of the file. It may say that it goes on past the end.
+@derive(Copy)
+priv struct Piece { from: u64, to: u64 }
+
+/// The pieces that matter, each the first of its kind.
+priv struct Pieces {
+    lossy: Option<Piece>,
+    lossless: Option<Piece>,
+    alpha: Option<Piece>,
+    moves: Option<Piece>,
+    frame: Option<Piece>,
+    exif: Option<Piece>,
+    xmp: Option<Piece>,
+}
+
+priv const LOSSY: u32 = 0x56503820
+priv const LOSSLESS: u32 = 0x5650384c
+priv const EXTENDED: u32 = 0x56503858
+priv const ALPHA: u32 = 0x414c5048
+priv const MOVES: u32 = 0x414e494d
+priv const FRAME: u32 = 0x414e4d46
+priv const NOTE: u32 = 0x45584946
+priv const XMP: u32 = 0x584d5020
+
+priv fn first_of(mut had: Option<Piece>, piece: Piece) {
+    if had.is_none() { had = .Some(piece) }
+}
+
+priv fn Pieces.keep(mut p: Pieces, kind: u32, piece: Piece) {
+    match kind {
+        LOSSY => first_of(mut p.lossy, piece),
+        LOSSLESS => first_of(mut p.lossless, piece),
+        ALPHA => first_of(mut p.alpha, piece),
+        MOVES => first_of(mut p.moves, piece),
+        FRAME => first_of(mut p.frame, piece),
+        NOTE => first_of(mut p.exif, piece),
+        XMP => first_of(mut p.xmp, piece),
+        _ => {},
+    }
+}
+
+/// What comes before a piece: its kind, its size, and its size made even.
+@derive(Copy)
+priv struct PieceHead { kind: u32, size: u64, even: u64 }
+
+priv fn head_at(f: [u8], at: u64) -> PieceHead fails { Refused } {
+    if at > f.len() || f.len() - at < 8 { fail unfilled() }
+    let size = std.bytes.load_u32_le(f, at + 4).to_u64()
+    PieceHead { kind: std.bytes.load_u32_be(f, at), size, even: std.num.min(size + (size & 1), 0xffffffff) }
+}
+
+/// As much of a piece as there is.
+priv fn there(f: [u8], p: Piece) -> [u8] from { f } {
+    let from = std.num.min(p.from, f.len())
+    f[from..std.num.max(std.num.min(p.to, f.len()), from)]
+}
+
+priv fn u24_at(f: [u8], at: u64) -> u64 fails { Refused } {
+    if at > f.len() || f.len() - at < 3 { fail unfilled() }
+    f[at].to_u64() | (f[at + 1].to_u64() << 8) | (f[at + 2].to_u64() << 16)
+}
+
+priv fn odd_piece(kind: u32) -> Refused {
+    let b: [u8; 4] = [(kind >> 24).to_u8(), (kind >> 16).to_u8(), (kind >> 8).to_u8(), kind.to_u8()]
+    webp_wrong("Invalid Chunk header: ${hex_list(b[..])}")
+}
+
+priv fn missing() -> Refused { webp_wrong("An expected chunk was missing") }
+priv fn uneven_sizes() -> Refused { webp_wrong("Inconsistent image sizes") }
+
+/// What is known before any pixels are read.
+priv struct Webp { width: u64, height: u64, alpha: bool, animated: bool, pieces: Pieces }
+
+priv fn Webp.open(f: [u8], left: () -> bool) -> Webp fails { Refused } {
+    let riff = head_at(f, 0)?
+    let first = head_at(f, 12)?
+    let start: u64 = 20
+    let w = Webp {
+        width: 0, height: 0, alpha: false, animated: false,
+        pieces: Pieces { lossy: .None, lossless: .None, alpha: .None, moves: .None, frame: .None, exif: .None, xmp: .None },
+    }
+    let whole = Piece { from: start, to: start + first.size }
+    match first.kind {
+        LOSSY => {
+            if f.len() < start + 3 { fail unfilled() }
+            if f[start] & 1 != 0 { fail webp_wrong("Unsupported feature: Non-keyframe frames") }
+            if f.len() < start + 6 { fail unfilled() }
+            let m = f[start + 3..start + 6]
+            if m[0] != 0x9d || m[1] != 1 || m[2] != 0x2a { fail bad_magic(m) }
+            if f.len() < start + 10 { fail unfilled() }
+            w.width = std.bytes.load_u16_le(f, start + 6).to_u64() & 0x3fff
+            w.height = std.bytes.load_u16_le(f, start + 8).to_u64() & 0x3fff
+            if w.width == 0 || w.height == 0 { fail uneven_sizes() }
+            w.pieces.lossy = .Some(whole)
+        },
+        LOSSLESS => {
+            if f.len() < start + 1 { fail unfilled() }
+            if f[start] != 0x2f { fail webp_wrong("Invalid lossless signature: ${hex_of(f[start].to_u32())}") }
+            if f.len() < start + 5 { fail unfilled() }
+            let v = std.bytes.load_u32_le(f, start + 1).to_u64()
+            if v >> 29 != 0 { fail webp_wrong("Invalid lossless version number: ${v >> 29}") }
+            w.width = (v + 1) & 0x3fff
+            w.height = ((v >> 14) + 1) & 0x3fff
+            w.alpha = (v >> 28) & 1 != 0
+            w.pieces.lossless = .Some(whole)
+        },
+        EXTENDED => w.extended(f, start, first.even, riff.size, left)?,
+        _ => fail odd_piece(first.kind),
+    }
+    w
+}
+
+/// A file with more to it than a picture.
+priv fn Webp.extended(
+    mut w: Webp, f: [u8], start: u64, size: u64, riff: u64, left: () -> bool
+) fails { Refused } {
+    if f.len() < start + 1 { fail unfilled() }
+    let flags = f[start]
+    let _ = u24_at(f, start + 1)?
+    w.width = u24_at(f, start + 4)? + 1
+    w.height = u24_at(f, start + 7)? + 1
+    if w.width * w.height > 0xffffffff { fail webp_wrong("Image too large") }
+    w.animated = flags & 2 != 0
+
+    let at = start + size
+    let to = at + (if riff > 12 { riff - 12 } else { 0 })
+    let lossy = false
+    let seen: u64 = 0
+    while at < to {
+        if seen % 65536 == 0 && left() { fail Refused.Left }
+        seen += 1
+        if at > f.len() || f.len() - at < 8 { break }
+        let h = head_at(f, at)?
+        w.pieces.keep(h.kind, Piece { from: at + 8, to: at + 8 + h.size })
+        if h.kind == FRAME {
+            if h.size < 24 { fail webp_wrong("Invalid chunk size") }
+            if f.len() - at < 24 { fail unfilled() }
+            if !lossy {
+                let inner = head_at(f, at + 24)?.kind
+                lossy = inner == LOSSY || inner == ALPHA
+            }
+        }
+        at += 8 + h.even
+    }
+    let p = w.pieces
+    if w.animated && (p.moves.is_none() || p.frame.is_none()) { fail missing() }
+    if flags & 8 != 0 && p.exif.is_none() { fail missing() }
+    if flags & 4 != 0 && p.xmp.is_none() { fail missing() }
+    if !w.animated && p.lossy.is_some() == p.lossless.is_some() { fail missing() }
+    if w.animated && p.moves is .Some(m) {
+        if m.to - m.from > 6 { fail webp_wrong("Invalid chunk size") }
+        // The color behind it and how often it runs, neither of which counts here.
+        if f.len() < m.from || f.len() - m.from < 6 || m.to - m.from < 6 { fail unfilled() }
+    }
+    if p.frame is .Some(m) {
+        let inner = m.from + 16
+        for i in 0..2 {
+            // The crate forgets to pass over the first piece, so the second
+            // one's size is whatever the first begins with.
+            let h = head_at(f, m.from + 16 + i * 8)?
+            w.pieces.keep(h.kind, Piece { from: inner + 8, to: inner + 8 + h.size })
+            inner += 8 + h.even
+            if inner + 8 > m.to { break }
+        }
+    }
+    w.alpha = flags & 0x10 != 0
+}
+
+/// Put alpha into every fourth byte of `out`, which has zeros there.
+priv fn add_alpha(
+    a: Alpha, mut out: Vec<u8>, across: u64, down: u64, left: () -> bool
+) fails { Refused } {
+    let step: u64 = if a.packed { 1 } else { 4 }
+    let shift: u64 = if a.packed { 0 } else { 1 }
+    let row = across * 4
+    for y in 0..down {
+        if left() { fail Refused.Left }
+        for x in 0..across {
+            let to = (y * across + x) * 4 + 3
+            let near: u8 = if a.filter == 0 || (x == 0 && y == 0) { 0 } else if x == 0 { out[to - row] } else if y == 0 {
+                out[to - 4]
+            } else if a.filter == 1 { out[to - 4] } else if a.filter == 2 { out[to - row] } else {
+                into_byte(out[to - 4].to_i32() + out[to - row].to_i32() - out[to - row - 4].to_i32())
+            }
+            out[to] = near.wrapping_add(a.data[(y * across + x) * step + shift])
+        }
+    }
+}
+
+/// `packed` has a byte to each pixel; else there are four, the second of which
+/// counts.
+priv struct Alpha { filter: u8, packed: bool, data: Vec<u8> }
+
+priv fn read_alpha(f: [u8], width: u64, height: u64, left: () -> bool) -> Alpha fails { Refused } {
+    if f.len() == 0 { fail unfilled() }
+    let filter = (f[0] >> 2) & 3
+    if (f[0] >> 4) & 3 > 1 { fail webp_wrong("Alpha chunk preprocessing flag invalid") }
+    let n = width * height
+    match f[0] & 3 {
+        0 => {
+            if f.len() - 1 < n { fail unfilled() }
+            Alpha { filter, packed: true, data: f[1..n + 1].to_vec() }
+        },
+        1 => {
+            let data = Vec.filled(n * 4, 0u8)
+            decode_lossless(f[1..], width, height, true, mut data, left)?
+            Alpha { filter, packed: false, data }
+        },
+        _ => fail webp_wrong("Invalid compression method"),
+    }
+}
+
+/// Keep three bytes of every four.
+priv fn without_alpha(mut d: Vec<u8>) {
+    let n = d.len() / 4
+    for i in 1..n {
+        let v = std.bytes.load_u32_le(d[..], i * 4)
+        d[i * 3] = v.to_u8()
+        d[i * 3 + 1] = (v >> 8).to_u8()
+        d[i * 3 + 2] = (v >> 16).to_u8()
+    }
+    d.truncate(n * 3)
+}
+
+fn decode_webp(f: [u8], left: () -> bool) -> Picture fails { Refused } {
+    let w = Webp.open(f, left)?
+    let color = if w.alpha { Color.Rgba8 } else { Color.Rgb8 }
+    if w.width * w.height * color.bytes() > MAX_DECODE_BYTES { fail no_room() }
+    if w.width > MAX_IMAGE_AXIS_PX.to_u64() || w.height > MAX_IMAGE_AXIS_PX.to_u64() { fail too_big() }
+    let (width, height) = (w.width, w.height)
+
+    let data = if w.animated { w.first_frame(f, left)? } else if w.pieces.lossless is .Some(p) {
+        let out = Vec.filled(width * height * 4, 0u8)
+        decode_lossless(there(f, p), width, height, false, mut out, left)?
+        if !w.alpha { without_alpha(mut out) }
+        out
+    } else {
+        let Some(p) = w.pieces.lossy else { fail missing() }
+        let planes = decode_vp8(there(f, p), width, height, true, left)?
+        if planes.width != width || planes.height != height { fail uneven_sizes() }
+        let out = Vec.filled(width * height * color.bytes(), 0u8)
+        let _ = planes.paint(mut out, color.bytes(), left)?
+        if w.alpha {
+            let Some(a) = w.pieces.alpha else { fail missing() }
+            add_alpha(read_alpha(there(f, a), width, height, left)?, mut out, width, height, left)?
+        }
+        out
+    }
+    Picture { color, width: width.to_u32(), height: height.to_u32(), data }
+}
+
+/// An animation's first frame where it belongs, with nothing around it.
+priv fn Webp.first_frame(w: Webp, f: [u8], left: () -> bool) -> Vec<u8> fails { Refused } {
+    let Some(p) = w.pieces.frame else { fail missing() }
+    let size = p.to - p.from
+    if size < 32 { fail odd_piece(FRAME) }
+    let (x, y) = (u24_at(f, p.from)? * 2, u24_at(f, p.from + 3)? * 2)
+    let (width, height) = (u24_at(f, p.from + 6)? + 1, u24_at(f, p.from + 9)? + 1)
+    if width > 16384 || height > 16384 { fail webp_wrong("Image too large") }
+    if x + width > w.width || y + height > w.height { fail webp_wrong("Frame outside image") }
+    let _ = u24_at(f, p.from + 12)?
+    if f.len() < p.from + 16 { fail unfilled() }
+    let blend = f[p.from + 15] & 2 == 0
+    let h = head_at(f, p.from + 16)?
+    if h.even + 24 > size { fail odd_piece(h.kind) }
+    let body = Piece { from: p.from + 24, to: p.from + 24 + h.size }
+
+    // Four bytes to a pixel, so that a frame of the canvas's size can stay
+    // where it is.
+    let out = Vec.filled(width * height * 4, 0u8)
+    let clear = true
+    match h.kind {
+        LOSSY => {
+            let planes = decode_vp8(there(f, body), width, height, true, left)?
+            if planes.width != width || planes.height != height { fail uneven_sizes() }
+            let _ = planes.paint(mut out, 4, left)?
+            clear = false
+        },
+        LOSSLESS => decode_lossless(there(f, body), width, height, false, mut out, left)?,
+        ALPHA => {
+            if h.even + 32 > size { fail odd_piece(h.kind) }
+            // The size of the picture is never compared with the frame's: what
+            // cannot be laid out is refused, and the rest is laid out as it
+            // falls.
+            let a = read_alpha(there(f, body), width, height, left)?
+            let next = body.from + h.even
+            let n = head_at(f, next)?
+            if h.size + n.size + 32 > size { fail odd_piece(n.kind) }
+            let of = Piece { from: next + 8, to: next + 8 + n.size }
+            let planes = decode_vp8(there(f, of), width, height, false, left)?
+            let (across, down) = (planes.width, planes.height)
+            if across * down > width * height || !planes.paint(mut out, 4, left)? { fail uneven_sizes() }
+            add_alpha(a, mut out, across, down, left)?
+        },
+        _ => fail odd_piece(h.kind),
+    }
+    if !clear {
+        for i in 0..width * height { out[i * 4 + 3] = 255 }
+    } else if blend {
+        for i in 0..width * height { over_nothing(mut out[i * 4..i * 4 + 4]) }
+    }
+    if width != w.width || height != w.height {
+        let canvas = Vec.filled(w.width * w.height * 4, 0u8)
+        for row in 0..height {
+            canvas.copy_from_slice(((y + row) * w.width + x) * 4, out[..], row * width * 4, width * 4)
+        }
+        out = canvas
+    }
+    if !w.alpha { without_alpha(mut out) }
+    out
+}
+
+/// A pixel blended with a canvas that has nothing yet. That costs a color a
+/// little of what it was.
+@inline
+priv fn over_nothing(mut p: [u8]) {
+    let a = p[3].to_u32()
+    let by = if a == 0 { 0 } else { (1u32 << 24) / a }
+    for c in 0..3 { p[c] = ((p[c].to_u32() * a * by) >> 24).to_u8() }
+}

@@ -1,0 +1,138 @@
+namespace images
+
+priv fn paths(rs: Vec<Request>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for r in rs { out.push(r.path.clone()) }
+    out
+}
+priv fn blocks(rs: Vec<Request>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for r in rs { out.push(r.block.raw) }
+    out
+}
+
+/// Stands for the app's `shown`, which escapes a control.
+priv fn as_text(p: [u8]) -> str { std.text.replace(std.text.from_utf8_lossy(p), "\x1b", "\\x1b") }
+
+test "requests cover local images and skip remote ones" {
+    provide { OnDisk } {
+        let doc = carrel_core.Document.parse(
+            "![local](pic.png)\n\n![web](https://example.com/x.png)\n\n![data](data:image/png;base64,xxxx)\n"
+        )
+        assert image_blocks(doc).len() == 3
+        let reqs = local_requests(doc, .Some(std.bytes.of_str("/docs")))
+        assert reqs.len() == 1
+        assert carrel_state.path.eq(reqs[0].path, "/docs/pic.png")
+        // No folder to look in, nothing to ask for.
+        assert local_requests(doc, .None).is_empty()
+    }
+}
+
+test "a query or an encoded space still names the file" {
+    provide { OnDisk } {
+        in_temp { d =>
+            save(at(d, "pic.png"), "")?
+            save(at(d, "my pic.png"), "")?
+            let doc = carrel_core.Document.parse(
+                "![a](pic.png?raw=true)\n\n![b](my%20pic.png)\n\n![c](//cdn.example/x.png)\n\n![d](file:///etc/x.png)\n"
+            )
+            assert paths(local_requests(doc, .Some(d.clone()))) == [at(d, "pic.png"), at(d, "my pic.png")]
+        }?
+    }
+}
+
+test "images outside the root are refused, links included" {
+    provide { OnDisk } {
+        in_temp { d =>
+            let lib = at(d, "lib")
+            carrel_state.make_dirs(lib)?
+            carrel_state.make_dirs(at(d, "outside"))?
+            let within = write_png(lib, "in.png", 2, 2)?
+            let secret = write_png(at(d, "outside"), "secret.png", 2, 2)?
+            link(secret, at(lib, "link.png"))?
+            let far = std.text.from_utf8_lossy(secret)
+            let doc = carrel_core.Document.parse(
+                "![a](in.png)\n\n![b](../outside/secret.png)\n\n![c]($far)\n\n![d](link.png)\n"
+            )
+            let reqs = local_requests(doc, .Some(lib.clone()))
+            assert reqs.len() == 4
+            let j = judge(reqs, .Some(lib.clone()))
+            assert paths(j.inside) == [within]
+            assert blocks(j.outside) == [1u32, 2, 3]
+            for r in j.outside { assert r.path == secret }
+            assert j.failed.is_empty()
+            // No root to judge by, none is opened and none is offered.
+            let gone = judge(reqs, .Some(at(d, "missing")))
+            assert gone.inside.is_empty() && gone.outside.is_empty() && gone.failed.len() == 4
+            let none = judge(reqs, .None)
+            assert none.inside.is_empty() && none.outside.is_empty() && none.failed.len() == 4
+        }?
+    }
+}
+
+test "images that are not there are failures and never offered" {
+    provide { OnDisk } {
+        in_temp { d =>
+            let j = judge([request(0, at(d, "gone.png"))], .Some(d.clone()))
+            assert j.inside.is_empty() && j.outside.is_empty()
+            assert j.failed.len() == 1
+            assert (j.failed[0].path ?? []) == at(d, "gone.png")
+            assert j.failed[0].why == "No such file or directory (os error 2)"
+        }?
+    }
+}
+
+test "the question names where an image leads by its shortest spelling" {
+    provide { OnDisk } {
+        in_temp { d =>
+            let root = at(d, "docs")
+            carrel_state.make_dirs(root)?
+            let target = at(d, "outside/red.png")
+            assert outside_where("link.png", target, .Some(root.clone()), as_text) == "link.png \u{2192} ../outside/red.png"
+            assert outside_where("../outside/red.png", target, .Some(root.clone()), as_text) == "../outside/red.png"
+            // Far away, the absolute path is the shorter one.
+            assert outside_where("/x.png", "/x.png", .Some(root.clone()), as_text) == "/x.png"
+            assert outside_where("a.png", "/x.png", .None, as_text) == "a.png \u{2192} /x.png"
+            assert !outside_where("a\x1b.png", target, .Some(root.clone()), as_text).contains("\x1b")
+        }?
+    }
+}
+
+priv fn joined(rows: Vec<str>) -> str {
+    let out = ""
+    for r in rows { out.push(r) }
+    out
+}
+
+test "a long path keeps its end, and wraps whole when it can" {
+    let p = "/tmp/claude-1000/very/long/scratchpad/outside/red.png"
+    assert keep_end(p, 12) == "\u{2026}ide/red.png"
+    assert carrel_core.layout.display_width(keep_end(p, 12)) == 12
+    assert keep_end(p, 0) == ""
+    assert keep_end("短い名前.png", 8) == "\u{2026}前.png"
+    let rows = wrap_cells(p, 20)
+    assert joined(rows) == p
+    for r in rows { assert carrel_core.layout.display_width(r) <= 20 }
+    assert wrap_cells("one two  three ", 7) == ["one two", "three"]
+    assert wrap_cells("  ", 7).is_empty()
+    // Room for all of it: whole. Room for little: the end, then the question.
+    let q = joined(outside_question(p, 20, 9))
+    assert q.contains("red.png") && std.text.replace(q, " ", "").contains("[show]")
+    let q = outside_question(p, 20, 2)
+    assert q.len() == 2 && q[0].ends_with("red.png")
+    assert outside_question(p, 20, 1) == [keep_end(p, 20)]
+}
+
+test "the note agrees with its count" {
+    assert outside_note(1) == "1 image outside this folder, so it was not opened"
+    assert outside_note(2) == "2 images outside this folder, so they were not opened"
+}
+
+test "rows go by the width and never make a picture larger" {
+    let font = Font { width: 10, height: 20 }
+    // 10 columns wide as it is, 2.5 rows tall, even where there are 20 columns.
+    assert rows_for(100, 50, font, 20) == 3
+    // At half the size, 25 pixels.
+    assert rows_for(100, 50, font, 5) == 2
+    assert rows_for(0, 0, font, 20) == 1
+}

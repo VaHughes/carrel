@@ -1,0 +1,25 @@
+namespace images
+
+/// A picture and what is drawn of it: drawn again only when the place it is
+/// given calls for another size.
+pub struct Slot { priv picture: Picture, priv picker: Picker, priv id: u32, priv shape: Shape, priv drawn: Drawn }
+
+/// `id` is the picture's number to a terminal that speaks kitty's protocol.
+pub fn Slot.new(move picture: Picture, picker: Picker, id: u32) -> Slot {
+    let shape = shape_of(picture, picker.font)
+    Slot { picture: move picture, picker, id, shape, drawn: no_drawing() }
+}
+
+/// The size to draw at for `area`, when what is drawn will not do.
+fn Slot.wanted(s: Slot, area: term.Rect) -> Option<Cells> {
+    let size = s.shape.wanted(s.picker.font, s.drawn.size, Cells { width: area.width, height: area.height }, s.drawn.size == NO_CELLS)?
+    if size.width == 0 || size.height == 0 { .None } else { .Some(size) }
+}
+
+/// Paint the picture as large as it goes in `area`, drawing it first where it
+/// has to be.
+pub fn Slot.paint(mut s: Slot, area: term.Rect, mut buf: term.Buffer) {
+    if area.is_empty() { return }
+    if s.wanted(area) is .Some(size) { s.drawn = draw(s.picture, s.picker, s.id, size) }
+    s.drawn.paint(area, mut buf)
+}
