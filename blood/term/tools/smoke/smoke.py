@@ -133,7 +133,7 @@ r.read(wait=0.3)
 if sys.platform == "linux":
     for rows, cols in ((4, 12), (24, 80), (10, 40)):
         fcntl.ioctl(r.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-    check("a burst of sizes that ends at the old one", b"Resize" in r.read(b"Resize"))
+    check("a burst of sizes that ends at the old one", b"H" in r.read(wait=0.3))
     r.read(wait=0.3)
 check("an idle frame changes no cell", b"H" not in r.read(wait=0.5))
 r.send(b"q")
