@@ -24,6 +24,27 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - Closures passed down cannot be stored and cannot name failures.
 - Rust's saturating arithmetic must be written out: `+` and `-` trap.
 - Integer conversions wrap silently, so clamp first.
+- A view taken from a parameter's field (`let s = r.s`) conflicts with a later
+  `mut r` call. Write `r.s` at each use.
+- If a function's result passes through a call whose closure captured a view
+  parameter, even an `Option<u64>` counts as borrowing it, and callers are
+  refused (`view_escapes`). `from {}` does not help. Write the loop out.
+- An array of tuples takes no type from later use: annotate the `let`.
+- A test that needs a clock or a file asks for it with `test_caps`; `caps`
+  stays empty.
+- `priv` names are shared by every file of a namespace, tests included.
+- `text == other` compares; a `match` on a `str` needs a `_` arm.
+
+## Where the port differs on purpose
+
+- `latex`: `math.tex` was tried first and does not match. It knows 381 fewer
+  bare commands and gives twelve others another character, so the part of
+  pulldown-latex that carrel reads is ported.
+- `latex`: `\textcolor{#aébcd}{x}` panics the Rust reader, which cuts the color
+  inside a character. Here the formula is refused, so its source is shown.
+- `latex`: `\text a b` reads `a bb`, as in the Rust, which gives a text command
+  with a bare argument the rest of its group. A run of them is quadratic, so
+  past 128 MiB of text the formula is refused. The Rust builds it all.
 
 ## Ledger
 
@@ -36,7 +57,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `core/layout/units.rs`, `mod.rs`, UAX #14 | `core/src/layout_*.blood` | to do |
 | `core/hyphen` | `hyphen/` | to do |
 | `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | to do |
-| `core/math.rs`, `pulldown-latex` | `latex/` | to do |
+| `core/math.rs`, `pulldown-latex` | `latex/src/*.blood` | done, all tests but the `Document` halves of `math_spaces.rs` and `math_stack.rs` |
 | `core/document.rs`, `html.rs` | | needs `cmark`, `latex` |
 | `core/search.rs`, `source_filter.rs` | | needs `document` |
 | `core/highlight.rs` (syntect) | | to do; `syntax` covers ten languages |
