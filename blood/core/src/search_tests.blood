@@ -262,3 +262,17 @@ test "search results survive reflow" (seed: u64) {
         assert painted_places(doc, m, (roll(mut d, 200) + 1).to_u16()) == a
     }
 }
+
+test "a needle compiled once finds what the search finds" {
+    for src in ["The the THE\n", "co\u{AD}op the\n", "a -- b\n", ""] {
+        let doc = Document.parse(src)
+        for needle in ["the", "The", "coop", "a — b", "--"] {
+            let .Some(n) = Needle.new(needle, true) else {
+                assert false
+                return
+            }
+            assert doc.find(n) == doc.search(needle, true).ranges
+        }
+    }
+    assert Needle.new(" \n", true) is .None
+}

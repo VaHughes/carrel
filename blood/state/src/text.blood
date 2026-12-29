@@ -130,7 +130,7 @@ pub fn decode_document_bounded(bytes: [u8], max_bytes: u64) -> Decoded fails { c
     if bytes.len > max_bytes { fail too_large(max_bytes) }
     let sniff = std.num.min(bytes.len, SNIFF)
     if std.bytes.find_byte(bytes, 0, sniff, 0) < sniff { fail not_text() }
-    if valid_to(bytes, 0) == bytes.len { return Decoded { text: owned(bytes), replaced: 0 } }
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return Decoded { text, replaced: 0 } }
     // Count before allocating: one invalid byte is three bytes as U+FFFD.
     let size = bytes.len
     let replaced: u64 = 0
