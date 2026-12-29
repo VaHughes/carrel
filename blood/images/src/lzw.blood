@@ -11,6 +11,7 @@ namespace images
 enum LzwStatus { Going, Stuck, Ended, Broken }
 
 /// What one go came to: bytes read and written.
+@derive(Copy)
 struct LzwGo { read: u64, written: u64, status: LzwStatus }
 
 priv const MOST: u64 = 4096

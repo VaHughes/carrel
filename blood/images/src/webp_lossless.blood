@@ -15,6 +15,7 @@ priv fn no_code() -> Refused { webp_wrong("Invalid Huffman code") }
 /// thousand sets of them at most, and a file could ask for 65,536.
 priv const MOST_CODES: u64 = 67108864
 
+@derive(Copy)
 priv struct Bits56 {
     pos: u64,
     end: u64,
@@ -194,6 +195,7 @@ priv enum Change {
     Index { size: u64, table: Vec<u8> },
 }
 
+@derive(Copy)
 priv struct Lossless { b: Bits56 }
 
 /// So many blocks of 1 << `bits` cover `size`.
@@ -470,6 +472,7 @@ priv fn Lossless.stream(
 }
 
 @inline
+@overflow(wrap)
 priv fn mean(a: u8, b: u8) -> u8 { (a & b) + ((a ^ b) >> 1) }
 
 @inline

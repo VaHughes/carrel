@@ -38,6 +38,7 @@ priv struct Head {
 priv enum Next { Data, Check, Length, Kind(u32) }
 
 /// Where in the file it is.
+@derive(Copy)
 priv struct Png {
     pos: u64,
     /// Memory that may still be asked for.
@@ -400,8 +401,8 @@ priv fn Window.open(mut w: Window, most: u64) {
 
 /// Undo a row's filter where it is. `at` is its first byte after the filter's
 /// number, and `above` the row before; `spare` is as long as a row.
-priv fn unfilter(kind: u8, bpp: u64, mut d: Vec<u8>, at: u64, n: u64, above: Option<u64>, mut spare: Vec<u8>) {
-    let kind = kind
+priv fn unfilter(filter: u8, bpp: u64, mut d: Vec<u8>, at: u64, n: u64, above: Option<u64>, mut spare: Vec<u8>) {
+    let kind = filter
     if above is .Some(up) {
         if kind > 1 { spare.copy_from_slice(0, d[..], up, n) }
     } else {

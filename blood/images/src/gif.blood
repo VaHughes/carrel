@@ -12,6 +12,7 @@ namespace images
 /// The most that a color profile or a description may come to.
 priv const MOST_NOTES: u64 = 50000000
 
+@derive(Copy)
 priv struct Gif {
     pos: u64,
     /// The color shown as nothing, from the block before a frame.
@@ -39,6 +40,7 @@ priv fn Gif.take(mut g: Gif, f: [u8], n: u64) -> [u8] from { f } fails { Refused
 priv fn u16_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) }
 
 /// Notes an application left, of which only the size is of interest.
+@derive(Copy)
 priv enum Note { Fresh, Description(u64), Profile(u64), Other }
 
 /// An extension block, past its first byte. `head` is whether the picture's

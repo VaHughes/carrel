@@ -1,5 +1,5 @@
 /// The tables of lossy WebP, from `image-webp` 0.2.4 (MIT OR Apache-2.0; see
-/// `notices/images.txt`). Written by a script from its source.
+/// `notices/images.txt`). Its numbers as they are.
 namespace images
 
 /// The chances for the way a small block is made: 9 for each way of the one above, and of the one to the left.

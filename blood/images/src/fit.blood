@@ -1,6 +1,6 @@
 /// How a picture is fitted into cells: a port of `Resize::Fit` with no filter
 /// named, which is the nearest pixel, of ratatui-image 11.0.6 (MIT; see
-/// `LICENSE-ratatui-image`).
+/// `notices/images.txt`).
 ///
 /// A picture is never made larger. It keeps its proportions, and a cell that it
 /// covers in part is filled up with transparent pixels.

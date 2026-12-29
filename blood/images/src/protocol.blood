@@ -2,8 +2,7 @@
 /// ratatui-image 11.0.6 (MIT; see `notices/images.txt`).
 ///
 /// A picture is drawn once for each size, into something that can be painted
-/// any number of times. Drawing is the slow part and needs no terminal, so it
-/// may be done on another thread; see `Pictures`.
+/// any number of times.
 namespace images
 
 @derive(Copy, Eq, Show)

@@ -1,5 +1,5 @@
 """Scripts for `ops`: gen_ops.py OUT WHAT SEED COUNT, WHAT being sizes,
-shrink, half, kitty, sixel or iterm. Each picture is painted into several
+shrink, half, kitty, sixel, iterm or noisy. Each picture is painted into several
 places in turn, as scrolling and resizing do."""
 import random
 import sys
@@ -10,10 +10,10 @@ FONTS = [(8, 16), (10, 20), (7, 14), (9, 18), (1, 1), (13, 27), (20, 41), (16, 1
 lines = []
 
 
-def picture(most):
+def picture(most, forms=4):
     w = r.choice([1, 2, 3, r.randint(1, 20), r.randint(1, most), r.randint(1, most), r.randint(1, most)])
     h = r.choice([1, 2, 3, r.randint(1, 20), r.randint(1, most), r.randint(1, most), r.randint(1, most)])
-    lines.append(f'I {r.choice(COLORS)} {r.randrange(4)} {w} {h} {r.randrange(1 << 31)}')
+    lines.append(f'I {r.choice(COLORS)} {r.randrange(forms)} {w} {h} {r.randrange(1 << 31)}')
     return w, h
 
 
@@ -27,6 +27,12 @@ for n in range(int(count)):
         w, h = picture(r.choice([60, 300, 700]))
         for _ in range(5):
             lines.append(f'T {r.choice([1, 2, w - 1 if w > 1 else 1, w, r.randint(1, w), r.randint(1, w), r.randint(1, w), w * 9 // 10 or 1])}')
+    elif what == 'noisy':
+        # Files that compress to nothing smaller, of more than one stored block.
+        w, h = r.randint(150, 420), r.randint(80, 300)
+        lines.append(f'I {r.choice(COLORS)} {r.choice([0, 0, 3])} {w} {h} {r.randrange(1 << 31)}')
+        lines.append(f"P {r.choice(['iterm', 'kitty', 'iterm'])} {r.randrange(2)} 9 {r.choice([1, 2, 4])} {r.choice([2, 4])}")
+        lines.append(f'D 230 160 0 0 {r.choice([230, r.randint(1, 230)])} {r.choice([160, r.randint(1, 160)])}')
     else:
         w, h = picture({'half': 260, 'kitty': 160, 'sixel': 120, 'iterm': 120}[what])
         fw, fh = r.choice(FONTS)

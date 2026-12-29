@@ -4,6 +4,7 @@
 namespace images
 
 /// Bits coded by how likely they are.
+@derive(Copy)
 priv struct Odds {
     pos: u64,
     end: u64,
@@ -311,6 +312,7 @@ priv fn Odds.block(
 }
 
 /// What is known of a large block before its pixels.
+@derive(Copy)
 priv struct Large { part: u64, skipped: bool, luma: u8, color: u8, ways: [u8; 16], full: bool }
 
 priv fn Vp8.read_head(mut d: Vp8, f: [u8], x: u64) -> Large fails { Refused } {
@@ -450,7 +452,7 @@ priv fn Edge.draw(
             if !plain { add_block(mut w[..], at + stride + 1, stride, b[i * 16..i * 16 + 16]) }
         }
     } else {
-        make_block(mut w[..], size, stride, way, y != 0, x != 0)
+        make_block(mut w[..], size, stride, way, x, y)
         if !plain {
             let n = size / 4
             for i in 0..n * n {

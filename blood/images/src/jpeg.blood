@@ -425,8 +425,8 @@ priv fn Jpeg.usual_codes(mut j: Jpeg) {
     for i in 0u64..4 {
         let has = if i < 2 { j.dc[i].is_some() } else { j.ac[i - 2].is_some() }
         if has { continue }
-        let bits = std.enc.hex_decode_vec(known[i].0) catch { _ => return }
-        let values = std.enc.hex_decode_vec(known[i].1) catch { _ => return }
+        let bits = std.enc.hex_decode_vec(known[i].0) catch { std.Malformed { .. } => return }
+        let values = std.enc.hex_decode_vec(known[i].1) catch { std.Malformed { .. } => return }
         let t = Huffman.new(bits.view_of(), values.view_of(), i < 2)
         if i < 2 { j.dc[i] = move t } else { j.ac[i - 2] = move t }
     }
@@ -479,7 +479,7 @@ priv fn Jpeg.restart(mut j: Jpeg, f: [u8], mut b: Flow) fails { Refused } {
     if j.todo != 0 { return }
     b.refill(f, mut j.pos)?
     if j.restart != 0 && b.marker.is_none() && !b.seen_end {
-        let m = j.find(f, mut b) catch { _ => 0u8 }
+        let m = j.find(f, mut b) catch { Refused.Because(_) => 0u8, Refused.Left => fail Refused.Left }
         if m != 0 { b.marker = .Some(m) }
     }
     j.restart_now(mut b)
@@ -530,7 +530,8 @@ priv fn Jpeg.row(mut j: Jpeg, f: [u8], mut b: Flow, across: u64, row: u64, mut w
                         used = false
                     }
                     let far = b.block(f, mut j.pos, dc, ac, j.planes[k].scale[..], mut block[..], mut j.planes[k].last, keep) catch {
-                        _ => return Then.Stop
+                        Refused.Because(_) => return Then.Stop,
+                        Refused.Left => fail Refused.Left,
                     }
                     if !keep { continue }
                     used = true
@@ -728,14 +729,14 @@ priv fn Jpeg.in_steps(mut j: Jpeg, f: [u8], mut p: Paper, left: () -> bool) fail
                 j.start_scan(f)?
                 b.set(j)
                 if !j.scan_all(f, mut b, mut whole, left)? { break }
-                m = j.find(f, mut b) catch { _ => break }
+                m = j.find(f, mut b) catch { Refused.Because(_) => break, Refused.Left => fail Refused.Left }
                 scans += 1
                 if scans > MOST_SCANS { fail quoted("Too many scans, exceeded limit of $MOST_SCANS") }
                 b.reset()
                 continue
             }
             if is_restart(m) { j.restart_now(mut b) } else { j.part(f, m)? }
-            m = j.find(f, mut b) catch { _ => break }
+            m = j.find(f, mut b) catch { Refused.Because(_) => break, Refused.Left => fail Refused.Left }
         }
     }
 
@@ -777,7 +778,7 @@ priv fn Flow.set(mut b: Flow, j: Jpeg) {
 priv fn Jpeg.scan_all(mut j: Jpeg, f: [u8], mut b: Flow, mut whole: Vec<Vec<i16>>, left: () -> bool) -> bool fails { Refused } {
     j.scan_most(f, mut b, mut whole, left) catch {
         Refused.Left => fail Refused.Left,
-        _ => return false,
+        Refused.Because(_) => return false,
     }
     true
 }

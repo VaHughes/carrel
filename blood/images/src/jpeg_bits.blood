@@ -88,6 +88,7 @@ fn Huffman.new(bits: [u8], given: [u8], is_dc: bool) -> Option<Huffman> {
 }
 
 /// The bits of a scan.
+@derive(Copy)
 struct Flow {
     /// What is left, from the top bit down.
     priv top: u64,

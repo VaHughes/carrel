@@ -5,6 +5,7 @@
 namespace images
 
 @inline
+@overflow(wrap)
 priv fn scaled(v: i32, by: i64) -> i32 { ((v.to_i64() * by) >> 16).to_i32() }
 
 /// Four numbers through the transform.
@@ -62,7 +63,8 @@ const MADE_SMALL: u8 = 4
 
 /// `w` is a block with the row above it and the column to its left, in rows of
 /// `stride`; for luma four more pixels of the row above follow.
-fn make_block(mut w: [u8], size: u64, stride: u64, way: u8, above: bool, left: bool) {
+fn make_block(mut w: [u8], size: u64, stride: u64, way: u8, column: u64, row: u64) {
+    let (above, left) = (row != 0, column != 0)
     match way {
         MADE_DOWN => for y in 1..size + 1 {
             for x in 1..size + 1 { w[y * stride + x] = w[x] }

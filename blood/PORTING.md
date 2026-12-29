@@ -58,6 +58,21 @@ Blood is pre-alpha. This port is written against 0.0.25.
   `str` where an owned one is wanted takes `.clone()`.
 - Two closures of one call may not both change the same local.
 - A workspace member may not be a symlink.
+- Loops have no labels. A `for` over data to leave two deep wants a function.
+- Top-level names, `priv` ones too, are one set for a whole namespace.
+- `if try f(x) is .Ok(y)` does not bind `y`; write `(try f(x)).ok() is .Some(y)`,
+  or name the result first.
+- A function type cannot name failures: hand down `() -> std.Result<T, E>`.
+- A closure in a `let` or a field may capture nothing. Pass it as an argument.
+- An array literal in a `let` stays an array. For a `Vec` parameter, say
+  `let xs: Vec<T> = [..]`.
+- `out[a..b]` bound to a name cannot be written to; pass `mut out[a..b]` on.
+- `std.bytes.store_*` want a `buf`; for a `Vec` or slice there is `store_*_slice`.
+- `Vec.pop` fails with `std.NotFound`; it gives no `Option`.
+- Converting a number to the type it has is an error, and a shift's amount must
+  have the type of what is shifted.
+- A thread that has sent its last message may not be `is_finished` yet. Ask that
+  first and then empty the channel, never the other way round.
 - `std.text` is Unicode 18 with width rules of its own. Against `unicode-width`
   0.2.2 it measures 1,222 single characters differently, and it splits some
   clusters elsewhere than `unicode-segmentation` 1.13.3. Text measuring goes
@@ -295,6 +310,16 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `links.spawn_under`: a file under the near folder is not counted as unread
   when the rest of the root is walked, so a search that read everything and
   found exactly the cap does not say that it stopped. The Rust says so.
+- `images`: files that the Rust's decoder panics on, after which no picture of the
+  document arrives, are refused by themselves. They are PNGs whose palette's
+  length is not a multiple of 3, JPEGs with a color plane finer across than the
+  brightness, and animated WebPs with a frame that is not of its stated size.
+- `images`: JPEGs with more than 100 scans, and WebPs whose code tables would
+  take more than 64 MiB, are refused. The Rust has no such limit.
+- `images`: a cell is taken to be at least 1 pixel. The Rust divides by zero when
+  a window reports fewer pixels than cells.
+- `images`: a picture's number to kitty counts up from the program's choice. The
+  Rust draws a random one for each.
 - `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
   program, so a parent sees the signal. The Rust catches them and exits with
   128 + n. A shell shows the same number for both.
@@ -418,6 +443,68 @@ things and lends them down, and nothing below it keeps a view of another's.
   the Rust.
 - `theme_switching.rs`: its three looks at a drawn frame need `App` and
   `render`. The rest is ported. `tests/math.rs` needs `App` as well.
+
+## Pictures in the terminal (`images/`)
+
+| Files | Port of |
+|---|---|
+| `png inflate`, `gif lzw`, `jpeg*`, `webp* vp8*` | `png`, `gif`, `zune-jpeg`, `image-webp`, as `image` 0.25.10 uses them |
+| `picture resize decode` | `image`: samples kept as in the file, limits, `thumbnail`, `resize` |
+| `fit protocol slot half_blocks kitty sixel quantize iterm2 png_write` | `ratatui-image` 11.0.6, `icy_sixel`, `quantette` |
+| `pictures`, `plan` | `carrel/images.rs` and `Images` in `main.rs`, without `App` |
+
+- Blood's own `image` package was tried on the crates' test files and on 10,000
+  damaged ones of each format. It never crashed, but it reads 16-bit PNGs, most
+  JPEGs and a few GIFs and animated WebPs as other pixels, and refuses many
+  damaged files that the Rust shows in part. So all four decoders are ported.
+- Pixels, refusals and their words, and every byte sent are the Rust's. To keep
+  it so, do not tidy the order in which a decoder reads and checks.
+- `left` is asked after every row or so. A decoder must neither trap nor ask for
+  memory by what a file claims: sizes are checked against `decode.blood`'s limits
+  before anything is made.
+
+### The seam
+
+The loop owns one `Pictures`, the port of `Images`, beside `App`:
+
+- Start: `Pictures.new(Picker.from_env(font_of(cols, rows, px_w, px_h), get), id)`.
+  The size comes from the window's report (`TIOCGWINSZ`). The terminal is never
+  asked through its input. `App.font_px` is the picker's font, and `--doctor`'s
+  words are `Protocol.name`. Inside tmux an iTerm2 picture needs `tmux set -p
+  allow-passthrough on`, which ratatui-image runs by itself; here the program
+  has to run it, once, and only if `picker().tmux`.
+- `sync_key`, `plan` and `plan_consented` belong to `App` and are to be written
+  there, on `local_requests` and `judge`. A key like the last means nothing to
+  do. On a new one: `restart(judged.inside, DecodeCaps.for_terminal(cols × font
+  width))`, which never waits. If only the count of consents moved: once
+  `is_busy` is false, `add(…)`, which keeps the pictures and pays out of what is
+  left of the budget. Leaving for the home screen: forget the key and nothing
+  else, as the Rust does.
+- Every turn: `for n in pictures.poll()`. `Arrived` goes into
+  `App.image_dims`, `Failed` into `App.image_errors` and the note, as
+  `"${shown(path)}: $why"`; then lay out once if anything arrived. `rows_for`
+  is the height a picture gets. Poll at the pace of a scan while `is_busy`.
+- Paint: `paint(block, area, mut frame)`, false when it is not there. The
+  rectangle is the Rust's: `x + indent`, the rest of the width, and as many rows
+  as are left of the block below the top of the screen. A picture partly
+  scrolled away is fitted into those, and so gets smaller; that is the Rust's
+  way too. The full-screen view calls the same with its own rectangle.
+- `outside_where`, `outside_question`, `outside_note`, `SHOW_OUTSIDE` are the
+  words over a refused picture. `outside_where` takes `carrel.plain.shown`.
+- At the end: `end`.
+
+Blood joins every thread. `restart` and `clear` tell the old worker to stop and
+keep it; `poll` joins it when it has ended, so the loop never waits. `end` does
+wait: a decoder asks `left` at least every 10 ms on usual files, and every 160 ms
+at worst on the largest the limits let in (48 million pixels).
+
+Drawing at a size is done in `paint`, on the loop, as in the Rust. For 200 by 60
+cells from a 1600 by 1200 file that is 2 ms for half blocks, 20 for kitty, 45 for
+iTerm2 and 110 for sixel (the Rust: 7, 15, 15 and 68), and nothing until the
+place changes. There is no resize worker, for the Rust has none.
+
+`images/tools/oracle/run.sh WORK [CORPUS...]` compares all of it with the Rust, and
+`golden.py WORK` rewrites `golden_tests.blood`.
 
 ## The grammar engine (`grammars/`)
 
@@ -544,7 +631,9 @@ reload, find, the drawer, a link and the clipboard work; no pointer was tried.
 | `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests; those of `main.rs`'s `key_action` press the same tables with `App` in each state, and wait for it |
 | `carrel/plain.rs`, `ansi.rs`, `cli.rs`, `stream.rs` | `carrel/src/{plain,ansi,cli,stream}.blood` | done, all tests |
 | `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported |
-| `carrel/main.rs`: the loops, `key_action`, images, the reloader | | to do, with their 62 tests |
+| `carrel/images.rs`, `Images` in `main.rs` | `images/src/{plan,pictures}.blood` | done but for `sync_key`, `plan`, `plan_consented` and their tests `moving_the_file_list_up_replans…` and `narrowing_the_root_refuses…`, which want `App`; so do `tests/outside_images.rs`, `tests/lightbox.rs` and those of `Images` in `main.rs` |
+| `image` 0.25.10 (PNG, JPEG, GIF, WebP), `ratatui-image` 11.0.6 | `images/` | done; see "Pictures in the terminal" |
+| `carrel/main.rs`: the loops, `key_action`, the reloader | | to do, with their 62 tests |
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
 | `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood` | the limits and their tests done; `plan`, the worker, the time budget and what one document may ask for wait for the reader |

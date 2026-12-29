@@ -22,6 +22,12 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
                 std.sys.Stdio.write_out(images.oracle_time(pack[from..to], std.text.parse_u64(a[2])?, a[3]))?
             }
         }
+        if a[0] == "pause" {
+            let pack = std.sys.Fs.read(a[1])?
+            for (from, to) in images.oracle_records(pack) {
+                std.sys.Stdio.write_out(images.oracle_pause(pack[from..to]))?
+            }
+        }
         if a[0] == "choice" {
             let lines = std.sys.Fs.read_text(a[1])?.split("\n")
             for i in 0..lines.len() - 1 { std.sys.Stdio.write_out(images.oracle_choice(lines[i]))? }

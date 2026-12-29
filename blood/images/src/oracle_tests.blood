@@ -146,7 +146,7 @@ pub fn oracle_ops(script: str, pack: [u8], mut o: std.bytes.Bytes) {
                 .Err(.Because(why)) => o.push_str("err $why\n"),
                 .Err(.Left) => o.push_str("left\n"),
             },
-            "T" => o.push_str("${show(fit_width(img, n[1]) ?? img.clone())}\n"),
+            "T" => o.push_str("${show(narrowed(img, n[1]))}\n"),
             "R" => {
                 let r = if (n[1], n[2]) == (img.width, img.height) { img.clone() } else if f[3] == "n" { nearest(img, n[1], n[2]) } else { triangle(img, n[1], n[2]) }
                 o.push_str("${show(r)}\n")
@@ -208,7 +208,7 @@ pub fn oracle_time(file: [u8], reps: u64, protocol: str) -> str needs { std.sys.
         }
         let t1 = std.sys.Clock.now()
         what = "${color_name(p.color)} ${p.width}x${p.height}"
-        let small = fit_width(p, 2560) ?? p
+        let small = narrowed(p, 2560)
         let t2 = std.sys.Clock.now()
         let slot = Slot.new(move small, picker, 7)
         let b = term.Buffer.empty(term.Rect.new(0, 0, 200, 60))
@@ -219,4 +219,36 @@ pub fn oracle_time(file: [u8], reps: u64, protocol: str) -> str needs { std.sys.
         best[2] = std.num.min(best[2], std.sys.Clock.now() - t3)
     }
     "$what decode ${best[0]} shrink ${best[1]} paint ${best[2]}\n"
+}
+
+/// `fit_width`, for one who will wait for it.
+fn narrowed(p: Picture, most: u32) -> Picture {
+    match try fit_width(p, most, { => false }) {
+        .Ok(.Some(small)) => small,
+        _ => p.clone(),
+    }
+}
+
+/// The longest a decode, and then the shrinking to 300 pixels, goes on without
+/// asking whether it is still wanted, in ns: so long may leaving one take.
+pub fn oracle_pause(file: [u8]) -> str needs { std.sys.Clock } {
+    let (last, decoding, shrinking) = (std.sys.Clock.now(), 0u64, 0u64)
+    let p = Picture.blank(.L8, 1, 1)
+    let got = try decode(file, { =>
+        let now = std.sys.Clock.now()
+        decoding = std.num.max(decoding, now - last)
+        last = now
+        false
+    })
+    if got is .Ok(whole) { p = whole }
+    decoding = std.num.max(decoding, std.sys.Clock.now() - last)
+    last = std.sys.Clock.now()
+    let small = try fit_width(p, 300, { =>
+        let now = std.sys.Clock.now()
+        shrinking = std.num.max(shrinking, now - last)
+        last = now
+        false
+    })
+    assert small.is_ok()
+    "decode $decoding shrink $shrinking\n"
 }
