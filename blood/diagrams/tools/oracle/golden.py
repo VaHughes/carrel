@@ -2,13 +2,14 @@
 
     python3 -I golden.py NAME CASES.hex ANSWERS [CASES.hex ANSWERS ..]
 
-Both files come from
-the Rust dumper in this folder; the drawings are a fixed sample of the small ones.
+Both files come from the Rust dumper in this folder. The drawings are a fixed
+sample of the small ones: 45, or as many as DRAWN says.
 """
 import os
 import random
 import sys
 
+most = int(os.environ.get("DRAWN", 45))
 name, files = sys.argv[1], sys.argv[2:]
 art, refused = [], []
 for cases, answers in zip(files[::2], files[1::2]):
@@ -23,7 +24,7 @@ for cases, answers in zip(files[::2], files[1::2]):
         elif ans[0] == "-" and len(src) < 250:
             refused.append((src, "-"))
 r = random.Random(7)
-picked = r.sample(sorted(set(art)), min(45, len(set(art)))) + r.sample(sorted(set(refused)), min(12, len(set(refused))))
+picked = r.sample(sorted(set(art)), min(most, len(set(art)))) + r.sample(sorted(set(refused)), min(12, len(set(refused))))
 body = "".join(f"%%%%\n{s}\n%%%%\n{a}\n" for s, a in picked)
 here = os.path.dirname(os.path.abspath(__file__))
 with open(f"{here}/../../src/golden_{name}_tests.blood", "w") as out:

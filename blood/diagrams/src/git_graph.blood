@@ -1,0 +1,411 @@
+/// Commit graphs: merman-core's and merman-ascii's `git_graph.rs`. Copyright
+/// (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+namespace diagram_art.git_graph
+
+@derive(Copy, Eq, Show)
+priv enum Sort { Normal, Reverse, Highlight, Merge, CherryPick }
+
+priv struct Commit {
+    id: str,
+    message: str,
+    seq: u64,
+    sort: Sort,
+    tags: Vec<str>,
+    parents: Vec<str>,
+    branch: str,
+    /// For a merge: the kind it asks for, and whether it names itself.
+    asked: Option<Sort> = .None,
+    named: Option<bool> = .None,
+    /// A later commit took its name.
+    replaced: bool = false,
+}
+
+priv struct Branch { name: str, order: i64, head: Option<str> }
+
+priv struct Graph {
+    commits: Vec<Commit> = [],
+    by_id: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    branches: Vec<Branch> = [],
+    by_name: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    current: u64 = 0,
+    head: Option<str> = .None,
+    warnings: Vec<str> = [],
+    seq: u64 = 0,
+    /// The state of the generator that a `seed` starts.
+    random: Option<u64> = .None,
+}
+
+const MIX: u64 = 0x9E3779B97F4A7C15
+
+priv fn mixed(state: u64) -> u64 {
+    let z = std.u64.wrapping_add(state, MIX)
+    z = std.u64.wrapping_mul(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
+    z = std.u64.wrapping_mul(z ^ (z >> 27), 0x94D049BB133111EB)
+    z ^ (z >> 31)
+}
+
+priv fn digit(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    digits[n..n + 1].clone()
+}
+
+priv fn stepped(state: u64) -> u64 {
+    let x = state ^ (state >> 12)
+    x = x ^ std.u64.wrapping_mul(x, 1 << 25)
+    x ^ (x >> 27)
+}
+
+/// Seven digits for a commit that has no name. They are the same each time:
+/// Carrel's renderer has a fixed seed, for the operation and for commit names.
+priv fn made_id(mut g: Graph) -> str {
+    let out = "${g.seq}-"
+    if g.random is .Some(state) {
+        let x = state
+        for _ in 0u64..7 {
+            x = stepped(x)
+            out.push(digit(std.u64.wrapping_mul(x, 0x2545F4914F6CDD1D) >> 60))
+        }
+        g.random = .Some(x)
+        return out
+    }
+    let name = "git-graph.commit-id"
+    let hash: u64 = 0xcbf29ce484222325
+    for i in 0..name.len() { hash = std.u64.wrapping_mul(hash ^ name.byte(i).to_u64(), 0x100000001b3) }
+    let turned = std.u64.rotate_left(hash, 17)
+    let seed: u64 = 0x6D65726D616E0001 ^ 0x6D65726D616E2D72
+    let state = mixed(mixed(seed ^ turned ^ std.u64.wrapping_mul(g.seq, MIX)))
+    for i in 0u64..7 { out.push(digit((state >> ((15 - i) * 4)) & 15)) }
+    out
+}
+
+/// Adds a commit to the current branch.
+priv fn add(mut g: Graph, move c: Commit) {
+    g.seq += 1
+    g.head = .Some(c.id.clone())
+    g.branches[g.current].head = .Some(c.id.clone())
+    if g.by_id.get_cloned(c.id) is .Some(old) { g.commits[old].replaced = true }
+    g.by_id.insert(c.id.clone(), g.commits.len())
+    g.commits.push(move c)
+}
+
+/// A command's line, and how far it is read.
+priv struct Words { line: str, at: u64 = 0 }
+
+priv fn skip(mut w: Words) {
+    while w.at < w.line.len() {
+        let d = std.text.decode_char(w.line, w.at)
+        if !std.text.is_whitespace(d.c) { return }
+        w.at += d.len
+    }
+}
+
+priv fn done(mut w: Words) -> bool {
+    skip(mut w)
+    w.at >= w.line.len()
+}
+
+/// Reads up to a white space.
+priv fn bare(mut w: Words) -> str {
+    skip(mut w)
+    let from = w.at
+    while w.at < w.line.len() {
+        let d = std.text.decode_char(w.line, w.at)
+        if std.text.is_whitespace(d.c) { break }
+        w.at += d.len
+    }
+    w.line[from..w.at].clone()
+}
+
+/// Skips `name:` if it is next.
+priv fn takes(mut w: Words, name: str) -> bool {
+    skip(mut w)
+    if !w.line.matches_at(w.at, name) || !w.line.matches_at(w.at + name.len(), ":") { return false }
+    w.at += name.len() + 1
+    true
+}
+
+priv fn quoted(mut w: Words) -> str fails { diagram_art.Refused } {
+    skip(mut w)
+    let .Some(q) = diagram_art.quoted_at(w.line, w.at) else { fail .NotDrawable }
+    w.at = q.end
+    q.text.clone()
+}
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+/// A branch's name.
+priv fn name(mut w: Words) -> str fails { diagram_art.Refused } {
+    skip(mut w)
+    if w.line.matches_at(w.at, "\"") || w.line.matches_at(w.at, "'") { return quoted(mut w)? }
+    let s = bare(mut w)
+    if s.is_empty() || !is_word(s.byte(0)) { fail .NotDrawable }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(is_word(b) || b == '-' || ((b == '.' || b == '/') && i + 1 < s.len())) { fail .NotDrawable }
+    }
+    s
+}
+
+priv fn sort_named(s: str) -> Sort fails { diagram_art.Refused } {
+    match s {
+        "NORMAL" => .Normal
+        "REVERSE" => .Reverse
+        "HIGHLIGHT" => .Highlight
+        _ => fail .NotDrawable
+    }
+}
+
+priv fn find(g: Graph, branch: str) -> Branch fails { diagram_art.Refused } {
+    let .Some(at) = g.by_name.get_cloned(branch) else { fail .NotDrawable }
+    g.branches[at].clone()
+}
+
+/// The commit a branch ends with.
+priv fn last_of(g: Graph, b: Branch) -> Commit fails { diagram_art.Refused } {
+    let .Some(at) = g.by_id.get_cloned(b.head ?? "") else { fail .NotDrawable }
+    if b.head is .None { fail .NotDrawable }
+    g.commits[at].clone()
+}
+
+priv fn checkout(mut g: Graph, branch: str) fails { diagram_art.Refused } {
+    let .Some(at) = g.by_name.get_cloned(branch) else { fail .NotDrawable }
+    g.current = at
+    g.head = g.branches[at].head.clone()
+}
+
+priv fn commit(mut g: Graph, mut w: Words, config: diagram_art.Config) fails { diagram_art.Refused } {
+    let id = ""
+    let message = ""
+    let sort: Sort = .Normal
+    let tags: Vec<str> = []
+    while !done(mut w) {
+        if takes(mut w, "id") {
+            id = quoted(mut w)?
+        } else if takes(mut w, "tag") {
+            tags.push(diagram_art.sanitized(quoted(mut w)?, config))
+        } else if takes(mut w, "type") {
+            sort = sort_named(bare(mut w))?
+        } else {
+            let _ = takes(mut w, "msg")
+            message = quoted(mut w)?
+        }
+    }
+    let named = diagram_art.sanitized(id, config)
+    if named.is_empty() { named = made_id(mut g) }
+    if g.by_id.get_cloned(named) is .Some(_) { g.warnings.push("Commit ID $named already exists") }
+    let parents: Vec<str> = []
+    if g.head is .Some(h) { parents.push(h.clone()) }
+    let c = Commit { id: move named, message: diagram_art.sanitized(message, config), seq: g.seq, sort: sort, tags: move tags, parents: move parents, branch: g.branches[g.current].name.clone() }
+    add(mut g, move c)
+}
+
+priv fn branch(mut g: Graph, mut w: Words, config: diagram_art.Config) fails { diagram_art.Refused } {
+    let named = diagram_art.sanitized(name(mut w)?, config)
+    let order: i64 = 0
+    if !done(mut w) {
+        if !takes(mut w, "order") { fail .NotDrawable }
+        let digits = bare(mut w)
+        for i in 0..digits.len() { if !std.text.is_ascii_digit(digits.byte(i)) { fail .NotDrawable } }
+        if digits.is_empty() || (digits.len() > 1 && digits.starts_with("0")) { fail .NotDrawable }
+        order = std.num.parse_i64(digits) catch { std.Malformed { .. } | std.Overflow { .. } => fail .NotDrawable }
+        if !done(mut w) { fail .NotDrawable }
+    }
+    if g.by_name.get_cloned(named) is .Some(_) { fail .NotDrawable }
+    g.current = g.branches.len()
+    g.by_name.insert(named.clone(), g.current)
+    g.branches.push(Branch { name: move named, order: order, head: g.head.clone() })
+}
+
+priv fn merge(mut g: Graph, mut w: Words, config: diagram_art.Config) fails { diagram_art.Refused } {
+    let from = diagram_art.sanitized(name(mut w)?, config)
+    let id = ""
+    let asked: Option<Sort> = .None
+    let tags: Vec<str> = []
+    while !done(mut w) {
+        if takes(mut w, "id") {
+            id = quoted(mut w)?
+        } else if takes(mut w, "tag") {
+            tags.push(diagram_art.sanitized(quoted(mut w)?, config))
+        } else if takes(mut w, "type") {
+            asked = .Some(sort_named(bare(mut w))?)
+        } else {
+            fail .NotDrawable
+        }
+    }
+    let here = g.branches[g.current].clone()
+    let named = diagram_art.sanitized(id, config)
+    let ours = last_of(g, here)?
+    let theirs = last_of(g, find(g, from)?)?
+    if here.name == from || ours.branch == from || ours.id == theirs.id { fail .NotDrawable }
+    let own = !named.is_empty()
+    if own { if g.by_id.get_cloned(named) is .Some(_) { fail .NotDrawable } } else { named = made_id(mut g) }
+    let c = Commit { id: move named, message: "merged branch $from into ${here.name}", seq: g.seq, sort: .Merge, tags: move tags, parents: [ours.id.clone(), theirs.id.clone()], branch: here.name.clone(), asked: asked, named: .Some(own) }
+    add(mut g, move c)
+}
+
+priv fn cherry_pick(mut g: Graph, mut w: Words, config: diagram_art.Config) fails { diagram_art.Refused } {
+    let id = ""
+    let parent = ""
+    let tags: Option<Vec<str>> = .None
+    while !done(mut w) {
+        if takes(mut w, "id") {
+            id = quoted(mut w)?
+        } else if takes(mut w, "parent") {
+            parent = quoted(mut w)?
+        } else if takes(mut w, "tag") {
+            let tag = diagram_art.sanitized(quoted(mut w)?, config)
+            let all: Vec<str> = tags ?? []
+            if !tag.is_empty() { all.push(move tag) }
+            tags = .Some(move all)
+        } else {
+            fail .NotDrawable
+        }
+    }
+    let .Some(at) = g.by_id.get_cloned(diagram_art.sanitized(id, config)) else { fail .NotDrawable }
+    let picked = g.commits[at].clone()
+    let from = diagram_art.sanitized(parent, config)
+    let known = false
+    for p in picked.parents { if p == from { known = true } }
+    let merged = picked.sort is .Merge
+    if picked.id.is_empty() || (from.is_empty() && merged) || (!from.is_empty() && !known) { fail .NotDrawable }
+    let here = g.branches[g.current].clone()
+    if picked.branch == here.name || here.head is .None { fail .NotDrawable }
+    let own = if merged { "cherry-pick:${picked.id}|parent:$from" } else { "cherry-pick:${picked.id}" }
+    let shown: Vec<str> = tags ?? [move own]
+    let parents: Vec<str> = [(g.head ?? "").clone(), picked.id.clone()]
+    let c = Commit { id: made_id(mut g), message: "cherry-picked ${picked.message} into ${here.name}", seq: g.seq, sort: .CherryPick, tags: move shown, parents: move parents, branch: here.name.clone() }
+    add(mut g, move c)
+}
+
+priv fn run(lines: Vec<str>, config: diagram_art.Config, random: Option<u64>) -> Graph fails { diagram_art.Refused } {
+    let g = Graph { random: random }
+    let trunk = config.text("gitGraph.mainBranchName") ?? "main"
+    g.by_name.insert(trunk.clone(), 0)
+    g.branches.push(Branch { name: move trunk, order: whole(config, "gitGraph.mainBranchOrder") ?? 0, head: .None })
+    for line in lines {
+        let w = Words { line: line.clone() }
+        while w.at < w.line.len() {
+            let d = std.text.decode_char(w.line, w.at)
+            if d.c == ':' || std.text.is_whitespace(d.c) { break }
+            w.at += d.len
+        }
+        match line[0..w.at] {
+            // A line that opens with a colon says nothing.
+            "" => {}
+            "commit" => commit(mut g, mut w, config)?
+            "branch" => branch(mut g, mut w, config)?
+            "merge" => merge(mut g, mut w, config)?
+            "cherry-pick" => cherry_pick(mut g, mut w, config)?
+            "checkout" | "switch" => {
+                let to = name(mut w)?
+                if !done(mut w) { fail .NotDrawable }
+                checkout(mut g, diagram_art.sanitized(to, config))?
+            }
+            _ => fail .NotDrawable
+        }
+    }
+    move g
+}
+
+priv fn whole(config: diagram_art.Config, path: str) -> Option<i64> {
+    let .Some(.Number(n)) = config.get(path) else { return .None }
+    let v: Option<i64> = try std.num.parse_i64(n)
+    v
+}
+
+priv fn shown(c: Commit) -> str {
+    let sort = match c.sort {
+        .Normal => "normal"
+        .Reverse => "reverse"
+        .Highlight => "highlight"
+        .Merge => "merge"
+        .CherryPick => "cherry-pick"
+    }
+    let out = "${c.seq} ${c.branch} ${c.id} [$sort]"
+    if !c.message.is_empty() { out.push(" ${c.message}") }
+    if !c.tags.is_empty() { out.push(" tags=${diagram_art.joined(c.tags, ", ")}") }
+    if !c.parents.is_empty() { out.push(" parents=${diagram_art.joined(c.parents, ", ")}") }
+    if c.asked is .Some(a) {
+        let n: u64 = match a {
+            .Normal => 0
+            .Reverse => 1
+            _ => 2
+        }
+        out.push(" customType=$n")
+    }
+    if c.named is .Some(b) { out.push(" customId=$b") }
+    out
+}
+
+/// Where the commands begin, and the direction the header asks for.
+priv fn header(s: view str) -> (u64, str) fails { diagram_art.Refused } {
+    if !s.starts_with("gitGraph") { fail .NotDrawable }
+    let at: u64 = 8
+    if at < s.len() && s.byte(at) != ':' && !s.matches_at(at, "%%") && !std.text.is_whitespace(std.text.decode_char(s, at).c) { fail .NotDrawable }
+    let next = diagram_art.skip_blanks(s, at)
+    if s.matches_at(next, ":") { return (next + 1, "LR") }
+    for way in ["LR", "TB", "BT"] {
+        if !s.matches_at(next, way) { continue }
+        let colon = diagram_art.skip_blanks(s, next + 2)
+        if s.matches_at(colon, ":") { return (colon + 1, way.clone()) }
+    }
+    (at, "LR")
+}
+
+pub fn draw(source: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let s = source.code
+    let start = header(s)?
+    let at = start.0
+    let title = ""
+    let acc_title = ""
+    let acc_descr = ""
+    let lines: Vec<str> = []
+    while at < s.len() {
+        if diagram_art.common_at(s, at)? is .Some(c) {
+            at = c.end
+            match c.field {
+                .Title => title = c.value.clone()
+                .AccTitle => acc_title = c.value.clone()
+                .AccDescr => acc_descr = c.value.clone()
+            }
+            continue
+        }
+        let end = diagram_art.line_end(s, at)
+        let line = diagram_art.trimmed(diagram_art.quoted_comment_cut(s[at..end])).to_owned()
+        if !line.is_empty() { lines.push(move line) }
+        at = std.num.min(end + 1, s.len())
+    }
+    let config = source.config
+    let random: Option<u64> = .None
+    if whole(config, "gitGraph.seed") is .Some(n) {
+        // Mermaid lays the graph out twice, and the second names are shown.
+        if n > 0 { random = run(lines, config, .Some(stepped(n.to_u64())))?.random }
+    }
+    let g = run(lines, config, random)?
+    let here = g.branches[g.current].name.clone()
+    let weight = diagram_art.Weight { items: g.branches.len() + g.warnings.len(), text: here.len() + 10 }
+    for b in g.branches { weight.text += b.name.len() }
+    for w in g.warnings { weight.text += w.len() + 36 }
+    for c in g.commits {
+        if c.replaced { continue }
+        weight.items += 1 + c.tags.len() + c.parents.len()
+        weight.text += c.id.len() + c.message.len() + c.branch.len()
+        for t in c.tags { weight.text += t.len() }
+        for p in c.parents { weight.text += p.len() }
+    }
+    weight.check()?
+    let out = diagram_art.Listing.new()
+    out.raw("gitGraph direction=${start.1} current=$here")
+    out.head(title, acc_title, acc_descr, config)
+    let order: Vec<u64> = []
+    for i in 0..g.branches.len() { order.push(i) }
+    order.sort_by { a, b => g.branches[a].order.cmp(g.branches[b].order) }
+    let names: Vec<str> = []
+    for i in order { names.push(g.branches[i].name.clone()) }
+    out.raw("branches: ${diagram_art.joined(names, ", ")}")
+    for c in g.commits { if !c.replaced { out.say("  - ", "    ", shown(c)) } }
+    if !g.warnings.is_empty() { out.raw("warnings:") }
+    for w in g.warnings { out.say("  - ", "    ", w) }
+    out.finished()
+}

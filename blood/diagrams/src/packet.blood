@@ -1,0 +1,142 @@
+/// Packet diagrams: merman-core's and merman-ascii's `packet.rs`. Copyright (c)
+/// 2026 merman contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.packet
+
+const BITS_PER_ROW: i64 = 32
+const MAX_ROWS: u64 = 10000
+
+/// `12-15: "label"`, `12: "label"` or `+4: "label"`.
+priv struct Field { start: Option<i64> = .None, end: Option<i64> = .None, bits: Option<i64> = .None, label: str = "" }
+
+/// The part of a field that lies in one row.
+@derive(Copy)
+priv struct Part { start: i64, end: i64, bits: i64, field: u64 }
+
+/// Digits without a leading zero.
+priv fn number(s: view str, mut at: u64) -> i64 fails { diagram_art.Refused } {
+    let from = at
+    while at < s.len() && std.text.is_ascii_digit(s.byte(at)) { at += 1 }
+    if at == from || (at > from + 1 && s.byte(from) == '0') { fail .NotDrawable }
+    std.num.parse_i64(s[from..at]) catch { std.Malformed { .. } | std.Overflow { .. } => fail .NotDrawable }
+}
+
+priv fn field_of(s: view str) -> Field fails { diagram_art.Refused } {
+    let f = Field {}
+    let at: u64 = 0
+    if s.starts_with("+") {
+        at = 1
+        at = diagram_art.skip_blanks(s, at)
+        f.bits = .Some(number(s, mut at)?)
+    } else {
+        f.start = .Some(number(s, mut at)?)
+        at = diagram_art.skip_blanks(s, at)
+        if at < s.len() && s.byte(at) == '-' {
+            at += 1
+            at = diagram_art.skip_blanks(s, at)
+            f.end = .Some(number(s, mut at)?)
+        }
+    }
+    let rest = diagram_art.trim_front(s[at..s.len()])
+    if !rest.starts_with(":") { fail .NotDrawable }
+    let text = diagram_art.trimmed(rest[1..rest.len()])
+    let .Some(label) = diagram_art.quoted_at(text, 0) else { fail .NotDrawable }
+    if label.end != text.len() { fail .NotDrawable }
+    f.label = label.text.clone()
+    move f
+}
+
+priv fn bits_per_row(config: diagram_art.Config) -> i64 fails { diagram_art.Refused } {
+    let bits = BITS_PER_ROW
+    if config.get("packet.bitsPerRow") is .Some(.Number(n)) { bits = std.num.parse_i64(n) ?? BITS_PER_ROW }
+    if bits < 1 { fail .NotDrawable }
+    bits
+}
+
+/// The fields laid into rows. Each must start where the last one ended.
+priv fn rows_of(fields: Vec<Field>, bits: i64) -> Vec<Vec<Part>> fails { diagram_art.Refused } {
+    let rows: Vec<Vec<Part>> = []
+    let row: Vec<Part> = []
+    let last: i64 = -1
+    // Where the next row starts, if a number can say it.
+    let edge: Option<i64> = .Some(bits)
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if last == std.i64.MAX { fail .NotDrawable }
+        let start = f.start ?? last + 1
+        if start != last + 1 || (f.end ?? start) < start || (f.bits ?? 1) == 0 { fail .NotDrawable }
+        let width = (f.bits ?? 1) - 1
+        if f.end is .None && start > std.i64.MAX - width { fail .NotDrawable }
+        let end = f.end ?? start + width
+        if start == 0 && end == std.i64.MAX { fail .NotDrawable }
+        last = end
+        let part = Part { start: start, end: end, bits: end - start + 1, field: i }
+        loop {
+            let more: Option<Part> = .None
+            if edge is .Some(e) {
+                if end >= e {
+                    // One bit is lost at each cut, as in Mermaid.
+                    more = .Some(Part { start: e, end: end, bits: end - e, field: i })
+                    part = Part { start: part.start, end: e - 1, bits: e - 1 - part.start, field: i }
+                }
+            }
+            row.push(part)
+            if edge is .Some(e) {
+                if part.end + 1 == e {
+                    if rows.len() >= MAX_ROWS { fail .NotDrawable }
+                    rows.push(std.mem.take(mut row))
+                    edge = if e > std.i64.MAX - bits { .None } else { .Some(e + bits) }
+                }
+            }
+            let .Some(next) = more else { break }
+            part = next
+        }
+    }
+    if !row.is_empty() { rows.push(move row) }
+    rows
+}
+
+pub fn draw(source: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let s = source.code
+    let at: u64 = 0
+    // The first field may stand on the line of the header.
+    for word in ["packet-beta", "packet"] {
+        if at > 0 || !s.starts_with(word) { continue }
+        let rest = s[word.len()..s.len()]
+        if rest.is_empty() || rest.starts_with("%%") || std.text.is_whitespace(std.text.decode_char(rest, 0).c) { at = word.len() }
+    }
+    if at == 0 { fail .NotDrawable }
+    let title = ""
+    let acc_title = ""
+    let acc_descr = ""
+    let fields: Vec<Field> = []
+    while at < s.len() {
+        if diagram_art.common_at(s, at)? is .Some(c) {
+            at = c.end
+            match c.field {
+                .Title => title = c.value.clone()
+                .AccTitle => acc_title = c.value.clone()
+                .AccDescr => acc_descr = c.value.clone()
+            }
+            continue
+        }
+        let end = diagram_art.line_end(s, at)
+        let line = diagram_art.trimmed(diagram_art.quoted_comment_cut(s[at..end]))
+        if !line.is_empty() { fields.push(field_of(line)?) }
+        at = std.num.min(end + 1, s.len())
+    }
+    let rows = rows_of(fields, bits_per_row(source.config)?)?
+    let weight = diagram_art.Weight { items: rows.len() }
+    for row in rows {
+        weight.items += row.len()
+        for part in row { weight.text += fields[part.field].label.len() }
+    }
+    weight.check()?
+    let out = diagram_art.Listing.headed(title, acc_title, acc_descr, source.config)
+    for i in 0..rows.len() {
+        let parts: Vec<str> = []
+        for b in rows[i] { parts.push("[${b.start}..${b.end}] ${fields[b.field].label} (${b.bits} bits)") }
+        let first = "row ${i + 1}: "
+        out.say(first, std.text.repeat(" ", first.len()), diagram_art.joined(parts, " | "))
+    }
+    out.finished()
+}

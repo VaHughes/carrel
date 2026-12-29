@@ -1,0 +1,293 @@
+/// Kanban boards: merman-core's and merman-ascii's `kanban.rs`. Copyright (c)
+/// 2026 merman contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.kanban
+
+/// A column, or a card in one.
+priv struct Node {
+    id: str,
+    level: u64,
+    label: str,
+    /// The column's name, for a card.
+    column: Option<str> = .None,
+    ticket: Option<str> = .None,
+    priority: Option<str> = .None,
+    assigned: Option<str> = .None,
+    icon: Option<str> = .None,
+}
+
+priv struct Board {
+    nodes: Vec<Node> = [],
+    /// Of the columns, the last.
+    last: u64 = 0,
+    /// A node stands further out than the first column.
+    broken: bool = false,
+}
+
+priv fn add(mut b: Board, move node: Node) fails { diagram_art.Refused } {
+    if b.broken { fail .NotDrawable }
+    if !b.nodes.is_empty() {
+        let outer = b.nodes[0].level
+        if node.level < outer { b.broken = true }
+        if node.level != outer { node.column = .Some(b.nodes[b.last].id.clone()) } else { b.last = b.nodes.len() }
+    }
+    b.nodes.push(move node)
+}
+
+/// Where `closing` is, outside quotes.
+priv fn closing_at(s: view str, from: u64, closing: str) -> u64 fails { diagram_art.Refused } {
+    let quoted = false
+    let ticked = false
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        if ticked {
+            if b == '`' && next == '"' {
+                ticked = false
+                i += 1
+            }
+        } else if quoted {
+            if b == '"' { quoted = false }
+        } else if b == '"' {
+            if next == '`' {
+                ticked = true
+                i += 1
+            } else {
+                quoted = true
+            }
+        } else if s.matches_at(i, closing) {
+            return i
+        }
+        i += 1
+    }
+    fail .NotDrawable
+}
+
+priv fn unquoted(s: view str) -> view str {
+    let ticks = s.starts_with("\"`")
+    if !ticks && !s.starts_with("\"") { return s }
+    let skip: u64 = if ticks { 2 } else { 1 }
+    let rest: view str = s[skip..s.len()]
+    let end: str = if ticks { "`\"" } else { "\"" }
+    if rest.ends_with(end) { rest[0..rest.len() - end.len()] } else { rest }
+}
+
+/// `id`, `id[label]` or `[label]`.
+priv fn node_of(level: u64, s: view str, config: diagram_art.Config) -> Node fails { diagram_art.Refused } {
+    let name: u64 = if diagram_art.brackets_at(s) is .Some(_) { 0 } else { diagram_art.name_end(s) }
+    let id: view str = s[0..name]
+    let label: view str = id
+    if name < s.len() {
+        let .Some(pair) = diagram_art.brackets_at(s[name..s.len()]) else { fail .NotDrawable }
+        let start = name + pair.0.len()
+        let end = closing_at(s, start, pair.1)?
+        if !diagram_art.is_blank(s[end + pair.1.len()..s.len()]) { fail .NotDrawable }
+        label = unquoted(s[start..end])
+        if name == 0 { id = label }
+    }
+    Node { id: diagram_art.sanitized(id, config), level: level, label: diagram_art.sanitized(label, config) }
+}
+
+/// Where the `@{` of a node's settings is, if it has any.
+priv fn settings_at(s: view str) -> Option<u64> {
+    if s.find_sub_in(0, s.len(), "@{") is .None { return .None }
+    match try closing_at(s, 0, "@{") {
+        .Ok(i) => .Some(i)
+        .Err(_) => .None
+    }
+}
+
+/// The settings from `from` on, just after the `@{`. They may go on after
+/// `to`, the end of the line without its comment; `at` is the next line's
+/// start, and is moved past the lines that were read.
+priv fn settings_of(s: view str, from: u64, to: u64, mut at: u64) -> str fails { diagram_art.Refused } {
+    let out = ""
+    let quoted = false
+    let i = from
+    let end = to
+    loop {
+        if i >= end {
+            if at >= s.len() { fail .NotDrawable }
+            i = at
+            end = diagram_art.line_end(s, at)
+            at = std.num.min(end + 1, s.len())
+            if quoted {
+                out.push("<br/>")
+                // The white space after a line feed goes, over further lines too.
+                loop {
+                    i += diagram_art.indent_of(s[i..end]).1
+                    if i < end || at >= s.len() { break }
+                    i = at
+                    end = diagram_art.line_end(s, at)
+                    at = std.num.min(end + 1, s.len())
+                }
+            } else {
+                out.push("\n")
+            }
+            continue
+        }
+        let b = s.byte(i)
+        if b == '}' && !quoted {
+            if !diagram_art.is_blank(diagram_art.comment_cut(s[i + 1..end])) { fail .NotDrawable }
+            return out
+        }
+        if b == '"' { quoted = !quoted }
+        let next = i + 1
+        while next < end && s.byte(next) != '"' && s.byte(next) != '}' { next += 1 }
+        out.push(s[i..next])
+        i = next
+    }
+}
+
+/// A value as serde_json writes it, but for text, which stands as it is.
+priv fn shown(v: diagram_art.Value) -> str { if v is .Text(t) { t.clone() } else { json(v) } }
+
+priv fn json(v: diagram_art.Value) -> str {
+    match v {
+        .Text(t) => json_text(t)
+        .List(items) => {
+            let parts: Vec<str> = []
+            for x in items { parts.push(json(x)) }
+            "[${diagram_art.joined(parts, ",")}]"
+        }
+        .Table(fields) => {
+            let parts: Vec<str> = []
+            for f in fields { parts.push("${json_text(f.key)}:${json(f.value)}") }
+            let inside = diagram_art.joined(parts, ",")
+            "{$inside}"
+        }
+        _ => v.shown()
+    }
+}
+
+priv fn json_text(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn set(mut n: Node, v: diagram_art.Value) fails { diagram_art.Refused } {
+    if v.at("shape") is .Some(.Text(name)) {
+        if name != std.text.lower(name) || name.contains("_") { fail .NotDrawable }
+    }
+    if v.at("label") is .Some(.Text(t)) { n.label = t.clone() }
+    if v.at("icon") is .Some(x) { n.icon = .Some(shown(x)) }
+    if v.at("assigned") is .Some(x) { n.assigned = .Some(shown(x)) }
+    if v.at("ticket") is .Some(x) { n.ticket = .Some(shown(x)) }
+    if v.at("priority") is .Some(x) { n.priority = .Some(shown(x)) }
+}
+
+/// Reads the line at `from..end`.
+priv fn statement(s: view str, from: u64, end: u64, mut at: u64, mut b: Board, config: diagram_art.Config) fails { diagram_art.Refused } {
+    let line = diagram_art.trim_back(diagram_art.comment_cut(s[from..end]))
+    if line.is_empty() { return }
+    let indent = diagram_art.indent_of(line)
+    let rest = line[indent.1..line.len()]
+    if diagram_art.opens(rest, "::icon(") {
+        let .Some(close) = rest.find_sub_in(7, rest.len(), ")") else { fail .NotDrawable }
+        if !diagram_art.is_blank(rest[close + 1..rest.len()]) { fail .NotDrawable }
+        let icon = diagram_art.trimmed(rest[7..close])
+        if !icon.is_empty() && !b.nodes.is_empty() { b.nodes[b.nodes.len() - 1].icon = .Some(diagram_art.sanitized(icon, config)) }
+        return
+    }
+    if rest.starts_with(":::") { return }
+    let .Some(open) = settings_at(rest) else {
+        add(mut b, node_of(indent.0, rest, config)?)?
+        return
+    }
+    let start = from + indent.1
+    let raw = settings_of(s, start + open + 2, start + rest.len(), mut at)?
+    let spec = diagram_art.trim_back(rest[0..open])
+    if spec.is_empty() { return }
+    let node = node_of(indent.0, spec, config)?
+    set(mut node, diagram_art.parse_yaml(if raw.contains("\n") { "$raw\n" } else { "{\n$raw\n}" })?)?
+    add(mut b, move node)?
+}
+
+/// `[ticket=.., priority=..]`, of what the card has.
+priv fn notes(n: Node) -> str {
+    let parts: Vec<str> = []
+    if n.ticket is .Some(v) { parts.push("ticket=$v") }
+    if n.priority is .Some(v) { parts.push("priority=$v") }
+    if n.assigned is .Some(v) { parts.push("assigned=$v") }
+    if n.icon is .Some(v) { parts.push("icon=$v") }
+    if parts.is_empty() { "" } else { " [${diagram_art.joined(parts, ", ")}]" }
+}
+
+priv fn len_of(s: Option<str>) -> u64 { if s is .Some(v) { v.len() } else { 0 } }
+
+pub fn draw(source: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let s = source.code
+    let end = diagram_art.line_end(s, 0)
+    let header = diagram_art.trimmed(diagram_art.comment_cut(s[0..end]))
+    let at = std.num.min(end + 1, s.len())
+    let b = Board {}
+    if !diagram_art.opens(header, "kanban") { fail .NotDrawable }
+    if header.len() > 6 {
+        if diagram_art.after_word(header, "kanban") is .None { fail .NotDrawable }
+        statement(s, 6, header.len(), mut at, mut b, source.config)?
+    }
+    while at < s.len() {
+        let from = at
+        let to = diagram_art.line_end(s, at)
+        at = std.num.min(to + 1, s.len())
+        statement(s, from, to, mut at, mut b, source.config)?
+    }
+    // Columns that share a name share their cards: each has all of them.
+    let numbers: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let cards: Vec<Vec<u64>> = []
+    let shared: Vec<u64> = []
+    let columns: Vec<u64> = []
+    for i in 0..b.nodes.len() {
+        let name = b.nodes[i].column ?? b.nodes[i].id
+        let g = numbers.get_cloned(name) ?? cards.len()
+        if g == cards.len() {
+            numbers.insert(name.clone(), g)
+            cards.push([])
+            shared.push(0)
+        }
+        if b.nodes[i].column is .None {
+            columns.push(i)
+            shared[g] += 1
+        } else {
+            cards[g].push(i)
+        }
+    }
+    let weight = diagram_art.Weight { depth: if columns.len() < b.nodes.len() { 1 } else { 0 } }
+    for i in 0..b.nodes.len() {
+        let n = b.nodes[i]
+        let of_card = n.column is .Some(_)
+        let times: u64 = if of_card { shared[numbers.get_cloned(n.column ?? "") ?? 0] } else { 1 }
+        weight.items += times
+        let own = n.id.len() + n.label.len() + len_of(n.ticket)
+        weight.text += times * (own + if of_card { len_of(n.column) + len_of(n.priority) + len_of(n.assigned) + len_of(n.icon) } else { 0 })
+    }
+    weight.check()?
+    let out = diagram_art.Listing.new()
+    for c in columns {
+        out.raw(diagram_art.sanitized(b.nodes[c].label, source.config))
+        let g = numbers.get_cloned(b.nodes[c].id) ?? 0
+        // The model lists the shared cards once for each column, and the
+        // drawing lists what the model does.
+        for _ in 0..shared[g] {
+            for i in cards[g] {
+                let n = b.nodes[i]
+                out.say("  - ", "    ", "${diagram_art.sanitized(n.label, source.config)}${notes(n)}")
+            }
+        }
+    }
+    out.finished()
+}

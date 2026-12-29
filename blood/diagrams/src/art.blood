@@ -13,6 +13,13 @@ pub fn render(src: view str) -> Vec<str> fails { Refused } {
         .Sequence => diagram_art.sequence.draw(s)?
         .Class => diagram_art.class.draw(s)?
         .Er => diagram_art.er.draw(s)?
+        .Journey => diagram_art.journey.draw_journey(s)?
+        .Timeline => diagram_art.journey.draw_timeline(s)?
+        .Packet => diagram_art.packet.draw(s)?
+        .TreeView => diagram_art.tree_view.draw(s)?
+        .Mindmap => diagram_art.mindmap.draw(s)?
+        .Kanban => diagram_art.kanban.draw(s)?
+        .GitGraph => diagram_art.git_graph.draw(s)?
         _ => fail .NotDrawable
     }
     let cells: i64 = 0

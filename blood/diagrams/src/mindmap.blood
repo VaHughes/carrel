@@ -1,0 +1,171 @@
+/// Mind maps: merman-core's `mindmap` and merman-ascii's `mindmap.rs`.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+namespace diagram_art.mindmap
+
+priv struct Node { level: i64, label: str, children: Vec<u64> = [] }
+
+priv struct Map {
+    nodes: Vec<Node> = [],
+    /// From the root to the last node.
+    path: Vec<u64> = [],
+    base: i64 = 0,
+    text: u64 = 0,
+}
+
+/// What a node's text is in while its closing bracket is looked for.
+@derive(Copy, Eq, Show)
+priv enum Inside { Plain, Quotes, QuotedTicks, Ticks }
+
+/// A node whose brackets are still open at the end of the line.
+priv struct Open { from: u64, indent: u64, closing: str, inside: Inside }
+
+@derive(Copy)
+priv enum Found { At(u64), Not(Inside) }
+
+/// Where `closing` is in `s`, outside quotes and backticks.
+priv fn closing_at(s: view str, from: u64, closing: str) -> Found {
+    let now: Inside = .Plain
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        match now {
+            .QuotedTicks => if b == '`' && next == '"' {
+                now = .Plain
+                i += 1
+            }
+            .Quotes => if b == '"' { now = .Plain }
+            .Ticks => if b == '`' { now = .Plain } else if s.matches_at(i, closing) { return .At(i) }
+            .Plain => if b == '"' && next == '`' {
+                now = .QuotedTicks
+                i += 1
+            } else if b == '"' {
+                now = .Quotes
+            } else if b == '`' {
+                now = .Ticks
+            } else if s.matches_at(i, closing) {
+                return .At(i)
+            }
+        }
+        i += 1
+    }
+    .Not(now)
+}
+
+priv fn add(mut m: Map, indent: u64, name: view str, label: view str, markdown: bool, config: diagram_art.Config) fails { diagram_art.Refused } {
+    let first = m.nodes.is_empty()
+    if first { m.base = indent.to_i64() }
+    let level = indent.to_i64() - m.base
+    while !m.path.is_empty() {
+        if m.nodes[m.path[m.path.len() - 1]].level < level { break }
+        m.path.truncate(m.path.len() - 1)
+    }
+    if m.path.is_empty() && !first { fail .NotDrawable }
+    let id = m.nodes.len()
+    if !first { m.nodes[m.path[m.path.len() - 1]].children.push(id) }
+    let shown = if markdown { label.to_owned() } else { diagram_art.sanitized(label, config) }
+    m.text += name.len() + shown.len()
+    m.nodes.push(Node { level: level, label: move shown })
+    m.path.push(id)
+}
+
+/// Reads `s[from..to]`, one node or what decorates the last one. The result is
+/// what is still open.
+priv fn statement(s: view str, from: u64, to: u64, mut m: Map, config: diagram_art.Config) -> Option<Open> fails { diagram_art.Refused } {
+    let line = s[from..to]
+    if diagram_art.is_blank(line) { return .None }
+    let indent = diagram_art.indent_of(line)
+    let whole = diagram_art.trim_back(line[indent.1..line.len()])
+    if diagram_art.opens(whole, "::icon(") {
+        let .Some(close) = whole.find_sub_in(7, whole.len(), ")") else { fail .NotDrawable }
+        if diagram_art.is_blank(whole[7..close]) { fail .NotDrawable }
+        return .None
+    }
+    if whole.starts_with(":::") {
+        if diagram_art.is_blank(whole[3..whole.len()]) { fail .NotDrawable }
+        return .None
+    }
+    let rest = diagram_art.trim_back(diagram_art.comment_cut(whole))
+    if rest.is_empty() { return .None }
+    let name: u64 = if diagram_art.brackets_at(rest) is .Some(_) { 0 } else { diagram_art.name_end(rest) }
+    if name == rest.len() {
+        add(mut m, indent.0, rest, rest, false, config)?
+        return .None
+    }
+    let .Some(pair) = diagram_art.brackets_at(rest[name..rest.len()]) else { fail .NotDrawable }
+    let start = name + pair.0.len()
+    match closing_at(rest, start, pair.1) {
+        .Not(inside) => .Some(Open { from: from, indent: indent.0, closing: pair.1.clone(), inside: inside })
+        .At(end) => {
+            if !diagram_art.is_blank(rest[end + pair.1.len()..rest.len()]) { fail .NotDrawable }
+            let text: view str = rest[start..end]
+            let markdown = text.len() >= 4 && text.starts_with("\"`") && text.ends_with("`\"")
+            if markdown {
+                text = text[2..text.len() - 2]
+            } else if text.len() >= 2 && text.starts_with("\"") && text.ends_with("\"") {
+                text = text[1..text.len() - 1]
+            }
+            let id: view str = if name == 0 { text } else { rest[0..name] }
+            add(mut m, indent.0, id, text, markdown, config)?
+            .None
+        }
+    }
+}
+
+/// Is `line` the start of something else, so that what is open stays so?
+priv fn moves_on(open: Open, line: view str) -> bool {
+    let indent = diagram_art.indent_of(line)
+    let rest = diagram_art.trim_back(line[indent.1..line.len()])
+    if rest.is_empty() || !(open.inside is .Plain) || indent.0 > open.indent { return false }
+    if indent.0 == open.indent && rest.starts_with(open.closing) { return false }
+    let bare = diagram_art.trimmed(diagram_art.comment_cut(rest))
+    if bare.is_empty() { return false }
+    if bare.starts_with(":::") || diagram_art.brackets_at(bare) is .Some(_) { return true }
+    !diagram_art.is_blank(bare[0..diagram_art.name_end(bare)])
+}
+
+priv fn draw_children(m: Map, at: u64, prefix: str, mut out: diagram_art.Listing) {
+    let children = m.nodes[at].children
+    for i in 0..children.len() {
+        let under = out.branch(prefix, i + 1 == children.len(), m.nodes[children[i]].label)
+        draw_children(m, children[i], under, mut out)
+    }
+}
+
+pub fn draw(source: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let s = source.code
+    let end = diagram_art.line_end(s, 0)
+    let header = diagram_art.trimmed(diagram_art.comment_cut(s[0..end]))
+    if !diagram_art.opens(header, "mindmap") { fail .NotDrawable }
+    let m = Map {}
+    let open: Option<Open> = .None
+    if header.len() > 7 {
+        if diagram_art.after_word(header, "mindmap") is .None { fail .NotDrawable }
+        open = statement(s, 7, end, mut m, source.config)?
+    }
+    let at = std.num.min(end + 1, s.len())
+    while at < s.len() {
+        let to = diagram_art.line_end(s, at)
+        let from = at
+        if open is .Some(o) {
+            if moves_on(o, s[at..to]) { fail .NotDrawable }
+            from = o.from
+        }
+        open = statement(s, from, to, mut m, source.config)?
+        at = std.num.min(to + 1, s.len())
+    }
+    if open is .Some(_) { fail .NotDrawable }
+    // What the model repeats for each node and edge is long only for `look`.
+    let parts = std.num.max(m.nodes.len() * 2, 1) - 1
+    let look: u64 = if source.config.text("look") is .Some(t) { t.len() } else { 7 }
+    let deepest: i64 = 0
+    for n in m.nodes { deepest = std.num.max(deepest, n.level) }
+    diagram_art.Weight { items: parts, text: m.text + parts * look, depth: deepest.to_u64() }.check()?
+    let out = diagram_art.Listing.new()
+    if !m.nodes.is_empty() {
+        out.say("", "", m.nodes[0].label)
+        draw_children(m, 0, "", mut out)
+    }
+    out.finished()
+}
