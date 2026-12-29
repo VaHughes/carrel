@@ -49,7 +49,8 @@ fn main() {
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     let data = args.get(2).map(|p| std::fs::read(p).unwrap()).unwrap_or_default();
     if args[1] == "time" {
-        return layout::time(std::str::from_utf8(&data).unwrap());
+        layout::time(std::str::from_utf8(&data).unwrap());
+        return app::time_app(std::str::from_utf8(&data).unwrap());
     }
     if args[1] == "keys" {
         out.write_all(keys::said().as_bytes()).unwrap();

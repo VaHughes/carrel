@@ -573,3 +573,36 @@ fn text(o: &mut String, name: &str, s: Option<&str>) {
 }
 
 fn pane_name(p: Option<Pane>) -> String { p.map_or_else(|| "none".into(), |p| format!("{p:?}")) }
+
+/// What someone waits for, over one document: the best of 15.
+pub fn time_app(src: &str) {
+    let mut a = App::new("t.md".into(), Document::parse(src), 80, 40);
+    let best = |name: &str, a: &mut App, before: &dyn Fn(&mut App), f: &dyn Fn(&mut App)| {
+        let mut best = u128::MAX;
+        for _ in 0..15 {
+            before(a);
+            let t = std::time::Instant::now();
+            f(a);
+            best = best.min(t.elapsed().as_nanos());
+        }
+        println!("{name}: {} us", best as f64 / 1000.0);
+    };
+    let top = |a: &mut App| { app::update(a, A::GoToStart); };
+    let mid = |a: &mut App| { let r = a.layout.total_rows() / 2; app::update(a, A::ScrollTo(r)); };
+    best("resize", &mut a, &|a| { mid(a); a.on_resize(80, 40) }, &|a| a.on_resize(120, 40));
+    best("a row down", &mut a, &mid, &|a| { app::update(a, A::Scroll(carrel::action::Span::Line, 1)); });
+    best("to the end", &mut a, &top, &|a| { app::update(a, A::GoToEnd); });
+    best("a letter of a search", &mut a, &|a| { app::update(a, A::Dismiss); app::update(a, A::SearchOpen(Direction::Forward)); app::update(a, A::SearchKey(SearchKey::Char('t'))); app::update(a, A::SearchKey(SearchKey::Char('h'))); }, &|a| { app::update(a, A::SearchKey(SearchKey::Char('e'))); });
+    app::update(&mut a, A::SearchKey(SearchKey::Accept));
+    best("the next match", &mut a, &|_| {}, &|a| { app::update(a, A::MatchStep(1)); });
+    best("the next block", &mut a, &mid, &|a| { app::update(a, A::BlockStep(1)); });
+    best("fold a section", &mut a, &|a| { app::update(a, A::UnfoldAll); mid(a) }, &|a| { app::update(a, A::FoldToggle); });
+    best("fold all", &mut a, &|a| { app::update(a, A::UnfoldAll); }, &|a| { app::update(a, A::FoldAll); });
+    app::update(&mut a, A::UnfoldAll);
+    best("a bookmark", &mut a, &mid, &|a| { app::update(a, A::MarkToggle); });
+    best("the outline", &mut a, &|a| { app::update(a, A::PaneClose); }, &|a| { app::update(a, A::OutlineToggle); });
+    app::update(&mut a, A::PaneClose);
+    let more = format!("A new first line.\n\n{src}\nAnd a new last one.\n");
+    best("reload", &mut a, &|a| { a.reload_from(src); mid(a); }, &|a| a.reload_from(&more));
+    best("a status row", &mut a, &mid, &|a| { std::hint::black_box(carrel::footer::of(a)); std::hint::black_box((a.permille(), a.minutes_left())); });
+}
