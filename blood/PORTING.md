@@ -1,0 +1,47 @@
+# Porting Carrel to Blood
+
+Goal: the whole project in Blood. The Rust tree is the reference until the
+Blood build matches it; nothing in Rust is deleted before then.
+
+Blood is pre-alpha. This port is written against 0.0.25.
+
+## Rules
+
+1. Behavior comes from the Rust source, read, never guessed. Port a module's
+   tests with it, all of them, and say in the ledger if one could not be.
+2. The invariant holds: positions are `u32` byte offsets into the display text.
+   No row, column or width is stored in `core`, and `core` has `caps: []`.
+3. Prefer a Blood package only where its behavior matches the Rust dependency.
+   Otherwise port the dependency, with its license notice.
+4. Generated tables come from a committed script, never typed by hand.
+5. A module is done when its tests pass, `blood check` is clean and
+   `blood lint` adds no warning. Compare with the Rust output where there is any.
+6. Never weaken or skip a test to get a pass. Record the gap here.
+
+## Blood notes
+
+- `region` is a keyword. Closures are `{ a, b => .. }`, with no types.
+- Closures passed down cannot be stored and cannot name failures.
+- Rust's saturating arithmetic must be written out: `+` and `-` trap.
+- Integer conversions wrap silently, so clamp first.
+
+## Ledger
+
+| Rust | Blood | State |
+|---|---|---|
+| `core/position.rs` | `core/src/position.blood` | done |
+| `core/hidden.rs` | `core/src/hidden.blood` | done, all tests |
+| `core/layout/pack.rs` | `core/src/layout_pack.blood` | done, all tests |
+| `pulldown-cmark` | `cmark/` | to do: `md` gives no inline offsets |
+| `core/layout/units.rs`, `mod.rs`, UAX #14 | `core/src/layout_*.blood` | to do |
+| `core/hyphen` | `hyphen/` | to do |
+| `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | to do |
+| `core/math.rs`, `pulldown-latex` | `latex/` | to do |
+| `core/document.rs`, `html.rs` | | needs `cmark`, `latex` |
+| `core/search.rs`, `source_filter.rs` | | needs `document` |
+| `core/highlight.rs` (syntect) | | to do; `syntax` covers ten languages |
+| `carrel-state` | | to do |
+| `carrel` (terminal) | | to do |
+| Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
+| `carrel-gtk` | | to do |
+| packaging, CI | | to do |

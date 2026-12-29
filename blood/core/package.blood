@@ -1,0 +1,8 @@
+Package {
+    name: "carrel_core"
+    caps: []
+    deps: [
+        Dep { name: "regex", source: .Blood, caps: [] }
+        Dep { name: "md", source: .Blood, caps: [] }
+    ]
+}
