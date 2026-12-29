@@ -395,7 +395,8 @@ priv fn above_break(doc: carrel_core.Document, node: carrel_core.Node, rows: [Ro
     if last == 0 { return i }
     let next = if i < content { rows[i].doc.start } else { node.doc.end }
     let to = std.num.max(next, anchor).to_u64()
-    if to > doc.text.len() { return i }
+    // An anchor inside a character has no row but the one it falls in.
+    if to > doc.text.len() || !doc.text.is_char_boundary(anchor.to_u64()) { return i }
     if std.text.find_byte_in(doc.text, anchor.to_u64(), to, '\n') < to { last - 1 } else { i }
 }
 

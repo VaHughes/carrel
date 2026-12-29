@@ -1,0 +1,185 @@
+/// What a layout and a view of a document say, for tools/app-oracle to compare
+/// with the Rust's answer to the same dice, and for the golden tests.
+///
+/// For six pages: each block's first row, height and rows, a table's rows seen
+/// through a window, bytes and rows turned into each other, and a view that is
+/// brought from page to page and moved about. Then the interface's own text.
+namespace carrel.oracle
+
+/// xorshift64, the same on both sides.
+@derive(Copy)
+struct Dice { s: u64 }
+fn Dice.roll(mut d: Dice, n: u64) -> u64 {
+    d.s ^= d.s << 13
+    d.s ^= d.s >> 7
+    d.s ^= d.s << 17
+    (d.s >> 11) % n
+}
+fn Dice.small(mut d: Dice, n: u64) -> u16 { d.roll(n).to_u16() }
+
+fn quoted(mut o: str, s: str) {
+    o.push("\"")
+    for b in std.bytes.of_str(s) {
+        if b >= 0x20 && b < 0x7f && b != '"' && b != '\\' { o.push_byte(b) } else { o.push("\\x${std.text.fmt_hex_u64(b.to_u64(), 2)}") }
+    }
+    o.push("\"")
+}
+
+fn hash(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(s) { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    h
+}
+
+fn blk(i: u64) -> carrel_core.BlockIdx { carrel_core.BlockIdx { raw: i.to_u32() } }
+
+fn say_row(mut o: str, r: carrel.layout.Row) {
+    o.push(" ${r.doc.start}-${r.doc.end}i${r.indent}")
+    match r.kind {
+        .Decoration => o.push("d"),
+        .Text { first_in_block, continued, hyphen, split } => {
+            if first_in_block { o.push("f") }
+            if continued { o.push("c") }
+            if hyphen { o.push("h") }
+            if split { o.push("s") }
+        },
+    }
+}
+
+fn some_layout(mut o: str, doc: carrel_core.Document, mut words: hyphen.Hyphenators, mut dice: Dice) -> carrel.layout.Layout {
+    let width = 1 + (if dice.roll(2) == 0 { dice.small(40) } else { dice.small(200) })
+    let which = dice.roll(3)
+    let language: hyphen.Hyphenation = if which == 0 { .Off } else if which == 1 { doc.hyphenation() } else { .English }
+    if dice.roll(5) == 0 {
+        let k = dice.roll(3)
+        let division: carrel_core.layout.Division = if k == 0 { .Fill } else if k == 1 { .Overwide } else { .Never }
+        o.push("linear $width $k\n")
+        return carrel.layout.Layout.build(doc, mut words, carrel.layout.Page.linear(width, language, division), Map.new(), Set.new())
+    }
+    let measure = if dice.roll(2) == 0 { width } else { std.num.min(width, 10 + dice.small(90)) }
+    let wrap = dice.roll(3) == 0
+    let hidden: Set<carrel_core.BlockIdx> = Set.new()
+    if dice.roll(3) == 0 {
+        for i in 0..doc.block_count() { if dice.roll(4) == 0 { let _ = hidden.insert(blk(i)) } }
+    }
+    let drawn: Map<carrel_core.BlockIdx, u32> = Map.new()
+    if dice.roll(2) == 0 {
+        for i in 0..doc.block_count() {
+            if doc.node_for_block(blk(i)).kind is .Image(_) | .CodeBlock(_) | .Math {
+                if dice.roll(2) == 0 { drawn.insert(blk(i), dice.roll(40).to_u32()) }
+            }
+        }
+    }
+    o.push("page $width $measure ${if wrap { "1" } else { "0" }} hidden ${hidden.len()} drawn ${drawn.len()}\n")
+    let page = carrel.layout.Page { width: width, measure: measure, wrap_tables: wrap, language: language }
+    carrel.layout.Layout.build(doc, mut words, page, move drawn, hidden)
+}
+
+fn say_view(mut o: str, v: carrel.view.ViewState) {
+    o.push("${v.anchor}${if v.affinity == .Left { "l" } else { "r" }}${v.scroll_row} ")
+}
+
+fn say_blocks(mut o: str, doc: carrel_core.Document, l: carrel.layout.Layout, mut words: hyphen.Hyphenators, mut dice: Dice) {
+    let rows: Vec<carrel.layout.Row> = []
+    for i in 0..doc.block_count() {
+        let b = blk(i)
+        o.push("${l.row_start(b)} ${l.height(b)} ${l.content_height(doc, b)}:")
+        if l.height(b) > 0 {
+            l.rows_for(doc, mut words, b, mut rows)
+            for r in rows { say_row(mut o, r) }
+        }
+        o.push("\n")
+        if l.height(b) > 0 && doc.node_for_block(b).kind is .Table { .. } {
+            for r in rows {
+                let offset = dice.roll(60).to_u32()
+                say_row(mut o, carrel.layout.clipped_row(doc, r, offset, dice.small(90)))
+            }
+            o.push(" w${carrel.layout.table_columns(doc.block_text(b))}\n")
+        }
+    }
+}
+
+fn say_places(mut o: str, doc: carrel_core.Document, l: carrel.layout.Layout, mut words: hyphen.Hyphenators, mut dice: Dice) {
+    let total = l.total_rows().to_u64()
+    let high = l.max_scroll(dice.small(60))
+    o.push("total $total $high b${l.block_at_row(dice.roll(total + 3).to_u32()).raw}\n")
+    if doc.block_count() == 0 { return }
+    let rows: Vec<carrel.layout.Row> = []
+    for _ in 0..12 {
+        let at = dice.roll(doc.text.len() + 2).to_u32()
+        let b = carrel.view.anchor_block(doc, at)
+        o.push("@$at b${b.raw}")
+        let left = l.visual_row_of(doc, mut words, b, at, .Left)
+        o.push(" $left ${carrel.view.row_of(doc, l, mut words, at, .Left)}")
+        let right = l.visual_row_of(doc, mut words, b, at, .Right)
+        o.push(" $right ${carrel.view.row_of(doc, l, mut words, at, .Right)}")
+        let row = dice.roll(total + 2).to_u32()
+        match carrel.view.row_anchor(doc, l, mut words, row) { .Some(a) => o.push(" #$row $a"), .None => o.push(" #$row -") }
+        let w = blk(dice.roll(doc.block_count()))
+        if l.height(w) > 0 {
+            let from = dice.roll(l.height(w).to_u64()).to_u32()
+            let base = l.rows_window(doc, mut words, w, from, 1 + dice.roll(50).to_u32(), mut rows)
+            o.push(" window ${w.raw} $from $base ${rows.len()}")
+            if (from - base).to_u64() < rows.len() { say_row(mut o, rows[(from - base).to_u64()]) }
+        }
+        o.push("\n")
+    }
+}
+
+fn say_moves(mut o: str, mut v: carrel.view.ViewState, doc: carrel_core.Document, l: carrel.layout.Layout, mut words: hyphen.Hyphenators, mut dice: Dice) {
+    let h = 1 + dice.small(60)
+    v.restore(doc, l, mut words, h)
+    say_view(mut o, v)
+    for _ in 0..8 {
+        let k = dice.roll(5)
+        if k == 0 { v.scroll_to(doc, l, mut words, dice.roll(l.total_rows().to_u64() + 5).to_u32(), h) }
+        if k == 1 { v.scroll_by(doc, l, mut words, dice.roll(41).to_i32() - 20, h) }
+        if k == 2 && doc.block_count() > 0 {
+            let byte = dice.roll(doc.text.len() + 1).to_u32()
+            let w = dice.roll(3)
+            let place: carrel_state.intent.Where = if w == 0 { .Top } else if w == 1 { .Middle } else { .Bottom }
+            v.reveal(doc, l, mut words, byte, h, place)
+        }
+        if k == 3 { v.restore(doc, l, mut words, h) }
+        if k == 4 { v.set_anchor(dice.roll(doc.text.len() + 1).to_u32()) }
+        say_view(mut o, v)
+    }
+    o.push("\n")
+}
+
+fn say_ui(mut o: str, text: str, mut dice: Dice) {
+    let w = dice.small(60)
+    for line in carrel.layout.wrap_ui_text(text, w) { quoted(mut o, line) }
+    o.push("/")
+    quoted(mut o, carrel.layout.tail_text(text, w))
+    quoted(mut o, carrel.layout.head_text(text, w))
+    for line in carrel.layout.setting_lines("Text width", text, w) { quoted(mut o, line) }
+    let cols = dice.small(130)
+    let rows = dice.small(40)
+    let wide = dice.small(100)
+    let p = carrel.layout.panel_size(cols, rows, wide, dice.small(50))
+    o.push(" ${p.cols} ${p.rows}\n")
+}
+
+fn layout(src: str, mut words: hyphen.Hyphenators) -> str {
+    let o = ""
+    let doc = carrel_core.Document.parse(src)
+    let dice = Dice { s: src.len() * 0x9e3779b9 + 77 }
+    let v = carrel.view.ViewState.new()
+    for _ in 0..6 {
+        let l = some_layout(mut o, doc, mut words, mut dice)
+        say_blocks(mut o, doc, l, mut words, mut dice)
+        say_places(mut o, doc, l, mut words, mut dice)
+        say_moves(mut o, mut v, doc, l, mut words, mut dice)
+    }
+    for i in 0..std.num.min(doc.block_count(), 12) {
+        let text = doc.block_text(blk(i))
+        say_ui(mut o, text[..text.floor_char_boundary(std.num.min(text.len(), 300))], mut dice)
+    }
+    o
+}
+
+fn said(mode: str, src: str, mut words: hyphen.Hyphenators) -> str {
+    if mode == "layout" { return layout(src, mut words) }
+    ""
+}

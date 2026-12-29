@@ -1,0 +1,321 @@
+/// Every key and every pair of keys through every map, the tables beside them,
+/// and the scrollbar, for tools/app-oracle.
+namespace carrel.oracle
+
+/// Actions by the order they first came in, 1 for the first, 0 for none. What
+/// each number is, is written at the end.
+struct Seen { list: Vec<carrel.Action> }
+fn Seen.id(mut s: Seen, a: Option<carrel.Action>) -> u64 {
+    let .Some(one) = a else { return 0 }
+    for i in 0..s.list.len() { if s.list[i] == one { return i + 1 } }
+    s.list.push(one)
+    s.list.len()
+}
+
+fn presses() -> Vec<carrel.keys.Press> {
+    let keys: Vec<term.Key> = []
+    for c in 0x20u32..0x7f { keys.push(.Char(c)) }
+    for c in "éßж→".chars() { keys.push(.Char(c)) }
+    let named: [term.Key] = [
+        .Enter, .Esc, .Tab, .BackTab, .Backspace, .Insert, .Delete, .Left, .Right, .Up, .Down,
+        .Home, .End, .PageUp, .PageDown, .F(1), .F(2), .F(3), .F(12),
+    ]
+    for k in named { keys.push(k) }
+    let v: Vec<carrel.keys.Press> = []
+    let mods: [u8] = [0, 1, 2, 4, 3, 5, 6, 7, 8]
+    for m in mods { for k in keys { v.push(carrel.keys.Press.new(k, term.Mods { bits: m })) } }
+    v
+}
+
+const STATEFUL: u64 = 5
+fn press(mut k: carrel.keys.Keys, map: u64, p: carrel.keys.Press) -> Option<carrel.Action> {
+    match map {
+        0 => k.map(p, false),
+        1 => k.map_home(p, .Filter),
+        2 => k.map_home(p, .Normal),
+        3 => k.map_home(p, .Picker),
+        4 => k.map_home(p, .Search),
+        5 => k.map(p, true),
+        6 => carrel.keys.map_notes(p, false),
+        7 => carrel.keys.map_notes(p, true),
+        8 => carrel.keys.map_lightbox(p),
+        9 => carrel.keys.map_help(p),
+        10 => carrel.keys.map_backlinks(p),
+        11 => carrel.keys.map_forward(p),
+        12 => carrel.keys.map_marks(p),
+        13 => carrel.keys.map_info(p),
+        14 => carrel.keys.map_settings(p),
+        15 => carrel.keys.map_outline(p),
+        _ => carrel.keys.map_menu(p),
+    }
+}
+
+fn say_pairs(mut o: str, mut seen: Seen, all: [carrel.keys.Press]) {
+    for map in 0..17u64 {
+        for i in 0..all.len {
+            let k = carrel.keys.Keys.new()
+            let h = (0xcbf29ce484222325u64 ^ seen.id(press(mut k, map, all[i]))).wrapping_mul(0x100000001b3)
+            if map < STATEFUL {
+                for b in all {
+                    k.reset()
+                    let _ = press(mut k, map, all[i])
+                    h = (h ^ seen.id(press(mut k, map, b))).wrapping_mul(0x100000001b3)
+                }
+            }
+            o.push("map $map key $i ${std.text.fmt_hex_u64(h, 16)}\n")
+        }
+    }
+}
+
+fn say_runs(mut o: str, mut seen: Seen, all: [carrel.keys.Press]) {
+    for lead in ["10", "007", "99999999999999", "2147483648", "4g", "4z", "g1", "3\x1b", "12G", "5j", "5q", "gg", "zz"] {
+        for b in all {
+            let k = carrel.keys.Keys.new()
+            for c in lead.chars() {
+                let key: term.Key = if c == 27 { .Esc } else { .Char(c) }
+                let _ = k.map(carrel.keys.Press.plain(key), false)
+            }
+            o.push("${seen.id(k.map(b, false))} ")
+            o.push("${seen.id(k.map(carrel.keys.Press.plain(.Char('j')), false))} ")
+            k.reset()
+            o.push("${seen.id(k.map(b, false))} ")
+        }
+        o.push("\n")
+    }
+}
+
+fn say_found(mut o: str, table: [carrel.keymap.HelpRow], filter: str) {
+    o.push(" [")
+    let found = carrel.keymap.help_matching(table, filter)
+    for n in 0..found.len() { o.push(if n > 0 { ", ${found[n]}" } else { "${found[n]}" }) }
+    o.push("]")
+}
+
+fn say_help(mut o: str, mut seen: Seen, table: [carrel.keymap.HelpRow], home: bool) {
+    for row in table {
+        quoted(mut o, row.keys)
+        quoted(mut o, row.what)
+        o.push(" ${seen.id(row.runs)}")
+        o.push(" ${seen.id(carrel.keys.help_row_action(row.keys, home))}")
+        let words = std.text.split_whitespace(row.keys)
+        for w in std.text.split_whitespace(row.what) { words.push(w.clone()) }
+        for word in words {
+            o.push(" ${seen.id(carrel.keys.help_row_action(word, false))}")
+            o.push(" ${seen.id(carrel.keys.help_row_action(word, true))}")
+            for end in 1..word.len() + 1 {
+                if !word.is_char_boundary(end) { continue }
+                say_found(mut o, table, word[..end])
+                say_found(mut o, table, " ${std.text.upper(word[..end])} ${row.keys}")
+            }
+        }
+        o.push("\n")
+    }
+}
+
+fn say_hints(mut o: str, mut seen: Seen, table: [carrel.keymap.Hint]) {
+    for h in table {
+        quoted(mut o, h.key)
+        quoted(mut o, h.label)
+        o.push(" ${seen.id(h.click)}")
+        let up: Option<carrel.Action> = match h.click { .Some(a) => carrel.keymap.upward(a), .None => .None }
+        o.push(" ${seen.id(up)} ")
+    }
+    o.push("\n")
+}
+
+/// Each intent once, in the order of `witness` in action_tests.blood.
+fn one_of_each() -> Vec<carrel_state.intent.Intent> {
+    let all: [carrel_state.intent.Intent] = [
+        .Scroll(.Page, -2),
+        .GoToStart,
+        .GoToEnd,
+        .BlockStep(-2),
+        .Recenter(.Bottom),
+        .AutoToggle,
+        .FollowToggle,
+        .FocusToggle,
+        .InfoToggle,
+        .TableToggle,
+        .TableScroll { block: .None, delta: -1 },
+        .RenderedToggle,
+        .HelpToggle,
+        .SettingsToggle,
+        .SearchOpen(.Backward),
+        .SearchKey(.Char(std.text.Char('x'))),
+        .MatchStep(-2),
+        .FoldToggle,
+        .FoldAll,
+        .UnfoldAll,
+        .FoldAt(7),
+        .OutlineToggle,
+        .OutlineMove(-2),
+        .OutlineKey(.Char(std.text.Char('x'))),
+        .OutlineJump,
+        .OutlineJumpAt(7),
+        .OutlineJumpTo(carrel_core.BlockIdx { raw: 4 }),
+        .CrumbJump(carrel_core.NodeId { raw: 5 }),
+        .LinkStep(-2),
+        .LinkFollow,
+        .LinkOpen(7),
+        .LinkCopy,
+        .Back,
+        .Forward,
+        .BackTo(7),
+        .BacklinksToggle,
+        .BacklinksMove(-2),
+        .BacklinksOpen,
+        .BacklinksOpenAt(7),
+        .ForwardToggle,
+        .ForwardMove(-2),
+        .ForwardOpen,
+        .ForwardOpenAt(7),
+        .FootnoteJump,
+        .FootnoteJumpAt(7),
+        .SiblingOpen,
+        .ImageOpen(.Some(carrel_core.BlockIdx { raw: 4 })),
+        .ImageStep(-2),
+        .SelectAnchor((3, 9)),
+        .SelectDrag((3, 9)),
+        .SelectRelease,
+        .SelectWord(7),
+        .SelectBlock(7),
+        .YankBlock,
+        .YankBlockAt(carrel_core.BlockIdx { raw: 4 }),
+        .CodeStep(-2),
+        .CopyRef(7),
+        .CopySection(7),
+        .CopyQuote,
+        .TaskStep(-2),
+        .TaskOpen,
+        .ChangeStep(-2),
+        .MarkToggle,
+        .MarkNext,
+        .MarkListToggle,
+        .MarkListMove(-2),
+        .MarkListJump,
+        .MarkListJumpAt(7),
+        .HighlightAdd,
+        .HighlightAt(7),
+        .NoteAt(7),
+        .NoteEdit,
+        .NotesToggle,
+        .NoteMove(-2),
+        .NoteSelect(7),
+        .NoteJump,
+        .NoteNext,
+        .NoteDelete,
+        .NotesExport,
+        .NotesCopy,
+        .NoteInput(.Save),
+        .Dismiss,
+        .CloseFile,
+        .GoHome,
+        .Quit,
+        .HomeMove(-2),
+        .HomePage(-2),
+        .HomeSelect(3),
+        .HomeGo(.Last),
+        .HomeOpen,
+        .HomeKey(.Char(std.text.Char('x'))),
+        .HomeNormalMode,
+        .HomeFilterMode,
+        .HomeSearchMode,
+        .HomeOpenResults,
+        .HomeTags,
+        .HomeOpenTags,
+        .TagOpen(7),
+        .HomeSort,
+        .HomeUp,
+        .HomeCrumb(3),
+        .HomeResume(3),
+        .WelcomeOpen,
+        .PickerOpen,
+        .PickerSelect(3),
+        .PickerChoose,
+        .PickerCancel,
+        .PickerDescend,
+        .PickerUp,
+        .ImageAllow(carrel_core.BlockIdx { raw: 4 }, 7),
+    ]
+    all.to_vec()
+}
+
+fn say_actions(mut o: str, mut seen: Seen) {
+    let every: Vec<carrel.Action> = []
+    for i in one_of_each() { every.push(.Do(i)) }
+    let own: [carrel.Action] = [
+        .GoToRow(3), .ThemeCycle, .HintsToggle, .BreadcrumbToggle, .FootnotePeek { at: (1, 2), byte: 3 },
+        .PeekGo, .PeekScroll(2), .AutoTick, .DragScroll((1, 2)), .HelpKey(.Clear), .HelpRun(1),
+        .ScrollTo(1), .Hover((1, 2)), .MenuOpen { at: (1, 2), byte: .None }, .MenuMove(1), .MenuHover(1),
+        .MenuChoose, .MenuPick(1), .MenuClose, .Absorb, .PaneClose, .MeasureStep(1), .SettingsMove(1),
+        .SettingsAdjust(1), .SettingsPickAt(1), .Do(.TableScroll { block: .None, delta: 1 }),
+    ]
+    for a in own { every.push(a) }
+    for a in every {
+        o.push("${seen.id(.Some(a))}")
+        o.push(" ${seen.id(carrel.keymap.upward(a))} ${a.is_backdrop()} ")
+        let keys = carrel.keymap.accel(a)
+        let shown = keys ?? "-"
+        let first = carrel.keymap.first(shown)
+        quoted(mut o, shown)
+        quoted(mut o, first)
+        o.push(" ${keys is .Some(_) && carrel.keymap.menu_takes(first)}\n")
+    }
+}
+
+fn say_bar(mut o: str) {
+    let dice = Dice { s: 20260101 }
+    for i in 0..200000u32 {
+        let h = dice.small(120)
+        let total = dice.roll(if i % 2 == 0 { 300 } else { 4000000000 }).to_u32()
+        let (top, len) = carrel.keys.thumb_geometry(h, total, dice.roll(total.to_u64() + 9).to_u32())
+        let y = dice.small(130)
+        let max = if total > h.to_u32() { total - h.to_u32() } else { 0 }
+        let d = carrel.keys.drag_target(y, dice.small(9), h, total, max)
+        o.push("$top $len $d${if i % 10 == 9 { "\n" } else { " " }}")
+    }
+}
+
+/// All of it but what the numbers of the actions stand for.
+fn keys_numbered(mut o: str, mut seen: Seen) {
+    let all = presses()
+    say_pairs(mut o, mut seen, all)
+    say_runs(mut o, mut seen, all)
+    say_help(mut o, mut seen, carrel.keymap.READER_HELP[..], false)
+    say_help(mut o, mut seen, carrel.keymap.HOME_HELP[..], true)
+    say_hints(mut o, mut seen, carrel.keymap.HINT_READING[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_SEARCH_TYPING[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_STREAMING[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_FOLLOWING[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_AUTO[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_MATCHES[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_LINK[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_OUTLINE[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_SETTINGS[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_MARKS[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_BACKLINKS[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_FORWARD[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_INFO[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_NOTES[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_NOTE_DRAFT[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_PEEK[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_PEEK_FITS[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_LIGHTBOX[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_MENU[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_HELP[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_HOME_BROWSE[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_HOME_FILTER[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_HOME_SEARCH[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_FIRST_RUN[..])
+    say_hints(mut o, mut seen, carrel.keymap.HINT_HOME_PICKER[..])
+    say_actions(mut o, mut seen)
+    say_bar(mut o)
+}
+
+fn keys() -> str {
+    let o = ""
+    let seen = Seen { list: [] }
+    keys_numbered(mut o, mut seen)
+    for a in seen.list { o.push("= $a\n") }
+    o
+}

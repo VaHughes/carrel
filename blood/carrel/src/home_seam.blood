@@ -1,0 +1,16 @@
+/// SEAM: what the files ported before `home.rs` need of it. `home.blood` takes
+/// these over and deletes this file.
+namespace carrel.home
+
+/// What typing means on the file list.
+@derive(Copy, Eq, Show)
+pub enum HomeMode {
+    /// Letters narrow the list by name.
+    Filter,
+    /// Letters are commands.
+    Normal,
+    /// Letters type into the folder chooser's path.
+    Picker,
+    /// Letters type a search of every listed file's text.
+    Search,
+}

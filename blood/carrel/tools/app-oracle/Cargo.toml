@@ -1,0 +1,13 @@
+# Built by run.sh in a scratch copy: it reads the repo's crates and writes
+# nothing beside them.
+[package]
+name = "appdump"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+carrel = { path = "REPO/crates/carrel" }
+carrel-core = { path = "REPO/crates/carrel-core" }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+
+[workspace]

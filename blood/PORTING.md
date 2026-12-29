@@ -281,7 +281,8 @@ things and lends them down, and nothing below it keeps a view of another's.
 - `layout.Row` is the core's row with `kind`, which can also be `Decoration`.
 - Seams. A pure file that wants a piece of `App` takes that piece: `setting_lines`
   takes a label and a value, not a `SettingsRow`. Where that will not do, the
-  type stands in `seams.blood`, marked with the file that is to take it over.
+  type stands in `home_seam.blood` or `app_seam.blood`, which `home.blood` and
+  `app.blood` take over and delete.
 
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
@@ -344,6 +345,9 @@ things and lends them down, and nothing below it keeps a view of another's.
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
 | `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |
 | `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
+| `carrel/layout.rs` | `carrel/src/layout{,_tables,_ui}.blood` | done, all tests |
+| `carrel/view.rs`, `action.rs` | `carrel/src/{view,action}.blood` | done, all tests |
+| `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests; those of `main.rs`'s `key_action` press the same tables with `App` in each state, and wait for it |
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
 | `carrel-gtk` | | to do |

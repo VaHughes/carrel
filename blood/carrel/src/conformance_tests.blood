@@ -1,5 +1,5 @@
-// Written by blood/carrel/tools/app-oracle/golden.py from
-// crates/carrel/tests/corpus/conformance.md. Do not edit.
+/// The Rust tests' corpus/conformance.md, copied by
+/// blood/carrel/tools/app-oracle/golden.py. Do not edit.
 namespace carrel
 
 const CONFORMANCE: str = r##"---

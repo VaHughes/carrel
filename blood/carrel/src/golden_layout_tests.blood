@@ -1,0 +1,305 @@
+/// Written by blood/carrel/tools/app-oracle/golden.py from the Rust's answers.
+/// Do not edit.
+///
+/// Each case is a document and the hash of all that oracle_layout_tests.blood says
+/// of it.
+namespace carrel.oracle
+
+priv fn layout_agrees(src: str, want: str) {
+    let words = hyphen.Hyphenators.new()
+    assert "$src: ${std.text.fmt_hex_u64(hash(said("layout", src, mut words)), 16)}" == "$src: $want"
+}
+
+test "layout of paragraphs and breaks matches the Rust" {
+    layout_agrees("", "0226cffa5ca0f842")
+    layout_agrees("\n\n", "8b280f9bf31c6ac3")
+    layout_agrees("one\ntwo\n\nthree\n", "1ce4c1f2f9b25baf")
+    layout_agrees("a  \nb\\\nc<br>d\n", "b1e895fa3e6a9e9e")
+    layout_agrees("a\r\nb\r\rc\r\n", "d7633b5d3a773096")
+    layout_agrees("a\tb\tc\n\td\n", "2dc4b7b368e8a0e3")
+    layout_agrees("\u{feff}x\n", "2d140c951e5d828f")
+    layout_agrees("caf\u{e9} \u{4e2d}\u{6587} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} e\u{301}\n", "40c4734e80489ac4")
+    layout_agrees("a\u{0}b\n", "2eea486d515ba436")
+    layout_agrees("a\u{200b}b \u{ad}c\u{2028}d\u{fff9}e\n", "9a5f453d5f4cc409")
+}
+
+test "layout of headings matches the Rust" {
+    layout_agrees("# A\n\ntext\n\n## B\n\n### B\n\n# A\n", "40905855184c8df6")
+    layout_agrees("Setext\n===\n\nTwo\n---\n", "9c4327272136013f")
+    layout_agrees("# \n", "d840d8e24019b4ad")
+    layout_agrees("#\n\n###### six ######\n", "6bb4e33c621899f0")
+    layout_agrees("# `c` *e* [l](u) $$x^2$$\n", "db21bf146bfc0800")
+    layout_agrees("# 1.2 Caf\u{e9} & Co. -- _x_\n\n[go](#12-caf\u{e9}--co----x)\n", "b00a8670d9c24938")
+    layout_agrees("> # quoted\n\n- # in an item\n", "ec79604ed64f68fc")
+    layout_agrees("# a\n## b\n#### c\n## d\n# e\n", "5c5a94ba873a8c46")
+}
+
+test "layout of inline styles matches the Rust" {
+    layout_agrees("*a* **b** ***c*** ~~d~~ `e` _f_ __g__\n", "c985ba9d193d35e7")
+    layout_agrees("**a *b* c** ~~*d*~~\n", "373da8364223ee93")
+    layout_agrees("x^2^ H~2~O a^b c^ ~d\n", "9a0b320fee01ba50")
+    layout_agrees("`x^2^` ``a`b``\n", "e20bd1540795ad73")
+    layout_agrees("\"quoted\" 'it' don't -- --- ... \\-- \\\"\n", "050ae2e191ed77d4")
+    layout_agrees("&amp; &lt; &copy; &#35;x &#0; &NotEqualTilde;\n", "bac052c0399281df")
+    layout_agrees("\\*a\\* \\# \\[x\\]\n", "85c4c329aab9d240")
+    layout_agrees("<kbd>Ctrl</kbd>+<b>C</b> x<sup>2</sup>\n", "9671162614365b21")
+}
+
+test "layout of links and addresses matches the Rust" {
+    layout_agrees("[a](u) [b](u \"t\") [c][r] [r] [r][]\n\n[r]: /x 'y'\n", "93e4950498d25459")
+    layout_agrees("<https://a.b/c> <me@x.org>\n", "98c60c8b5ae7d5c9")
+    layout_agrees("see https://x.example/a--b. and www.example.com/x_(y), ok\n", "624782e6e4a889ae")
+    layout_agrees("https://a.b/c?d=e&amp;f=\"g\" (http://q.r/s)\n", "7a645c9c9bca7663")
+    layout_agrees("**https://a.b/c** `https://a.b`\n", "21024961d027d4c0")
+    layout_agrees("[https://a.b](https://c.d)\n", "806ecba68a317b03")
+    layout_agrees("xhttps://a.b www. http:// www.a\n", "8fa4053159e6863a")
+    layout_agrees("[a [b](c) d](e)\n", "c19e566aff5e792f")
+    layout_agrees("[a](<b c>) [a](b(c)d) [a](javascript:x)\n", "a41900b2a68f89f7")
+}
+
+test "layout of wikilinks matches the Rust" {
+    layout_agrees("[[Page]] [[Page|label]] [[a#b]] [[a b]]\n", "c70b95bc81f60a11")
+    layout_agrees("[[x|]] abc\n", "8ee78f83d6db232c")
+    layout_agrees("[[]] [[|]] [[a\n", "ae1ec6fc33c02b0a")
+    layout_agrees("`[[x]]` ![[pic.png]]\n", "4f0b7f97eef586c1")
+    layout_agrees("| [[a\\|b]] | c |\n|---|---|\n", "28ec82a87dd7e122")
+    layout_agrees("[[x|]]\n[[x|]]\n[word#\n", "acdf27a3ef4ae15a")
+    layout_agrees("*[[x|y]]* **[[z]]**\n", "029ffcad0cebf207")
+}
+
+test "layout of tags matches the Rust" {
+    layout_agrees("#tag and #a/b, not#this #1 #1a\n", "04217c7c8d5ddc06")
+    layout_agrees("# head #tag\n\n\\#no `#no` #yes.\n", "e4a2f5cf3718671c")
+    layout_agrees("#caf\u{e9} #\u{4e2d}\u{6587} #e\u{301}x\n", "8a59ae69cfa88853")
+    layout_agrees("(#a) [#b](u) #c-d_e #f#g\n", "0f69386f2a833ae7")
+    layout_agrees("#1e1e2e #fff #ffg #-x #x-\n", "55f3917621982b74")
+    layout_agrees("https://a.b#c #d\n", "f1f3906e56849056")
+}
+
+test "layout of lists matches the Rust" {
+    layout_agrees("- a\n- b\n  - c\n    1. d\n    2. e\n", "4b59e53a849349d9")
+    layout_agrees("9. a\n10. b\n11. c\n", "ddc2b1493d84953b")
+    layout_agrees("- [ ] a\n- [x] b\n  - [X] c\n", "3c1bee6e3b0ac020")
+    layout_agrees("- a\n\n  b\n\n- c\n", "a600d692e9ee3151")
+    layout_agrees("1) a\n1) b\n\n* c\n+ d\n", "b190ed8e95f7f931")
+    layout_agrees("- ```sh\n  ls\n  ```\n- > q\n- # h\n", "58bc2252f7cb1bf1")
+    layout_agrees("-\n- \n- x\n", "ef00a8a5d45f96ae")
+    layout_agrees("- a\n\n      code\n", "3ce21213afe9d601")
+    layout_agrees("0. a\n", "4e4a2ca7b0c2e329")
+    layout_agrees("999999999. a\n", "4df58adb3b3c5d80")
+}
+
+test "layout of quotes and alerts matches the Rust" {
+    layout_agrees("> a\n> b\n>\n> c\n", "c3819ef15b285049")
+    layout_agrees("> > a\n> b\n\nc\n", "f05283d7bf14ab4f")
+    layout_agrees("> [!NOTE]\n> text\n", "718eaaa9cd8ef9e0")
+    layout_agrees("> [!warning]\n> - a\n>   b\n", "0e53ea56fb6d7e6b")
+    layout_agrees("> [!TIP]\n", "7ed0ad698cf1ba51")
+    layout_agrees("> - > a\n>   > b\n", "396db36269d531e5")
+    layout_agrees("> [!IMPORTANT]\n> > [!CAUTION]\n> > x\n", "7bee7f665a74ac4e")
+}
+
+test "layout of code matches the Rust" {
+    layout_agrees("```rust\nfn main() {}\n```\n", "27282dc39324f63a")
+    layout_agrees("```\n\na\n\n```\n", "7e33523d7473233c")
+    layout_agrees("    a\n\tb\n", "605a741dcd9ddf83")
+    layout_agrees("```diff extra\n+a\n-b\n```\n", "b7bf89ae8951e603")
+    layout_agrees("~~~\n```\n~~~\n", "b3adb20e4d25876d")
+    layout_agrees("```x\nnever closed\n", "2545423e8c2e3ab9")
+    layout_agrees("```\n```\n", "8af3dab39555e63c")
+    layout_agrees("```c++ {.a}\nx\ty\n```\n", "6f87dc300d42d857")
+}
+
+test "layout of tables matches the Rust" {
+    layout_agrees("| a | b |\n|---|--:|\n| 1 | 22 |\n| 333 | 4 |\n", "8a56615e0984d7f6")
+    layout_agrees("|a|b|\n|:-:|-|\n|\u{4e2d}|x|y|\n|z|\n", "192312377f20da94")
+    layout_agrees("|a|\n|-|\n|`x\\|y`|\n|**b** [l](u)|\n", "b4661efc83349434")
+    layout_agrees("> |a|b|\n> |-|-|\n> |c|d|\n", "5bc2a7d9c0e3ea30")
+    layout_agrees("|a|b|\n|-|-|\n||\n", "f40c63b9e40fc4c5")
+    layout_agrees("|a<br>b|\n|-|\n|$$x^2$$ x^2^|\n", "848d5a14797e8b78")
+    layout_agrees("a|b\n-|-\n\u{200b}c|\u{301}d\n", "f16c09133836f47b")
+}
+
+test "layout of footnotes matches the Rust" {
+    layout_agrees("a[^1] b[^n]\n\n[^1]: one\n[^n]: two\n\n    more\n", "17f4e4bc19992b75")
+    layout_agrees("a[^x]\n", "80ee7866abb84f16")
+    layout_agrees("[^1]: only\n", "15ed38d05f62d61b")
+    layout_agrees("a[^1]`[^1]`\n\n[^1]: b[^1]\n", "d73fb3c998bceb8b")
+    layout_agrees("- a[^q]\n\n[^q]: - x\n    - y\n", "9207e870ea854a5f")
+}
+
+test "layout of frontmatter matches the Rust" {
+    layout_agrees("---\ntitle: x\ntags: [a, b]\n---\n\n# H\n", "768aec5172b8e9b5")
+    layout_agrees("+++\na = 1\n+++\nb\n", "d1bf6284885df265")
+    layout_agrees("---\na: b\nlonger_key: c\n  - d\n---\n", "d5f3ca4f949cf238")
+    layout_agrees("---\nnot closed\n", "38e49624bfa9021e")
+    layout_agrees("---\n---\nx\n", "9428c3d09ec3f19f")
+    layout_agrees("---\nkey:\tv\nwww.a.b: c #t\n---\n", "085b43d10cfcc6c6")
+    layout_agrees("\u{feff}---\na: b\n---\n", "687bedb1ccc5d158")
+    layout_agrees("---\na: b\n...\nc\n", "1a441c800f1a3428")
+    layout_agrees("x\n\n---\na: b\n---\n", "47e1f2bd0a9619e3")
+}
+
+test "layout of HTML and details matches the Rust" {
+    layout_agrees("<div>\na *b*\n</div>\n", "33dc9cdba6cf32ec")
+    layout_agrees("<div>\n\na *b*\n\n</div>\n", "5b2abe598cc42158")
+    layout_agrees("<details>\n<summary>S</summary>\n\nbody\n\n</details>\n\nafter\n", "9f1fc791ea7b9007")
+    layout_agrees("<details><summary>A *b*</summary>c</details>\n", "4f7c23b1d0fc7790")
+    layout_agrees("<details>\n\n<details>\n<summary>in</summary>\n\nx\n\n</details>\n\n</details>\n", "05dc8d8a4bf6c5b0")
+    layout_agrees("<!-- a -->\nb <!-- c --> d\n", "aa40325b8621b571")
+    layout_agrees("<script>\nx\n</script>\ny\n", "9c7b4259155e58ed")
+    layout_agrees("<img alt=\"A b\" src=\"c\"> <img src=x>\n", "533f902239337268")
+    layout_agrees("<a id=\"q\"></a>\n\nx <a name='r'>s</a>\n", "87f94c1579cc6a84")
+    layout_agrees("<p align=\"center\">\n  <b>x</b><br>\n  y\n</p>\n", "33fc128211061bee")
+    layout_agrees("a < b > c <1>\n", "6f0757c39de54cc7")
+}
+
+test "layout of math matches the Rust" {
+    layout_agrees("$$x^2$$ and $$\\frac{a}{b}$$\n", "cc2d76cf2de9df49")
+    layout_agrees("$$$$\n\\sum_{i=1}^n i\n$$$$\n", "bc89664aa1ba06ec")
+    layout_agrees("$$5 and $$6\n", "de82ac35a7beb934")
+    layout_agrees("$$$$x$$$$ in $$$$y$$$$ text\n", "e3493053651a81a6")
+    layout_agrees("$$\\bad{$$ `$$x$$`\n", "8d00095d2d638816")
+    layout_agrees("- $$$$a+b$$$$\n", "a9f90d7316e10ff5")
+    layout_agrees("$$\\alpha$$\u{301}\n&Tab;x\n", "8db7d3780df06081")
+}
+
+test "layout of images, rules and definitions matches the Rust" {
+    layout_agrees("![alt](u.png)\n", "4bdd519369fa95e5")
+    layout_agrees("a ![b *c*](d) e\n", "7a4daf446318361a")
+    layout_agrees("![](u)\n", "e66e86c295087be8")
+    layout_agrees("[![a](b)](c)\n", "6b493ef6b04096ed")
+    layout_agrees("***\n---\n- - -\n", "c132d5692d23523f")
+    layout_agrees("T\n: D\n: E\n\nU\n\n: F\n\n  G\n", "77326fb146dcbd40")
+    layout_agrees("![a](b) ![c](d)\n", "ded8ed585b0def03")
+    layout_agrees("> ---\n", "0df8200a05b49434")
+}
+
+test "layout of random documents, 1 on matches the Rust" {
+    layout_agrees("+++\na = 1\n+++\n<br>#foo\\_bark:\tv\n", "38ca77a0af5488aa")
+    layout_agrees("# c\na\u{a0}: b\na:\u{3000}\na\u{a0}: b\na:\u{3000}\na:\u{3000}\n# c\n# c\n", "a18fc9f99ec7d11e")
+    layout_agrees("a:\u{3000}\na:\u{3000}\na:\u{3000}\n---\n", "90e98b327a0881cd")
+    layout_agrees("\\\\\\\\`\\''\\'`'", "3c2cf9901a5f9dc0")
+    layout_agrees("|]]\"$$\\)\n ", "6b28b4b2d6e9301c")
+    layout_agrees("%\"[a]: \"[a]: [a]: \"", "e378a0e9bfbc7ab2")
+    layout_agrees("b$$$$x$$$$$$$$x$$$$- \t", "440d6863f916479d")
+    layout_agrees("\t&#35;\n\\|[l](u)a\\|", "7c5a4ee5f51b4e96")
+    layout_agrees("/\"$$](u)](u)](u)a$$*1$$_", "ad8a0cb9abdabbbc")
+    layout_agrees("<!-- c -->[[a|]]<!-- c -->![alt](u.png)| \u{4e2d} | b\\|c |\n</script>| \u{4e2d} | b\\|c |\n- [x] ", "5aa511cc5e0d231c")
+    layout_agrees("<STYLE>\"https://x.y\"Term\n: Def\n", "01f1ed38b1d5f108")
+    layout_agrees("<img alt=\"A b\">~|~<img alt=\"A b\">", "2ff1c0d825728905")
+    layout_agrees("\u{b}- <br>\u{b}\u{b}<br>- $$$$x$$$$\u{b}\u{b}<br>https://x/a--b<br>\u{b}**b**$$$$x$$$$<br>\u{b}- ", "da2ae2e2f3cdb888")
+    layout_agrees("[[a\\|]][[a\\|]][[a\\|]]x^2^", "ef9a0c18aaa26fb6")
+    layout_agrees("1. <p>\n- > [!TIP]\nbT\n: b\t- ", "c3fcbd5bbbb85092")
+    layout_agrees("---\n\u{e9}: \u{4e2d}\n\u{e9}: \u{4e2d}\n\"q: r\": s\nkey:\tvalue\n\n\r\n\u{feff}t: #x\nwww.a.b\na: \u{a0}\n x: y\n\t\t", "34dc8d2cb645f22d")
+    layout_agrees("www.https://http://'[)\n\\ )]](/. '\u{e9}x\n\\||https://*\"www.x---~ahttps://_\n ...\"www.\\_\n", "0ad829c1e5ef076d")
+    layout_agrees("\"q: r\": s\n\"q: r\": s\n\r\n", "36a4280336eb2b61")
+    layout_agrees("<a id=\"q\">\t-->", "763fcd97f900d8b1")
+    layout_agrees("\"\\|`c`https://a.ba", "311283f5584a09fc")
+    layout_agrees("<a id=\"x\">[a]: word [b]: /u \"t\"\u{df}\u{4e2d}| \u{4e2d} | b\\|c |\n...\\(<me@x.org>", "3194e9bfc2a61364")
+    layout_agrees("k = 1\nk = 1\n- i\n- i\n", "d17363e44088e206")
+    layout_agrees(" x: y\nlonger_key_than_sixteen: z\na :  b\na :  b\n~\n", "eceed6e25473fd75")
+    layout_agrees("T\na1. T\n1. a1. a1. a1. aa", "b3911899eba76bad")
+    layout_agrees("\\\n1<x y>\n", "6c877a0aaf7ae294")
+    layout_agrees("<a id=\"x\"><STYLE>`[^n]`[l](u)[^n]", "21212227cffd4cb5")
+    layout_agrees("+++\nlonger_key_than_sixteen: z\n", "f87186a8dd9327ca")
+    layout_agrees("b\"'](\"~!b|!a--x~bx<b~<\u{2018}a|(.\"--!].!|.|x\u{2018}]\"~!\u{2018}--\u{2018}\u{201c}]!]", "6a5b4fe437bf48b9")
+    layout_agrees("<details></p><details><br>", "16f13d45f3c67c23")
+    layout_agrees("T\n---\n[^n]: ", "8e8a0f3d0a34e0a4")
+    layout_agrees("![i](u)x^2^[[a\\|b]]https://a.b", "db206c58decfbd35")
+    layout_agrees("\n...\n...\n~\n...\n", "449007ff1ccc32a7")
+    layout_agrees("www.x.ywww.x.y_", "56a101518b3ea08f")
+    layout_agrees("$$$$ |]][[$$|]]**$$^|]] [ ^****|]] |]]^^[ $$", "bab86f4f4c1d21af")
+    layout_agrees("\u{fff9}\u{fff9}- i\n- i\n~\n- i\n~\n\u{fff9}~\n- i\n- i\n\u{fff9}- i\n- i\n- i\n- i\n- i\n\u{fff9}~\n\u{fff9}~\n\u{fff9}\u{fff9}~\n~\n- i\n- i\n~\n", "ff3fd67930ea65af")
+    layout_agrees("99999999. ```\n&#35;     ", "4acc43da39ff569d")
+    layout_agrees("<div>- <summary><script><script>a<div><!--\n<div>\n", "754b7a0370a40eed")
+    layout_agrees("bb~&amp;a_", "9fcae596a0e5e42e")
+    layout_agrees("<img alt=\"x\">", "c27214d4c323019a")
+    layout_agrees("~\u{a0}| a | b |\n|---|---|\n#a/b---&amp;\u{0}don't<h2 name=\"y z\">> [!NOTE]\n#a/b", "4e8bd7eee86f559a")
+}
+
+test "layout of random documents, 41 on matches the Rust" {
+    layout_agrees("[l](u)<br>$$$$x$$$$", "f8710c992e2a2185")
+    layout_agrees("</script>> [!WARNING]\n> \u{3000}www.a.b/x(y)#1e1e2e---\ntitle: x\n---\n\t", "0299dfc004cda93b")
+    layout_agrees("$$$$x$$$$\r# H\n\r$$$$x$$$$$$$$x$$$$$$$$x$$$$# H\n\r\r$$$$x$$$$$$$$x$$$$\r# H\n\r$$$$x$$$$$$$$x$$$$# H\n\r\r$$$$x$$$$$$$$x$$$$\r", "75623c19fd4fe578")
+    layout_agrees("\u{2018}~---)\u{e9}]...'</?)!]", "664e9ffff6a4545f")
+    layout_agrees("\\)...--\\\\/", "ec1a708f3ca963ac")
+    layout_agrees("\u{200b}\\\r\nC#\\)10. <img alt=\"A b\">\\\n[l](u)]]>]]>", "029f6f7ecd912689")
+    layout_agrees("key: v\n#a/b", "b0e4e80cc0a39f27")
+    layout_agrees("<p>\n- [x] ", "5c04afcaecbc4cb4")
+    layout_agrees("b# h\n$$$$x$$$$\n\n[^n]: T\n# h\n", "2fc1c57d70bf83dd")
+    layout_agrees("[|]][a]: \u{e9}", "b0a563056a2b5b68")
+    layout_agrees("longer_key_than_sixteen: z\n+++\nk = 1\nlonger_key_than_sixteen: z\n", "916b2a965d6ed575")
+    layout_agrees("|-*](u)https://a.b#c*bhttps://a.b#c", "87e3fbc6642245fc")
+    layout_agrees("&#35;`c`[[a\\|]]", "710332b106a8e99d")
+    layout_agrees("\"a: b\": c\n", "c878ef21eeb8ec6b")
+    layout_agrees("&#35;\\| $$$$x$$$$![i](u)<details> ", "936ddba6d3ad7295")
+    layout_agrees("Setup\n===\n", "2d0099ef48ca7cb0")
+    layout_agrees("[a]: [a]: [a]: [a]: ", "d5b04e6118f0c3d3")
+    layout_agrees("](u)a&num;x^2^\u{e9}&num;\\#1x^2^x^2^/](u)$$&#35;[&num;", "79db7f4a38d11926")
+    layout_agrees("\"|[a]: '%||~[['xx#t]([", "8b999a1b8761b490")
+    layout_agrees("\"|-|-|\n\n[[a\\|b]]`c`", "ea76d9ffb9a19951")
+    layout_agrees("b![a](u)$$$$x$$$$bbb![a](u)$$$$x$$$$$$$$x$$$$![a](u)$$$$x$$$$bb$$$$x$$$$", "465bff7a6ef26dfb")
+    layout_agrees("\u{3000}^H~2~O```diff\n+a\n-b\n```\n\"https://x.y\"", "a705d5df85add903")
+    layout_agrees("\n](- ^\n\"|]]|]]\n[[[[\\[[\u{e9} $$|]]$$x \\'](\n\u{e9}\u{e9}\n*|\n$$*x\\^\\x~ \u{e9}\n[[[[~", "0cb119b3450b056f")
+    layout_agrees("`[^n]`\"b\"", "c1e4b3b755ddfdc1")
+    layout_agrees("</p></details>\n", "b5450549d97ebc34")
+    layout_agrees("https://a.b#c\\\\#https://a.b#c\\\\#https://a.b#c\\https://a.b#c\\#https://a.b#c", "9b278fdb13e1024a")
+    layout_agrees("a: \u{a0}\n+++\n# c\n\n", "53758b84a45800d7")
+    layout_agrees("|a|b|\n|-|-|\n\u{4e2d}", "2e8f279d6dfc2509")
+    layout_agrees("~~/~//aa/~/~//a~/~", "6f7c4642191abce9")
+    layout_agrees("&num;\u{4e2d}b&num;", "4b95d6fdf1866e01")
+    layout_agrees("![a](u)|a|\n|-|\n    # h\n1. \t- [x] [^n]: > [!TIP]\n$$$$x$$$$- [ ] $$$$x$$$$- - - [x] \n\n---\n", "7be75b66c4174f07")
+    layout_agrees(" #https://a.b#c", "83f2b52e4783a499")
+    layout_agrees("`\\- |]])\n*](--[[[a]: ", "30b7399905718518")
+    layout_agrees("~~~~~\\$$$$~$$$$\\~~$$$$$$\\\\~~\\$$\\~\\~~~\\$$$$$$$$\\~\\\\\\$$~$$~$$\\$$~\\~~", "eef435b2e2edfc4f")
+    layout_agrees("\t# h\n> [^n]---\n# h\n$$$$x$$$$-     1. ", "e2cd725e205f3694")
+    layout_agrees("|]]$$$$\\frac{a}{b}$$$$## Setup 1\nhttps://x/a--b## Setup 1\n<summary>S</summary>- - -[l](u)", "4a39a769f0becdce")
+    layout_agrees("<a id=\"q\"></details><!--", "037397eaca5b0b7d")
+    layout_agrees("a :  b\n\u{e9}: \u{4e2d}\n\u{fff9}\u{e9}: \u{4e2d}\n---\nwww.a.b\n\u{feff}a\u{a0}: b\na: b\na:\u{3000}\n# c\na :  b\nt: #x\n---\n- i\na :  b\n x: y\n", "eff0ba2c501dc6c1")
+    layout_agrees("x^2^https://a.b#cx^2^_[", "a59eda60c76dfd49")
+    layout_agrees("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}$$$$x$$$$**b**<br>![i](u)x^2^[l](u)", "59a5117fd70d52f8")
+}
+
+test "layout of random documents, 81 on matches the Rust" {
+    layout_agrees(".../||||]|\\... ", "d78688499b23e5eb")
+    layout_agrees("&num;&num;\\#\u{e9}b/\\#", "ce81948c19313c51")
+    layout_agrees("['[[<a>\\[#t]]#t[a]: \u{e9}]]$$%[a]: '|$$\n\\", "931db66f5888faa4")
+    layout_agrees("&#35;\\#`\u{301}/-`a\\-\u{301}\\](u)__\"-", "7b48cf65a60631ef")
+    layout_agrees("$$x$$[l](u)\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}[[a\\|]]![i](u)a\n$$x$$\thttps://a.b\n\u{fff9}", "448fcf5dbb2ad191")
+    layout_agrees("```\n```\n- > ", "3cd6a1051fc4a643")
+    layout_agrees("`&#35;\u{301}\u{301}1*1*\\\u{301}`***\u{301}1&#35;", "2a954c911b20cfab")
+    layout_agrees("\na\u{a0}: b\na\u{a0}: b\n", "2ad6491d6430bdef")
+    layout_agrees("||]][$$'\u{e9}*", "23770283cb0ed506")
+    layout_agrees("\u{fff9}[l](u)\u{fff9}[l](u)\u{fff9}\u{4e2d}|-|-|\n\u{4e2d}", "ecab7f6b01488ddf")
+    layout_agrees("Term\n: Def\nC#Setup\n===\nSetup\n===\n*[[x|]]*Setup\n===\n# H\n", "4b56866dae5aeabc")
+    layout_agrees(" \t#t</summary><script><p>| > --></summary>#t<div>", "267bdc657090b048")
+    layout_agrees("</details></details>> <summary>", "b38ae22771a5ecc3")
+    layout_agrees("</details>- <!--</script>", "775897bec1ff0480")
+    layout_agrees("\n\n#t\u{e9}~*%$$[<a>]]\\#t%x[#t]]](]]- \n](`- [` #t$$<a>^#txx- ", "2faab6659c40ea24")
+    layout_agrees("a\u{a0}: b\n\u{fff9}k = 1\nk = 1\nk = 1\na\u{a0}: b\nk = 1\na\u{a0}: b\n\u{fff9}k = 1\nk = 1\n\u{fff9}k = 1\n\u{fff9}k = 1\n\u{fff9}a\u{a0}: b\na\u{a0}: b\nk = 1\n", "8b5ee12bfe476da8")
+    layout_agrees("k = 1\na: \u{a0}\n\u{feff}www.a.b\nkey:\tvalue\n", "9e444763d17da08d")
+    layout_agrees("|a|b|\n|-|-|\n<br>", "c0755a0bf61a978f")
+    layout_agrees("\u{e9}: \u{4e2d}\na:\u{3000}\na\u{a0}: b\nlonger_key_than_sixteen: z\n", "d3c2ea7d91a9def7")
+    layout_agrees("</summary>", "19a9638a5c1d6a35")
+    layout_agrees("- [ ] <!--\\\n<me@x.org>", "08e7471cfb7142c1")
+    layout_agrees("~//!'*[www.~\n/a/https://", "1870363c8f47d8e8")
+    layout_agrees("_>https://www..<https://\u{201c}", "bf7520396cdd6054")
+    layout_agrees("www.a.bwww.a.b/x(y)www.a.b/x(y)www.a.bwww.a.b/x(y)www.a.bhttps://x.com/a", "1bf34887f0e54ac5")
+    layout_agrees("&#35;`c`$$$$x$$$$", "7812edcb31929745")
+    layout_agrees("    code\n[[a|b]]\u{3a3}", "08e9fd14beea0bbc")
+    layout_agrees("\u{2018}\\www. http://b*(", "831cfa2ab4aa89f0")
+    layout_agrees("a\n![i](u)[l](u)\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}|a[l](u)#t**b**\"\t|a|b|\n|-|-|\n\\|x^2^#t\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}[[a\\|b]]\"$$x$$[[a\\|]]", "ad33d38cdd492928")
+    layout_agrees("https://a.b#c$$", "b6f3649431928a95")
+    layout_agrees("a_/b\\https://a.b#c-  &#35;_", "84830f56f75133e5")
+    layout_agrees("a?]_\n--\u{201c}\n*._.*\nx)\u{2018}].", "38a3f2cfaeab22fa")
+    layout_agrees("a: b\na: b\n", "d85868a2dc81d7ff")
+    layout_agrees("|\"](u)#&#35; [1www.x.yhttps://a.b#c\\\n&num;_&num;[](u)x^2^ ", "2f6bbf0ed109cb4b")
+    layout_agrees("a[^n]: # h\n[^n]: \nT\n# h\n", "7798a71f8312559d")
+    layout_agrees(" <details></summary>\u{e9}\u{e9}", "2d2b2fac75c5dccb")
+    layout_agrees("#t#t#t\u{e9}#t", "c7dd20fa15b3e994")
+    layout_agrees("t: #x\n x: y\n# c\n\"q: r\": s\nt: #x\n", "740fc59c0ae01af4")
+    layout_agrees(" \\\n[a]: \u{e9}<a>^x**\" ]]`<a>[#t^['](\u{e9}\\^)\n ", "8ec8e84bd4400423")
+    layout_agrees("x^2^-_\u{301}\\#www.x.y_", "bab7d392453de7c4")
+    layout_agrees("www.a.b/x(y)x^2^|a|\n|-|\nwww.a.b/x(y)x^2^[l](u)[l](u)", "51110dd2cdaa6e09")
+}

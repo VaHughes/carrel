@@ -1,0 +1,11 @@
+Package {
+    name: "appdump"
+    entry: "appdump.main"
+    caps: [.Fs, .Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "carrel", source: .Path { path: "../carrel" }, caps: [.Fs, .Clock, .Env, .Stdio], allow_ffi: true }
+        Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "hyphen", source: .Path { path: "../hyphen" }, caps: [] }
+    ]
+    ffi: Ffi {}
+}
