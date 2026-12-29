@@ -73,13 +73,13 @@ pub enum Msg {
     Done { read: u64, capped: bool, generation: u64 },
 }
 
-priv struct Ask { source: Source, titles: bool, generation: u64, git: carrel_state.ignore.Git }
+priv struct Ask { source: Source, titles: bool, generation: u64 }
 
 /// Read the tags of every document of `source`; those that have any arrive in
 /// the source's order. With `titles`, each comes with its title.
 pub fn spawn(source: Source, titles: bool, generation: u64) -> carrel_state.Job<Msg>
-    needs { carrel_state.Disk, std.sys.Env, std.sys.Threads } fails { carrel_state.Fault } {
-    let ask = Ask { source: source.clone(), titles, generation, git: carrel_state.ignore.Git.from_env() }
+    needs { carrel_state.Disk, std.sys.Threads } fails { carrel_state.Fault } {
+    let ask = Ask { source: source.clone(), titles, generation }
     carrel_state.start_job(move ask, { move p => scan(move p) })?
 }
 
@@ -100,7 +100,7 @@ priv fn scan(move p: carrel_state.Post<Ask, Msg>) needs { carrel_state.Disk, std
 /// far when the scan is left.
 priv fn listed_under(p: carrel_state.Post<Ask, Msg>, root: [u8]) -> Vec<carrel_state.scan.Entry> needs { carrel_state.Disk } {
     let out: Vec<carrel_state.scan.Entry> = []
-    let _ = carrel_state.scan.walk_asking(root, p.ask.git, { => p.is_left() }, { move e =>
+    let _ = carrel_state.scan.walk_asking(root, { => p.is_left() }, { move e =>
         out.push(e)
         true
     })

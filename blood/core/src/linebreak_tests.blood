@@ -1,0 +1,12 @@
+/// What `each_break` takes for granted about its tables, to be quick.
+namespace carrel_core.linebreak
+
+test "the tables start with ascii and a run of letters never breaks" {
+    for c in 0u32..0x80 { assert CLASS_LEAF[c] == class_of(c) }
+    for b in 0u8..0x80 {
+        if is_ascii_letter(b) { assert class_of(b.to_u32()) == LETTER }
+    }
+    assert PAIRS[LETTER.to_u64() * COLUMNS + LETTER.to_u64()] == LETTER
+    let letters = [b for b: u8 in 0u8..0x80 if is_ascii_letter(b)]
+    assert letters.len() == 52
+}

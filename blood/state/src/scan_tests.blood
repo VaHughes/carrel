@@ -21,11 +21,6 @@ priv fn names(entries: [Entry]) -> str {
     std.text.join(out, " ")
 }
 
-/// A walk that does not read the developer's git configuration.
-priv fn found(root: [u8]) -> Found needs { carrel_state.Disk } {
-    provide { std.sys.Env.Empty } { walk_blocking(root) }
-}
-
 priv fn one(path: str, secs: i64) -> Entry { Entry { path: carrel_state.bytes(path), mtime: Time { secs, nanos: 0 } } }
 
 test "a walk can be stopped where there is no markdown" {
@@ -56,14 +51,14 @@ test "finds markdown and nothing else, and honors a gitignore outside a reposito
     provide { carrel_state.OnDisk } {
         carrel_state.in_temp { d =>
             fixture(d)?
-            let f = found(d)
+            let f = walk_blocking(d)
             assert names(f.entries) == "a.md b.md e.md" && f.unreadable == 0
             for e in f.entries { assert e.mtime.secs > 1_700_000_000 }
         }?
     }
 }
 
-test "the user's own ignore file is read as the Rust build reads it" {
+test "the user's own git ignore file hides nothing" {
     provide { carrel_state.OnDisk } {
         carrel_state.in_temp { d =>
             let home = at(d, "home")
@@ -75,7 +70,7 @@ test "the user's own ignore file is read as the Rust build reads it" {
             carrel_state.put(at(home, "mine"), "b.md\n")?
             let env = std.sys.EnvMap.from([("HOME", std.text.from_utf8_lossy(home))])?
             provide { std.sys.Env.Fixed(move env) } {
-                assert names(walk_blocking(root).entries) == "a.md e.md"
+                assert names(walk_blocking(root).entries) == "a.md b.md e.md"
             }
         }?
     }
@@ -83,7 +78,7 @@ test "the user's own ignore file is read as the Rust build reads it" {
 
 test "a missing root yields nothing" {
     provide { carrel_state.OnDisk } {
-        let f = found("/nonexistent/xyzzy")
+        let f = walk_blocking("/nonexistent/xyzzy")
         assert f.entries.is_empty() && f.unreadable == 1
     }
 }
@@ -126,7 +121,7 @@ test "an ignore file above the root is not read" {
             carrel_state.make_dirs(at(root, "notes"))?
             carrel_state.put(at(root, "kept.md"), "# kept")?
             carrel_state.put(at(root, "notes/also.md"), "# also")?
-            assert names(found(root).entries) == "also.md kept.md"
+            assert names(walk_blocking(root).entries) == "also.md kept.md"
         }?
     }
 }
@@ -141,7 +136,7 @@ test "a symlink out of the root is never followed" {
             fixture(root)?
             carrel_state.link(at(d, "outside"), at(root, "away"))?
             carrel_state.link(at(d, "outside/escaped.md"), at(root, "file.md"))?
-            assert names(found(root).entries) == "a.md b.md e.md"
+            assert names(walk_blocking(root).entries) == "a.md b.md e.md"
         }?
     }
 }
@@ -153,7 +148,7 @@ test "a fifo named like a rule file or a document does not hold the walk" {
             carrel_state.put(at(d, "a.md"), "x")?
             carrel_state.make_fifo(at(d, ".gitignore"))?
             carrel_state.make_fifo(at(d, "pipe.md"))?
-            assert names(found(d).entries) == "a.md"
+            assert names(walk_blocking(d).entries) == "a.md"
             assert head_of(at(d, "pipe.md")) is .None
         }?
     }
@@ -164,7 +159,7 @@ test "an unreadable folder is counted and the rest is found" {
         carrel_state.in_temp { d =>
             fixture(d)?
             carrel_state.chmod(at(d, "sub"), 0)?
-            let f = found(d)
+            let f = walk_blocking(d)
             carrel_state.chmod(at(d, "sub"), 0o755)?
             assert names(f.entries) == "a.md b.md" && f.unreadable == 1
         }?

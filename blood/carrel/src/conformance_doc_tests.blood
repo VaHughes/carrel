@@ -1,0 +1,180 @@
+/// `tests/conformance.rs`: what carrel does with every markdown construct it is
+/// asked about, and as firmly with those it does not support. That `==this==`
+/// stays as it is typed was decided, and a test keeps a decision.
+namespace carrel
+
+priv fn doc() -> carrel_core.Document { carrel_core.Document.parse(CONFORMANCE) }
+priv fn out() -> str { carrel.plain.render(doc(), 72) }
+
+/// The names of the kinds of block there are.
+priv fn kinds() -> Vec<str> {
+    let d = doc()
+    let names: Vec<str> = []
+    for i in 0..d.block_count() {
+        names.push(match d.node_for_block(carrel_core.BlockIdx { raw: i.to_u32() }).kind {
+            .Heading(_) => "heading",
+            .Paragraph => "paragraph",
+            .CodeBlock(_) => "code",
+            .Rule => "rule",
+            .Item => "item",
+            .Metadata { .. } => "metadata",
+            .Table { .. } => "table",
+            .AlertLabel(_) => "alert",
+            .DefTerm => "term",
+            .DefDetails => "details",
+            .Math => "math",
+            _ => "other",
+        })
+    }
+    names
+}
+
+priv fn has_kind(kind: str) -> bool {
+    for k in kinds() {
+        if k == kind { return true }
+    }
+    false
+}
+
+test "frontmatter is a metadata block and its fences are gone" {
+    let out = out()
+    assert has_kind("metadata")
+    // The values stand in one column, padded at parse like a table's cells.
+    assert out.contains("title:  Conformance") && out.contains("tags:   markdown, carrel")
+    // A nested list's line is kept as it is, and the fences are not content.
+    assert out.contains("- one") && !out.contains("\n---\ntitle")
+}
+
+test "the commonmark block set is present" {
+    for kind in ["heading", "paragraph", "code", "rule", "item"] { assert has_kind(kind) }
+    // A quote holds blocks and is none; its depth is on what is in it.
+    let d = doc()
+    let deepest: u8 = 0
+    for n in d.nodes { deepest = std.num.max(deepest, n.quote_depth) }
+    assert deepest >= 2
+}
+
+test "gfm tables alerts tasks and footnotes are present" {
+    let out = out()
+    assert has_kind("table") && has_kind("alert")
+    assert out.contains("strikethrough") && out.contains("a done task") && out.contains("The footnote definition")
+}
+
+test "definition lists render as term and details" {
+    assert has_kind("term") && has_kind("details")
+    assert !out().contains(": The definition")
+}
+
+test "autolinks resolve in both forms" {
+    let angle = false
+    let bare = false
+    for l in doc().links {
+        angle = angle || l.dest == "https://example.test"
+        // `http`, as GFM has it.
+        bare = bare || l.dest == "http://www.example.com"
+    }
+    assert angle && bare && out().contains("www.example.com, with")
+}
+
+test "word boundary scripts consume their markers" { assert out().contains("x 2 and log 2 n") }
+
+test "inline math enters the display text already rendered" {
+    let out = out()
+    assert out.contains("E = mc\u{b2}") && out.contains("\u{3b1}") && out.contains("\u{2265}")
+    assert !out.contains("$$E =")
+}
+
+test "display math is its own block holding the latex source" {
+    // The source can be read aloud, and searched.
+    assert has_kind("math") && out().contains("\\frac{a+b}{c}")
+    assert doc().search("frac", true).len() == 1
+}
+
+test "a wikilink resolves to a link not literal brackets" {
+    let out = out()
+    assert out.contains("other-note") && !out.contains("[[other-note]]")
+}
+
+// What is deliberately not supported stays as it was typed.
+
+test "highlight syntax stays literal" { assert out().contains("==highlight==") }
+
+test "emoji shortcodes stay literal" { assert out().contains(":smile:") }
+
+/// `:::` does not stay literal: a line that starts with `:` is a definition, and
+/// definition lists are what was chosen.
+test "directive blocks are eaten by the definition list extension" {
+    let out = out()
+    assert !out.contains(":::") && out.contains("note") && out.contains("A directive")
+}
+
+/// The parser opens `^..^` and `~..~` at the edge of a word only. Carrel reads
+/// `x^2^` and `H~2~O` itself, and must not take paths, addresses or a strike for
+/// one.
+test "attached scripts render even though the parser declines them" {
+    let out = out()
+    assert out.contains("x2") && out.contains("H2O") && !out.contains("x^2^") && !out.contains("H~2~O")
+    assert out.contains("struck") && !out.contains("~~") && out.contains("~/Work")
+    assert out.contains("https://e.com/a^b^") && out.contains("x^a b^")
+}
+
+test "plain output adds no escape bytes and no box drawing" {
+    let out = out()
+    assert !out.is_empty() && !out.contains("\x1b")
+    for c: u32 in out.chars() { assert c < 0x2500 || c > 0x257f }
+}
+
+/// The document above holds no control byte, and so could not fail this.
+test "neither exporter passes the document's control bytes through" {
+    let d = carrel_core.Document.parse(
+        "# t\n\n\x1b[31mRED\x1b[0m \x07bell \x1b]0;PWNED\x07\n\n- \0nul item\n\n> \x1b]8;;http://evil\x1b\\quoted\n\ntext[^e\x1bx]\n\n[^e\x1bx]: the definition\n",
+    )
+    assert d.text.contains("\x1b")
+    let plain = carrel.plain.render(d, 72)
+    assert !carrel.plain.has_control(plain) && plain.contains("RED")
+    let styled = provide { carrel_state.RealDisk } { carrel.ansi.render_with(d, 72, true) }
+    // The words stay; they are no command any more.
+    assert !styled.contains("\x1b]0;") && !styled.contains("\x07") && !styled.contains("\0") && styled.contains("PWNED")
+}
+
+test "no color render is plain over the whole corpus at every plausible width" {
+    provide { carrel_state.RealDisk } {
+        let d = doc()
+        for w in [20u16, 40, 72, 200] {
+            let plain = carrel.plain.render(d, w)
+            assert !plain.is_empty() && carrel.ansi.render_with(d, w, false) == plain
+        }
+    }
+}
+
+/// `plain.render` has a floor of twenty cells, so the layout is asked itself.
+test "layout survives widths below the plain renderer's floor" {
+    let d = doc()
+    let words = hyphen.Hyphenators.new()
+    let rows: Vec<carrel.layout.Row> = []
+    for w in 1u16..20 {
+        for wrap in [false, true] {
+            let page = carrel.layout.Page { width: w, measure: w, wrap_tables: wrap }
+            let l = carrel.layout.Layout.build(d, mut words, page, Map.new(), Set.new())
+            for i in 0..d.block_count() {
+                l.rows_for(d, mut words, carrel_core.BlockIdx { raw: i.to_u32() }, mut rows)
+                for r in rows { assert r.doc.start <= r.doc.end && r.doc.end.to_u64() <= d.text.len() }
+            }
+        }
+    }
+}
+
+test "the section index holds over the whole corpus" {
+    let d = doc()
+    for i in 0..d.text.len() / 7 + 1 {
+        let above: u8 = 0
+        for id in d.section_path((i * 7).to_u32()) {
+            let level = match d.node(id).kind { .Heading(level) => level, _ => 0u8 }
+            assert level > above
+            above = level
+        }
+    }
+    for n in d.nodes {
+        if n.kind is .Heading(_) { assert d.section_end(n.id) >= n.doc.end }
+    }
+}

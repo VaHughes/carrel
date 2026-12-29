@@ -1,0 +1,89 @@
+/// SEAM: what the files ported before `app.rs` need of it. `app.blood` takes
+/// these over and deletes this file.
+namespace carrel.app
+
+/// What a relative link names on disk.
+pub enum LocalLink {
+    /// Somewhere outside `root`: not looked at, so nothing is known.
+    Outside,
+    /// Nothing, under any of the names it might mean.
+    Missing,
+    File(Vec<u8>),
+}
+
+/// Look for the file `bare`, a link's destination without its `#fragment`,
+/// beside a document in `dir`, which is absolute.
+///
+/// Every name it might mean is folded without touching the disk first. If any
+/// of them leaves `root` nothing is looked at: a document is untrusted, and it
+/// should not make a reader stat a network mount by being opened.
+pub fn local_link(dir: [u8], root: Option<Vec<u8>>, bare: str) -> LocalLink needs { carrel_state.Disk } {
+    let paths: Vec<Vec<u8>> = []
+    for name in carrel_state.links.candidates(bare) {
+        paths.push(carrel_state.wiki.fold_lexically(carrel_state.path.join(dir, name)))
+    }
+    if root is .Some(r) {
+        for p in paths {
+            if !carrel_state.path.starts_with(p, r) { return .Outside }
+        }
+    }
+    for p in paths {
+        if carrel_state.exists(p) { return .File(p.clone()) }
+    }
+    .Missing
+}
+
+priv const TOO_LARGE: u64 = 0xFFFFFFFF
+
+/// A document's bytes as text, and how many invalid sequences were replaced: a
+/// stray byte becomes U+FFFD, and only what looks binary is refused, as a pipe
+/// is read.
+///
+/// 4 GiB and more is refused, because every position is a `u32`: cut short,
+/// each one after it would be wrong.
+pub fn read_document_counting(path: [u8]) -> carrel_state.text.Decoded needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let r = match try carrel_state.store.open_regular(path) {
+        .Ok(r) => move r,
+        .Err(e) => {
+            if !(e.kind is .IsADirectory) { fail e }
+            fail carrel_state.fault(.IsADirectory, "this is a folder, not a document — `carrel FOLDER` lists the markdown in it")
+        },
+    }
+    defer r.close()
+    check_length(r.len)?
+    let bytes = carrel_state.read_past(r.fd, TOO_LARGE - 1)?
+    check_length(bytes.len())?
+    carrel_state.text.decode_document_bounded(bytes, TOO_LARGE - 1)?
+}
+
+pub fn read_document(path: [u8]) -> str needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let d = read_document_counting(path)?
+    d.text
+}
+
+priv fn check_length(len: u64) fails { carrel_state.Fault } {
+    if len >= TOO_LARGE {
+        fail carrel_state.fault(.Other, "file is $len bytes; carrel documents are limited to 4 GiB because positions are 32-bit byte offsets")
+    }
+}
+
+/// Why `path` would not open, as the line the program prints before it exits 1.
+pub fn explain_open_error(path: [u8], e: carrel_state.Fault) -> str {
+    "carrel: ${carrel.plain.shown(path)}: ${carrel_state.text.open_failure_reason(e)}"
+}
+
+/// The folder `path` is in, `.` for a bare name.
+pub fn folder_of(path: [u8]) -> Vec<u8> {
+    let up = carrel_state.path.parent(path) ?? []
+    if up.is_empty() { std.bytes.of_str(".") } else { up }
+}
+
+/// Parse `src`, made markdown first if it is a diff and may be one.
+///
+/// Every parse comes through here, and `diff_ok` is whoever opened it speaking:
+/// yes for a pipe and for `.diff` and `.patch`, never for a `.md`, so a document
+/// about diffs cannot be taken for one.
+pub fn adapt(src: str, diff_ok: bool) -> carrel_core.Document {
+    if diff_ok && carrel_core.diff.looks_like_diff(src) { return carrel_core.Document.parse(carrel_core.diff.to_markdown(src)) }
+    carrel_core.Document.parse(src)
+}

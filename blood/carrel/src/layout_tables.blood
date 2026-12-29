@@ -1,0 +1,174 @@
+/// The rows of a table that does not wrap like a paragraph: whole aligned
+/// rows, which only the viewport clips, or one card for each row.
+namespace carrel.layout
+
+priv const PLAIN: RowKind = .Text { first_in_block: false, continued: false, hyphen: false, split: false }
+
+/// Every line of the table as one row, however wide.
+priv fn column_rows(doc: carrel_core.Document, b: carrel_core.BlockIdx, mut out: Vec<Row>) {
+    let node = doc.node_for_block(b)
+    let .Table { cols, cell_starts } = node.kind else { return }
+    if cols.is_empty() { return }
+    let ends = line_ends(doc, node, cell_starts, cols.len())
+    for i in 0..ends.len() {
+        out.push(Row {
+            block: b,
+            doc: carrel_core.Span { start: cell_starts[i * cols.len()], end: ends[i] },
+            indent: node.indent,
+            kind: .Text { first_in_block: i == 0, continued: false, hyphen: false, split: false },
+        })
+    }
+}
+
+/// The cells of `text`, in `u32`: a table can be wider than any terminal.
+pub fn table_columns(text: str) -> u32 {
+    let cells: u32 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = carrel_core.grapheme.next(text, at)
+        cells += carrel_core.layout.cluster_width(text[at..end]).to_u32()
+        at = end
+    }
+    cells
+}
+
+/// `row` seen through a window `width` wide, `offset` cells along it. A wide
+/// character on either edge is left out, never cut in half. Paint and the
+/// pointer both read this row.
+pub fn clipped_row(doc: carrel_core.Document, row: Row, offset: u32, width: u16) -> Row {
+    let out = row
+    if row.doc.is_empty() { return out }
+    let from = row.doc.start.to_u64()
+    let end = row.doc.end.to_u64()
+    let right = offset + less16(width, row.indent).to_u32()
+    out.doc = carrel_core.Span { start: row.doc.end, end: row.doc.end }
+    let col: u32 = 0
+    let at = from
+    while at < end {
+        let to = std.num.min(carrel_core.grapheme.next(doc.text, at), end)
+        let next = col + carrel_core.layout.cluster_width(doc.text[at..to]).to_u32()
+        if col >= offset && next <= right {
+            if out.doc.is_empty() {
+                out.doc.start = at.to_u32()
+                out.indent = plus16(row.indent, std.num.min(col - offset, std.u16.MAX.to_u32()).to_u16())
+            }
+            out.doc.end = to.to_u32()
+        }
+        col = next
+        if col > right { break }
+        at = to
+    }
+    out
+}
+
+/// Where each line of the table ends: before the next line's first cell, or
+/// at the block's end without its line breaks. Never before the line's own
+/// start, which a last line of empty cells can have past the block's end.
+priv fn line_ends(doc: carrel_core.Document, node: carrel_core.Node, cell_starts: [u32], ncols: u64) -> Vec<u32> {
+    let nrows = cell_starts.len / ncols
+    let last = node.doc.end
+    while last > node.doc.start && doc.text.byte(last.to_u64() - 1) == '\n' { last -= 1 }
+    let out: Vec<u32> = Vec.with_capacity(nrows)
+    for r in 0..nrows {
+        let end = if r + 1 < nrows { less(cell_starts[(r + 1) * ncols], 1) } else { last }
+        out.push(std.num.max(end, cell_starts[r * ncols]))
+    }
+    out
+}
+
+/// Where the text of header cell `c` ends: its padding left out.
+priv fn header_end(doc: carrel_core.Document, cell_starts: [u32], ncols: u64, line_end: u32, c: u64) -> u32 {
+    let start = cell_starts[c]
+    let end = std.num.max(if c + 1 < ncols { cell_starts[c + 1] } else { line_end }, start)
+    let cell: view str = doc.text[start.to_u64()..end.to_u64()]
+    start + carrel_core.text.space_tail(cell, 0).to_u32()
+}
+
+/// The label gutter: the widest header and two cells, and at most a third of
+/// the width.
+priv fn card_gutter(doc: carrel_core.Document, cell_starts: [u32], ncols: u64, line_end: u32, width: u16) -> u16 {
+    let widest: u16 = 0
+    for c in 0..ncols {
+        let to = header_end(doc, cell_starts, ncols, line_end, c)
+        widest = std.num.max(widest, carrel_core.layout.display_width(doc.text[cell_starts[c].to_u64()..to.to_u64()]))
+    }
+    std.num.max(std.num.min(plus16(widest, 2), width / 3), 2)
+}
+
+/// The byte that names the rule under card `r`: the line break ending that
+/// card's line, which none of its rows holds and which is before the next
+/// card's first byte, so that a rule on top comes back as itself.
+///
+/// An empty last cell holds the break itself. The rule then takes the last of
+/// the three blanks before that cell; `visual_row_of` looks for a rule by its
+/// byte first. A single column has no such blank, and the last break may not
+/// be the table's own: those take the next card's first byte, or the last's.
+priv fn rule_byte(node: carrel_core.Node, cell_starts: [u32], ends: [u32], ncols: u64, r: u64) -> u32 {
+    let nrows = cell_starts.len / ncols
+    let end = ends[r]
+    let last = cell_starts[r * ncols + ncols - 1]
+    let other = cell_starts[std.num.min(r + 1, nrows - 1) * ncols]
+    if last < end {
+        if end < node.doc.end { end } else { other }
+    } else if ncols > 1 && last > cell_starts[r * ncols + ncols - 2] + 1 {
+        last - 1
+    } else {
+        other
+    }
+}
+
+/// A table that is too wide, as cards: the legend, which is the header line,
+/// then for every row a rule and its cells one under the other, each beside a
+/// gutter for its label, and a rule under the last. An empty cell keeps one
+/// blank row, and so its label.
+priv fn card_rows(doc: carrel_core.Document, b: carrel_core.BlockIdx, width: u16, mut out: Vec<Row>) {
+    let node = doc.node_for_block(b)
+    let .Table { cols, cell_starts } = node.kind else { return }
+    let ncols = cols.len()
+    let nrows = cell_starts.len() / ncols
+    let ends = line_ends(doc, node, cell_starts, ncols)
+    let indent = plus16(node.indent, card_gutter(doc, cell_starts, ncols, ends[0], width))
+    // The legend goes in runs of cells with only the three-cell gap between
+    // them. A header narrower than its column is padded in the text; the run
+    // ends there, so the padding falls between two rows and is not painted.
+    let first = true
+    let c: u64 = 0
+    while c < ncols {
+        let start = cell_starts[c]
+        let end = header_end(doc, cell_starts, ncols, ends[0], c)
+        while c + 1 < ncols && end + 3 == cell_starts[c + 1] && end > cell_starts[c] {
+            c += 1
+            end = header_end(doc, cell_starts, ncols, ends[0], c)
+        }
+        c += 1
+        let _ = wrap_cell(doc, b, carrel_core.Span { start: start, end: end }, width, node.indent, mut first, mut out)
+    }
+    for r in 1..nrows {
+        out.push(rule_row(b, rule_byte(node, cell_starts, ends, ncols, r - 1), node.indent))
+        for k in 0..ncols {
+            let s = cell_starts[r * ncols + k]
+            let e = if k + 1 < ncols { cell_starts[r * ncols + k + 1] } else { ends[r] }
+            let inner = false
+            // A cell at the line's end is empty, or was never written.
+            let got = if s >= ends[r] { 0 } else { wrap_cell(doc, b, carrel_core.Span { start: s, end: e }, width, indent, mut inner, mut out) }
+            if got == 0 {
+                out.push(Row { block: b, doc: carrel_core.Span { start: s, end: s }, indent: indent, kind: PLAIN })
+            }
+        }
+    }
+    if nrows > 1 { out.push(rule_row(b, rule_byte(node, cell_starts, ends, ncols, nrows - 1), node.indent)) }
+}
+
+priv fn wrap_cell(
+    doc: carrel_core.Document,
+    b: carrel_core.BlockIdx,
+    range: carrel_core.Span,
+    width: u16,
+    indent: u16,
+    mut first: bool,
+    mut out: Vec<Row>,
+) -> u32 {
+    carrel_core.layout.wrap_range(
+        doc, b, range, width, indent, { g => carrel_core.layout.cluster_width(g) }, mut first, { r => out.push(text_row(r)) },
+    )
+}

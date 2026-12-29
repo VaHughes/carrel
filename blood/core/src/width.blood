@@ -192,7 +192,7 @@ pub fn str_width(text: str) -> u64 {
     let at = text.len()
     while at > 0 {
         at = std.text.char_start_before(text, at)
-        let s = step(std.text.decode_char(text, at).c, info)
+        let s = step(carrel_core.text.scalar_at(text, at).c, info)
         sum += s.add
         info = s.info
     }

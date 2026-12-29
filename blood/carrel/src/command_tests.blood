@@ -1,0 +1,351 @@
+/// The tests that drive the Rust binary with no terminal, driving `run`
+/// instead: `tests/stdin.rs` and that half of `tests/command_line.rs`. The
+/// files themselves are run against the program by tools/app-oracle/against.sh.
+///
+/// What they check of `/dev/full` and of closed pipes is in compare_cli.py.
+namespace carrel.command
+
+priv struct Run { out: str, err: str, code: u8 }
+
+/// Did it exit with `code`, writing nothing that a terminal would obey?
+priv fn Run.ended(r: Run, code: u8) -> bool {
+    r.code == code && !r.out.contains("\x1b") && !r.err.contains("\x1b") && !r.err.contains("\x07")
+}
+
+/// `args` with `input` piped in, `NO_COLOR` as given, and `/home` that is not
+/// there for the user's folder.
+priv fn run_with(args: [Vec<u8>], input: [u8], no_color: str) -> Run needs { carrel_state.Disk } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/nowhere/home")
+        std.sys.Env.Test.set("NO_COLOR", no_color)
+        std.sys.Stdio.Capture.feed(input)
+        let code = run(args)
+        Run {
+            out: std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()),
+            err: std.text.from_utf8_lossy(std.sys.Stdio.Capture.stderr_bytes()),
+            code: code,
+        }
+    }
+}
+
+priv fn run_bytes(args: [Vec<u8>], input: [u8]) -> Run needs { carrel_state.Disk } { run_with(args, input, "1") }
+
+priv fn args_of(args: [str]) -> Vec<Vec<u8>> { [std.bytes.of_str(a) for a in args] }
+
+priv fn piped(args: [str], input: [u8]) -> Run needs { carrel_state.Disk } { run_bytes(args_of(args), input) }
+
+/// `s` as an argument with `~` standing for the byte `b`.
+priv fn odd(s: str, b: u8) -> Vec<u8> { carrel.plain.raw(s, b) }
+
+test "piped in and out renders plain" {
+    provide { carrel_state.RealDisk } {
+        let r = piped([], "# Title\n\nbody text\n")
+        assert r.code == 0 && r.out == "Title\n\nbody text\n" && r.err == ""
+        let dash = piped(["-"], "# Title\n\nbody text\n")
+        assert dash.code == 0 && dash.out == r.out
+    }
+}
+
+test "a pattern with a dash prints the match report" {
+    provide { carrel_state.RealDisk } {
+        let r = piped(["-", "beta"], "alpha\n\nbeta gamma beta\n")
+        assert r.code == 0 && r.out.contains("\n  2 match(es) for \"beta\"\n")
+        assert r.out.ends_with("    1. cols 0..4  │ beta gamma beta\n    2. cols 11..15  │ beta gamma beta\n")
+        let none = piped(["-", "delta"], "alpha\n")
+        assert none.code == 1 && none.out.contains("0 match(es)")
+    }
+}
+
+test "a report counts past the ten it shows and quotes as Rust does" {
+    provide { carrel_state.RealDisk } {
+        let r = piped(["-", "a"], "a a a a a a a a a a a\n")
+        assert r.out.contains("  11 match(es)") && r.out.ends_with("    10. cols 18..19  │ a a a a a a a a a a a\n    … and 1 more\n")
+        assert piped(["-", "a"], "a a a a a a a a a a\n").out.ends_with("    10. cols 18..19  │ a a a a a a a a a a\n")
+        assert quoted("a\"b\\\n\t\x00\x1b[2J é\u{301}\u{202e}日\u{e000}") == "\"a\\\"b\\\\\\n\\t\\0\\u{1b}[2J é\\u{301}\\u{202e}日\\u{e000}\""
+    }
+}
+
+test "plain dash reads stdin at a width" {
+    provide { carrel_state.RealDisk } {
+        let r = piped(["--plain", "-", "30"], "# W\n\nword word word word word word word\n")
+        assert r.code == 0 && r.out == "W\n\nword word word word word word\nword\n"
+    }
+}
+
+test "piped linear output keeps the width contract a file gets" {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    let src = "A hash $hash and more words after it.\n"
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "h.md")
+            carrel.temp.put(file, src)?
+            let want = "A hash\n$hash\nand more words after it.\n"
+            for mode in ["--plain", "--render"] {
+                let by_pipe = args_of([mode.clone(), "-", "30"])
+                let by_file = args_of([mode.clone(), "", "30"])
+                by_file[1] = file.clone()
+                assert run_bytes(by_pipe, src).out == want
+                assert run_bytes(by_file, src).out == want
+                let styled = run_with(by_pipe, src, "")
+                assert styled.code == 0 && styled.out == run_with(by_file, src, "").out
+                assert styled.out.contains("\x1b[2m↩\x1b[0m") == (mode == "--render")
+            }
+        }?
+    }
+}
+
+/// An executable's first bytes: NULs, and no UTF-8.
+priv const BINARY: str = "\x7fELF\x02\x01\x01\0\0\0\0\0~\0>\0\x01\0"
+
+test "binary on a pipe is refused by every path that reads it whole" {
+    provide { carrel_state.RealDisk } {
+        for args in [["--plain", "-"].to_vec(), ["--render", "-"].to_vec(), ["-", "ELF"].to_vec()] {
+            let r = piped(args, odd(BINARY, 0xff))
+            assert r.code == 1 && r.out == "" && r.err.contains("not text")
+        }
+    }
+}
+
+test "a pipe and a file decide alike" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "doc.md")
+            for (input, code) in [("caf~ au lait\n", 0u8), (BINARY, 1), ("a\0b\n", 1)] {
+                let bytes = odd(input, 0xe9)
+                carrel.temp.put(file, bytes)?
+                let args = args_of(["--plain", ""])
+                args[1] = file.clone()
+                let by_file = run_bytes(args, "")
+                let by_pipe = piped(["--plain", "-"], bytes)
+                assert by_file.code == code && by_pipe.code == code && by_file.out == by_pipe.out
+            }
+        }?
+    }
+}
+
+test "a file name that is not utf8 opens and is named escaped" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, odd("caf~.md", 0xe9))
+            carrel.temp.put(file, "# Latin\n\nhello there\n")?
+            assert run_bytes([file.clone()], "").out.contains("hello there")
+            for mode in ["--plain", "--render"] {
+                let r = run_bytes([std.bytes.of_str(mode), file.clone()], "")
+                assert r.code == 0 && r.out.contains("hello there")
+            }
+            // A place in it is still a place.
+            let r = run_bytes([carrel.temp.both(file, ":3"), std.bytes.of_str("hello")], "")
+            assert r.code == 0 && r.out.contains("caf\\xe9.md")
+            let gone = carrel.temp.at(d, odd("gone~", 0xff))
+            assert run_bytes([gone.clone()], "").err.contains("gone\\xff: there is no such file")
+            let latest = run_bytes([std.bytes.of_str("--latest"), gone], "")
+            assert latest.code == 1 && latest.err.ends_with("gone\\xff is not a folder\n")
+        }?
+    }
+}
+
+test "a pattern width or option that is not utf8 is refused by name" {
+    provide { carrel_state.RealDisk } {
+        let none = std.bytes.of_str("/dev/null")
+        for (args, says) in [
+            ([none.clone(), odd("~", 0xff)].to_vec(), "not a pattern"),
+            ([std.bytes.of_str("-"), odd("h~", 0xff)].to_vec(), "not a pattern"),
+            ([std.bytes.of_str("--plain"), none.clone(), odd("7~", 0xff)].to_vec(), "not a width"),
+            ([odd("--pl~ain", 0xff)].to_vec(), "unknown option"),
+        ] {
+            let r = run_bytes(args, "# piped\n")
+            assert r.ended(1) && r.err.contains(says) && r.err.contains("\\xff")
+        }
+    }
+}
+
+test "an argument in an error is never echoed raw" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "t.md")
+            carrel.temp.put(file, "# T\n\nhello\n")?
+            let esc = std.bytes.of_str("\x1b[2Jnothing")
+            for args in [
+                args_of(["--x\x1b]0;T\x07\x1b[2J"]),
+                // Near enough to `--plain` to be offered it.
+                args_of(["--plain\x1b"]),
+                [std.bytes.of_str("--plain"), file.clone(), esc.clone()].to_vec(),
+                [file.clone(), esc.clone()].to_vec(),
+                [carrel.temp.at(d, "no\x1b[2J.md")].to_vec(),
+                [std.bytes.of_str("--latest"), carrel.temp.at(d, "no\x1b[2J")].to_vec(),
+            ] {
+                let r = run_bytes(args, "")
+                // To drop the argument would pass the first check too.
+                assert r.ended(1)
+                assert r.err.contains("\\x1b") || r.out.contains("\\u{1b}")
+            }
+            assert piped(["--plain\x1b"], "").err.contains("did you mean --plain?")
+        }?
+    }
+}
+
+test "nothing after a double dash is an option without a terminal" {
+    provide { carrel_state.RealDisk } {
+        // Every name is of a file that is not there, and said to be.
+        for name in ["-weird.md", "--no-mouse", "--diff", "-R", "-", "--help"] {
+            let missing = "carrel: $name: there is no such file"
+            for line in ["-- $name", "-- $name w", "--plain -- $name", "--render -- $name 30", "--tasks -- $name"] {
+                let r = piped([w.clone() for w in line.split(" ")], "# stdin\n")
+                assert r.code == 1 && r.err.contains(missing) && r.out == ""
+            }
+            let r = piped(["--plain", "--", name.clone(), "x"], "")
+            assert r.code == 1 && r.err.contains("\"x\" is not a width")
+        }
+        // An option still has to be one, and still comes before the `--`.
+        assert piped(["--plian", "--", "-weird.md"], "").err.contains("did you mean --plain?")
+        assert piped(["--diff", "--", "/dev/null"], "").code == piped(["--", "/dev/null"], "").code
+        assert piped(["--plain", "--tasks", "--", "a"], "").err.contains("--tasks is an option, and options come first")
+        assert piped(["--", "a", "b", "c"], "").err == carrel.pages.USAGE
+    }
+}
+
+test "a pager's flags are ignored on a pipe and a long option is not" {
+    provide { carrel_state.RealDisk } {
+        for flags in [["-R"].to_vec(), ["-FRX"].to_vec(), ["-F", "-R", "-X"].to_vec(), ["-x4"].to_vec(), ["-+F"].to_vec(), ["-z"].to_vec()] {
+            let r = piped(flags, "# piped\n\ntext\n")
+            assert r.code == 0 && r.out == "piped\n\ntext\n"
+        }
+        for flag in ["--plian", "--zzz"] {
+            let r = piped([flag.clone()], "# piped\n\ntext\n")
+            assert r.code == 1 && r.out == "" && r.err.starts_with(carrel.pages.USAGE) && r.err.contains("unknown option $flag")
+        }
+        // Carrel's own two short options are not a pager's.
+        assert piped(["-V"], "# piped\n").out == "carrel ${carrel.pages.VERSION}\n"
+        assert piped(["-h"], "# piped\n").out == carrel.pages.USAGE
+        // A negative number is a width typed wrong.
+        assert piped(["--plain", "/dev/null", "-5"], "").err == "carrel: \"-5\" is not a width — expected a column count like 72\n"
+    }
+}
+
+test "at a terminal a pager's flag is a typo and a dash has no document" {
+    provide { carrel_state.RealDisk, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        assert run(args_of(["-R"])) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.ends_with("carrel: unknown option -R\n")
+        for args in [["-"].to_vec(), ["-", "x"].to_vec()] {
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run(args_of(args)) == 1
+            assert std.sys.Stdio.Capture.stderr_text()? == "carrel: stdin is a terminal; pipe a document in or pass a file\n"
+        }
+    }
+}
+
+test "a cut pipe is reported by every mode that prints" {
+    provide { carrel_state.RealDisk } {
+        let input = std.bytes.of_str("word\n")
+        for _ in 0..2000500 { input.push('\n') }
+        for args in [["-", "nothing-matches"].to_vec(), ["--plain", "-"].to_vec(), ["--render", "-"].to_vec()] {
+            let r = piped(args, input)
+            assert r.err == "carrel: stopped reading at 2,000,000 lines — the rest of stdin was not read\n"
+            // No match is still a failure, and a cut is none.
+            assert r.code == (if args[0] == "-" { 1u8 } else { 0 })
+        }
+        // Under the limit nothing is said.
+        let r = piped([], "word\n")
+        assert r.code == 0 && r.err == ""
+    }
+}
+
+test "the newest document under a folder is the one printed" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let flag = std.bytes.of_str("--latest")
+            assert run_bytes([flag.clone(), d.clone()], "").err.starts_with("carrel: no markdown documents under ")
+            carrel.temp.put(carrel.temp.at(d, "only.md"), "# Only\n")?
+            assert run_bytes([flag, d.clone()], "").out == "Only\n"
+            // A folder's rows, where there is no screen to list them on.
+            let r = run_bytes([d.clone()], "")
+            assert r.code == 0 && r.out.starts_with("1 markdown file(s) under ") && r.out.ends_with("/only.md\n")
+        }?
+    }
+}
+
+test "a slip in a file's name is answered with the file that is there" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.temp.put(carrel.temp.at(d, "PLAN.md"), "# Plan\n\n- [ ] one\n")?
+            let r = run_bytes([carrel.temp.at(d, "PLAM.md")], "")
+            assert r.code == 1 && r.out == "" && r.err.contains("there is no such file") && r.err.contains("carrel: did you mean ")
+            assert run_bytes([std.bytes.of_str("--tasks"), carrel.temp.at(d, "PLAN.md")], "").out.contains("one")
+        }?
+        assert piped(["--tasks", "/dev/null"], "").code == 1
+    }
+}
+
+// `tests/input_edges.rs` and `tests/terminal_output.rs`, where the tests above
+// do not ask the same.
+
+test "a stray latin1 byte reads through every mode" {
+    let latin = odd("# caf~ latin1\n\nna~ve text\n", 0xe9)
+    provide { carrel.temp.OnDisk } {
+        for args in [["--plain", "-"].to_vec(), ["-"].to_vec(), ["--render", "-"].to_vec()] {
+            let r = piped(args, latin)
+            assert r.code == 0 && r.err == "" && r.out.contains("caf\u{FFFD}")
+        }
+        assert piped(["-", "caf"], latin).code == 0
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "old.md")
+            carrel.temp.put(file, latin)?
+            assert run_bytes([file.clone()], "").out.contains("caf\u{FFFD}")
+            assert run_bytes([std.bytes.of_str("--render"), file.clone()], "").out.contains("caf\u{FFFD}")
+            // Line zero is the top of a file that is there.
+            assert run_bytes([carrel.temp.both(file, ":0"), std.bytes.of_str("text")], "").code == 0
+        }?
+    }
+}
+
+test "a folder with a pattern is called a folder" {
+    provide { carrel_state.RealDisk } {
+        let r = piped(["/", "TODO"], "")
+        assert r.code == 1 && r.err.contains("folder") && !r.err.contains("pipe or device")
+    }
+}
+
+priv const HOSTILE: str = "# T\n\nHello world \x1b]0;PWNED\x07 and \x1b[2J clear \u{9b}31m c1 \r\x08 end\n\n- [ ] ta\x1b]0;X\x07sk \u{9b}2J\n- [x] do\x1bc\rne\n"
+
+test "the reports strip control characters from the document's lines" {
+    provide { carrel.temp.OnDisk } {
+        let r = piped(["-", "world"], HOSTILE)
+        assert r.code == 0 && r.out.contains("Hello world") && !carrel.plain.has_control(r.out)
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "t.md")
+            carrel.temp.put(file, HOSTILE)?
+            let tasks = run_bytes([std.bytes.of_str("--tasks"), file.clone()], "")
+            assert tasks.code == 0 && !carrel.plain.has_control(tasks.out)
+            assert tasks.out.contains("- [ ] ta") && tasks.out.contains("- [x] do")
+        }?
+    }
+}
+
+/// Escaped where it can be seen, and not dropped: two names that differ in one
+/// control character must still read as two.
+test "the piped listing escapes hostile names and keeps them apart" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for (name, spelled) in [
+                (std.bytes.of_str("evil\x1b]0;OWNED\x07\x1b[31m.md"), "evil\\x1b]0;OWNED\\x07\\x1b[31m.md"),
+                (std.bytes.of_str("line\nbreak\tz.md"), "line\\x0abreak\\x09z.md"),
+                (std.bytes.of_str("c1\u{9b}2J.md"), "c1\\u{9b}2J.md"),
+                (std.bytes.of_str("bidi\u{202e}dm.txt.md"), "bidi\\u{202e}dm.txt.md"),
+                (std.bytes.of_str("a\\x1b.md"), "a\\\\x1b.md"),
+                (std.bytes.of_str("a\x1b.md"), "a\\x1b.md"),
+                (odd("n~.md", 0xff), "n\\xff.md"),
+                (odd("n~.md", 0xfe), "n\\xfe.md"),
+            ] {
+                carrel.temp.put(carrel.temp.at(d, name), "# x\n")?
+                let r = run_bytes([d.clone()], "")
+                assert r.code == 0 && !carrel.plain.has_control(r.out) && !r.out.contains("\u{fffd}")
+                assert r.out.contains("/$spelled\n")
+            }
+            // So does the name that is suggested.
+            carrel.temp.put(carrel.temp.at(d, "README\x1bc.md"), "# x\n")?
+            let r = run_bytes([carrel.temp.at(d, "README.md")], "")
+            assert r.ended(1) && r.err.contains("README\\x1bc.md?")
+        }?
+    }
+}

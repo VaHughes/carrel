@@ -64,12 +64,12 @@ pub fn next(text: str, at: u64) -> u64 {
     let b = text.byte(at)
     // Two ASCII characters are never one cluster, but for CR and LF.
     if b < 0x80 && b != '\r' && (at + 1 >= text.len() || text.byte(at + 1) < 0x80) { return at + 1 }
-    let d = std.text.decode_char(text, at)
+    let d = carrel_core.text.scalar_at(text, at)
     let last = props(d.c)
     let seen = Seen { flags: 0, emoji: 0, conjunct: 0 }.advance(last)
     let end = at + d.len
     while end < text.len() {
-        let e = std.text.decode_char(text, end)
+        let e = carrel_core.text.scalar_at(text, end)
         let p = props(e.c)
         if !joined(last & 0x0F, p & 0x0F, seen) { break }
         seen = seen.advance(p)
