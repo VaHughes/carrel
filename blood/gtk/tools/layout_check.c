@@ -29,7 +29,7 @@ SIZE(GError, 16);
 AT(GError, domain, 0); AT(GError, code, 4); AT(GError, message, 8);
 SIZE(GType, 8);
 SIZE(gboolean, 4);
-_Static_assert(G_TYPE_BOOLEAN == 20 && G_TYPE_INT == 24 && G_TYPE_STRING == 64, "types");
+_Static_assert(G_TYPE_BOOLEAN == 20 && G_TYPE_INT == 24 && G_TYPE_STRING == 64 && G_TYPE_OBJECT == 80, "types");
 
 /* raw.blood: the one place in a class that is written to. */
 AT(GtkWidgetClass, snapshot, 320);
@@ -45,6 +45,7 @@ IS(cairo_rectangle, void(cairo_t *, double, double, double, double));
 IS(cairo_rotate, void(cairo_t *, double));
 IS(cairo_scale, void(cairo_t *, double, double));
 IS(cairo_translate, void(cairo_t *, double, double));
+IS(pango_cairo_show_layout, void(cairo_t *, PangoLayout *));
 IS(cairo_set_line_width, void(cairo_t *, double));
 IS(cairo_set_line_cap, void(cairo_t *, cairo_line_cap_t));
 IS(cairo_set_line_join, void(cairo_t *, cairo_line_join_t));
@@ -64,7 +65,9 @@ IS((GtkCustomAllocateFunc)0, void (*)(GtkWidget *, int, int, int));
 IS((GClassInitFunc)0, void (*)(gpointer, gpointer));
 IS((GInstanceInitFunc)0, void (*)(GTypeInstance *, gpointer));
 IS(((GtkWidgetClass *)0)->snapshot, void (*)(GtkWidget *, GtkSnapshot *));
+_Static_assert(GTK_LIST_TAB_ITEM == 1, "the tab behavior set by name");
 SIZE(GtkOrientation, 4);
 SIZE(WebKitPolicyDecisionType, 4);
 SIZE(WebKitLoadEvent, 4);
 SIZE(GFileMonitorEvent, 4);
+_Static_assert(GTK_REDUCED_MOTION_REDUCE == 1, "the wish for less motion");

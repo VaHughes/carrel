@@ -16,6 +16,7 @@ pub shareable extern service C {
     fn g_source_remove(tag: u32) -> i32 = "g_source_remove"
     fn g_timeout_add_full(priority: i32, interval: u32, function: std.ffi.CFn<fn(u64) -> i32>, data: u64, notify: std.ffi.CFn<fn(u64) -> ()>) -> u32 = "g_timeout_add_full"
     fn g_get_monotonic_time() -> i64 = "g_get_monotonic_time"
+    fn g_variant_new_uint32(value: u32) -> Obj = "g_variant_new_uint32"
 
     // GObject
     fn g_object_ref(object: Obj) -> Obj = "g_object_ref"  // yours to free
@@ -39,6 +40,8 @@ pub shareable extern service C {
     fn g_value_init(mut value: Value, g_type: u64) -> u64 = "g_value_init"
     fn g_value_set_string(mut value: Value, v_string: Option<std.ffi.CStr>) = "g_value_set_string"
     fn g_value_unset(mut value: Value) = "g_value_unset"
+    fn g_value_set_enum(mut value: Value, v_enum: i32) = "g_value_set_enum"
+    fn g_type_from_name(name: std.ffi.CStr) -> u64 = "g_type_from_name"
 
     // Gio
     fn g_application_register(application: Obj, cancellable: Option<Obj>, mut error: u64) -> i32 = "g_application_register"
@@ -55,6 +58,10 @@ pub shareable extern service C {
     fn g_file_monitor_cancel(monitor: Obj) -> i32 = "g_file_monitor_cancel"
     fn g_list_store_new(item_type: u64) -> Obj = "g_list_store_new"  // yours to free
     fn g_list_store_append(store: Obj, item: Obj) = "g_list_store_append"
+    fn g_list_model_get_object(list: Obj, position: u32) -> Option<Obj> = "g_list_model_get_object"  // yours to free
+    fn g_list_model_get_n_items(list: Obj) -> u32 = "g_list_model_get_n_items"
+    fn g_list_store_splice(store: Obj, position: u32, n_removals: u32, @ptr additions: [Obj], n_additions: u32) = "g_list_store_splice"
+    fn g_file_new_for_commandline_arg(arg: std.ffi.CStr) -> Obj = "g_file_new_for_commandline_arg"  // yours to free
 
     // Gdk
     fn gdk_display_get_default() -> Option<Obj> = "gdk_display_get_default"
@@ -123,6 +130,9 @@ pub shareable extern service C {
     fn gtk_file_filter_add_pattern(filter: Obj, pattern: std.ffi.CStr) = "gtk_file_filter_add_pattern"
     fn gtk_file_filter_add_mime_type(filter: Obj, mime_type: std.ffi.CStr) = "gtk_file_filter_add_mime_type"
     fn gtk_gesture_drag_new() -> Obj = "gtk_gesture_drag_new"  // yours to free
+    fn gtk_gesture_click_new() -> Obj = "gtk_gesture_click_new"  // yours to free
+    fn gtk_gesture_set_state(gesture: Obj, state: i32) -> i32 = "gtk_gesture_set_state"
+    fn gtk_event_controller_get_widget(controller: Obj) -> Option<Obj> = "gtk_event_controller_get_widget"
     fn gtk_gesture_drag_get_start_point(gesture: Obj, mut x: f64, mut y: f64) -> i32 = "gtk_gesture_drag_get_start_point"
     fn gtk_grid_new() -> Obj = "gtk_grid_new"
     fn gtk_grid_attach(grid: Obj, child: Obj, column: i32, row: i32, width: i32, height: i32) = "gtk_grid_attach"
@@ -243,8 +253,73 @@ pub shareable extern service C {
     fn gtk_window_set_title(window: Obj, title: Option<std.ffi.CStr>) = "gtk_window_set_title"
     fn gtk_window_set_titlebar(window: Obj, titlebar: Option<Obj>) = "gtk_window_set_titlebar"
     fn gtk_window_set_transient_for(window: Obj, parent: Option<Obj>) = "gtk_window_set_transient_for"
+    fn gtk_accessible_role_get_type() -> u64 = "gtk_accessible_role_get_type"
+    fn gtk_box_remove(box: Obj, child: Obj) = "gtk_box_remove"
+    fn gtk_button_new() -> Obj = "gtk_button_new"
+    fn gtk_button_set_child(button: Obj, child: Option<Obj>) = "gtk_button_set_child"
+    fn gtk_file_dialog_set_accept_label(self_: Obj, accept_label: Option<std.ffi.CStr>) = "gtk_file_dialog_set_accept_label"
+    fn gtk_flow_box_new() -> Obj = "gtk_flow_box_new"
+    fn gtk_flow_box_append(self_: Obj, child: Obj) = "gtk_flow_box_append"
+    fn gtk_flow_box_child_new() -> Obj = "gtk_flow_box_child_new"
+    fn gtk_flow_box_child_set_child(self_: Obj, child: Option<Obj>) = "gtk_flow_box_child_set_child"
+    fn gtk_flow_box_set_column_spacing(box: Obj, spacing: u32) = "gtk_flow_box_set_column_spacing"
+    fn gtk_flow_box_set_homogeneous(box: Obj, homogeneous: i32) = "gtk_flow_box_set_homogeneous"
+    fn gtk_flow_box_set_max_children_per_line(box: Obj, n_children: u32) = "gtk_flow_box_set_max_children_per_line"
+    fn gtk_flow_box_set_min_children_per_line(box: Obj, n_children: u32) = "gtk_flow_box_set_min_children_per_line"
+    fn gtk_flow_box_set_row_spacing(box: Obj, spacing: u32) = "gtk_flow_box_set_row_spacing"
+    fn gtk_flow_box_set_selection_mode(box: Obj, mode: i32) = "gtk_flow_box_set_selection_mode"
+    fn gtk_image_new_from_icon_name(icon_name: Option<std.ffi.CStr>) -> Obj = "gtk_image_new_from_icon_name"
+    fn gtk_image_set_from_icon_name(image: Obj, icon_name: Option<std.ffi.CStr>) = "gtk_image_set_from_icon_name"
+    fn gtk_label_new_with_mnemonic(str: Option<std.ffi.CStr>) -> Obj = "gtk_label_new_with_mnemonic"
+    fn gtk_label_set_justify(self_: Obj, jtype: i32) = "gtk_label_set_justify"
+    fn gtk_label_set_lines(self_: Obj, lines: i32) = "gtk_label_set_lines"
+    fn gtk_label_set_mnemonic_widget(self_: Obj, widget: Option<Obj>) = "gtk_label_set_mnemonic_widget"
+    fn gtk_label_set_wrap_mode(self_: Obj, wrap_mode: i32) = "gtk_label_set_wrap_mode"
+    fn gtk_list_item_get_child(self_: Obj) -> Option<Obj> = "gtk_list_item_get_child"
+    fn gtk_list_item_get_item(self_: Obj) -> Option<Obj> = "gtk_list_item_get_item"
+    fn gtk_list_item_set_child(self_: Obj, child: Option<Obj>) = "gtk_list_item_set_child"
+    fn gtk_list_view_new(model: Option<Obj>, factory: Option<Obj>) -> Obj = "gtk_list_view_new"
+    fn gtk_list_view_set_single_click_activate(self_: Obj, single_click_activate: i32) = "gtk_list_view_set_single_click_activate"
+    fn gtk_menu_button_new() -> Obj = "gtk_menu_button_new"
+    fn gtk_menu_button_set_child(menu_button: Obj, child: Option<Obj>) = "gtk_menu_button_set_child"
+    fn gtk_menu_button_set_label(menu_button: Obj, label: std.ffi.CStr) = "gtk_menu_button_set_label"
+    fn gtk_menu_button_set_popover(menu_button: Obj, popover: Option<Obj>) = "gtk_menu_button_set_popover"
+    fn gtk_no_selection_new(model: Option<Obj>) -> Obj = "gtk_no_selection_new"  // yours to free
+    fn gtk_popover_new() -> Obj = "gtk_popover_new"
+    fn gtk_popover_popdown(popover: Obj) = "gtk_popover_popdown"
+    fn gtk_popover_set_child(popover: Obj, child: Option<Obj>) = "gtk_popover_set_child"
+    fn gtk_popover_set_has_arrow(popover: Obj, has_arrow: i32) = "gtk_popover_set_has_arrow"
+    fn gtk_revealer_get_child_revealed(revealer: Obj) -> i32 = "gtk_revealer_get_child_revealed"
+    fn gtk_revealer_get_reveal_child(revealer: Obj) -> i32 = "gtk_revealer_get_reveal_child"
+    fn gtk_root_get_focus(self_: Obj) -> Option<Obj> = "gtk_root_get_focus"
+    fn gtk_scrolled_window_set_propagate_natural_height(scrolled_window: Obj, propagate: i32) = "gtk_scrolled_window_set_propagate_natural_height"
+    fn gtk_settings_reset_property(settings: Obj, name: std.ffi.CStr) = "gtk_settings_reset_property"
+    fn gtk_signal_list_item_factory_new() -> Obj = "gtk_signal_list_item_factory_new"  // yours to free
+    fn gtk_stack_set_transition_duration(stack: Obj, duration: u32) = "gtk_stack_set_transition_duration"
+    fn gtk_toggle_button_new_with_label(label: std.ffi.CStr) -> Obj = "gtk_toggle_button_new_with_label"
+    fn gtk_toggle_button_set_group(toggle_button: Obj, group: Option<Obj>) = "gtk_toggle_button_set_group"
+    fn gtk_widget_child_focus(widget: Obj, direction: i32) -> i32 = "gtk_widget_child_focus"
+    fn gtk_widget_create_pango_layout(widget: Obj, text: Option<std.ffi.CStr>) -> Obj = "gtk_widget_create_pango_layout"  // yours to free
+    fn gtk_widget_get_focus_child(widget: Obj) -> Option<Obj> = "gtk_widget_get_focus_child"
+    fn gtk_widget_get_focusable(widget: Obj) -> i32 = "gtk_widget_get_focusable"
+    fn gtk_widget_get_name(widget: Obj) -> Option<std.ffi.CStr> = "gtk_widget_get_name"
+    fn gtk_widget_get_parent(widget: Obj) -> Option<Obj> = "gtk_widget_get_parent"
+    fn gtk_widget_get_root(widget: Obj) -> Option<Obj> = "gtk_widget_get_root"
+    fn gtk_widget_get_visible(widget: Obj) -> i32 = "gtk_widget_get_visible"
+    fn gtk_widget_is_ancestor(widget: Obj, ancestor: Obj) -> i32 = "gtk_widget_is_ancestor"
+    fn gtk_widget_set_focusable(widget: Obj, focusable: i32) = "gtk_widget_set_focusable"
+    fn gtk_widget_set_opacity(widget: Obj, opacity: f64) = "gtk_widget_set_opacity"
+    fn gtk_window_is_active(window: Obj) -> i32 = "gtk_window_is_active"
 
     // Pango
+    fn pango_font_description_free(desc: Option<Obj>) = "pango_font_description_free"
+    fn pango_font_description_from_string(str: std.ffi.CStr) -> Obj = "pango_font_description_from_string"  // yours to free
+    fn pango_font_description_set_absolute_size(desc: Obj, size: f64) = "pango_font_description_set_absolute_size"
+    fn pango_font_description_set_weight(desc: Obj, weight: i32) = "pango_font_description_set_weight"
+    fn pango_layout_get_pixel_size(layout: Obj, mut width: i32, mut height: i32) = "pango_layout_get_pixel_size"
+    fn pango_layout_set_ellipsize(layout: Obj, ellipsize: i32) = "pango_layout_set_ellipsize"
+    fn pango_layout_set_font_description(layout: Obj, desc: Option<Obj>) = "pango_layout_set_font_description"
+    fn pango_layout_set_width(layout: Obj, width: i32) = "pango_layout_set_width"
 
     // WebKit
     fn webkit_context_menu_get_n_items(menu: Obj) -> u32 = "webkit_context_menu_get_n_items"
@@ -298,6 +373,10 @@ pub const KEY_RETURN: u32 = 65293
 pub const KEY_KP_ENTER: u32 = 65421
 pub const KEY_ESCAPE: u32 = 65307
 pub const KEY_DOWN: u32 = 65364
+pub const KEY_LEFT: u32 = 65361
+pub const KEY_RIGHT: u32 = 65363
+pub const MASK_MODE_INVERTED_ALPHA: i32 = 1
+pub const EVENT_SEQUENCE_STATE_CLAIMED: i32 = 1
 pub const STYLE_PROVIDER_PRIORITY_APPLICATION: u32 = 600
 pub const INVALID_LIST_POSITION: u32 = 4294967295
 pub const ACCESSIBLE_PROPERTY_LABEL: i32 = 4
@@ -317,9 +396,18 @@ pub const SIZE_REQUEST_MODE_CONSTANT_SIZE: i32 = 2
 pub const DIALOG_ERROR_CANCELLED: i32 = 1
 pub const DIALOG_ERROR_DISMISSED: i32 = 2
 pub const WIDGET_CLASS_SNAPSHOT: u64 = 320
+pub const ACCESSIBLE_ROLE_HEADING: i32 = 19
+pub const DIRECTION_TYPE_TAB_FORWARD: i32 = 0
+pub const DIRECTION_TYPE_DOWN: i32 = 3
+pub const JUSTIFICATION_CENTER: i32 = 2
+pub const SELECTION_MODE_NONE: i32 = 0
+pub const STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT: i32 = 6
 pub const ELLIPSIZE_MODE_START: i32 = 1
 pub const ELLIPSIZE_MODE_MIDDLE: i32 = 2
 pub const ELLIPSIZE_MODE_END: i32 = 3
+pub const WEIGHT_BOLD: i32 = 700
+pub const SCALE: u32 = 1024
+pub const WRAP_MODE_WORD_CHAR: i32 = 2
 pub const POLICY_DECISION_TYPE_NAVIGATION_ACTION: i32 = 0
 pub const POLICY_DECISION_TYPE_NEW_WINDOW_ACTION: i32 = 1
 pub const POLICY_DECISION_TYPE_RESPONSE: i32 = 2

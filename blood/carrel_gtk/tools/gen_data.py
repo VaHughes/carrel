@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the page script, the style sheets and the icons into src/data.blood.
+"""Writes the page script, the style sheets and the icons into src/data.blood,
+and the fonts with their licenses into src/fonts.blood.
 
     python3 -I blood/carrel_gtk/tools/gen_data.py [--check]
 
@@ -7,12 +8,13 @@ They are the Rust desktop reader's own files, so that both readers look and
 behave alike; Blood has no way to embed a file.
 """
 
+import base64
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GTK = HERE.parents[2] / "frontends" / "carrel-gtk"
-OUT = HERE.parent / "src" / "data.blood"
+SRC = HERE.parent / "src"
 
 
 def text(path):
@@ -22,7 +24,7 @@ def text(path):
     return f'"{s}"'
 
 
-def main():
+def data():
     icons = sorted((GTK / "icons").glob("*.svg"))
     out = [
         "/// The page script, the style sheets and the icons of the desktop reader.",
@@ -39,10 +41,34 @@ def main():
         "]",
         "",
     ]
-    made = "\n".join(out)
-    if "--check" in sys.argv[1:]:
-        sys.exit(0 if OUT.exists() and OUT.read_text(encoding="utf-8") == made else "data.blood is out of date")
-    OUT.write_text(made, encoding="utf-8")
+    return "\n".join(out)
+
+
+def fonts():
+    files = sorted((GTK / "fonts").glob("*.ttf"))
+    words = sorted((GTK / "fonts").glob("OFL-*.txt"))
+    return "\n".join([
+        "/// The fonts of the desktop reader, in base64, and the license each is under.",
+        "/// Written by tools/gen_data.py: do not edit.",
+        "namespace carrel_gtk",
+        "",
+        f"pub const FONTS: [(str, str); {len(files)}] = [",
+        *(f'    ("{p.name}", "{base64.b64encode(p.read_bytes()).decode()}"),' for p in files),
+        "]",
+        f"pub const FONT_LICENSES: [(str, str); {len(words)}] = [",
+        *(f'    ("{p.name}", {text(p)}),' for p in words),
+        "]",
+        "",
+    ])
+
+
+def main():
+    for name, made in (("data.blood", data()), ("fonts.blood", fonts())):
+        out = SRC / name
+        if "--check" not in sys.argv[1:]:
+            out.write_text(made, encoding="utf-8")
+        elif not out.exists() or out.read_text(encoding="utf-8") != made:
+            sys.exit(f"{name} is out of date")
 
 
 main()

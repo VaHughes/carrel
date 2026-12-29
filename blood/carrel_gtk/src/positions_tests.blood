@@ -1,0 +1,41 @@
+namespace carrel_gtk
+
+priv fn snap(path: str, top: u32) -> Snapshot {
+    Snapshot { scope: gtk.Scope.none(), path: std.bytes.of_str(path), place: .None, top, permille: 0, words: 1 }
+}
+
+priv fn top_of(s: Option<Snapshot>) -> u32 { match s { .Some(s) => s.top, .None => 999 } }
+
+test "latest reports replace queued places, in order, across windows" {
+    let w = Writer {}
+    w.put(snap("a", 1))
+    assert top_of(w.next()) == 1
+    // While it is being written it is still the last word.
+    assert top_of(w.latest(std.bytes.of_str("a"))) == 1
+    w.put(snap("a", 2))
+    w.put(snap("b", 1))
+    w.put(snap("a", 3))
+    assert top_of(w.latest(std.bytes.of_str("a"))) == 3
+    assert w.next() is .None
+    w.done()
+    let .Some(first) = w.next() else { assert false; return }
+    assert first.path == std.bytes.of_str("b") && first.top == 1
+    w.done()
+    assert top_of(w.next()) == 3
+    assert !w.is_idle()
+    w.done()
+    assert w.is_idle()
+}
+
+test "a document left at its top has no place, and elsewhere keeps its paragraph" {
+    let pens = carrel_core.highlight.Highlighter.new()
+    provide { carrel_state.RealDisk } {
+        let o = open(std.bytes.of_str("/x/d.md"), "one\n\ntwo\n\nthree", std.bytes.of_str("/x"), mut pens)
+        assert snapshot_of(o, gtk.Scope.none(), 0, 0).place is .None
+        let s = snapshot_of(o, gtk.Scope.none(), o.doc.text.find("two")?.to_u32(), 400)
+        let now = open(std.bytes.of_str("/x/d.md"), "zero\n\none\n\ntwo\n\nthree", std.bytes.of_str("/x"), mut pens)
+        let .Some(place) = s.place else { assert false; return }
+        let at = place.resolve(now.doc).raw.to_u64()
+        assert now.doc.text[at..].starts_with("two") && s.words == 3 && s.permille == 400
+    }
+}

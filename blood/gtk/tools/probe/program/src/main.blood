@@ -135,11 +135,36 @@ fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
             ui.add_row(list, l)
         }
         ui.append(split, list)
+        // A list of lines, a menu with something in it, cards that flow.
+        let lines = ui.listing(s, "lines", 18, gtk.Rgba { red: 0.5, green: 0.5, blue: 0.5, alpha: 1.0 })
+        let faces: Vec<gtk.Face> = []
+        for n in 0..300 { faces.push(gtk.Face { icon: "folder-symbolic", name: "line $n", note: "$n", tip: "tip", says: "line $n", depth: (n % 4).to_i32(), folder: n % 3 == 0 }) }
+        ui.splice(lines, 0, 0, faces, 1.0)
+        ui.on_pick(lines, 11)
+        ui.on_gone(lines, all, 7)
+        let inside = ui.column(s, 0)
+        let line_scroll = ui.scroll(s, lines)
+        ui.append(inside, line_scroll)
+        let pop = ui.popover(s, true)
+        let words = ui.label(s, "in the menu")
+        ui.fill_popover(pop, words)
+        let menu = ui.menu(s, "Menu", "a menu", pop)
+        ui.append(inside, menu)
+        let cards = ui.flow(s, 3, 8, true)
+        for n in 0..4 {
+            let face = ui.label(s, "card $n")
+            let b = ui.button_of(s, face)
+            ui.on_gone(b, all, 7)
+            ui.flow_in(cards, b)
+        }
+        ui.append(inside, cards)
+        for x in [words.any(), pop.any(), menu.any(), cards.any()] { ui.on_gone(x, all, 7) }
+        ui.append(split, inside)
         let art = ui.canvas(s, 20, 20)
         ui.paint(art, [gtk.Stroke.Box { x: gtk.px(0.0), y: gtk.px(0.0), w: gtk.px(9.0), h: gtk.Len { h: 1.0 } }, gtk.Stroke.Fill])
         ui.append(split, art)
         ui.put_on(stage, split)
-        ui.set_scene(stage, [gtk.Layer.Child { n: 0, dx: gtk.px(0.0), dy: gtk.px(0.0), opacity: 1.0 }], [])
+        ui.set_scene(stage, [gtk.Layer.Child { n: 0 }], [])
         ui.fill_window(w, stage)
         let entry = ui.search_entry(s, "find", 10)
         ui.on_key(entry, [gtk.KeyRule { key: gtk.KEY_RETURN }], true, 2)
@@ -152,7 +177,7 @@ fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
         ui.on_gone(split, all, 7)
         ui.on_gone(art, all, 7)
         ui.on_gone(entry, all, 7)
-        made += 26
+        made += 35
         let beat = ui.beat(stage, 6)
         ui.present(w)
         let watch = ui.watch(s, std.bytes.of_str("/etc/hostname"), 8)
@@ -168,8 +193,11 @@ fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
                     loaded
                 })
                 if !loaded { say("round $i did not load") }
+                ui.splice(lines, 10 * doc, 40, faces[0..5], 0.5)
+                ui.unroll(lines, 3, 0.7)
+                if ui.line_widget(s, lines, 1) is .Some(x) { ui.let_go(x) }
                 let p = ui.picture(s, split)
-                ui.set_scene(stage, [gtk.Layer.Child { n: 0, dx: gtk.px(0.0), dy: gtk.px(0.0), opacity: 0.5 }, gtk.Layer.Picture { n: 0, at: gtk.Part {}, opacity: 0.5 }], [p])
+                ui.set_scene(stage, [gtk.Layer.Child { n: 0 }, gtk.Layer.Fade { opacity: 0.5 }, gtk.Layer.Picture { n: 0, at: gtk.Rect { x: 0.0, y: 0.0, w: 90.0, h: 60.0 }, w: 90.0, h: 60.0 }, gtk.Layer.End], [p])
                 ui.let_go(p)
             }
             ui.run_script(web, "probe", "probe.post($doc); document.title", 9)
@@ -179,7 +207,7 @@ fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
         // come up first.
         if i % 3 == 2 { ui.ask(w, "Question?", "Detail.", ["No", "Yes"], 10) }
         if i % 5 == 1 { ui.pick_file(w, "File", .None, [], 10) }
-        if i % 5 == 3 { ui.pick_folder(w, "Folder", .None, 10) }
+        if i % 5 == 3 { ui.pick_folder(w, "Folder", "This one", .None, 10) }
         if i % 7 == 2 { ui.paste(s, 10) }
         if i % 2 == 1 { during(mut ui, 300, { e =>
             if e.what is .Fired && e.tag == 7 { gone += 1 }

@@ -1,0 +1,289 @@
+/// The widgets of a window, how they are put together, and its actions.
+namespace carrel_gtk
+
+/// Every action of a window, and its keys.
+pub struct Shortcut { pub name: str, pub keys: Vec<str> }
+pub fn actions() -> Vec<Shortcut> {
+    [
+        Shortcut { name: "open", keys: ["<Control>o"] },
+        Shortcut { name: "find", keys: ["<Control>f"] },
+        Shortcut { name: "back", keys: ["<Alt>Left"] },
+        Shortcut { name: "sidebar", keys: ["F9"] },
+        Shortcut { name: "reload", keys: ["<Control>r", "F5"] },
+        Shortcut { name: "close", keys: ["<Control>w", "<Control>q"] },
+        Shortcut { name: "find-next", keys: ["F3"] },
+        Shortcut { name: "desk", keys: ["<Alt>Home"] },
+        Shortcut { name: "folder", keys: ["<Control><Shift>o"] },
+        Shortcut { name: "filter", keys: ["<Control>p"] },
+        Shortcut { name: "lamp", keys: ["<Control>l"] },
+        Shortcut { name: "larger", keys: ["<Control>plus", "<Control>equal", "<Control>KP_Add"] },
+        Shortcut { name: "smaller", keys: ["<Control>minus", "<Control>KP_Subtract"] },
+        Shortcut { name: "usual-size", keys: ["<Control>0"] },
+        Shortcut { name: "sidebar-open", keys: [] },
+        Shortcut { name: "keys", keys: ["F1", "<Control>question"] },
+    ]
+}
+
+/// The keys, and what they do, as the shortcuts window says it.
+pub const KEYS: [(str, str); 11] = [
+    ("Ctrl+P", "Find a document in the folder"),
+    ("Ctrl+F", "Find words in the document"),
+    ("Alt+Left", "Back"),
+    ("Alt+Home", "Home"),
+    ("F9", "Show or hide the sidebar"),
+    ("Ctrl+L", "Light or dark"),
+    ("Ctrl++   Ctrl+−   Ctrl+0", "Larger, smaller, usual text"),
+    ("Ctrl+O", "Open a document"),
+    ("Ctrl+Shift+O", "Open a folder"),
+    ("Ctrl+R", "Load the document again"),
+    ("Ctrl+W", "Close the window"),
+]
+
+/// What the Open menu offers, and the action of each.
+pub const MENU: [(str, str); 3] = [("A document…", "win.open"), ("A folder…", "win.folder"), ("Keyboard shortcuts", "win.keys")]
+
+struct Widgets {
+    window: gtk.Id<gtk.Window>,
+    web: gtk.Id<gtk.Web>,
+    outline: gtk.Id<gtk.List>,
+    toggle: gtk.Id<gtk.Toggle>,
+    split: gtk.Id<gtk.Box>,
+    handle: gtk.Id<gtk.Box>,
+    /// The drawer's two sides: the folder, and the document's headings.
+    sides: gtk.Id<gtk.Stack>,
+    folder_tab: gtk.Id<gtk.Toggle>,
+    headings_tab: gtk.Id<gtk.Toggle>,
+    /// The folder's name, which opens the list of others.
+    place_name: gtk.Id<gtk.Label>,
+    place_path: gtk.Id<gtk.Label>,
+    place_menu: gtk.Id<gtk.Popover>,
+    open_menu: gtk.Id<gtk.Popover>,
+    /// The home page and the reader.
+    pages: gtk.Id<gtk.Stack>,
+    /// What the stage draws, and takes its pictures of.
+    floor: gtk.Id<gtk.Box>,
+    name: gtk.Id<gtk.Label>,
+    inside: gtk.Id<gtk.Label>,
+    /// Buttons only a document has a use for.
+    reading_only: Vec<gtk.Id<gtk.Any>>,
+    lamp: gtk.Id<gtk.Button>,
+    ribbon: gtk.Id<gtk.Canvas>,
+    slip: gtk.Id<gtk.Revealer>,
+    slip_text: gtk.Id<gtk.Label>,
+    bar: gtk.Id<gtk.SearchBar>,
+    entry: gtk.Id<gtk.SearchEntry>,
+    count: gtk.Id<gtk.Label>,
+    status: gtk.Id<gtk.Label>,
+}
+/// A window with everything in it, and nothing to show yet.
+struct Built { w: Widgets, tree: Tree, desk: Desk, stage: Stage }
+
+const RIBBON: i32 = 20
+
+/// One line of a menu.
+fn menu_line(mut ui: gtk.Ui, s: gtk.Scope, list: gtk.Id<gtk.Box>, words: str, tag: u32) -> gtk.Id<gtk.Label> needs { gtk.Toolkit } {
+    let l = ui.label(s, words)
+    ui.set_text_place(l, 0.0, .No)
+    let b = ui.button_of(s, l)
+    ui.on_click(b, tag)
+    ui.append(list, b)
+    l
+}
+
+fn build(mut a: App, s: gtk.Scope) -> Built needs { Desktop } {
+    let window = a.ui.window(s, "Carrel", 1180, 820)
+    a.ui.add_class(window, "carrel")
+
+    let toggle = a.ui.icon_toggle(s, "carrel-drawer-symbolic", "Show or hide the sidebar (F9)")
+    a.ui.name(toggle, "Sidebar")
+    let home = a.ui.icon_button(s, "carrel-desk-symbolic", "Home (Alt+Home)")
+    a.ui.runs(home, "win.desk")
+    let back = a.ui.icon_button(s, "carrel-back-symbolic", "Back to where you came from (Alt+Left)")
+    a.ui.runs(back, "win.back")
+    let open_menu = a.ui.popover(s, true)
+    let list = a.ui.column(s, 2)
+    for i in 0..MENU.len { let _ = menu_line(mut a.ui, s, list, MENU[i].0, T_MENU + i.to_u32()) }
+    a.ui.fill_popover(open_menu, list)
+    let open = a.ui.menu(s, "Open", "Open a document or a folder", open_menu)
+    let find = a.ui.icon_button(s, "carrel-find-symbolic", "Find in this document (Ctrl+F)")
+    a.ui.runs(find, "win.find")
+    let sizes = a.ui.row(s, 4)
+    for (words, says, action) in [
+        ("A−", "Smaller text (Ctrl+−)", "win.smaller"),
+        ("Usual size", "Usual text size (Ctrl+0)", "win.usual-size"),
+        ("A+", "Larger text (Ctrl++)", "win.larger"),
+    ] {
+        let b = a.ui.button(s, words)
+        a.ui.tooltip(b, says)
+        a.ui.runs(b, action)
+        a.ui.append(sizes, b)
+    }
+    let size_menu = a.ui.popover(s, true)
+    a.ui.fill_popover(size_menu, sizes)
+    let size = a.ui.menu(s, "Aa", "Text size", size_menu)
+    let lamp = a.ui.icon_button(s, "carrel-lamp-symbolic", "")
+    a.ui.runs(lamp, "win.lamp")
+    let name = a.ui.label(s, "Carrel")
+    a.ui.add_class(name, "where")
+    a.ui.set_text_place(name, 0.5, .Middle)
+    let inside = a.ui.label(s, "")
+    a.ui.add_class(inside, "inside")
+    a.ui.set_text_place(inside, 0.5, .Start)
+    a.ui.show(inside, false)
+    let title = a.ui.column(s, 0)
+    a.ui.place(title, .Fill, .Center)
+    a.ui.append(title, name)
+    a.ui.append(title, inside)
+    let header = a.ui.header_bar(s)
+    a.ui.head(header, title)
+    a.ui.pack_start(header, toggle)
+    a.ui.pack_start(header, home)
+    a.ui.pack_start(header, back)
+    a.ui.pack_start(header, open)
+    a.ui.pack_end(header, lamp)
+    a.ui.pack_end(header, size)
+    a.ui.pack_end(header, find)
+    a.ui.set_titlebar(window, header)
+
+    let web = a.ui.web(s, WORLD, CONTROLLER, T_WEB)
+    a.ui.grow(web, .Both)
+    a.ui.zoom(web, a.zoom.to_f64() / 100.0)
+    a.ui.paper(web, ink("paper", a.lit))
+
+    let entry = a.ui.search_entry(s, "Find in document", 32)
+    let count = a.ui.label(s, "")
+    a.ui.add_class(count, "dim-label")
+    a.ui.label_width(count, 12)
+    let previous = a.ui.icon_button(s, "carrel-up-symbolic", "Previous match (Shift+Enter)")
+    let next = a.ui.icon_button(s, "carrel-down-symbolic", "Next match (Enter)")
+    let find_row = a.ui.row(s, 6)
+    a.ui.append(find_row, entry)
+    a.ui.append(find_row, count)
+    a.ui.append(find_row, previous)
+    a.ui.append(find_row, next)
+    let bar = a.ui.search_bar(s, find_row, entry)
+
+    let status = a.ui.label(s, "")
+    a.ui.set_text_place(status, 0.0, .Middle)
+    a.ui.add_class(status, "status")
+    let outline = a.ui.list(s, "Headings")
+    a.ui.add_class(outline, "outline")
+    let outline_scroll = a.ui.scroll(s, outline)
+
+    // The ribbon hangs over the page's right margin, and takes no clicks.
+    let ribbon = ribbon_area(mut a.ui, s, RIBBON, 0, a.lit)
+    a.ui.place(ribbon, .End, .Fill)
+    a.ui.margins(ribbon, 0, 22, 0, 0)
+    let over_page = a.ui.overlay(s, web)
+    a.ui.lay_over(over_page, ribbon)
+    let reading = a.ui.column(s, 0)
+    a.ui.add_class(reading, "reader")
+    a.ui.append(reading, bar)
+    a.ui.append(reading, over_page)
+    a.ui.append(reading, status)
+    let desk = Desk.new(mut a.ui, s, a.home, a.lit)
+    let pages = a.ui.stack(s)
+    a.ui.add_class(pages, "floor")
+    a.ui.add_page(pages, reading, "reader")
+    a.ui.add_page(pages, desk.root, "home")
+
+    let folder_tab = a.ui.word_toggle(s, "Folder", "The documents in this folder (Ctrl+P)")
+    let headings_tab = a.ui.word_toggle(s, "Headings", "The headings of this document")
+    a.ui.tie(headings_tab, folder_tab)
+    let tabs = a.ui.row(s, 2)
+    a.ui.add_class(tabs, "tabs")
+    a.ui.append(tabs, folder_tab)
+    a.ui.append(tabs, headings_tab)
+    let place_name = a.ui.label(s, "No folder yet")
+    a.ui.add_class(place_name, "name")
+    a.ui.set_text_place(place_name, 0.0, .End)
+    let place_path = a.ui.label(s, "Open one to see its documents")
+    a.ui.add_class(place_path, "small")
+    a.ui.set_text_place(place_path, 0.0, .Start)
+    let words = a.ui.column(s, 0)
+    a.ui.grow(words, .Across)
+    a.ui.append(words, place_name)
+    a.ui.append(words, place_path)
+    let face = a.ui.row(s, 8)
+    a.ui.append(face, words)
+    let down = a.ui.image(s, "carrel-down-symbolic")
+    a.ui.append(face, down)
+    let place_menu = a.ui.popover(s, false)
+    let place = a.ui.menu(s, "", "Open another folder", place_menu)
+    a.ui.add_class(place, "shelf-name")
+    a.ui.face_menu(place, face)
+    let tree = Tree.new(mut a.ui, s, a.home, a.lit)
+    let folder_side = a.ui.column(s, 0)
+    a.ui.append(folder_side, place)
+    a.ui.append(folder_side, tree.root)
+    let sides = a.ui.stack(s)
+    a.ui.slides(sides, 170)
+    a.ui.grow(sides, .Down)
+    a.ui.add_page(sides, folder_side, "folder")
+    a.ui.add_page(sides, outline_scroll, "headings")
+    let drawer = a.ui.column(s, 0)
+    a.ui.add_class(drawer, "drawer")
+    a.ui.append(drawer, tabs)
+    a.ui.append(drawer, sides)
+
+    // The order here is the order of drawing and of clicks: the drawer over
+    // the room. Tab goes by place on screen, left to right all the same.
+    let handle = a.ui.row(s, 0)
+    a.ui.add_class(handle, "handle")
+    a.ui.cursor(handle, "col-resize")
+    let split = a.ui.laid_out(s, split_plan(300, 0.0, false))
+    a.ui.append(split, pages)
+    a.ui.append(split, drawer)
+    a.ui.append(split, handle)
+    a.ui.grow(split, .Both)
+    let floor = a.ui.column(s, 0)
+    // It has its own ground, so that a picture of it is not see-through.
+    a.ui.add_class(floor, "floor")
+    a.ui.append(floor, split)
+    let base = a.ui.stage(s)
+    a.ui.put_on(base, floor)
+    let stage = Stage.new(a.ui, s, base, floor, T_FRAME_GO, T_FRAME_VEIL, T_PATIENCE)
+    let slip_text = a.ui.label(s, "")
+    a.ui.wrap(slip_text)
+    a.ui.most_chars(slip_text, 70)
+    a.ui.add_class(slip_text, "slip")
+    let slip = a.ui.revealer(s, slip_text, 190)
+    a.ui.place(slip, .Center, .End)
+    a.ui.untouchable(slip)
+    a.ui.show(slip, false)
+    let over = a.ui.overlay(s, base)
+    a.ui.lay_over(over, slip)
+    a.ui.fill_window(window, over)
+
+    a.ui.on_revealed(slip, T_SLIP)
+    a.ui.on_toggle(toggle, T_TOGGLE)
+    a.ui.on_toggle(folder_tab, T_FOLDER_TAB)
+    a.ui.on_toggle(headings_tab, T_HEADINGS_TAB)
+    a.ui.on_search(entry, T_FIND)
+    a.ui.on_enter(entry, T_NEXT)
+    a.ui.on_next_match(entry, T_NEXT)
+    a.ui.on_previous_match(entry, T_PREVIOUS)
+    a.ui.on_click(next, T_NEXT)
+    a.ui.on_click(previous, T_PREVIOUS)
+    let shift = gtk.MODIFIER_TYPE_SHIFT_MASK
+    a.ui.on_key(entry, [gtk.KeyRule { key: gtk.KEY_RETURN, with: shift }, gtk.KeyRule { key: gtk.KEY_KP_ENTER, with: shift }], false, T_PREVIOUS)
+    a.ui.on_search_mode(bar, T_FIND_MODE)
+    a.ui.on_row(outline, T_OUTLINE)
+    a.ui.on_drag(handle, T_DRAG)
+    a.ui.on_narrow(split, T_NARROW)
+    a.ui.on_beside(split, T_BESIDE)
+    a.ui.on_drop(window, T_DROP)
+    a.ui.on_close(window, T_CLOSE)
+    // `/` finds, as in the terminal reader, but only from the page: in the
+    // find box it is a character.
+    let mods = gtk.MODIFIER_TYPE_CONTROL_MASK | gtk.MODIFIER_TYPE_ALT_MASK | gtk.MODIFIER_TYPE_SUPER_MASK
+    a.ui.on_key(web, [gtk.KeyRule { key: gtk.KEY_SLASH, without: mods }], true, T_SLASH)
+    let all = actions()
+    for i in 0..all.len() { a.ui.action(window, all[i].name, all[i].keys, T_ACTION + i.to_u32()) }
+    let reading_only: Vec<gtk.Id<gtk.Any>> = [home.any(), back.any(), find.any(), size.any()]
+    let w = Widgets {
+        window, web, outline, toggle, split, handle, sides, folder_tab, headings_tab, place_name, place_path, place_menu, open_menu, pages, floor,
+        name, inside, reading_only, lamp, ribbon, slip, slip_text, bar, entry, count, status,
+    }
+    Built { w, tree, desk, stage }
+}

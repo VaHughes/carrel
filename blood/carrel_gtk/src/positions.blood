@@ -1,0 +1,50 @@
+/// One ordered writer of reading places for every window: a file has one
+/// place, and the last report of it is the one that counts.
+namespace carrel_gtk
+
+/// Where a document was left, ready to be saved.
+@derive(Eq, Show)
+pub struct Snapshot {
+    /// The window it was read in, which hears of a failure.
+    pub scope: gtk.Scope,
+    pub path: Vec<u8>,
+    /// Nothing for a document left at its top.
+    pub place: Option<carrel_state.place.Place>,
+    pub top: u32,
+    pub permille: u16,
+    pub words: u32,
+}
+
+/// The snapshot of `o` with byte `top` at the top of the view. The place is
+/// worked out here and now, so that the document need not be kept for it.
+pub fn snapshot_of(o: Opened, scope: gtk.Scope, top: u32, permille: u16) -> Snapshot {
+    let place: Option<carrel_state.place.Place> =
+        if top > 0 { .Some(carrel_state.place.Place.kept(o.doc, carrel_core.DocByte { raw: top })) } else { .None }
+    Snapshot { scope, path: o.path.clone(), place, top, permille, words: o.words }
+}
+
+pub struct Writer { priv pending: Vec<Snapshot> = [], priv writing: Option<Snapshot> = .None }
+
+/// The last word on `path`, if it is not in the file yet: a quick reopen can
+/// come before the write that remembers the visit before.
+pub fn Writer.latest(w: Writer, path: [u8]) -> Option<Snapshot> {
+    for s in w.pending { if carrel_state.path.eq(s.path, path) { return .Some(s.clone()) } }
+    match w.writing { .Some(s) => if carrel_state.path.eq(s.path, path) { .Some(s.clone()) } else { .None }, .None => .None }
+}
+pub fn Writer.put(mut w: Writer, move s: Snapshot) {
+    let path = s.path.clone()
+    w.pending.retain({ old => !carrel_state.path.eq(old.path, path) })
+    w.pending.push(s)
+}
+/// The next to write, when none is being written. `done` follows.
+pub fn Writer.next(mut w: Writer) -> Option<Snapshot> {
+    if w.writing.is_some() || w.pending.is_empty() { return .None }
+    let s = (try w.pending.remove(0)).ok()?
+    w.writing = .Some(s.clone())
+    .Some(s)
+}
+pub fn Writer.done(mut w: Writer) { w.writing = .None }
+/// Whether there is nothing left to write.
+pub fn Writer.is_idle(w: Writer) -> bool { w.writing.is_none() && w.pending.is_empty() }
+/// Whether a write is under way; those waiting then follow it by themselves.
+pub fn Writer.is_busy(w: Writer) -> bool { w.writing.is_some() }

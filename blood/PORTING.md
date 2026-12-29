@@ -165,6 +165,15 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - A `std.sync.Channel` closes for good when its last `Sink` goes, and a later
   `send` or `try_recv` says so only in its result. Whoever owns a channel whose
   senders come and go keeps a sink too (`carrel_gtk.Crew`).
+- `@derive(Clone)` is refused: whatever is not `linear` has `.clone()` already.
+- `try` stands before a call or a block, not before a chain: `(try f()).ok()`.
+- A pattern lends what it binds, and it cannot be `mut`. To change what an
+  `Option` holds, take it out with `std.mem.replace`, change it, put it back.
+- A closure whose parameter is a struct cannot be kept in a `let`: name a function.
+- There is no `.expect` or `.unwrap`: `o ?? fail Why { .. }`, or `let .Some(x) = o
+  else { return }`.
+- `carrel_state.store.write_atomic` writes whole or not at all. Nothing needs a
+  second one.
 - C calls back only into a `@c_fn` function without `needs`; it may open the
   `ffi` layer itself. Its address comes from a `@c_symbol` in an extern service.
 - C keeps a Blood value by number: `std.hot.box_new` and, in the destroy notify,
@@ -484,19 +493,43 @@ drops events past 1,024.
 - Only `gtk.wake` may be called off the first thread. The compiler does not hold
   a worker to that: `Ui` is not `shareable`, but a worker given `gtk.Toolkit`
   could call the raw functions that take no `Obj`.
-- `page.blood` stands in for the core's document, HTML and search. When
-  `document` lands, drop it, and take `Place`s for the reload and for the
-  positions file, neither of which it can give.
-- Fonts and icons are read from `$CARREL_GTK_DATA` or `share/carrel-gtk`. The
-  Rust carries them inside; a base64 constant of all the fonts builds in 2 s.
+- `main.blood` owns the `App` and every `Reader`, takes the events and lends both
+  down: `window.blood` puts a window together, `reader.blood` is a document in
+  it, `home.blood` the home page, the drawer and the folder. `desk`, `tree` and
+  `stage` own their widgets and know nothing of the reader: `hear` gives back
+  what was asked of them.
+- A folder is walked, and everything read or written, on a worker (`jobs.blood`).
+  An answer carries the number of its request, and only the last one counts.
+  What cards say of files (`Known`) goes out with a walk and comes back with it.
+- What is made again while a window lives has a `Scope` of its own: a section of
+  the home page, the list of other folders, the window of keys. They are ended
+  before the window is destroyed.
+- The page is the same byte for byte as the Rust's, over 2,768 documents. The
+  reading position, the places and the settings are the same files, and each
+  reader goes back to the pixel the other left.
+- The fonts, their licenses and the icons are inside the binary, as base64 in
+  `fonts.blood` and `data.blood`, which `tools/gen_data.py` writes from the
+  Rust's files. They are unpacked to `desktop-1` in the cache folder, as the Rust
+  does; the licenses are unpacked only here.
+- Fixed here and left in the Rust (see "Shared state" for the four before):
+  - A file dropped over the page is lost there, because the web view takes the
+    drop. Here the window hears it first.
+  - "There is no Markdown in this folder yet" stays up there after the first
+    document appears.
 
-Two programs try it, on an X server and a D-Bus session of their own:
-`gtk/tools/probe/probe.py FOLDER [ROUNDS]` (what a page can reach, what is left
-of windows made and thrown away, a stale handle) and
-`carrel_gtk/tools/window.py BINARY FOLDER [SHOTS]` (the reader, by keys and
-clicks). `tools/headless.py` is what keeps them off the real desktop. Both
-run on X11. On Wayland it was tried once by hand, under a headless `sway`:
-reload, find, the drawer, a link and the clipboard work; no pointer was tried.
+`gtk/tools/probe/probe.py FOLDER [ROUNDS]` tries the bindings: what a page can
+reach, what is left of windows made and thrown away, a stale handle.
+`carrel_gtk/tools/window.py BINARY FOLDER [SHOTS]` tries the reader by keys,
+clicks and drops, and fails on any complaint of GTK's and on anything kept at the
+end. `carrel_gtk/tools/beside.py` drives the Rust reader and this one alike and
+counts the pixels that differ: run it after a change to anything seen.
+`gtk/tools/headless.py` keeps all three off the real desktop.
+
+- A build with `--asan` runs under `window.py` with
+  `ASAN_OPTIONS=detect_leaks=0`. With leaks on, what is told is what fontconfig,
+  Pango, Mesa and JavaScriptCore keep for the life of the program.
+- Text that goes away can leave a row of specks under GTK 4.24: what it redraws
+  is a pixel short. It is gone with the next redraw.
 
 - `diagrams`: Blood's `mermaid` package was tried first. It reads 485 of the
   1,052 sample diagrams that Rust draws, and none of ten of the kinds, and it
@@ -561,8 +594,7 @@ reload, find, the drawer, a link and the clipboard work; no pointer was tried.
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
 | `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood` | the limits and their tests done; `plan`, the worker, the time budget and what one document may ask for wait for the reader |
-| `carrel-gtk`: window, page, find, links, dialogs, reload, outline, lamp, zoom, keys, `motion`, `look` | `gtk/`, `carrel_gtk/` | proven on a stand-in document; see "The desktop reader" |
-| `carrel-gtk`: home page, folder tree (`room`, `desk`, `tree`, `library`), menus, `positions`, light from the lamp, card motion | | to do |
+| `carrel-gtk` | `gtk/`, `carrel_gtk/` | done, all tests, and looked at beside the Rust; see "The desktop reader" |
 | packaging, CI | | to do |
 
 ## The document (`core/src/document*.blood`)
