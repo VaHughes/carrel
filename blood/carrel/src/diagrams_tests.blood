@@ -1,0 +1,107 @@
+/// The tests of `diagrams.rs` about what one document may ask for. Those of the
+/// limits and of the drawing are in the `diagrams` package.
+namespace carrel.diagrams
+
+priv fn plan_of(md: str) -> Plan { plan(carrel_core.Document.parse(md)) }
+
+/// "drawn", or why not.
+priv fn verdict(source: str) -> str {
+    match try diagram_art.render(source) {
+        .Ok(_) => "drawn",
+        .Err(.TooLarge) => "too large",
+        .Err(.Budget) => "budget",
+        .Err(.NotDrawable) => "nothing to say",
+    }
+}
+
+priv fn cells(lines: [str]) -> u64 {
+    let all: u64 = 0
+    for l in lines { all += l.char_count() }
+    all
+}
+
+test "only mermaid blocks become requests" {
+    let p = plan_of("para\n\n```mermaid\ngraph TD\n a-->b\n```\n\n```rust\nfn x() {}\n```\n")
+    assert p.requests.len() == 1
+    assert p.requests[0].source.contains("graph TD")
+}
+
+test "a flowchart renders and an unsupported family stays silent (the worker waits)" {
+    let p = plan_of("```mermaid\ngraph TD\n a[alpha]-->b[beta]\n```\n")
+    assert p.requests.len() == 1
+    assert p.requests[0].block == carrel_core.BlockIdx { raw: 0 }
+    let lines: Vec<str> = match try diagram_art.render(p.requests[0].source) { .Ok(l) => l, .Err(_) => [] }
+    // Boxes have a real height, and their labels survive.
+    assert lines.len() > 3
+    let named = false
+    for l in lines { if l.contains("alpha") { named = true } }
+    assert named
+    // Not a drawing, and not a limit either: nothing is said.
+    for source in ["pie\n \"A\" : 40\n", "graph TD\n a --> --> b\n", "not mermaid\n"] {
+        assert verdict(source) == "nothing to say"
+    }
+}
+
+test "a document asks for a bounded amount of source in document order" {
+    // Each block is 16 KiB of source, comments mostly, so that a whole number of
+    // them is the budget. One refused for itself in the middle costs none of it,
+    // and each kind of refusal is told as what it is.
+    let small = "graph TD\n a-->b\n%% ${"c".repeat(16 * 1024 - 20)}\n"
+    assert small.len() == 16 * 1024
+    let fits = diagram_art.MAX_DOC_SOURCE_BYTES / small.len()
+    let huge = "graph TD\n a-->b\n${" ".repeat(diagram_art.MAX_SOURCE_BYTES)}\n"
+    let more = "```mermaid\n$small```\n\n".repeat(fits + 5)
+    let p = plan_of("```mermaid\n$huge```\n\n$more")
+    assert p.requests.len() == fits
+    if p.requests.len() != fits { return }
+    for i in 0..fits {
+        assert p.requests[i].source.len() == small.len()
+        // The first ones in the document are the ones drawn.
+        if i > 0 { assert p.requests[i - 1].block.raw < p.requests[i].block.raw }
+    }
+    let first = p.requests[0].block.raw
+    let last = p.requests[fits - 1].block.raw
+    let large: u64 = 0
+    let budget: u64 = 0
+    for r in p.refused {
+        match r.why {
+            .TooLarge => {
+                large += 1
+                // The block that is too large came first.
+                assert r.block.raw < first
+            },
+            .Budget => {
+                budget += 1
+                assert r.block.raw > last
+            },
+            .NotDrawable => assert r.why is .Budget,
+        }
+    }
+    assert large == 1
+    assert budget == 5
+}
+
+test "a document keeps a bounded amount of art and says what it dropped (the worker waits)" {
+    // One node with a label of 996 characters: five rows of 1,000 cells.
+    let lines: Vec<str> = match try diagram_art.render("graph TD\n a[${"x".repeat(996)}]\n") { .Ok(l) => l, .Err(_) => [] }
+    assert cells(lines) == 5000
+}
+
+/// What the text alone refuses is told before anything is drawn, and a diagram
+/// refused after it was read is answered in its turn.
+test "the worker reports each refusal with its reason (the worker waits)" {
+    let fan = ""
+    for i in 0..300 { fan.push(" root-->n$i\n") }
+    let nest = "namespace N {\n".repeat(100)
+    let p = plan_of(
+        "```mermaid\ngraph TD\n a-->b\n```\n\n```mermaid\ngraph LR\n$fan```\n\n```mermaid\nclassDiagram\n$nest```\n\n```mermaid\npie\n \"A\": 1\n```\n",
+    )
+    // The nest of braces is not even copied.
+    assert p.requests.len() == 3
+    assert p.refused.len() == 1
+    assert p.refused[0].why is .TooLarge
+    let said: Vec<str> = []
+    for r in p.requests { said.push(verdict(r.source)) }
+    // The pie chart is not a refusal.
+    assert std.text.join(said, "|") == "drawn|too large|nothing to say"
+}

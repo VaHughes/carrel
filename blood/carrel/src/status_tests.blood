@@ -1,0 +1,295 @@
+/// The tests of `status.rs`: what the status row says, and what gives way.
+namespace carrel.status
+
+priv fn app(src: str) -> carrel.fixture.Rig { carrel.fixture.named("here.md", src, 80, 24) }
+priv fn ends(mut r: carrel.fixture.Rig) -> Vec<Chip> { right(r.app, mut r.words) }
+
+priv fn texts(chips: [Chip]) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in chips { out.push(c.text.clone()) }
+    out
+}
+priv fn joined(chips: [Chip]) -> str { std.text.join(texts(chips), "|") }
+priv fn has(chips: [Chip], text: str) -> bool {
+    for c in chips { if c.text == text { return true } }
+    false
+}
+priv fn cells(s: str) -> u16 { carrel_core.layout.display_width(s) }
+
+/// The right end alone in `room` cells. The blank before it is the row's and not
+/// the chips'.
+priv fn fit(chips: [Chip], room: u16) -> Vec<Chip> {
+    arrange("", false, [], chips.to_vec(), 0, carrel.layout.plus16(room, 1)).right
+}
+/// The trail alone in `room` cells.
+priv fn trail_chips(app: carrel.app.App, room: u16) -> Vec<Chip> {
+    arrange("", false, trail(app), [], 0, room).trail
+}
+/// `s` without the ellipses at its end.
+priv fn stem(s: str) -> str {
+    let end = s.len()
+    while s[..end].ends_with(ELLIPSIS) { end -= ELLIPSIS.len() }
+    s[..end].clone()
+}
+
+test "the right end says how far and how to leave" {
+    let r = app("short")
+    assert joined(ends(mut r)) == "100%|T theme|q quit"
+}
+
+test "a destination longer than the room is shortened not dropped" {
+    let url = "https://example.com/a/very/long/path/that/goes/on/and/on/index.html"
+    let chips = fit([says(url, 9)], 30)
+    assert chips.len() == 1
+    assert cells(chips[0].text) == 30
+    assert chips[0].text.starts_with("https://example.com/")
+    assert chips[0].text.ends_with(ELLIPSIS)
+    // No room to mean anything.
+    assert fit([says(url, 9)], 3).is_empty()
+    // Of several, chips go whole, and never words of them.
+    let r = app("short")
+    assert joined(fit(ends(mut r), 12)) == "q quit"
+}
+
+test "a checklist says how much of it is done" {
+    let r = app("- [x] one\n- [ ] two\n- [x] three\n")
+    let chips = ends(mut r)
+    assert chips[0].text == "2/3 tasks"
+    assert chips[0].action == .Some(.Do(.TaskOpen))
+}
+
+test "a notes last clause outlasts the theme chip but not the percentage" {
+    let right: Vec<Chip> = [
+        says("7 changed", 5),
+        says("40%", 6),
+        says("3 min left", 1),
+        says("T theme", 2),
+        says("q quit", 7),
+    ]
+    let note = "reloaded — 7 changes · c goes to the next"
+    assert arrange(note, true, [], right.clone(), 2, 200).left == note
+    let alone = false
+    let room: u16 = 200
+    while room > 10 {
+        room -= 1
+        let r = arrange(note, true, [], right.clone(), 2, room)
+        let standing = has(r.right, "T theme") || has(r.right, "3 min left")
+        // The note's tail does not go before them.
+        assert !standing || r.left == note
+        if r.left == note && !has(r.right, "T theme") {
+            alone = true
+            assert has(r.right, "40%")
+            assert has(r.right, "q quit")
+        }
+    }
+    assert alone
+}
+
+/// A chip without the number it starts with.
+priv fn kind(t: str) -> str {
+    let at: u64 = 0
+    while at < t.len() {
+        let c = std.text.byte(t, at)
+        if !(c >= '0' && c <= '9' || c == '/' || c == '%' || c == ' ') { break }
+        at += 1
+    }
+    t[at..].clone()
+}
+priv fn estimate(chips: [Chip]) -> bool {
+    for c in chips { if c.text.ends_with("min left") { return true } }
+    false
+}
+
+test "a short row thins instead of going blank" {
+    let r = app("- [ ] a task\n\nsome words to read here. ".repeat(400))
+    r.app.on_resize(mut r.words, 80, 24)
+    let all = ends(mut r)
+    assert estimate(all)
+    let full = width(all, SEP)
+
+    // Everything, when it fits.
+    assert fit(all, full) == all
+    // The estimate goes first.
+    assert !estimate(fit(all, full - 1))
+    // The order they go in: the estimate, the theme, the tasks, the percentage,
+    // and the way out last of all.
+    let gone: Vec<str> = []
+    let chips = all.clone()
+    let turns: u64 = 0
+    while !chips.is_empty() && turns < 20 {
+        turns += 1
+        let next = fit(chips, width(chips, SEP) - 1)
+        for c in chips { if !has(next, c.text) { gone.push(kind(c.text)) } }
+        chips = move next
+    }
+    assert chips.is_empty()
+    assert std.text.join(gone, "|") == "min left|T theme|tasks||q quit"
+    assert fit(ends(mut r), 0).is_empty()
+}
+
+test "a selected link says where it goes and nothing else" {
+    let r = app("see [docs](https://example.com/a)")
+    r.app.selected_link = .Some(carrel_core.LinkId { raw: 0 })
+    let chips = ends(mut r)
+    assert joined(chips) == "https://example.com/a"
+    assert chips[0].action is .None
+    // A link the document no longer has says nothing, and nothing is read past
+    // the end.
+    r.app.selected_link = .Some(carrel_core.LinkId { raw: 9 })
+    assert joined(ends(mut r)) == "100%|T theme|q quit"
+}
+
+priv fn visited(mut app: carrel.app.App, names: [str]) {
+    app.file = .Some(std.bytes.of_str("/r/here.md"))
+    for n in names {
+        app.history.push(carrel.app.Stop { path: std.bytes.of_str("/r/$n"), place: .Legacy(0) })
+    }
+}
+
+test "the trail names each document once and not the one being read" {
+    let r = app("x")
+    // Two jumps in README, then PLAN, then two jumps in here.
+    visited(mut r.app, ["README.md", "README.md", "PLAN.md", "here.md", "here.md"])
+    // A run is one name, which goes back to where that document was left.
+    let want: Vec<Behind> = [Behind { label: "README.md", index: 1 }, Behind { label: "PLAN.md", index: 2 }]
+    assert trail(r.app) == want
+}
+
+test "a short row keeps the nearest documents and says there are more" {
+    let r = app("x")
+    visited(mut r.app, ["one.md", "two.md", "three.md"])
+    let all = trail_chips(r.app, 80)
+    assert joined(all) == "one.md|two.md|three.md"
+    assert all[2].action == .Some(.Do(.BackTo(2)))
+
+    // `three.md` and what follows it are 11, the ellipsis and its own are 4.
+    let tight = trail_chips(r.app, 15)
+    assert joined(tight) == "…|three.md"
+    // The ellipsis is not a button.
+    assert tight[0].action is .None
+    assert tight[1].action == .Some(.Do(.BackTo(2)))
+
+    // Only room to say so.
+    assert joined(trail_chips(r.app, 5)) == ELLIPSIS
+    assert trail_chips(r.app, 2).is_empty()
+    // Nothing behind, no trail.
+    let bare = app("x")
+    assert trail_chips(bare.app, 80).is_empty()
+}
+
+test "whatever is kept fits the room it was given" {
+    let r = app("x")
+    visited(mut r.app, ["a-long-name.md", "b.md", "another-long-one.md", "d.md"])
+    for room in 0u16..80 {
+        let all: u16 = 0
+        for c in trail_chips(r.app, room) { all += cells(c.text) + cells(TRAIL_SEP) }
+        assert all <= room
+    }
+}
+
+test "a note gives way by whole clauses after a middle dot" {
+    let cut = clauses("reloaded — 7 changes · c goes to the next")
+    assert std.text.join(cut, "|") == "reloaded — 7 changes · c goes to the next|reloaded — 7 changes"
+    assert clauses("one · two · three").len() == 3
+    assert std.text.join(clauses("no clauses"), "|") == "no clauses"
+}
+
+test "a cut ends on a word and says so" {
+    let s = "reloaded — 7 changes"
+    // Whole when it fits.
+    assert shorten(s, 40) == s
+    assert shorten(s, 19) == "reloaded — 7…"
+    // The dash that would be left hanging goes with it.
+    assert shorten(s, 12) == "reloaded…"
+    // Not even the first word fits: cut inside it, and still marked.
+    assert shorten(s, 5) == "relo…"
+    assert shorten(s, 1) == "…"
+    assert shorten(s, 0) == ""
+    for room in 0u16..30 { assert cells(shorten(s, room)) <= room }
+}
+
+/// To cut at a word is worth it only while it keeps most of the room. At any
+/// word, the theme's note in 18 columns said `theme…` beside eleven empty cells.
+/// A cut inside a word is honest as long as the ellipsis says so.
+test "a cut keeps most of the room it was given" {
+    let cuts: u64 = 0
+    for s in [
+        "theme: everforest",
+        "reloaded — 12 changes · c goes to the next",
+        "Notes kept for this session only — export before leaving.",
+        "could-not-open-an-extraordinarily-long-file-name.md",
+        "文字 wide 😀 text and more words here",
+    ] {
+        let before = s.clone()
+        let room = cells(s) + 1
+        while room > 0 {
+            room -= 1
+            let cut = shorten(s, room)
+            let w = cells(cut)
+            assert w <= room
+            // Two thirds of the room, less a cell for a wide character that did
+            // not fit.
+            assert w * 3 + 3 >= room * 2
+            let kept = stem(cut)
+            // It is the head of the note, and a narrower room never shows more.
+            assert s.starts_with(kept)
+            assert stem(before).starts_with(kept)
+            // It never ends on a separator left hanging.
+            for tail in [" ", "—", "·", ":", ",", ";", "-"] { assert !kept.ends_with(tail) }
+            if room > 0 && w < cells(s) {
+                assert cut.ends_with(ELLIPSIS)
+                cuts += 1
+            }
+            before = move cut
+        }
+    }
+    assert cuts > 100
+}
+
+/// Every room from wide to nothing: what gave way in one stays gone in every
+/// narrower one.
+test "the row only ever gives way as its room shrinks" {
+    let behind: Vec<Behind> = []
+    for name in ["the-first.md", "b.md", "a-third-one.md", "four.md"] {
+        behind.push(Behind { label: name.clone(), index: behind.len().to_u32() })
+    }
+    let r = app("- [ ] a task\n\nsome words to read here. ".repeat(400))
+    r.app.on_resize(mut r.words, 80, 24)
+    let right = ends(mut r)
+    let none: Vec<Behind> = []
+    let rooms: u64 = 0
+    let cases: [(str, bool)] = [("here.md", false), ("reloaded — 7 changes · c goes to the next", true)]
+    for (left, note) in cases {
+        let before: Option<StatusRow> = .None
+        let ellipses: u64 = 0
+        let had = false
+        let room: u16 = 140
+        while room > 0 {
+            room -= 1
+            rooms += 1
+            let r = arrange(left, note, if note { none[..] } else { behind[..] }, right.clone(), 6, room)
+            assert r.width(6) <= room
+            let dots = !r.trail.is_empty() && r.trail[0].text == ELLIPSIS
+            if dots && !had { ellipses += 1 }
+            had = dots
+            // The ellipsis does not come back.
+            assert ellipses <= 1
+            if before is .Some(b) {
+                for c in r.trail {
+                    let was = c.action is .None
+                    for d in b.trail { if d == c { was = true } }
+                    assert was
+                }
+                for c in r.right {
+                    let was = false
+                    for d in b.right { if d.rank == c.rank { was = true } }
+                    assert was
+                }
+                assert b.icons || !r.icons
+                assert b.left.starts_with(stem(r.left))
+            }
+            before = .Some(move r)
+        }
+    }
+    assert rooms == 280
+}
