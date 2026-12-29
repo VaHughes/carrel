@@ -276,3 +276,76 @@ test "a slip in a file's name is answered with the file that is there" {
         assert piped(["--tasks", "/dev/null"], "").code == 1
     }
 }
+
+// `tests/input_edges.rs` and `tests/terminal_output.rs`, where the tests above
+// do not ask the same.
+
+test "a stray latin1 byte reads through every mode" {
+    let latin = odd("# caf~ latin1\n\nna~ve text\n", 0xe9)
+    provide { carrel.temp.OnDisk } {
+        for args in [["--plain", "-"].to_vec(), ["-"].to_vec(), ["--render", "-"].to_vec()] {
+            let r = piped(args, latin)
+            assert r.code == 0 && r.err == "" && r.out.contains("caf\u{FFFD}")
+        }
+        assert piped(["-", "caf"], latin).code == 0
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "old.md")
+            carrel.temp.put(file, latin)?
+            assert run_bytes([file.clone()], "").out.contains("caf\u{FFFD}")
+            assert run_bytes([std.bytes.of_str("--render"), file.clone()], "").out.contains("caf\u{FFFD}")
+            // Line zero is the top of a file that is there.
+            assert run_bytes([carrel.temp.both(file, ":0"), std.bytes.of_str("text")], "").code == 0
+        }?
+    }
+}
+
+test "a folder with a pattern is called a folder" {
+    provide { carrel_state.RealDisk } {
+        let r = piped(["/", "TODO"], "")
+        assert r.code == 1 && r.err.contains("folder") && !r.err.contains("pipe or device")
+    }
+}
+
+priv const HOSTILE: str = "# T\n\nHello world \x1b]0;PWNED\x07 and \x1b[2J clear \u{9b}31m c1 \r\x08 end\n\n- [ ] ta\x1b]0;X\x07sk \u{9b}2J\n- [x] do\x1bc\rne\n"
+
+test "the reports strip control characters from the document's lines" {
+    provide { carrel.temp.OnDisk } {
+        let r = piped(["-", "world"], HOSTILE)
+        assert r.code == 0 && r.out.contains("Hello world") && !carrel.plain.has_control(r.out)
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "t.md")
+            carrel.temp.put(file, HOSTILE)?
+            let tasks = run_bytes([std.bytes.of_str("--tasks"), file.clone()], "")
+            assert tasks.code == 0 && !carrel.plain.has_control(tasks.out)
+            assert tasks.out.contains("- [ ] ta") && tasks.out.contains("- [x] do")
+        }?
+    }
+}
+
+/// Escaped where it can be seen, and not dropped: two names that differ in one
+/// control character must still read as two.
+test "the piped listing escapes hostile names and keeps them apart" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for (name, spelled) in [
+                (std.bytes.of_str("evil\x1b]0;OWNED\x07\x1b[31m.md"), "evil\\x1b]0;OWNED\\x07\\x1b[31m.md"),
+                (std.bytes.of_str("line\nbreak\tz.md"), "line\\x0abreak\\x09z.md"),
+                (std.bytes.of_str("c1\u{9b}2J.md"), "c1\\u{9b}2J.md"),
+                (std.bytes.of_str("bidi\u{202e}dm.txt.md"), "bidi\\u{202e}dm.txt.md"),
+                (std.bytes.of_str("a\\x1b.md"), "a\\\\x1b.md"),
+                (std.bytes.of_str("a\x1b.md"), "a\\x1b.md"),
+                (odd("n~.md", 0xff), "n\\xff.md"),
+                (odd("n~.md", 0xfe), "n\\xfe.md"),
+            ] {
+                carrel.temp.put(carrel.temp.at(d, name), "# x\n")?
+                let r = run_bytes([d.clone()], "")
+                assert r.code == 0 && !carrel.plain.has_control(r.out) && !r.out.contains("\u{fffd}")
+                assert r.out.contains("/$spelled\n")
+            }
+            // So does the name that is suggested.
+            carrel.temp.put(carrel.temp.at(d, "README\x1bc.md"), "# x\n")?
+            let r = run_bytes([carrel.temp.at(d, "README.md")], "")
+            assert r.ended(1) && r.err.contains("README\\x1bc.md?")
+        }?
+    }
+}

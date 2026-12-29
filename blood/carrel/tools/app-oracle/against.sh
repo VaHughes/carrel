@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the Rust's own tests of its program, stdin.rs, command_line.rs and pty.rs,
+# Runs the Rust's own tests of its program, the five files listed below,
 # against the Blood one: against.sh WORK, after build.sh WORK. Nothing in them is
 # changed but the program they start. Those that need the full screen fail until
 # it is ported. `against.sh WORK rust` runs them on the Rust program built there.
@@ -19,7 +19,7 @@ ln -s "$repo/crates/carrel/src" "$crate/src"
 ln -s "$repo/crates/carrel/tests/corpus" "$crate/tests/corpus"
 : > "$crate/empty.rs"
 version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$repo/Cargo.toml" | head -n 1)
-for t in stdin command_line pty; do
+for t in stdin command_line input_edges terminal_output pty; do
     sed -e "s|env!(\"CARGO_BIN_EXE_carrel\")|\"$program\"|" -e "s|env!(\"CARGO_MANIFEST_DIR\")|\"$repo/crates/carrel\"|" \
         -e "s|include_str!(\"\.\./|include_str!(\"$repo/crates/carrel/|" \
         "$repo/crates/carrel/tests/$t.rs" > "$crate/tests/$t.rs"

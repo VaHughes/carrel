@@ -322,9 +322,12 @@ things and lends them down, and nothing below it keeps a view of another's.
   `tools/gen_pages.py`, and `--check` says whether it is current;
   `src/quoted_table.blood` comes from `tools/gen_quoted.rs`.
 - `tools/app-oracle/run.sh WORK` compares layouts, keys, printed text and the two
-  programs with the Rust. `against.sh WORK` runs the Rust's own `stdin.rs`,
-  `command_line.rs` and `pty.rs` on the Blood program: 23 of 71 pass, and the
-  other 48 open the full screen.
+  programs with the Rust. `against.sh WORK` runs the Rust's own tests of its
+  program (`stdin.rs`, `command_line.rs`, `input_edges.rs`, `terminal_output.rs`,
+  `pty.rs`) on the Blood one: 35 of 83 pass, and the other 48 open the full
+  screen.
+- `tests/places.rs` needs `Place::of`, and so waits for `carrel_state` and not
+  for `App`.
 
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
@@ -391,7 +394,7 @@ things and lends them down, and nothing below it keeps a view of another's.
 | `carrel/view.rs`, `action.rs` | `carrel/src/{view,action}.blood` | done, all tests |
 | `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests; those of `main.rs`'s `key_action` press the same tables with `App` in each state, and wait for it |
 | `carrel/plain.rs`, `ansi.rs`, `cli.rs`, `stream.rs` | `carrel/src/{plain,ansi,cli,stream}.blood` | done, all tests |
-| `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `linear_width.rs` and the half of `command_line.rs` without a terminal are ported |
+| `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported |
 | `carrel/main.rs`: the loops, `key_action`, images, the reloader | | to do, with their 62 tests |
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
