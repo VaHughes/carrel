@@ -1,0 +1,73 @@
+# dist (cargo-dist) release configuration — packaging spec §1.
+# Six unix targets. Windows was declined outright, 2026-08-21 — not pending.
+# NOTE: `dist init` rewrites this file and DELETES its comments — re-add them
+# after any regeneration (it happened once already, 2026-08-17).
+[workspace]
+# "dist:" is a package described by dist.toml, which is how dist builds what is
+# not Rust.
+members = ["dist:."]
+
+# Config for 'dist'
+[dist]
+# The preferred dist version to use in CI (SemVer syntax)
+cargo-dist-version = "0.32.0"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app. The homebrew formula is BUILT here
+# (it rides the release as `carrel.rb`) but dist does NOT push it: its publish
+# job wants a HOMEBREW_TAP_TOKEN PAT, and adding it would mean regenerating the
+# hand-edited release.yml. `.github/workflows/publish.yml` commits the formula
+# to the tap instead, with a deploy key scoped to that one repository.
+installers = ["shell", "homebrew"]
+# A GitHub repo to push Homebrew formulas to
+tap = "VaHughes/homebrew-tap"
+# Publish jobs to run in CI
+publish-jobs = []
+# `release.yml` is HAND-EDITED and must stay that way, so dist may not check it
+# against its own generator or rewrite it.
+#
+# Two edits it does not produce, both from the 2026-09-01 audit: the `gate` job
+# that runs the five gates against the TAGGED commit (ci.yml triggers on
+# `push: branches`, which a tag push does not match, so tagging used to publish
+# six archives no test had seen), and every third-party action pinned to a
+# commit SHA rather than a mutable tag — in the one workflow holding
+# `contents: write`.
+#
+# Without this, `dist host --steps=create` exits 255 with "release.yml is out of
+# date"; it is what failed the first v2026.9.1 tag. `dist init` would "fix" it
+# by reverting both edits, which is the opposite of what is wanted. After any
+# dist UPGRADE, diff `dist generate --output-format=json` against the file by
+# hand and port the changes, keeping the gate job and the SHA pins.
+allow-dirty = ["ci"]
+# Target platforms to build apps for (Rust target-triple syntax)
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+# Whether to install an updater program
+install-updater = false
+# Path that installers should place binaries in
+install-path = "CARGO_HOME"
+# Extra files bundled into every archive — the desktop entry rides along so
+# distro packagers and manual installers get it without cloning the repo (Q21),
+# and so do the man page and completions, because `carrel-bin` on the AUR
+# installs them FROM THE ARCHIVE and cannot reach into the repo. Leaving them
+# out made that package unbuildable and the release notes wrong (2026-08-16).
+# NOTE: dist FLATTENS these to the archive root — `contrib/carrel.1` arrives as
+# `carrel.1`. Packaging recipes must use the flat names.
+# THIRD-PARTY-NOTICES is here because dist picks up LICENSE* on its own but not
+# this: it carries the notices of all the code and data in the program that is
+# not Carrel's own, and most of those licenses want them with every copy.
+include = ["contrib/carrel.desktop", "contrib/carrel.1", "contrib/completions/carrel.bash", "contrib/completions/carrel.zsh", "contrib/completions/carrel.fish", "contrib/carrel.png", "THIRD-PARTY-NOTICES"]
+
+# The Blood packages, for the recipes that build without a network.
+[[dist.extra-artifacts]]
+artifacts = ["carrel-blood-packages.tar.xz"]
+build = ["scripts/fetch-packages.sh", "carrel-blood-packages.tar.xz"]
+
+# Which machine builds what. release.yml sets the containers and what is
+# installed in them.
+#   macOS: Blood has no toolchain for an Intel Mac, so both are built on Apple
+#   silicon. macos-14, dist 0.32's own choice, is retired.
+#   Linux: ubuntu-22.04 stands for "x86_64 Linux" in release.yml, which runs
+#   the build on our own machine in a container.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
+x86_64-apple-darwin = "macos-15"
