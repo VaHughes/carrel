@@ -62,7 +62,7 @@ priv fn put(mut o: std.bytes.Bytes, tag: str, name: str, s: term.Style) {
 /// Every style there is, in the theme as it stands.
 pub fn oracle_styles(t: carrel.theme.Theme, tag: str, mut o: std.bytes.Bytes) {
     put(mut o, tag, "body", t.body())
-    for b in 0..256 { put(mut o, tag, "inline$b", t.inline(b.to_u8())) }
+    for b in 0..256 { put(mut o, tag, "inline$b", t.inline(carrel_core.Style { bits: b.to_u8() })) }
     for l in 0..8 { put(mut o, tag, "heading$l", t.heading(l.to_u8())) }
     put(mut o, tag, "marker", t.marker())
     put(mut o, tag, "quote_bar", t.quote_bar())
@@ -77,7 +77,7 @@ pub fn oracle_styles(t: carrel.theme.Theme, tag: str, mut o: std.bytes.Bytes) {
     put(mut o, tag, "annotation", t.annotation())
     put(mut o, tag, "annotation_current", t.annotation_current())
     put(mut o, tag, "wordmark", t.wordmark())
-    let alerts: Vec<carrel.theme.Alert> = [.Note, .Tip, .Important, .Warning, .Caution]
+    let alerts: Vec<carrel_core.AlertKind> = [.Note, .Tip, .Important, .Warning, .Caution]
     for k in alerts { put(mut o, tag, bare("$k"), t.alert(k)) }
     put(mut o, tag, "lamp", t.lamp())
     put(mut o, tag, "bar_cut", carrel.theme.bar_cut(t.lamp()))

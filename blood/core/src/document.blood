@@ -1,0 +1,270 @@
+/// The document model: what a markdown file is once it is read.
+///
+/// `Document.text` is the one coordinate space. It holds exactly the
+/// characters a frontend shows as content, in reading order, unwrapped.
+/// Decoration (bullets, quote bars, table borders) is not in it; what the
+/// reader sees in place of the source (a decoded `&`, a curled quote) is. So
+/// search never matches what is not shown and never misses what is.
+///
+/// Nothing here depends on a width, and a `Document` never changes once
+/// parsed. What is computed lazily from it, syntax tokens above all, belongs
+/// to the program and is lent back; see PORTING.md.
+namespace carrel_core
+
+/// Inline style, as flags. A scope, never a color: each frontend maps it.
+@derive(Copy, Eq, Show, Default)
+pub struct Style { pub bits: u8 }
+
+pub const Style.NONE: Style = Style { bits: 0 }
+pub const Style.EMPHASIS: Style = Style { bits: 1 }
+pub const Style.STRONG: Style = Style { bits: 2 }
+pub const Style.CODE: Style = Style { bits: 4 }
+pub const Style.STRIKETHROUGH: Style = Style { bits: 8 }
+pub const Style.LINK: Style = Style { bits: 16 }
+pub const Style.SUPERSCRIPT: Style = Style { bits: 32 }
+pub const Style.SUBSCRIPT: Style = Style { bits: 64 }
+pub const Style.MATH: Style = Style { bits: 128 }
+
+/// Does `s` have every flag of `other`?
+pub fn Style.contains(s: Style, other: Style) -> bool { s.bits & other.bits == other.bits }
+pub fn Style.with(s: Style, other: Style) -> Style { Style { bits: s.bits | other.bits } }
+pub fn Style.without(s: Style, other: Style) -> Style { Style { bits: s.bits & (0xFF ^ other.bits) } }
+
+/// Index into `Document.links`.
+@derive(Copy, Eq, Hash, Show)
+pub struct LinkId { pub raw: u32 }
+
+/// Where a link goes. Never in `Document.text`: a search for `example.com`
+/// must not match an address nobody sees.
+@derive(Eq, Show)
+pub struct LinkTarget {
+    pub dest: str,
+    /// From `[[wikilink]]` syntax, so `dest` is the name of a note and not a
+    /// URI. Frontends look it up in the tree.
+    pub wiki: bool,
+}
+
+/// A styled run of `Document.text`.
+@derive(Copy, Eq, Show)
+pub struct Inline { pub doc: Span, pub style: Style, pub link: Option<LinkId> }
+
+/// GitHub's alerts, `> [!NOTE]` to `> [!CAUTION]`.
+@derive(Copy, Eq, Show)
+pub enum AlertKind { Note, Tip, Important, Warning, Caution }
+
+/// The word shown above the alert.
+pub fn AlertKind.label(k: AlertKind) -> str {
+    match k {
+        .Note => "Note",
+        .Tip => "Tip",
+        .Important => "Important",
+        .Warning => "Warning",
+        .Caution => "Caution",
+    }
+}
+
+/// What a node is. Every one the parser makes is a block that is laid out by
+/// itself; `Root`, `List` and `BlockQuote` are kept for a container tree.
+@derive(Eq, Show)
+pub enum NodeKind {
+    Root,
+    List { ordered: bool },
+    BlockQuote,
+    /// A list item's own text. In a tight list the parser gives an item no
+    /// paragraph; in a loose one the first paragraph reuses the item.
+    Item,
+    Paragraph,
+    /// The level, 1 to 6.
+    Heading(u8),
+    /// The info string of the fence, if it has one.
+    CodeBlock(Option<str>),
+    /// The word above an alert, a block of its own. It is in the text though
+    /// the parser consumed the `[!NOTE]` that asked for it.
+    AlertLabel(AlertKind),
+    /// One block, aligned at parse: a row is a line of the text.
+    Table {
+        /// The widest content of each column, in cells.
+        cols: Vec<u16>,
+        /// The first byte of every cell, `cols.len()` to a row, the header
+        /// first. A missing cell has its row's end.
+        cell_starts: Vec<u32>,
+    },
+    /// Display math. The text is the LaTeX source; laying it out is a
+    /// frontend's work.
+    Math,
+    DefTerm,
+    /// A definition, indented under its term.
+    DefDetails,
+    /// A frontmatter card. The text is the body between the fences with the
+    /// blanks after each key padded, so that values start in one column.
+    Metadata {
+        /// That column: the widest key (counted as 16 cells at most) with
+        /// its separator, and a blank.
+        value_col: u16,
+        format: MetaFormat,
+    },
+    /// A paragraph of one image and nothing else. The text is the alt text.
+    Image(str),
+    Rule,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Marker { Bullet, Ordered(u64) }
+
+/// What is drawn before a block's first row. Not in the text, so not found by
+/// search. A quote's bar is on every row, so it is not one of these.
+@derive(Eq, Show)
+pub struct Prefix {
+    /// `"- "`, `"10. "`, `"- [x] "`, `"[^name]: "`.
+    pub text: str,
+    /// Cells of `text`.
+    pub width: u16,
+    pub marker: Marker,
+    /// Whether it is done, for a task-list item.
+    pub task: Option<bool>,
+}
+
+/// A block. The indents and columns in it come from nesting alone and do not
+/// depend on a width; no width-dependent number may be added.
+@derive(Eq, Show)
+pub struct Node {
+    pub id: NodeId,
+    pub kind: NodeKind,
+    pub doc: Span,
+    pub src: Span,
+    /// In order and apart.
+    pub inlines: Vec<Inline>,
+    pub indent: u16,
+    pub prefix: Option<Prefix>,
+    /// How many quotes enclose this block.
+    pub quote_depth: u8,
+    /// The alert this block is in, whose color its quote bars take.
+    pub alert: Option<AlertKind>,
+    /// The column of each enclosing quote's bar, outermost first. Not every
+    /// second column: a quote in a list item hangs at the item's indent.
+    pub quote_cols: Vec<u16>,
+    /// Its place in `Document.layout_order`.
+    pub block: BlockIdx,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProvKind {
+    /// The source's own bytes, one for one.
+    Verbatim,
+    /// Made from the source: an entity, a curled quote, a soft break's space.
+    /// All of it is at `src.start`.
+    Substituted,
+    /// No source at all: table padding, the break between blocks.
+    Synthetic,
+}
+
+/// Where a run of the text came from.
+@derive(Copy, Eq, Show)
+pub struct Prov { pub doc: Span, pub src: Span, pub kind: ProvKind }
+
+/// A `<details>` with a visible `<summary>`: it folds like a section, from
+/// the end of the summary to `end`.
+@derive(Copy, Eq, Show)
+pub struct DetailsRegion { pub summary: Span, pub end: u32 }
+
+/// A task-list item, and where its first row starts.
+@derive(Copy, Eq, Show)
+pub struct TaskMark { pub done: bool, pub at: u32 }
+
+/// Something with a name, at a byte of the text.
+@derive(Eq, Show)
+pub struct Named { pub name: str, pub at: u32 }
+
+/// A heading and the `#fragment` that names it.
+@derive(Eq, Show)
+pub struct Slug { pub heading: NodeId, pub slug: str }
+
+/// A heading and where its section ends.
+@derive(Copy, Eq, Show)
+pub struct SectionEnd { pub heading: NodeId, pub end: u32 }
+
+/// A parsed markdown document.
+@derive(Eq, Show)
+pub struct Document {
+    /// The markdown as it was given.
+    pub source: str,
+    /// The display text. See the top of this file.
+    pub text: str,
+    /// In document order.
+    pub nodes: Vec<Node>,
+    /// The blocks in reading order, apart and covering the text but for the
+    /// breaks between them. `BlockIdx` counts in this, not in `nodes`.
+    pub layout_order: Vec<NodeId>,
+    /// In document order.
+    pub links: Vec<LinkTarget>,
+    /// In order, without gaps.
+    pub prov: Vec<Prov>,
+    /// As their closing tags came. A nested one is also inside its parent's.
+    pub details: Vec<DetailsRegion>,
+    /// Anchors written by hand, `<a id="x">`, where they stood.
+    pub anchors: Vec<Named>,
+    /// Each footnote definition from its first block to its last, by start.
+    pub footnote_spans: Vec<Span>,
+    /// Inline `#tags`, the `#` included, in order. The text keeps them as
+    /// written; this only says where a frontend may make one a button.
+    pub tags: Vec<Span>,
+}
+
+pub fn Document.parse(source: str) -> Document { carrel_core.document.build(source) }
+
+pub fn Document.node(doc: Document, id: NodeId) -> view Node { doc.nodes[id.raw.to_u64()] }
+
+pub fn Document.node_for_block(doc: Document, b: BlockIdx) -> view Node {
+    doc.nodes[doc.layout_order[b.raw.to_u64()].raw.to_u64()]
+}
+
+pub fn Document.block_count(doc: Document) -> u64 { doc.layout_order.len() }
+
+/// The block that holds `d`, or the last one.
+pub fn Document.block_at_doc(doc: Document, d: DocByte) -> BlockIdx {
+    let i = doc.layout_order[..].partition_point({ n => doc.nodes[n.raw.to_u64()].doc.end <= d.raw })
+    let count = doc.layout_order.len()
+    BlockIdx { raw: (if i < count { i } else if count > 0 { count - 1 } else { 0 }).to_u32() }
+}
+
+/// The text of one block.
+pub fn Document.block_text(doc: Document, b: BlockIdx) -> view str {
+    carrel_core.text.cut(doc.text, doc.node_for_block(b).doc)
+}
+
+pub fn Document.quote_depth(doc: Document, b: BlockIdx) -> u8 { doc.node_for_block(b).quote_depth }
+
+pub fn Document.is_wikilink(doc: Document, id: LinkId) -> bool {
+    let i = id.raw.to_u64()
+    i < doc.links.len() && doc.links[i].wiki
+}
+
+/// The name of an inline tag: the text after its `#`.
+pub fn Document.tag_name(doc: Document, tag: Span) -> view str {
+    std.text.get_view(doc.text, tag.start.to_u64() + 1, tag.end.to_u64()) ?? ""
+}
+
+/// The name of the inline tag that covers `at`.
+pub fn Document.tag_at(doc: Document, at: u32) -> Option<view str> {
+    let i = doc.tags[..].partition_point({ r => r.end <= at })
+    if i < doc.tags.len() && doc.tags[i].start <= at { .Some(doc.tag_name(doc.tags[i])) } else { .None }
+}
+
+/// The inline tags that overlap `r`: what painting one row asks for.
+pub fn Document.tags_in(doc: Document, r: Span) -> [Span] from { doc } {
+    let from = doc.tags[..].partition_point({ t => t.end <= r.start })
+    let to = doc.tags[..].partition_point({ t => t.start < r.end })
+    doc.tags[from..std.num.max(from, to)]
+}
+
+/// Every task-list item, in reading order.
+pub fn Document.tasks(doc: Document) -> Vec<TaskMark> {
+    let out: Vec<TaskMark> = []
+    for id in doc.layout_order {
+        let n = doc.node(id)
+        if n.prefix is .Some(p) {
+            if p.task is .Some(done) { out.push(TaskMark { done: done, at: n.doc.start }) }
+        }
+    }
+    out
+}

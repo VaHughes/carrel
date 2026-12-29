@@ -74,7 +74,7 @@ priv fn line_end(text: str, at: u64) -> u64 {
 /// boundary is the first opportunity at or past each `CHUNK_BYTES`, so it
 /// depends on the text alone, and is never one at a soft hyphen: linear
 /// output does not break there.
-pub fn chunk_starts(text: str) -> Vec<u32> {
+pub fn chunk_starts(text: view str) -> Vec<u32> {
     let starts: Vec<u32> = [0]
     if text.len() <= CHUNK_BYTES { return starts }
     let target = CHUNK_BYTES
@@ -88,7 +88,7 @@ pub fn chunk_starts(text: str) -> Vec<u32> {
 }
 
 /// The byte range of one chunk of `text`; empty, at its end, past the last.
-pub fn chunk_range(text: str, chunk: u64) -> carrel_core.Span {
+pub fn chunk_range(text: view str, chunk: u64) -> carrel_core.Span {
     let starts = chunk_starts(text)
     let end = text.len().to_u32()
     carrel_core.Span {

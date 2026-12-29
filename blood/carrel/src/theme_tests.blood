@@ -52,14 +52,14 @@ test "a desktop palette takes its accent and its page" {
 
 test "strong is bold, emphasis is italic, and both are both" {
     let t = Theme.new()
-    assert t.inline(STRONG).add_modifier == term.BOLD
-    assert t.inline(EMPHASIS).add_modifier == term.ITALIC
-    assert t.inline(STRONG | EMPHASIS).add_modifier == term.BOLD.union(term.ITALIC)
+    assert t.inline(carrel_core.Style.STRONG).add_modifier == term.BOLD
+    assert t.inline(carrel_core.Style.EMPHASIS).add_modifier == term.ITALIC
+    assert t.inline(carrel_core.Style.STRONG.with(carrel_core.Style.EMPHASIS)).add_modifier == term.BOLD.union(term.ITALIC)
 }
 
 test "body text imposes no color, so the terminal's theme wins" {
     let t = Theme.new()
-    assert t.inline(0) == term.Style.new()
+    assert t.inline(carrel_core.Style.NONE) == term.Style.new()
     assert t.body() == term.Style.new()
 }
 

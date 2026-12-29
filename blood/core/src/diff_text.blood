@@ -1,6 +1,5 @@
-/// Text helpers with Rust's semantics, where `std.text` has others: its
-/// `trim`, `split_whitespace` and `lines` are ASCII-only or drop a last bare
-/// CR, and a commit message holds no-break and ideographic spaces.
+/// Text helpers of the diff reader; the general ones are `carrel_core.text`'s.
+/// `std.text.lines` drops a last bare CR, and Rust's does not.
 namespace carrel_core.diff
 
 /// A byte range of whatever text is being read. Not a document position:
@@ -22,47 +21,15 @@ priv fn line_at(s: str, at: u64) -> Line {
     Line { start: at, end: end, next: nl + 1 }
 }
 
-priv fn is_space(c: u32) -> bool {
-    if c < 128 { return c == ' ' || (c >= 9 && c <= 13) }
-    std.text.is_whitespace(std.text.Char(c))
-}
-
-/// Where the first character of `s` from `at` that is no whitespace starts.
-priv fn skip_space(s: str, at: u64) -> u64 {
-    let i = at
-    while i < s.len() {
-        let d = std.text.decode_char(s, i)
-        if !is_space(d.c) { break }
-        i += d.len
-    }
-    i
-}
-
-/// Where the whitespace ending `s` starts, no earlier than `from`.
-priv fn space_tail(s: str, from: u64) -> u64 {
-    let end = s.len()
-    while end > from {
-        let before = std.text.char_start_before(s, end)
-        if !is_space(std.text.scalar_at(s, before)) { break }
-        end = before
-    }
-    end
-}
-
-priv fn trimmed(s: str) -> view str {
-    let from = skip_space(s, 0)
-    s[from..space_tail(s, from)]
-}
-priv fn trimmed_start(s: str) -> view str { s[skip_space(s, 0)..] }
-priv fn trimmed_end(s: str) -> view str { s[..space_tail(s, 0)] }
-priv fn is_blank(s: str) -> bool { skip_space(s, 0) == s.len() }
+priv fn trimmed_start(s: str) -> view str { s[carrel_core.text.skip_space(s, 0)..] }
+priv fn trimmed_end(s: str) -> view str { s[..carrel_core.text.space_tail(s, 0)] }
 
 /// Where the first whitespace of `s` from `at` is, or its end.
 priv fn space_from(s: str, at: u64) -> u64 {
     let i = at
     while i < s.len() {
         let d = std.text.decode_char(s, i)
-        if is_space(d.c) { break }
+        if carrel_core.text.is_space(d.c) { break }
         i += d.len
     }
     i
@@ -71,7 +38,7 @@ priv fn has_space(s: str) -> bool { space_from(s, 0) < s.len() }
 
 /// The first word of `s`; empty when it has none.
 priv fn first_word(s: str) -> view str {
-    let from = skip_space(s, 0)
+    let from = carrel_core.text.skip_space(s, 0)
     s[from..space_from(s, from)]
 }
 

@@ -1,0 +1,190 @@
+/// Search over the display text.
+///
+/// The pattern runs once, over the whole unwrapped `Document.text`, so the end
+/// of a row is no boundary in what is searched, and `Matches` holds no row,
+/// column, width or block, so no resize can stale it.
+namespace carrel_core
+
+/// A needle and where the text holds it.
+@derive(Eq, Show)
+pub struct Matches {
+    /// Kept so that a reload can search again.
+    pub pattern: str,
+    /// Whether white space in the needle matches any white space.
+    pub flexible_ws: bool,
+    /// In order, apart, none empty.
+    pub ranges: Vec<Span>,
+    /// Which of `ranges` is stood on.
+    pub current: Option<u64>,
+}
+
+pub fn Matches.len(m: Matches) -> u64 { m.ranges.len() }
+pub fn Matches.is_empty(m: Matches) -> bool { m.ranges.is_empty() }
+
+/// Which match is current, from 1, and how many there are.
+pub fn Matches.position(m: Matches) -> Option<(u64, u64)> {
+    if m.current is .Some(i) { .Some((i + 1, m.ranges.len())) } else { .None }
+}
+
+/// Move to the next match, or the one before, around either end.
+pub fn Matches.step(mut m: Matches, forward: bool) -> Option<Span> {
+    let n = m.ranges.len()
+    if n == 0 { return .None }
+    let to = match m.current {
+        .None => if forward { 0u64 } else { n - 1 },
+        .Some(i) => if forward { (i + 1) % n } else { (i + n - 1) % n },
+    }
+    m.current = .Some(to)
+    .Some(m.ranges[to])
+}
+
+/// The first match that touches `row`, and the one after the last. A match
+/// that ends where the row starts is the previous row's, and one that starts
+/// where it ends the next row's.
+pub fn Matches.intersecting(m: Matches, row: Span) -> (u64, u64) {
+    let first = m.ranges[..].partition_point({ r => r.end <= row.start })
+    let end = first
+    while end < m.ranges.len() && m.ranges[end].start < row.end { end += 1 }
+    (first, end)
+}
+
+/// Search the display text of `doc`.
+///
+/// `flexible_ws` is normally on: the author may have broken the line in the
+/// middle of a phrase the reader sees whole, and a table pads its cells.
+pub fn Document.search(doc: Document, pattern: str, flexible_ws: bool) -> Matches {
+    // Allowing for soft hyphens costs the pattern its plain literal, so only
+    // a text that holds one pays for it.
+    let soft = doc.text.contains(SOFT_HYPHEN)
+    let found = if soft { content_pattern_soft(pattern, flexible_ws) } else { content_pattern(pattern, flexible_ws) }
+    let ranges = if found is .Some(p) { p.find_in(doc.text) } else { [] }
+    Matches { pattern: pattern.clone(), flexible_ws: flexible_ws, ranges: ranges, current: .None }
+}
+
+/// A compiled needle, for whoever searches many texts: it finds in a file what
+/// the reader will find once the file is open.
+pub struct Pattern { matcher: regex.Matcher }
+
+/// The author's own division point.
+const SOFT_HYPHEN: str = "\u{AD}"
+
+/// The pattern for `needle` in a text with no soft hyphen; `None` when the
+/// needle is blank.
+pub fn content_pattern(needle: str, flexible_ws: bool) -> Option<Pattern> { compiled(pattern_source(needle, flexible_ws, false)) }
+
+/// The pattern for a text that holds a soft hyphen: one between any two
+/// characters hides no word.
+pub fn content_pattern_soft(needle: str, flexible_ws: bool) -> Option<Pattern> { compiled(pattern_source(needle, flexible_ws, true)) }
+
+priv fn compiled(source: Option<str>) -> Option<Pattern> {
+    if source is .None { return .None }
+    // Every character is escaped, so nothing here can be refused.
+    let matcher = try regex.Matcher.compile(source ?? "", regex.CompileOptions { budget: .Runtime })
+    if matcher is .Ok(m) { .Some(Pattern { matcher: m }) } else { .None }
+}
+
+/// Where the pattern matches `text`, in order and apart, none empty.
+pub fn Pattern.find_in(p: Pattern, text: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let found = regex.find_all(p.matcher, text)
+    for i in 0..found.len() {
+        let s = found[i]
+        if s.hi > s.lo { out.push(Span { start: s.lo.to_u32(), end: s.hi.to_u32() }) }
+    }
+    out
+}
+
+/// Does the pattern match in `text`?
+pub fn Pattern.is_in(p: Pattern, text: str) -> bool { regex.is_match(p.matcher, text) }
+
+priv fn pattern_source(typed: str, flexible_ws: bool, soft: bool) -> Option<str> {
+    // The display text holds no character that no screen draws.
+    let needle = carrel_core.hidden.strip(typed)
+    if carrel_core.text.is_blank(needle) { return .None }
+    // An all-lowercase needle matches any case; one capital makes it exact.
+    let out = if has_uppercase(needle) { "" } else { "(?i)" }
+    if !flexible_ws {
+        fold_punctuation(needle, soft, mut out)
+        return .Some(out)
+    }
+    let at = carrel_core.text.skip_space(needle, 0)
+    loop {
+        let end = at
+        while end < needle.len() {
+            let d = std.text.decode_char(needle, end)
+            if carrel_core.text.is_space(d.c) { break }
+            end += d.len
+        }
+        fold_punctuation(needle[at..end], soft, mut out)
+        at = carrel_core.text.skip_space(needle, end)
+        if at == needle.len() { return .Some(out) }
+        out.push("\\s+")
+    }
+}
+
+/// `literal` as a pattern, each piece of punctuation that smart punctuation
+/// rewrites matching both spellings: code keeps the typed one, and so does the
+/// source file that the home screen searches.
+///
+/// Runs of hyphens and stops are read as the parser reads them, the longest
+/// first. One `-` is a hyphen: the parser makes no dash of it, so a wider
+/// match would find what a search of the source cannot.
+priv fn fold_punctuation(literal: str, soft: bool, mut out: str) {
+    let i: u64 = 0
+    let first = true
+    while i < literal.len() {
+        let c = std.text.decode_char(literal, i)
+        let rest = literal[i..]
+        i += c.len
+        // One in the needle is what `soft` already allows for.
+        if c.c == 0xAD { continue }
+        if soft && !first { out.push("\u{AD}*") }
+        first = false
+        match c.c {
+            '\'' | '‘' | '’' => out.push("['‘’]"),
+            '"' | '“' | '”' => out.push("[\"“”]"),
+            '…' => out.push("(?:\\.\\.\\.|…)"),
+            '—' => out.push("(?:---|—)"),
+            '–' => out.push("(?:--|–)"),
+            _ => {
+                if rest.starts_with("...") {
+                    out.push("(?:\\.\\.\\.|…)")
+                    i += 2
+                } else if rest.starts_with("---") {
+                    out.push("(?:---|—)")
+                    i += 2
+                } else if rest.starts_with("--") {
+                    out.push("(?:--|–)")
+                    i += 1
+                } else {
+                    if c.c < 128 && is_meta(c.c.to_u8()) { out.push("\\") }
+                    out.push(rest[..c.len])
+                }
+            },
+        }
+    }
+}
+priv fn is_meta(c: u8) -> bool { carrel_core.text.count_byte("\\.+*?()|[]{}^$$#&-~", c) > 0 }
+
+/// Unicode's Uppercase: the capital letters, and the capitals that are numerals
+/// or symbols.
+priv fn has_uppercase(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) < 128 {
+        if std.text.is_ascii_upper(s.byte(i)) { return true }
+        i += 1
+    }
+    if i == s.len() { return false }
+    let capitals = regex.ucd.general_ranges("Lu")
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        i += d.len
+        if (d.c >= 0x2160 && d.c <= 0x216F) || (d.c >= 0x24B6 && d.c <= 0x24CF) { return true }
+        if d.c >= 0x1F130 && d.c <= 0x1F189 && (d.c - 0x1F130) % 32 < 26 { return true }
+        for k in 0..capitals.len() {
+            // `hi` is the first character past the range.
+            if d.c.to_u64() >= capitals[k].lo && d.c.to_u64() < capitals[k].hi { return true }
+        }
+    }
+    false
+}

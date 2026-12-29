@@ -1,0 +1,59 @@
+/// Text helpers with Rust's semantics, where `std.text`'s `trim` and
+/// `split_whitespace` are ASCII-only: a document holds no-break and
+/// ideographic spaces.
+namespace carrel_core.text
+
+pub fn is_space(c: u32) -> bool {
+    if c < 128 { return c == ' ' || (c >= 9 && c <= 13) }
+    std.text.is_whitespace(std.text.Char(c))
+}
+
+/// Where the first character of `s` from `at` that is no whitespace starts.
+pub fn skip_space(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !is_space(d.c) { break }
+        i += d.len
+    }
+    i
+}
+
+/// Where the whitespace ending `s` starts, no earlier than `from`.
+pub fn space_tail(s: str, from: u64) -> u64 {
+    let end = s.len()
+    while end > from {
+        let before = std.text.char_start_before(s, end)
+        if !is_space(std.text.scalar_at(s, before)) { break }
+        end = before
+    }
+    end
+}
+
+pub fn trimmed(s: str) -> view str {
+    let from = skip_space(s, 0)
+    s[from..space_tail(s, from)]
+}
+pub fn is_blank(s: str) -> bool { skip_space(s, 0) == s.len() }
+
+/// The bytes of `s` that `r` covers. Both ends must be on characters.
+pub fn cut(s: str, r: carrel_core.Span) -> view str { s[r.start.to_u64()..r.end.to_u64()] }
+
+/// How many `c` there are in `s`.
+pub fn count_byte(s: str, c: u8) -> u64 {
+    let n: u64 = 0
+    let at = std.text.find_byte_in(s, 0, s.len(), c)
+    while at < s.len() {
+        n += 1
+        at = std.text.find_byte_in(s, at + 1, s.len(), c)
+    }
+    n
+}
+
+test "white space is Rust's, not only ASCII" {
+    assert trimmed("\u{a0} \u{3000}a b\u{b}\u{2003}") == "a b"
+    assert trimmed(" \n") == ""
+    assert is_blank("\u{85}\u{a0}")
+    assert !is_blank("\u{200b}")
+    assert count_byte("a#b##", '#') == 3
+}

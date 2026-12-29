@@ -1,0 +1,626 @@
+/// The builder: parser events to a `Document`.
+///
+/// The source is passed beside the builder, not kept in it, so that views of
+/// it and changes to the builder do not meet. Every offset in the builder is
+/// into the whole source.
+namespace carrel_core.document
+
+/// The block being built.
+priv struct Open {
+    kind: carrel_core.NodeKind = .Paragraph,
+    doc_start: u32 = 0,
+    src_start: u32 = 0,
+    indent: u16 = 0,
+    prefix: Option<carrel_core.Prefix> = .None,
+    quote_depth: u8 = 0,
+    alert: Option<carrel_core.AlertKind> = .None,
+    quote_cols: Vec<u16> = [],
+    inlines: Vec<carrel_core.Inline> = [],
+    /// The one image seen in this block.
+    image: Option<str> = .None,
+    /// It holds more than one image's alt text, so it is prose, no figure.
+    mixed: bool = false,
+}
+
+/// A `<details>` not yet closed: its summary's ends, as far as they came.
+@derive(Copy)
+priv struct Pending { start: Option<u32> = .None, end: Option<u32> = .None }
+
+priv struct Builder {
+    text: str,
+    nodes: Vec<carrel_core.Node> = [],
+    layout_order: Vec<carrel_core.NodeId> = [],
+    prov: Vec<carrel_core.Prov> = [],
+    links: Vec<carrel_core.LinkTarget> = [],
+    details: Vec<carrel_core.DetailsRegion> = [],
+    anchors: Vec<carrel_core.Named> = [],
+
+    /// Whether a block is open; `open` means nothing when not.
+    is_open: bool = false,
+    open: Open,
+    style: carrel_core.Style = carrel_core.Style.NONE,
+    link: Option<carrel_core.LinkId> = .None,
+    /// In an image's alt text, which does not make its block prose.
+    in_image: bool = false,
+    /// What smart punctuation wrote in the run being pushed.
+    smart: Vec<Smart> = [],
+    /// Whether pushes go to `table`, to be replayed aligned.
+    in_table: bool = false,
+    table: TableRec,
+    /// Whether text goes to `meta`, to be replayed aligned.
+    in_meta: bool = false,
+    meta: Vec<MetaPiece> = [],
+    html: HtmlStrip,
+    /// A stack: one `<details>` nests in another, and a summary is its own
+    /// opener's.
+    pending: Vec<Pending> = [],
+
+    /// The first block of the footnote definition being built.
+    footnote_first: Option<u32> = .None,
+    /// Finished definitions, as ranges of blocks.
+    footnote_blocks: Vec<carrel_core.Span> = [],
+    /// The label the definition's first block will take.
+    footnote_label: Option<str> = .None,
+
+    /// Every `#` of the text that was not typed bare, in order.
+    inert_hashes: Vec<u32> = [],
+    /// The last source range read for its `#`s, and the answer. A run split
+    /// into ten thousand scripts is read once and not ten thousand times.
+    hash_src: Option<carrel_core.Span> = .None,
+    hash_read: SourceHashes = .Unread,
+
+    alerts: Vec<carrel_core.AlertKind> = [],
+    quote_cols: Vec<u16> = [],
+    quote_depth: u8 = 0,
+    indent: u16 = 0,
+    /// For each enclosing list, the number of its next item, if ordered.
+    lists: Vec<Option<u64>> = [],
+    /// What each enclosing item's marker added to the indent.
+    item_indent: Vec<u16> = [],
+
+    /// The column since the last line break, up to `owed`: text pushed and
+    /// not measured, because only a tab needs the column. Measuring it all
+    /// was most of the time a large CJK document took.
+    col: u16 = 0,
+    owed: carrel_core.Span = carrel_core.Span { start: 0, end: 0 },
+}
+
+/// Reads `source` into the document model.
+pub fn build(source: str) -> carrel_core.Document {
+    let b = Builder {
+        text: std.text.with_capacity(source.len()),
+        open: Open {},
+        table: TableRec {},
+        html: HtmlStrip {},
+    }
+    let base = bom_len(source)
+    if front_events(source) is .Some(front) {
+        base = front.end
+        run_events(mut b, source, front.events, front.base)
+    }
+    run_events(mut b, source, body_events(source[base..]), base)
+    finish(move b, source)
+}
+
+priv fn shifted(s: cmark.Span, by: u64) -> carrel_core.Span {
+    carrel_core.Span { start: s.start + by.to_u32(), end: s.end + by.to_u32() }
+}
+
+/// Runs the events of `source[base..]`.
+///
+/// Adjacent text events over touching source are ONE run and are joined
+/// first: the parser splits at a delimiter it then declines, so `x^2^` comes
+/// as `x^2` and `^`, and a scan of one event at a time misses the closer.
+priv fn run_events(mut b: Builder, source: str, events: Vec<cmark.Spanned>, base: u64) {
+    let part: view str = source[base..]
+    let i: u64 = 0
+    while i < events.len() {
+        let src = shifted(events[i].span, base)
+        let .Text(first) = events[i].event else {
+            on_event(mut b, source, events[i].event, part, src)
+            i += 1
+            continue
+        }
+        let next = i + 1
+        let end = events[i].span.end
+        while next < events.len() && events[next].event is .Text(_) && events[next].span.start == end {
+            end = events[next].span.end
+            next += 1
+        }
+        src.end = end + base.to_u32()
+        let runs_on = next < events.len() && goes_on(events[next].event, source, src.end)
+        b.smart.clear()
+        if next == i + 1 {
+            on_text(mut b, source, first.of(part), src, runs_on)
+        } else {
+            let run = ""
+            for j in i..next {
+                if events[j].event is .Text(p) {
+                    let at = run.len()
+                    run.push(p.of(part))
+                    note_smart(mut b, source, run, at, shifted(events[j].span, base))
+                }
+            }
+            on_text(mut b, source, run, src, runs_on)
+        }
+        i = next
+    }
+}
+
+/// Does a text run that ends at `end` go straight on into the markup of
+/// `next`, with no space between?
+priv fn goes_on(next: cmark.Event, source: str, end: u32) -> bool {
+    if next is .End(_) | .SoftBreak | .HardBreak { return false }
+    if end.to_u64() >= source.len() { return false }
+    let c = std.text.decode_char(source, end.to_u64()).c
+    c != '<' && !carrel_core.text.is_space(c)
+}
+
+/// Remembers `run[at..]`, one event's text, if smart punctuation wrote it over
+/// the ASCII at `src`.
+priv fn note_smart(mut b: Builder, source: str, run: str, at: u64, src: carrel_core.Span) {
+    if at == run.len() { return }
+    for i in src.start.to_u64()..src.end.to_u64() {
+        let c = source.byte(i)
+        if c != '-' && c != '.' && c != '\'' && c != '"' { return }
+    }
+    let i = at
+    while i < run.len() {
+        let d = std.text.decode_char(run, i)
+        let curled = d.c == 0x2013 || d.c == 0x2014 || d.c == 0x2026 || d.c == 0x2018 || d.c == 0x2019 || d.c == 0x201C || d.c == 0x201D
+        if !curled { return }
+        i += d.len
+    }
+    b.smart.push(Smart { at: range(at, run.len()), typed: src })
+}
+
+priv fn on_text(mut b: Builder, source: str, t: view str, src: carrel_core.Span, runs_on: bool) {
+    if b.in_meta {
+        b.meta.push(MetaPiece { text: t.to_owned(), src: src })
+    } else {
+        push_linkified(mut b, source, t, src, runs_on)
+    }
+}
+
+/// Every event but text. No arm is `_`, here or below, so an event the parser
+/// learns fails to compile and is not dropped unseen.
+priv fn on_event(mut b: Builder, source: str, event: cmark.Event, part: str, src: carrel_core.Span) {
+    match event {
+        .Start(tag) => on_start(mut b, source, tag, part, src),
+        .End(tag) => on_end(mut b, source, tag, src),
+        // Joined and given to `on_text` before this is called.
+        .Text(p) => on_text(mut b, source, p.of(part), src, false),
+        // The delimiters are not shown, so none of these is Verbatim.
+        .Code(p) => push_styled(mut b, source, p.of(part), src, carrel_core.Style.CODE),
+        // Inline math enters the text RENDERED, `x^2` as `x²`: glyphs painted
+        // over other text would put wrapping, selection and search out of step.
+        .InlineMath(p) => push_styled(mut b, source, render_inline_math(p.of(part)), src, carrel_core.Style.MATH),
+        .DisplayMath(p) => {
+            // It comes inside a paragraph. An empty one is reused, or a blank
+            // row would stand above every equation.
+            if b.is_open && b.open.kind is .Paragraph && b.open.doc_start.to_u64() == b.text.len() {
+                b.open.kind = .Math
+            } else {
+                open_block(mut b, source, .Math, src)
+            }
+            push_styled(mut b, source, p.of(part), src, carrel_core.Style.MATH)
+            close_block(mut b, source, src.end)
+        },
+        .Html(p) | .InlineHtml(p) => on_html(mut b, source, p.of(part), src),
+        .FootnoteReference(p) => push(mut b, source, "[^${p.of(part)}]", src, .Substituted),
+        // Which is why a search for a phrase treats all white space alike.
+        .SoftBreak => push(mut b, source, " ", src, .Substituted),
+        .HardBreak => push(mut b, source, "\n", src, .Substituted),
+        .Rule => {
+            open_block(mut b, source, .Rule, src)
+            close_block(mut b, source, src.end)
+        },
+        .TaskListMarker(done) => on_task(mut b, done),
+    }
+}
+
+priv fn push_styled(mut b: Builder, source: str, t: str, src: carrel_core.Span, style: carrel_core.Style) {
+    let before = b.style
+    b.style = before.with(style)
+    push(mut b, source, t, src, .Substituted)
+    b.style = before
+}
+
+/// Is the open block an item with no text yet?
+priv fn open_item_is_empty(b: Builder) -> bool {
+    b.is_open && b.open.kind is .Item && b.open.doc_start.to_u64() == b.text.len()
+}
+
+/// Is the open block a paragraph with nothing in it, which only raw HTML that
+/// stripped to nothing makes? One that carries a footnote's label keeps its
+/// row.
+priv fn open_is_blank_paragraph(b: Builder) -> bool {
+    b.is_open && b.open.kind is .Paragraph && b.open.doc_start.to_u64() == b.text.len()
+        && b.open.prefix is .None && b.open.image is .None && b.open.inlines.len() == 0
+}
+
+/// Ends a paragraph or an HTML block. A blank one is dropped without a trace:
+/// anchors and folds in it already point at where the next block starts. An
+/// item goes on past its first paragraph.
+priv fn end_paragraph(mut b: Builder, source: str, end: u32) {
+    if open_is_blank_paragraph(b) {
+        b.is_open = false
+    } else if !(b.is_open && b.open.kind is .Item) {
+        close_block(mut b, source, end)
+    }
+}
+
+priv fn on_start(mut b: Builder, source: str, tag: cmark.Tag, part: str, src: carrel_core.Span) {
+    match tag {
+        // The first paragraph of an item reuses the item's node, so tight and
+        // loose lists come out the same.
+        .Paragraph => if !open_item_is_empty(b) { open_block(mut b, source, .Paragraph, src) },
+        .HtmlBlock => {
+            // No tag spans two blocks.
+            b.html = HtmlStrip {}
+            if !open_item_is_empty(b) { open_block(mut b, source, .Paragraph, src) }
+        },
+        .Heading(level) => open_block(mut b, source, .Heading(level), src),
+        .BlockQuote(kind) => start_quote(mut b, source, kind, src),
+        .CodeBlock(kind) => {
+            let lang: Option<str> = .None
+            if kind is .Fenced(info) {
+                if info.len() > 0 { lang = .Some(info.of(part).to_owned()) }
+            }
+            open_block(mut b, source, .CodeBlock(lang), src)
+        },
+        .List(first) => b.lists.push(first),
+        .Item => start_item(mut b, source, src),
+        .FootnoteDefinition(name) => {
+            let label = "[^${name.of(part)}]: "
+            add_indent(mut b, carrel_core.layout.display_width(label))
+            b.footnote_label = .Some(label)
+            // A block takes its number when it CLOSES. One still open here, an
+            // item's own text, would be counted as the definition's first.
+            close_block(mut b, source, src.start)
+            b.footnote_first = .Some(b.layout_order.len().to_u32())
+        },
+        .DefinitionList => (),
+        .DefinitionListTitle => open_block(mut b, source, .DefTerm, src),
+        .DefinitionListDefinition => {
+            b.indent = plus16(b.indent, 2)
+            open_block(mut b, source, .DefDetails, src)
+        },
+        .Table(_) => {
+            open_block(mut b, source, .Table { cols: [], cell_starts: [] }, src)
+            b.table = TableRec {}
+            b.in_table = true
+        },
+        .TableHead | .TableRow | .TableCell => (),
+        .Emphasis => b.style = b.style.with(carrel_core.Style.EMPHASIS),
+        .Strong => b.style = b.style.with(carrel_core.Style.STRONG),
+        .Strikethrough => b.style = b.style.with(carrel_core.Style.STRIKETHROUGH),
+        .Superscript => b.style = b.style.with(carrel_core.Style.SUPERSCRIPT),
+        .Subscript => b.style = b.style.with(carrel_core.Style.SUBSCRIPT),
+        .Link(link) => {
+            let dest = link.dest.of(part).to_owned()
+            // `<me@example.com>` comes as the bare address, which everyone
+            // would read as a file name.
+            if link.link_type is .Email && !dest.starts_with("mailto:") { dest = "mailto:$dest" }
+            b.link = .Some(add_link(mut b, dest, link.link_type is .WikiLink { .. }))
+            b.style = b.style.with(carrel_core.Style.LINK)
+        },
+        .Image(link) => start_image(mut b, source, link.dest.of(part).to_owned(), src),
+        .MetadataBlock(kind) => {
+            // The card's gutter, in the model and not at paint, so that long
+            // values wrap inside the card.
+            b.indent = plus16(b.indent, 2)
+            open_block(mut b, source, .Metadata { value_col: 0, format: format_of(kind) }, src)
+            b.meta.clear()
+            b.in_meta = true
+        },
+    }
+}
+
+priv fn on_end(mut b: Builder, source: str, tag: cmark.TagEnd, src: carrel_core.Span) {
+    match tag {
+        .Paragraph | .HtmlBlock => end_paragraph(mut b, source, src.end),
+        .Heading(_) | .CodeBlock | .DefinitionListTitle => close_block(mut b, source, src.end),
+        .BlockQuote(kind) => {
+            b.indent = less16(b.indent, 2)
+            if b.quote_depth > 0 { b.quote_depth -= 1 }
+            let _ = b.quote_cols.try_pop()
+            if kind is .Some(_) { let _ = b.alerts.try_pop() }
+        },
+        .List(_) => { let _ = b.lists.try_pop() },
+        .Item => {
+            close_block(mut b, source, src.end)
+            drop_indent(mut b)
+        },
+        .FootnoteDefinition => {
+            drop_indent(mut b)
+            b.footnote_label = .None
+            let end = b.layout_order.len().to_u32()
+            if std.mem.replace(mut b.footnote_first, .None) is .Some(first) {
+                if first < end { b.footnote_blocks.push(carrel_core.Span { start: first, end: end }) }
+            }
+        },
+        .DefinitionList => (),
+        .DefinitionListDefinition => {
+            close_block(mut b, source, src.end)
+            b.indent = less16(b.indent, 2)
+        },
+        .Table => {
+            flush_table(mut b, source, src.end)
+            close_block(mut b, source, src.end)
+        },
+        .TableCell => if b.in_table {
+            b.table.cells.push(b.table.calls.len().to_u32())
+            b.table.cell_col = 0
+        },
+        .TableHead | .TableRow => if b.in_table { b.table.rows.push(b.table.cells.len().to_u32()) },
+        .Emphasis => b.style = b.style.without(carrel_core.Style.EMPHASIS),
+        .Strong => b.style = b.style.without(carrel_core.Style.STRONG),
+        .Strikethrough => b.style = b.style.without(carrel_core.Style.STRIKETHROUGH),
+        .Superscript => b.style = b.style.without(carrel_core.Style.SUPERSCRIPT),
+        .Subscript => b.style = b.style.without(carrel_core.Style.SUBSCRIPT),
+        .Link => {
+            b.link = .None
+            b.style = b.style.without(carrel_core.Style.LINK)
+        },
+        .Image => b.in_image = false,
+        .MetadataBlock(kind) => {
+            b.in_meta = false
+            let pieces = std.mem.take(mut b.meta)
+            let format = format_of(kind)
+            let value_col = flush_metadata(mut b, source, pieces, format)
+            if b.is_open { b.open.kind = .Metadata { value_col: value_col, format: format } }
+            close_block(mut b, source, src.end)
+            b.indent = less16(b.indent, 2)
+        },
+    }
+}
+
+priv fn add_indent(mut b: Builder, cells: u16) {
+    b.indent = plus16(b.indent, cells)
+    b.item_indent.push(cells)
+}
+priv fn drop_indent(mut b: Builder) { b.indent = less16(b.indent, b.item_indent.try_pop() ?? 0) }
+
+priv fn add_link(mut b: Builder, move dest: str, wiki: bool) -> carrel_core.LinkId {
+    let id = carrel_core.LinkId { raw: b.links.len().to_u32() }
+    b.links.push(carrel_core.LinkTarget { dest: dest, wiki: wiki })
+    id
+}
+
+priv fn alert_kind(k: cmark.BlockQuoteKind) -> carrel_core.AlertKind {
+    match k {
+        .Note => .Note,
+        .Tip => .Tip,
+        .Important => .Important,
+        .Warning => .Warning,
+        .Caution => .Caution,
+    }
+}
+
+/// A quote's bar takes two cells of every row in it, so it indents and is
+/// counted too.
+priv fn start_quote(mut b: Builder, source: str, kind: Option<cmark.BlockQuoteKind>, src: carrel_core.Span) {
+    b.quote_cols.push(b.indent)
+    b.indent = plus16(b.indent, 2)
+    if b.quote_depth < std.u8.MAX { b.quote_depth += 1 }
+    if open_item_is_empty(b) {
+        // The quote is the item's first content, whose text will reuse the
+        // item's node: it must follow, or it shows one bar short.
+        b.open.indent = b.indent
+        b.open.quote_depth = b.quote_depth
+        b.open.quote_cols = b.quote_cols.clone()
+    }
+    if kind is .Some(k) {
+        let alert = alert_kind(k)
+        b.alerts.push(alert)
+        open_block(mut b, source, .AlertLabel(alert), src)
+        push(mut b, source, alert.label(), carrel_core.Span { start: src.start, end: src.start }, .Synthetic)
+        close_block(mut b, source, src.start)
+    }
+}
+
+priv fn start_item(mut b: Builder, source: str, src: carrel_core.Span) {
+    let text = "- "
+    let marker: carrel_core.Marker = .Bullet
+    let depth = b.lists.len()
+    if depth > 0 {
+        if b.lists[depth - 1] is .Some(n) {
+            text = "$n. "
+            marker = .Ordered(n)
+            b.lists[depth - 1] = .Some(if n < std.u64.MAX { n + 1 } else { n })
+        }
+    }
+    let width = carrel_core.layout.display_width(text)
+    add_indent(mut b, width)
+    open_block(mut b, source, .Item, src)
+    b.open.prefix = .Some(carrel_core.Prefix { text: text, width: width, marker: marker, task: .None })
+}
+
+/// The box of a task comes after its item opened, so the item is amended.
+priv fn on_task(mut b: Builder, done: bool) {
+    let extra = if done { "[x] " } else { "[ ] " }
+    b.indent = plus16(b.indent, 4)
+    if b.item_indent.len() > 0 {
+        let last = b.item_indent.len() - 1
+        b.item_indent[last] = plus16(b.item_indent[last], 4)
+    }
+    if !b.is_open { return }
+    b.open.indent = plus16(b.open.indent, 4)
+    if std.mem.replace(mut b.open.prefix, .None) is .Some(p) {
+        b.open.prefix = .Some(carrel_core.Prefix {
+            text: "${p.text}$extra",
+            width: plus16(p.width, 4),
+            marker: p.marker,
+            task: .Some(done),
+        })
+    }
+}
+
+/// An image shows its alt text; its address is kept for a paragraph that turns
+/// out to hold nothing else.
+priv fn start_image(mut b: Builder, source: str, move dest: str, src: carrel_core.Span) {
+    // One can come with no block open, after a block that closed an item's
+    // text. Opened here, or the address has nowhere to go.
+    if !b.is_open { open_block(mut b, source, .Paragraph, src) }
+    if b.open.image is .Some(_) || b.open.doc_start.to_u64() != b.text.len() {
+        b.open.mixed = true
+    } else {
+        b.open.image = .Some(dest)
+    }
+    b.in_image = true
+}
+
+priv fn open_block(mut b: Builder, source: str, move kind: carrel_core.NodeKind, src: carrel_core.Span) {
+    // Blocks never nest.
+    if b.is_open { close_block(mut b, source, src.end) }
+    let prefix: Option<carrel_core.Prefix> = .None
+    if std.mem.replace(mut b.footnote_label, .None) is .Some(label) {
+        let width = carrel_core.layout.display_width(label)
+        prefix = .Some(carrel_core.Prefix { text: label, width: width, marker: .Bullet, task: .None })
+    }
+    b.open = Open {
+        kind: kind,
+        doc_start: b.text.len().to_u32(),
+        src_start: src.start,
+        indent: b.indent,
+        prefix: prefix,
+        quote_depth: b.quote_depth,
+        alert: if b.alerts.len() > 0 { .Some(b.alerts[b.alerts.len() - 1]) } else { .None },
+        quote_cols: b.quote_cols.clone(),
+    }
+    b.is_open = true
+}
+
+/// Closes the open block, if there is one, and puts the break after it. An
+/// empty item is still a block, because its marker must show.
+priv fn close_block(mut b: Builder, source: str, src_end: u32) {
+    if !b.is_open { return }
+    b.is_open = false
+    let Open { kind, doc_start, src_start, indent, prefix, quote_depth, alert, quote_cols, inlines, image, mixed } =
+        std.mem.replace(mut b.open, Open {})
+    // A paragraph of one image is a figure. Not an item: its image is alt text.
+    if kind is .Paragraph && !mixed {
+        if image is .Some(url) { kind = .Image(url) }
+    }
+    let id = carrel_core.NodeId { raw: b.nodes.len().to_u32() }
+    let block = carrel_core.BlockIdx { raw: b.layout_order.len().to_u32() }
+    b.layout_order.push(id)
+    b.nodes.push(carrel_core.Node {
+        id: id,
+        kind: kind,
+        doc: carrel_core.Span { start: doc_start, end: b.text.len().to_u32() },
+        src: carrel_core.Span { start: src_start, end: src_end },
+        inlines: coalesce(move inlines),
+        indent: indent,
+        prefix: prefix,
+        quote_depth: quote_depth,
+        alert: alert,
+        quote_cols: quote_cols,
+        block: block,
+    })
+    // One break between blocks, in none of them, so that no phrase is found
+    // across two.
+    let at = std.num.min(src_end, source.len().to_u32())
+    push(mut b, source, "\n", carrel_core.Span { start: at, end: at }, .Synthetic)
+}
+
+/// Joins touching runs of one style and one link. Two links side by side stay
+/// two.
+priv fn coalesce(move runs: Vec<carrel_core.Inline>) -> Vec<carrel_core.Inline> {
+    if runs.len() < 2 { return runs }
+    let out: Vec<carrel_core.Inline> = []
+    for r in runs {
+        let last = out.len()
+        if last > 0 && out[last - 1].style == r.style && out[last - 1].link == r.link && out[last - 1].doc.end == r.doc.start {
+            out[last - 1].doc.end = r.doc.end
+        } else {
+            out.push(r)
+        }
+    }
+    out
+}
+
+/// Raw HTML: the tags go and the text stays. `<details>` and `<summary>` are
+/// kept as fold regions, and hand-written anchors by name.
+priv fn on_html(mut b: Builder, source: str, t: str, src: carrel_core.Span) {
+    let out = ""
+    strip_html(mut b.html, t, mut out)
+    let marks = std.mem.take(mut b.html.marks)
+    // A cell is one line, where a break would join two words.
+    if b.in_table { out = out.replace_ascii_byte('\n', ' ') }
+    let at_start = b.is_open && b.open.doc_start.to_u64() == b.text.len()
+    // Lines of only tags leave breaks behind. None is kept at a block's start
+    // or after another, and nor is white space alone at the start.
+    let lead: u64 = 0
+    while lead < out.len() && out.byte(lead) == '\n' && (at_start || !b.is_open) { lead += 1 }
+    let end = out.len()
+    while end >= lead + 2 && out.byte(end - 1) == '\n' && out.byte(end - 2) == '\n' { end -= 1 }
+    if at_start && !b.in_table && carrel_core.text.is_blank(out[lead..end]) { lead = end }
+    // Read before the push, which in a table does not change the text.
+    let before = b.text.len()
+    for name in html_anchor_names(t) { b.anchors.push(carrel_core.Named { name: name.clone(), at: before.to_u32() }) }
+    if end > lead { push(mut b, source, out[lead..end], src, .Substituted) }
+    // A fold cannot be in a table cell, whose text has no place yet.
+    if b.in_table { return }
+    for m in marks {
+        let off = std.num.min(if m.at_out > lead { m.at_out - lead } else { 0 }, end - lead)
+        // Counted before tabs were expanded, so it may fall short, and inside
+        // a character.
+        let at = std.text.floor_char_boundary(b.text, std.num.min(before + off, b.text.len()))
+        details_mark(mut b, m.tag, std.num.max(at, before).to_u32())
+    }
+}
+
+/// Feeds one tag, at `at` in the text, to the fold regions.
+priv fn details_mark(mut b: Builder, tag: str, at: u32) {
+    let depth = b.pending.len()
+    if tag.starts_with("<details") {
+        b.pending.push(Pending {})
+    } else if depth == 0 {
+        return
+    } else if tag.starts_with("<summary") {
+        b.pending[depth - 1].start = .Some(at)
+    } else if tag.starts_with("</summary") {
+        b.pending[depth - 1].end = .Some(at)
+    } else if tag.starts_with("</details") {
+        let p = b.pending[depth - 1]
+        b.pending.truncate(depth - 1)
+        // With no summary to keep in sight there is no fold to offer.
+        let .Some(start) = p.start else { return }
+        let .Some(end) = p.end else { return }
+        if start >= end { return }
+        let summary = carrel_core.Span { start: start, end: end }
+        if carrel_core.text.is_blank(carrel_core.text.cut(b.text, summary)) { return }
+        b.details.push(carrel_core.DetailsRegion { summary: summary, end: at })
+    }
+}
+
+priv fn finish(move b: Builder, source: str) -> carrel_core.Document {
+    let end = source.len().to_u32()
+    flush_table(mut b, source, end)
+    close_block(mut b, source, end)
+    let footnotes: Vec<carrel_core.Span> = []
+    for f in b.footnote_blocks {
+        footnotes.push(carrel_core.Span {
+            start: b.nodes[f.start.to_u64()].doc.start,
+            end: b.nodes[f.end.to_u64() - 1].doc.end,
+        })
+    }
+    // Pushed as each ENDS, so a nested one comes before its parent.
+    footnotes.sort_by { x, y => x.start.cmp(y.start) }
+    let tags = find_inline_tags(b.text, b.nodes, b.inert_hashes)
+    let Builder { text, nodes, layout_order, prov, links, details, anchors, .. } = move b
+    carrel_core.Document {
+        source: source.clone(),
+        text: text,
+        nodes: nodes,
+        layout_order: layout_order,
+        links: links,
+        prov: prov,
+        details: details,
+        anchors: anchors,
+        footnote_spans: footnotes,
+        tags: tags,
+    }
+}

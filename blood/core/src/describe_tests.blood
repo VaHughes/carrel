@@ -1,0 +1,328 @@
+/// A document written out in full, to compare with what the Rust writes. The
+/// golden tests use it, and tools/document-oracle/run.sh gives it to the Blood
+/// dumper as well. `src/main.rs` there writes the same from the Rust.
+///
+/// `T` text, `N` node, `L` link, `P` provenance, `D` details, `A` anchor, `F`
+/// footnote span, `G` tag, `S` slug, `E` section end, `R` footnote reference,
+/// `Q` footnote definition, `K` task, `Y` frontmatter, `B` a reference
+/// definition's start, `M` the source with its inline math rendered. Then `@`
+/// each offset of the text, `<` each of the source, `#` each line, `C` each
+/// block copied, `f` each fragment.
+namespace carrel_core.describe
+
+fn hexdigit(n: u8) -> str { "0123456789abcdef"[n.to_u64()..n.to_u64() + 1].clone() }
+fn q(mut o: str, s: str) {
+    o.push("\"")
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 0x20 && c < 0x7F && c != '"' && c != '\\' { o.push_byte(c) } else {
+            o.push("\\x")
+            o.push(hexdigit(c / 16))
+            o.push(hexdigit(c % 16))
+        }
+    }
+    o.push("\"")
+}
+fn num(mut o: str, n: u32) {
+    o.push(" ")
+    o.push_u64(n.to_u64())
+}
+fn r(mut o: str, x: carrel_core.Span) {
+    num(mut o, x.start)
+    o.push("-")
+    o.push_u64(x.end.to_u64())
+}
+fn alert(a: carrel_core.AlertKind) -> u32 {
+    match a { .Note => 0, .Tip => 1, .Important => 2, .Warning => 3, .Caution => 4 }
+}
+fn fmt_of(f: carrel_core.MetaFormat) -> str { if f is .Yaml { "y" } else { "t" } }
+fn node(mut o: str, n: carrel_core.Node) {
+    o.push("N ${n.id.raw}")
+    match n.kind {
+        .Root | .List { .. } | .BlockQuote => o.push(" container"),
+        .Item => o.push(" item"),
+        .Paragraph => o.push(" par"),
+        .Heading(l) => o.push(" h$l"),
+        .CodeBlock(lang) => {
+            o.push(" code")
+            if lang is .Some(l) {
+                o.push(" ")
+                q(mut o, l)
+            }
+        },
+        .AlertLabel(k) => o.push(" alert${alert(k)}"),
+        .Table { cols, cell_starts } => {
+            o.push(" table")
+            for c in cols { num(mut o, c.to_u32()) }
+            o.push(" /")
+            for c in cell_starts { num(mut o, c) }
+        },
+        .Math => o.push(" math"),
+        .DefTerm => o.push(" term"),
+        .DefDetails => o.push(" def"),
+        .Metadata { value_col, format } => o.push(" meta $value_col ${fmt_of(format)}"),
+        .Image(url) => {
+            o.push(" image ")
+            q(mut o, url)
+        },
+        .Rule => o.push(" rule"),
+    }
+    r(mut o, n.doc)
+    r(mut o, n.src)
+    o.push(" i${n.indent} d${n.quote_depth} b${n.block.raw}")
+    if n.alert is .Some(a) { o.push(" a${alert(a)}") }
+    for c in n.quote_cols { o.push(" c$c") }
+    if n.prefix is .Some(p) {
+        o.push(" p")
+        q(mut o, p.text)
+        num(mut o, p.width.to_u32())
+        match p.marker {
+            .Bullet => o.push(" *"),
+            .Ordered(k) => o.push(" #$k"),
+        }
+        if p.task is .Some(t) { o.push(if t { " yes" } else { " no" }) }
+    }
+    for x in n.inlines {
+        r(mut o, x.doc)
+        o.push(":${x.style.bits}")
+        if x.link is .Some(l) { o.push(":${l.raw}") }
+    }
+    o.push("\n")
+}
+fn opt(x: Option<u32>) -> str { if x is .Some(n) { "Some($n)" } else { "None" } }
+/// Everything parsed, with no offset walked.
+fn parsed(mut o: str, d: carrel_core.Document, src: str) {
+    o.push("T ")
+    q(mut o, d.text)
+    o.push("\n")
+    for i in 0..d.nodes.len() {
+        assert d.layout_order[i] == d.nodes[i].id
+        node(mut o, d.nodes[i])
+    }
+    for l in d.links {
+        o.push("L ")
+        q(mut o, l.dest)
+        o.push(if l.wiki { " w\n" } else { "\n" })
+    }
+    for p in d.prov {
+        o.push("P")
+        r(mut o, p.doc)
+        r(mut o, p.src)
+        o.push(match p.kind { .Verbatim => " v\n", .Substituted => " s\n", .Synthetic => " -\n" })
+    }
+    for x in d.details {
+        o.push("D")
+        r(mut o, x.summary)
+        num(mut o, x.end)
+        o.push("\n")
+    }
+    for x in d.anchors { named(mut o, "A ", x) }
+    for x in d.footnote_spans {
+        o.push("F")
+        r(mut o, x)
+        o.push("\n")
+    }
+    for x in d.tags {
+        o.push("G")
+        r(mut o, x)
+        o.push(" ")
+        q(mut o, d.tag_name(x))
+        o.push("\n")
+    }
+    let slugs = d.heading_slugs()
+    for s in slugs {
+        o.push("S ${s.heading.raw} ")
+        q(mut o, s.slug)
+        o.push("\n")
+    }
+    for e in d.section_ends() { o.push("E ${e.heading.raw} ${e.end}\n") }
+    for x in d.footnote_refs() { named(mut o, "R ", x) }
+    for x in d.footnote_defs() {
+        o.push("Q ")
+        q(mut o, x.name)
+        num(mut o, x.at)
+        if d.footnote_def_range(x.at) is .Some(s) { r(mut o, s) }
+        o.push("\n")
+    }
+    for t in d.tasks() { o.push("K ${if t.done { "1" } else { "0" }} ${t.at}\n") }
+    if carrel_core.document.frontmatter(src) is .Some(f) {
+        o.push("Y ${fmt_of(f.format)} ${f.body.start}-${f.body.end} ${f.end}\n")
+    }
+    for x in carrel_core.document.reference_definitions(src) { o.push("B $x\n") }
+    if carrel_core.document.inline_math_rendered(src) is .Some(m) {
+        o.push("M ")
+        q(mut o, m)
+        o.push("\n")
+    }
+}
+/// What every offset of the text and of the source answers.
+fn places(mut o: str, d: carrel_core.Document, src: str) {
+    let slugs = d.heading_slugs()
+    for a in 0..d.text.len().to_u32() + 2 { place(mut o, d, a) }
+    for a in 0..src.len().to_u32() + 2 { o.push("< ${d.to_doc(carrel_core.SrcByte { raw: a }).raw}\n") }
+    for l in 0..carrel_core.line_endings(src, src.len()) + 4 { o.push("# ${d.line_start(l).raw}\n") }
+    for n in d.nodes {
+        o.push("C ")
+        q(mut o, d.copy_text(n.doc) ?? "none")
+        o.push("\n")
+    }
+    for s in slugs {
+        o.push("f ${opt(d.fragment_target(s.slug))} ${d.fragment_for(s.heading) ?? "none"} ${d.section_end(s.heading)}\n")
+    }
+    for a in d.anchors { o.push("f ${opt(d.fragment_target(a.name))}\n") }
+}
+fn named(mut o: str, tag: str, x: carrel_core.Named) {
+    o.push(tag)
+    q(mut o, x.name)
+    num(mut o, x.at)
+    o.push("\n")
+}
+fn place(mut o: str, d: carrel_core.Document, a: u32) {
+    let at = carrel_core.DocByte { raw: a }
+    o.push("@$a ${d.to_src(at).raw} ${d.line_of(at)} ${d.block_at_doc(at).raw}")
+    if d.tag_at(a) is .Some(t) {
+        o.push(" ")
+        q(mut o, t)
+    }
+    for n in d.section_path(a) { o.push(" s${n.raw}") }
+    for t in d.tags_in(carrel_core.Span { start: a, end: a + 3 }) { r(mut o, t) }
+    copy(mut o, d, a, a + 1)
+    copy(mut o, d, a, a + 7)
+    o.push("\n")
+}
+fn document(mut o: str, src: str) {
+    let d = carrel_core.Document.parse(src)
+    parsed(mut o, d, src)
+    if src.len() <= 400 { places(mut o, d, src) }
+}
+fn copy(mut o: str, d: carrel_core.Document, a: u32, b: u32) {
+    if d.copy_text(carrel_core.Span { start: a, end: b }) is .Some(t) {
+        o.push(" ")
+        q(mut o, t)
+    } else { o.push(" -") }
+}
+fn hash(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..s.len() { h = std.u64.wrapping_mul(h ^ s.byte(i).to_u64(), 0x100000001b3) }
+    h
+}
+fn hex(n: u64) -> str {
+    let out = ""
+    let at: u64 = 60
+    loop {
+        let x = n >> at & 15
+        if x != 0 || out.len() > 0 || at == 0 { out.push(hexdigit(x.to_u8())) }
+        if at == 0 { break }
+        at -= 4
+    }
+    out
+}
+fn row(mut o: str, x: carrel_core.layout.Row) {
+    o.push("${x.doc.start}-${x.doc.end}@${x.indent}")
+    if x.first_in_block { o.push("f") }
+    if x.continued { o.push("c") }
+    if x.hyphen { o.push("h") }
+    if x.split { o.push("m") }
+    o.push(" ")
+}
+fn before(text: str, at: u32) -> u32 {
+    let i = at
+    while !std.text.is_char_boundary(text, i.to_u64()) { i -= 1 }
+    i
+}
+fn after(text: str, at: u32) -> u32 {
+    let i = at
+    while !std.text.is_char_boundary(text, i.to_u64()) { i += 1 }
+    i
+}
+/// Each block's rows at several widths, languages and ways to divide.
+fn rows(mut o: str, src: str) {
+    let d = carrel_core.Document.parse(src)
+    let own = d.hyphenation()
+    o.push("$own\n")
+    let as_own = hyphen.Hyphenator.new(own)
+    let off = hyphen.Hyphenator.new(.Off)
+    let en = hyphen.Hyphenator.new(.English)
+    let de = hyphen.Hyphenator.new(.German)
+    for i in 0..d.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        o.push("#${carrel_core.layout.chunk_count(d, b)} ${carrel_core.layout.chunk_offsets(d, b)}\n")
+        for w in [1u16, 7, 20, 45, 80] {
+            each(mut o, d, b, w, off, .Fill)
+            each(mut o, d, b, w, as_own, .Fill)
+            each(mut o, d, b, w, en, .Fill)
+            each(mut o, d, b, w, de, .Overwide)
+            each(mut o, d, b, w, off, .Never)
+        }
+        let n = d.node_for_block(b)
+        let len = n.doc.end - n.doc.start
+        for w in [5u16, 24] {
+            let first = true
+            let s = after(d.text, n.doc.start + len / 4)
+            let e = before(d.text, n.doc.end - len / 5)
+            if s > e { continue }
+            let k = carrel_core.layout.wrap_range(d, b, carrel_core.Span { start: s, end: e }, w, 2, { g => carrel_core.layout.cluster_width(g) }, mut first, { r => row(mut o, r) })
+            o.push("~$k $first\n")
+        }
+    }
+}
+fn each(mut o: str, d: carrel_core.Document, b: carrel_core.BlockIdx, w: u16, h: hyphen.Hyphenator, v: carrel_core.layout.Division) {
+    let n = carrel_core.layout.wrap_divided(d, b, w, { g => carrel_core.layout.cluster_width(g) }, .Some(h), v, { r => row(mut o, r) })
+    o.push("=$n\n")
+}
+fn step(h: u64) -> u64 { std.u64.wrapping_add(std.u64.wrapping_mul(h, 0x5851f42d4c957f2d), 0x14057b7ef767814f) }
+/// What to search a text for: marks people type, and pieces of the text.
+fn needles(t: str) -> Vec<str> {
+    let v: Vec<str> = ["'", "\"", "...", "--", "---", "-", "e t", "\u{ad}", "a\u{ad}", " \u{ad} e", "....", "-----", "“’", "i\u{ad}n g"]
+    let at: Vec<u64> = []
+    let i: u64 = 0
+    while i < t.len() {
+        at.push(i)
+        i += std.text.decode_char(t, i).len
+    }
+    at.push(t.len())
+    let n = at.len()
+    let h = hash(t[..at[std.num.min(n, 200) - 1]])
+    for _ in 0..12 {
+        h = step(h)
+        let a = (h >> 33) % n
+        h = step(h)
+        let b = std.num.min(a + 1 + (h >> 33) % 12, n - 1)
+        if a >= b { continue }
+        let s = t[at[a]..at[b]].clone()
+        v.push(s.clone())
+        v.push(std.text.ascii_lower_str(s))
+        v.push(s.replace("’", "'").replace("‘", "'").replace("“", "\"").replace("”", "\"").replace("…", "...").replace("—", "---").replace("–", "--"))
+    }
+    v
+}
+fn find(mut o: str, src: str) {
+    let d = carrel_core.Document.parse(src)
+    for n in needles(d.text) {
+        for f in [true, false] {
+            q(mut o, n)
+            for x in d.search(n, f).ranges { r(mut o, x) }
+            o.push("\n")
+        }
+    }
+}
+fn tokens(mut o: str, src: str, mut h: carrel_core.highlight.Highlighter) {
+    let d = carrel_core.Document.parse(src)
+    for i in 0..d.block_count() {
+        for t in d.tokens(mut h, carrel_core.BlockIdx { raw: i.to_u32() }) {
+            o.push("${"${t.kind}"["TokenKind.".len()..]}:${t.doc.start}-${t.doc.end} ")
+        }
+        o.push("\n")
+    }
+}
+/// Everything a mode of the dumper says of one source.
+fn said(mode: str, s: str, mut h: carrel_core.highlight.Highlighter) -> str {
+    let o = ""
+    if mode == "doc" { document(mut o, s) }
+    if mode == "tokens" { tokens(mut o, s, mut h) }
+    if mode == "find" { find(mut o, s) }
+    if mode == "rows" { rows(mut o, s) }
+    if mode == "mdoc" { document(mut o, carrel_core.diff.to_markdown(s)) }
+    if mode == "md" { o.push("${carrel_core.diff.looks_like_diff(s)} ${carrel_core.diff.to_markdown(s)}") }
+    o
+}

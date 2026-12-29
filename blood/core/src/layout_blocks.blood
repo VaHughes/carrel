@@ -1,0 +1,170 @@
+/// The walks over a document's blocks. Each picks the slice of text and what
+/// may happen in it, and calls `wrap_slice`; no other code decides either, so
+/// the height pass and the row pass cannot disagree.
+namespace carrel_core.layout
+
+/// Styles whose text is a name and not a word: a hyphen in one reads as part
+/// of it.
+const FIXED: u8 =
+    carrel_core.Style.CODE.bits | carrel_core.Style.MATH.bits | carrel_core.Style.SUPERSCRIPT.bits | carrel_core.Style.SUBSCRIPT.bits
+
+/// Does any byte of `r` sit in a run that must not divide?
+priv fn in_fixed(inlines: [carrel_core.Inline], r: carrel_core.Span) -> bool {
+    let i = inlines.partition_point({ x => x.doc.end <= r.start })
+    while i < inlines.len() && inlines[i].doc.start < r.end {
+        if inlines[i].style.bits & FIXED != 0 { return true }
+        i += 1
+    }
+    false
+}
+
+/// How many layout chunks a block has: one at least. It depends on the text
+/// alone, never on a width.
+pub fn chunk_count(doc: carrel_core.Document, block: carrel_core.BlockIdx) -> u64 { chunk_starts(doc.block_text(block)).len() }
+
+/// Where each layout chunk of a block starts, as offsets into its text. This
+/// reads the whole block, so a caller that shows a part of a huge paragraph
+/// asks once and hands the answer to `wrap_chunk_in` for every chunk.
+pub fn chunk_offsets(doc: carrel_core.Document, block: carrel_core.BlockIdx) -> Vec<u32> { chunk_starts(doc.block_text(block)) }
+
+/// Lay out chunk `chunk` of a block, given its `chunk_offsets`, and return
+/// the row count. `wrap_divided` is this for every chunk in turn. `first`
+/// must be `true` for chunk 0 alone, and is updated.
+///
+/// `words` are the patterns that divide a block's words, lent by the program
+/// that owns them (`hyphen.Hyphenators`); `.None` divides nothing.
+/// `Document.hyphenation` says which language to ask for.
+pub fn wrap_chunk_in(
+    doc: carrel_core.Document,
+    block: carrel_core.BlockIdx,
+    starts: [u32],
+    chunk: u64,
+    width: u16,
+    w: view str -> u16,
+    words: Option<view hyphen.Hyphenator>,
+    division: Division,
+    mut first: bool,
+    sink: Row -> (),
+) -> u32 {
+    if chunk >= starts.len() { return 0 }
+    let node = doc.node_for_block(block)
+    let len = node.doc.end - node.doc.start
+    let end = if chunk + 1 < starts.len() { starts[chunk + 1] } else { len }
+    let r = carrel_core.Span { start: node.doc.start + starts[chunk], end: node.doc.start + end }
+    let at = Slice {
+        doc_base: r.start,
+        block: block,
+        width: width,
+        indent: node.indent,
+        code: node.kind is .CodeBlock(_),
+        meta: meta_col(node.kind),
+        division: division,
+    }
+    // Only running prose is divided, and only outside a name.
+    let divisible = node.kind.is_prose()
+    wrap_slice(
+        carrel_core.text.cut(doc.text, r),
+        at,
+        w,
+        mut first,
+        sink,
+        { s =>
+            if !divisible { return .None }
+            let .Some(h) = words else { return .None }
+            let .Some(x) = h.word_in(s) else { return .None }
+            .Some(carrel_core.Span { start: x.start.to_u32(), end: x.end.to_u32() })
+        },
+        { s =>
+            let out: Vec<WordPoint> = []
+            if words is .Some(h) {
+                for d in h.divisions(s) { out.push(WordPoint { letters: d.letters.to_u32(), byte: d.at.to_u32() }) }
+            }
+            out
+        },
+        { x => in_fixed(node.inlines, x) },
+    )
+}
+
+/// A frontmatter card's value column and dialect; `.None` for another kind.
+priv fn meta_col(kind: carrel_core.NodeKind) -> Option<MetaCol> {
+    if kind is .Metadata { value_col, format } { .Some(MetaCol { value_col: value_col, format: format }) } else { .None }
+}
+
+/// `wrap_chunk_in` for a caller that kept no offsets. `words` must be what
+/// the matching `wrap_with` had, or the chunks do not add up to the block.
+pub fn wrap_chunk(
+    doc: carrel_core.Document,
+    block: carrel_core.BlockIdx,
+    chunk: u64,
+    width: u16,
+    w: view str -> u16,
+    words: Option<view hyphen.Hyphenator>,
+    mut first: bool,
+    sink: Row -> (),
+) -> u32 {
+    wrap_chunk_in(doc, block, chunk_offsets(doc, block), chunk, width, w, words, .Fill, mut first, sink)
+}
+
+/// Lay out a part of a block, `indent` in from the left: a table's cell under
+/// the label of a card. `range` holds no mandatory break. One of white space
+/// alone has no rows.
+pub fn wrap_range(
+    doc: carrel_core.Document,
+    block: carrel_core.BlockIdx,
+    range: carrel_core.Span,
+    width: u16,
+    indent: u16,
+    w: view str -> u16,
+    mut first: bool,
+    sink: Row -> (),
+) -> u32 {
+    if carrel_core.text.is_blank(carrel_core.text.cut(doc.text, range)) { return 0 }
+    let at = Slice { doc_base: range.start, block: block, width: width, indent: indent }
+    wrap_slice(carrel_core.text.cut(doc.text, range), at, w, mut first, sink, { _ => .None }, { _ => [] }, { _ => false })
+}
+
+/// Lay out one block and return the row count. `sink` has every row, so the
+/// height pass is one that ignores them.
+///
+/// No word is divided by a language's patterns; a row may still end at an
+/// author's soft hyphen or inside a run wider than it.
+pub fn wrap(doc: carrel_core.Document, block: carrel_core.BlockIdx, width: u16, w: view str -> u16, sink: Row -> ()) -> u32 {
+    wrap_divided(doc, block, width, w, .None, .Fill, sink)
+}
+
+/// `wrap`, dividing the words of running prose to fill rows narrower than
+/// `NARROW_BELOW`. A row that ends in a division says so and has a cell kept
+/// for the mark.
+pub fn wrap_with(
+    doc: carrel_core.Document,
+    block: carrel_core.BlockIdx,
+    width: u16,
+    w: view str -> u16,
+    words: Option<view hyphen.Hyphenator>,
+    sink: Row -> (),
+) -> u32 {
+    wrap_divided(doc, block, width, w, words, .Fill, sink)
+}
+
+/// `wrap_with`, choosing what may happen inside a word. Under `.Overwide`
+/// `words` decides only where a run wider than a row may be cut; under
+/// `.Never` it is not asked.
+pub fn wrap_divided(
+    doc: carrel_core.Document,
+    block: carrel_core.BlockIdx,
+    width: u16,
+    w: view str -> u16,
+    words: Option<view hyphen.Hyphenator>,
+    division: Division,
+    sink: Row -> (),
+) -> u32 {
+    let first = true
+    let rows: u32 = 0
+    // Found once: finding them reads the whole block, and to do that for each
+    // chunk made a huge paragraph quadratic.
+    let starts = chunk_offsets(doc, block)
+    for chunk in 0..starts.len() {
+        rows = plus(rows, wrap_chunk_in(doc, block, starts, chunk, width, w, words, division, mut first, sink))
+    }
+    rows
+}

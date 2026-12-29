@@ -1,6 +1,6 @@
 /// `git log` messages, mails and hunks through `to_markdown`: the Rust file
-/// tests/git_log_messages.rs, as far as it goes without a parsed `Document`.
-/// The rest of what it claims is in `diff_goldens_tests.blood`.
+/// tests/git_log_messages.rs. What it says of messages alone is in
+/// `diff_messages_tests.blood`.
 namespace carrel_core.diff
 
 /// Inside a hunk a line is content whatever it starts with: a removed
@@ -12,10 +12,10 @@ test "a hunk keeps lines that look like file headers" {
     // The header pair itself is still dropped, in every file of a diff, and
     // so is the plumbing before a hunk.
     let two = "${src}diff --git a/y b/y\nindex 1..2 100644\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n"
-    let md = markdown(two)
-    assert !md.contains("--- a/")
-    assert !md.contains("+++ b/")
-    assert !md.contains("index 1..2")
+    let t = diff_shown(two)
+    assert !t.contains("--- a/")
+    assert !t.contains("+++ b/")
+    assert !t.contains("index 1..2")
     assert headings(two) == ["x.sql  +2 −1", "y  +1 −1"]
     // A hunk header with no count means one line; `\ No newline` is no line.
     let src = "diff --git a/z b/z\n--- a/z\n+++ b/z\n@@ -1 +1 @@\n--- a\n\\ No newline at end of file\n+++ b\n\\ No newline at end of file\n"
@@ -39,6 +39,12 @@ test "a format patch mbox is a commit per mail" {
         "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n",
         "@@ -1 +1 @@\n-x\n+y\n",
     ]
+    // A mail reads as the commit it is: who and when on their own lines, the
+    // subject as its title, then the message.
+    let t = diff_shown(src)
+    assert t.contains("commit 111111111111\nAuthor: A <a@x>\nDate: Mon, 1 Jan 2026 00:00:00 +0000\nfirst thing\nBody text.\n")
+    assert t.contains("commit 222222222222\nAuthor: A <a@x>\nsecond\n")
+    assert count_in(t, "-- 2.47.0") == 2
     assert looks_like_diff("From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001\nFrom: A\n")
     // A line of prose that opens with `From` is no mail.
     assert headings("commit 1111111111111111111111111111111111111111\n\nFrom 2222222 we learned\n") == ["commit 111111111111"]
@@ -51,28 +57,31 @@ const MBOX: str = "From f674d5af35797e58b9588de27fac28762ea73ef7 Mon Sep 17 00:0
 /// The same three as `git log -p -3` writes them.
 const LOG: str = "commit f674d5af35797e58b9588de27fac28762ea73ef7\nAuthor: A U Thor <author@example.com>\nDate:   Sat Nov 21 18:07:26 2026 -0500\n\n    A wikilink's hyperlink is the note's absolute file URI, on screen and in --render; an unresolved one gets none\n\n    Co-Authored-By: Some One <someone@example.com>\n    Claude-Session: https://example.com/session_01\n\ndiff --git a/CHANGELOG.md b/CHANGELOG.md\nindex 6b95793..c1475e5 100644\n--- a/CHANGELOG.md\n+++ b/CHANGELOG.md\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n\ncommit 827ab3500000000000000000000000000000abcd\nAuthor: A U Thor <author@example.com>\nDate:   Sat Nov 21 18:20:01 2026 -0500\n\n    A double click keeps a word's combining marks\n\n    Three from the third pass. A file named bare has the empty path for\n    a folder, which resolves to nothing -- so `--force` did nothing.\n\n    - the first <thing>\n    - the second\n\n    Signed-off-by: A U Thor <author@example.com>\n\ndiff --git a/crates/carrel/src/app.rs b/crates/carrel/src/app.rs\nindex 111..222 100644\n--- a/crates/carrel/src/app.rs\n+++ b/crates/carrel/src/app.rs\n@@ -9 +9 @@\n-x\n+y\n\ncommit fe660bd000000000000000000000000000001234\nAuthor: A U Thor <author@example.com>\nDate:   Sat Nov 21 19:02:44 2026 -0500\n\n    STATUS: what is left\n\ndiff --git a/docs/STATUS.md b/docs/STATUS.md\nindex 111..222 100644\n--- a/docs/STATUS.md\n+++ b/docs/STATUS.md\n@@ -1 +1,2 @@\n a\n+b\n"
 
+/// The lines of `text` that a mail and a log of one commit should share.
+priv fn comparable(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in std.text.lines(text) { if !l.starts_with("Date:") && l != "-- 2.56.0" { out.push(l.clone()) } }
+    out
+}
+
 test "a format patch mail reads as git log shows the commit" {
     let stats: Vec<str> = []
     for f in fences(MBOX) { if f.starts_with("---\n") { stats.push(f.clone()) } }
     assert stats.len() == 3
     // What only one of the two holds: the date, which each writes its own
     // way; the mail's diffstat and signature.
-    let mail = markdown(MBOX)
-    for s in stats { mail = mail.replace("```\n$s```\n\n", "") }
-    assert comparable(mail) == comparable(markdown(LOG))
+    let shown_mail = diff_shown(MBOX)
+    let mail = shown_mail.clone()
+    for s in stats { mail = mail.replace("$s\n", "") }
+    assert comparable(mail) == comparable(diff_shown(LOG))
     assert headings(MBOX) == headings(LOG)
     // The diffstat is as written, column for column.
     assert stats[0] == "---\n CHANGELOG.md                |  11 ++-\n crates/carrel/src/ansi.rs   | 162 +++++++++++++++++++++++++++++++++---\n crates/carrel/src/main.rs   |   2 +-\n 3 files changed, 162 insertions(+), 13 deletions(-)\n"
-}
-
-/// The lines of `md` that a mail and a log of one commit should share. A blank
-/// one is spacing, which the paragraph after a hunk's fence differs in.
-priv fn comparable(md: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for l in std.text.lines(md) {
-        if !l.is_empty() && !l.starts_with("Date:") && l != "\\-\\-" && l != "2.56.0" { out.push(l.clone()) }
-    }
-    out
+    // Each header is a line of its own, shown as written.
+    assert shown_mail.contains("commit f674d5af3579\nAuthor: A U Thor <author@example.com>\nDate: Sat, 21 Nov 2026 18:07:26 -0500\nA wikilink’s hyperlink is the note’s absolute file URI, on screen and in --render; an unresolved one gets none\nCo-Authored-By: Some One <someone@example.com>\nClaude-Session: https://example.com/session_01\n")
+    // Headers git does not write in a log stay, each on its line.
+    let mime = MBOX.replace("Subject: [PATCH 2/3] A double", "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nSubject: [PATCH v2 2/3] A double")
+    assert diff_shown(mime).contains("Date: Sat, 21 Nov 2026 18:20:01 -0500\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nA double click keeps")
 }
 
 /// A merge's combined diff names its file on a `diff --cc` line, with no
@@ -129,19 +138,19 @@ test "text after the last hunk is outside the fence" {
     let src = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-x\n+y\n-- \n2.43.0\n"
     assert headings(src) == ["f  +1 −1"]
     assert fences(src) == ["@@ -1 +1 @@\n-x\n+y\n"]
-    assert blocks(markdown(src)).outside.contains("2.43.0")
+    assert diff_shown(src).contains("-- 2.43.0")
     // `\ No newline` belongs to the hunk it follows, and a second hunk to its
     // file.
     let src = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-x\n+y\n\\ No newline at end of file\n@@ -9 +9 @@\n-p\n+q\n\nThat is all.\n"
     assert headings(src) == ["f  +2 −2"]
     assert fences(src) == ["@@ -1 +1 @@\n-x\n+y\n\\ No newline at end of file\n@@ -9 +9 @@\n-p\n+q\n"]
-    assert blocks(markdown(src)).outside.contains("That is all.")
+    assert diff_shown(src).ends_with("That is all.\n")
     // Plain `diff -u`, two files, then a remark.
     let src = "--- a.txt\t2026-01-01\n+++ b.txt\t2026-01-02\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n--- c.txt\n+++ d.txt\n@@ -1 +1 @@\n-x\n+y\nSee the - list above.\n- one more\n"
     let found = fences(src)
     assert found.len() == 1
     assert found[0].ends_with("@@ -1 +1 @@\n-x\n+y\n")
-    assert blocks(markdown(src)).outside.contains("See the - list above.")
+    assert diff_shown(src).contains("See the - list above.")
     // The lines other tools write between files stay with the diff.
     let found = fences("Index: f.txt\n=====\n--- f.txt\t(revision 1)\n+++ f.txt\t(working copy)\n@@ -1 +1 @@\n-a\n+b\nIndex: g.txt\n=====\n--- g.txt\n+++ g.txt\n@@ -1 +1 @@\n-x\n+y\n")
     assert found.len() == 1
@@ -165,8 +174,9 @@ test "text after the last hunk is outside the fence" {
 /// `---i;` is a removed line and `+++++` an added one.
 test "a files counts are of the hunk lines shown" {
     let src = "diff --git a/x.c b/x.c\n--- a/x.c\n+++ b/x.c\n@@ -1,4 +1,4 @@\n for (;;) {\n---i;\n-----\n+++i;\n+++++\n }\n"
-    assert headings(src) == ["x.c  +2 −2"]
-    assert fences(src)[0].contains("\n---i;\n-----\n+++i;\n+++++\n }")
+    let t = diff_shown(src)
+    assert t.starts_with("x.c  +2 −2\n")
+    assert t.contains("\n---i;\n-----\n+++i;\n+++++\n }")
 }
 
 /// What a line of a hunk may say after its sigil: everything the adapter
@@ -211,15 +221,14 @@ priv fn reads_as_a_header(lines: [HunkLine]) -> bool {
 priv fn misstated(mut rng: std.rand.Rng, n: u64) -> u64 { drop_to_zero(n + rng.below(9), 4) }
 
 /// Diffs of random hunks, whose headers lie about their counts when `lying`:
-/// every line comes back, in order and whole, in its own file's fence, and the
-/// counts beside the file's name are of the lines shown.
+/// every line comes back, in order and whole, and the counts beside the file's
+/// name are of the lines shown.
 priv fn check_hunks(mut rng: std.rand.Rng, lying: bool) {
     let src = ""
-    let want: Vec<str> = []
-    let names: Vec<str> = []
+    let want = ""
     if rng.below(2) == 0 {
         src.push("commit 0abcdef0123456789abcdef0123456789abcdef\nAuthor: A\n\n    Subject\n\n")
-        names.push("commit 0abcdef01234")
+        want.push("commit 0abcdef01234\nAuthor: A\nSubject\n")
     }
     for i in 0..1 + rng.below(2) {
         src.push("diff --git a/f$i b/f$i\nindex 1..2 100644\n--- a/f$i\n+++ b/f$i\n")
@@ -249,12 +258,11 @@ priv fn check_hunks(mut rng: std.rand.Rng, lying: bool) {
             removed += lines.len() - new
         }
         src.push(body)
-        names.push(if added + removed > 0 { "f$i  +$added −$removed" } else { "f$i" })
-        want.push(body)
+        want.push("f$i")
+        if added + removed > 0 { want.push("  +$added −$removed") }
+        want.push("\n$body\n")
     }
-    let md = markdown(src)
-    assert headings_of(md) == names
-    assert blocks(md).fences == want
+    assert diff_shown(src) == want
 }
 
 test "every hunk line is shown and counted" (seed: u64) {
@@ -270,7 +278,7 @@ test "a lying count costs no line" (seed: u64) {
 /// A path is shown as it is named: every mark in it is escaped or harmless.
 test "a file heading is not smart punctuated" {
     let paths: [str; 12] = ["my--file...x.sql", "it's \"quoted\".md", "a---b.md", "x^2^.md", "H~2~O.md", "a..b....c", "dir/-- notes --/x", "www.a--b.example/it's...x.html", "a\\b ^c^ [[x|]] $$y$$ ![[z--w]]", "---", "...", "é...ü--—"]
-    for path in paths { assert headings("diff --git a/$path b/$path\n@@ -1 +1 @@\n-a\n+b\n") == ["$path  +1 −1"] }
+    for path in paths { assert diff_shown("diff --git a/$path b/$path\n@@ -1 +1 @@\n-a\n+b\n").starts_with("$path  +1 −1\n") }
 }
 
 test "a file heading shows its path literally" {
@@ -284,43 +292,31 @@ priv fn mail_with(between: str) -> str {
     "From 0123456789012345678901234567890123456789 Mon Sep 17 00:00:00 2001\nFrom: A Person <a@example.com>\nDate: Mon, 1 Jan 2026 00:00:00 +0000\n${between}Third line.\n---\n f | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n-- \n2.43.0\n\n"
 }
 
-/// The lines of `md` above its first fence, escapes off and blanks dropped.
-priv fn top_of(md: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for l in std.text.lines(md) {
-        if l.starts_with("```") { break }
-        // A record's hard break.
-        let line = if l.ends_with("\\") { l[..l.len() - 1].clone() } else { l }
-        if !is_blank(line) { out.push(line.replace("\\", "")) }
-    }
-    out
-}
+const MAIL_TOP: str = "commit 012345678901\nAuthor: A Person <a@example.com>\nDate: Mon, 1 Jan 2026 00:00:00 +0000\n"
 
 test "a repeated mail header keeps every occurrence" {
-    let top = top_of(markdown(mail_with("Subject: [PATCH] first subject\nSubject: [PATCH] second subject\n\n")))
-    assert top[3..] == ["Subject: [PATCH] second subject", "first subject", "Third line."]
-    let top = top_of(markdown(mail_with("From: B Person <b@example.com>\nSubject: one\nSubject: two\nSubject: three\n\n")))
-    assert top[3..] == ["From: B Person <b@example.com>", "Subject: two", "Subject: three", "one", "Third line."]
+    assert diff_shown(mail_with("Subject: [PATCH] first subject\nSubject: [PATCH] second subject\n\n"))
+        .starts_with("${MAIL_TOP}Subject: [PATCH] second subject\nfirst subject\nThird line.\n")
+    assert diff_shown(mail_with("From: B Person <b@example.com>\nSubject: one\nSubject: two\nSubject: three\n\n"))
+        .starts_with("${MAIL_TOP}From: B Person <b@example.com>\nSubject: two\nSubject: three\none\nThird line.\n")
 }
 
 test "mail headers end at the first line that is not one" {
-    let top = top_of(markdown(mail_with("Subject: [PATCH] the subject\nbody starts with no blank line\nsecond body line\n\n")))
-    assert top[3..] == ["the subject", "body starts with no blank line", "second body line", "Third line."]
+    assert diff_shown(mail_with("Subject: [PATCH] the subject\nbody starts with no blank line\nsecond body line\n\n"))
+        .starts_with("${MAIL_TOP}the subject\nbody starts with no blank line second body line\nThird line.\n")
     // A body line whose first word ends in a colon is not a header: a mail
     // header's name begins with a capital letter.
-    let bodies: [str; 3] = ["12:30 was when it broke", "fix: x", "https://example.com/x"]
-    for body in bodies {
-        let top = top_of(markdown(mail_with("Subject: [PATCH] the subject\n$body\n\n")))
-        assert top[3..5] == ["the subject", body.clone()]
+    for body in ["12:30 was when it broke", "fix: x", "https://example.com/x"] {
+        assert diff_shown(mail_with("Subject: [PATCH] the subject\n$body\n\n")).starts_with("${MAIL_TOP}the subject\n$body\n")
     }
     // A folded header is still one header, and a line shaped like a header
     // under the blank line is still the message.
-    let top = top_of(markdown(mail_with("Subject: [PATCH] a subject\n folded onto a second line\n\nSubject: not a header\nFrom: nobody\n\n")))
-    assert top[3..] == ["a subject folded onto a second line", "Subject: not a header", "From: nobody", "Third line."]
+    assert diff_shown(mail_with("Subject: [PATCH] a subject\n folded onto a second line\n\nSubject: not a header\nFrom: nobody\n\n"))
+        .starts_with("${MAIL_TOP}a subject folded onto a second line\nSubject: not a header From: nobody\nThird line.\n")
     // A `---` straight under the headers still opens the diffstat.
     let src = "From 0123456789012345678901234567890123456789 Mon Sep 17 00:00:00 2001\nFrom: A <a@example.com>\nSubject: s\nbody\n---\n f | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n"
     assert fences(src)[0] == "---\n f | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"
-    assert top_of(markdown(src)) == ["# commit 012345678901", "Author: A <a@example.com>", "s", "body"]
+    assert diff_shown(src).starts_with("commit 012345678901\nAuthor: A <a@example.com>\ns\nbody\n")
 }
 
 /// One commit of `git log`, its message, and `tail` under it as git writes
@@ -332,7 +328,8 @@ priv fn log_with(tail: str) -> str {
 priv struct Tail { tail: str, fence: str }
 
 /// `git log --stat` and its relatives write a block under each message: it
-/// keeps its lines and columns in a fence, as a mail's diffstat does.
+/// keeps its lines and columns in a fence, as a mail's diffstat does. (A tab is
+/// shown as the columns it reaches.)
 test "a logs diffstat keeps its lines" {
     let cases: [Tail; 12] = [
         Tail { tail: "\n src/f.txt    | 2 +-\n src/other.rs | 9 +++++----\n 2 files changed, 6 insertions(+), 5 deletions(-)\n", fence: " src/f.txt    | 2 +-\n src/other.rs | 9 +++++----\n 2 files changed, 6 insertions(+), 5 deletions(-)\n" },
@@ -341,24 +338,22 @@ test "a logs diffstat keeps its lines" {
         Tail { tail: "\n 1 file changed, 1 insertion(+)\n", fence: " 1 file changed, 1 insertion(+)\n" },
         Tail { tail: "\n 3 files changed, 2 insertions(+), 1 deletion(-)\n create mode 100644 a b.txt\n rename x => y (100%)\n", fence: " 3 files changed, 2 insertions(+), 1 deletion(-)\n create mode 100644 a b.txt\n rename x => y (100%)\n" },
         Tail { tail: "\n img.png | Bin 0 -> 120 bytes\n s.txt   |   0\n", fence: " img.png | Bin 0 -> 120 bytes\n s.txt   |   0\n" },
-        Tail { tail: "\n6\t5\tsrc/f.txt\n-\t-\timg.png\n", fence: "6\t5\tsrc/f.txt\n-\t-\timg.png\n" },
-        Tail { tail: "\n1\t1\tsrc/f.txt\n", fence: "1\t1\tsrc/f.txt\n" },
-        Tail { tail: "\nM\tsrc/f.txt\nR100\told name\tnew name\n", fence: "M\tsrc/f.txt\nR100\told name\tnew name\n" },
-        Tail { tail: "\nA\tsrc/f.txt\n", fence: "A\tsrc/f.txt\n" },
+        Tail { tail: "\n6\t5\tsrc/f.txt\n-\t-\timg.png\n", fence: "6   5   src/f.txt\n-   -   img.png\n" },
+        Tail { tail: "\n1\t1\tsrc/f.txt\n", fence: "1   1   src/f.txt\n" },
+        Tail { tail: "\nM\tsrc/f.txt\nR100\told name\tnew name\n", fence: "M   src/f.txt\nR100    old name    new name\n" },
+        Tail { tail: "\nA\tsrc/f.txt\n", fence: "A   src/f.txt\n" },
         Tail { tail: "\nsrc/f.txt\nMakefile\n", fence: "src/f.txt\nMakefile\n" },
         // `--name-only` with a space in a path.
         Tail { tail: "\nmy file.md\nplain.md\né.md\n", fence: "my file.md\nplain.md\né.md\n" },
-        Tail { tail: "\n:100644 100644 ffb6e80 911aaa9 M\tCHANGELOG.md\n  31.7% crates/carrel/src/\n", fence: ":100644 100644 ffb6e80 911aaa9 M\tCHANGELOG.md\n  31.7% crates/carrel/src/\n" },
+        Tail { tail: "\n:100644 100644 ffb6e80 911aaa9 M\tCHANGELOG.md\n  31.7% crates/carrel/src/\n", fence: ":100644 100644 ffb6e80 911aaa9 M    CHANGELOG.md\n  31.7% crates/carrel/src/\n" },
     ]
     for c in cases {
-        let md = markdown(log_with(c.tail))
-        assert blocks(md).fences[0] == c.fence
-        // The message above it is untouched.
-        assert top_of(md) == [
-            "# commit 012345678901", "Author: A Person <a@example.com>", "Date:   Mon Jan 1 00:00:00 2024 +0000",
-            "Fix the thing", "A body of *two*", "lines.", "Signed-off-by: A Person <a@example.com>",
-        ]
-        let found = headings_of(md)
+        let src = log_with(c.tail)
+        assert fences(src)[0] == c.fence
+        assert diff_shown(src).starts_with(
+            "commit 012345678901\nAuthor: A Person <a@example.com>\nDate:   Mon Jan 1 00:00:00 2024 +0000\nFix the thing\nA body of two lines.\nSigned-off-by: A Person <a@example.com>\n${c.fence}",
+        )
+        let found = headings(src)
         assert found[0] == "commit 012345678901"
         assert found.contains("commit 112345678901")
     }

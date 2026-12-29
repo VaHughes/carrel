@@ -1,0 +1,205 @@
+/// The one place text enters the document, with its provenance; and the inline
+/// passes the parser does not do.
+namespace carrel_core.document
+
+/// Is `s` the source's own bytes at `src`? Equal length is not enough: `---`
+/// and `—` are three bytes each.
+priv fn is_source(source: str, src: carrel_core.Span, s: str) -> bool {
+    (src.end - src.start).to_u64() == s.len() && source.matches_at(src.start.to_u64(), s)
+}
+
+priv fn has_hidden(s: str) -> bool {
+    if !carrel_core.hidden.may_hold(s) { return false }
+    for c in s.chars() {
+        if carrel_core.hidden.is_hidden(c) { return true }
+    }
+    false
+}
+
+/// Appends display text. Characters that hide text are left out here, so that
+/// search, selection, copies and widths all read what is shown. Each stretch
+/// between them keeps its own bytes of the source.
+priv fn push(mut b: Builder, source: str, s: str, src: carrel_core.Span, kind: carrel_core.ProvKind) {
+    if kind is .Synthetic || !has_hidden(s) {
+        push_shown(mut b, source, s, src, kind)
+        return
+    }
+    let exact = kind is .Verbatim && is_source(source, src, s)
+    for run in carrel_core.hidden.shown(s) {
+        let from = if exact { carrel_core.Span { start: src.start + run.start, end: src.start + run.end } } else { src }
+        push_shown(mut b, source, carrel_core.text.cut(s, run), from, kind)
+    }
+}
+
+/// `push` for text with nothing hidden in it.
+priv fn push_shown(mut b: Builder, source: str, s: str, src: carrel_core.Span, kind: carrel_core.ProvKind) {
+    if s.len() == 0 { return }
+    if b.in_table {
+        record_push(mut b.table, s, src, kind, b.style, b.link)
+        return
+    }
+    if b.is_open || kind is .Synthetic {
+        append(mut b, source, s, src, kind)
+        return
+    }
+    // Text always belongs to a block. It comes with none open when a nested
+    // block closed the one it was in: after a fence in a tight item, or an
+    // equation in a paragraph. It opens one at this indent, less the blanks
+    // the interruption left, which would show as a stray first column. An
+    // author's no-break space stays.
+    let lead: u64 = 0
+    while lead < s.len() && (s.byte(lead) == ' ' || s.byte(lead) == '\t' || s.byte(lead) == '\n') { lead += 1 }
+    if lead == s.len() { return }
+    let from = src
+    if kind is .Verbatim && is_source(source, src, s) { from.start += lead.to_u32() }
+    open_block(mut b, source, .Paragraph, from)
+    append(mut b, source, s[lead..], from, kind)
+}
+
+/// Puts `s`, not empty, at the end of the text.
+priv fn append(mut b: Builder, source: str, s: str, src: carrel_core.Span, kind: carrel_core.ProvKind) {
+    // A synthetic tab is a table's cell boundary, and stays.
+    let has_tab = !(kind is .Synthetic) && std.text.find_byte_in(s, 0, s.len(), '\t') < s.len()
+    if !b.in_image && b.is_open && b.open.image is .Some(_) { b.open.mixed = true }
+    let doc = carrel_core.Span { start: b.text.len().to_u32(), end: 0 }
+    if has_tab {
+        settle_col(mut b)
+        push_expanded(mut b.text, s, mut b.col)
+    } else {
+        b.text.push(s)
+    }
+    doc.end = b.text.len().to_u32()
+    if !has_tab { defer_col(mut b, s, doc) }
+    let prov = kind
+    if kind is .Verbatim && (has_tab || !is_source(source, src, s)) { prov = .Substituted }
+    if !(prov is .Synthetic) { mark_inert_hashes(mut b, source, src, prov, doc) }
+    b.prov.push(carrel_core.Prov { doc: doc, src: src, kind: prov })
+    if b.is_open && b.style != carrel_core.Style.NONE {
+        b.open.inlines.push(carrel_core.Inline { doc: doc, style: b.style, link: b.link })
+    }
+}
+
+/// Owes the column `s`, just pushed at `r` with no tab in it.
+priv fn defer_col(mut b: Builder, s: str, r: carrel_core.Span) {
+    let line = s.len()
+    while line > 0 && s.byte(line - 1) != '\n' { line -= 1 }
+    if line > 0 {
+        b.col = 0
+        b.owed = carrel_core.Span { start: r.start + line.to_u32(), end: r.end }
+    } else if b.owed.is_empty() {
+        b.owed = r
+    } else if b.owed.end == r.start {
+        b.owed.end = r.end
+    } else {
+        // A table came between, whose text never counted.
+        settle_col(mut b)
+        b.owed = r
+    }
+}
+
+/// Brings `col` up to date, before a tab is expanded against it.
+priv fn settle_col(mut b: Builder) {
+    let r = b.owed
+    b.owed = carrel_core.Span { start: 0, end: 0 }
+    advance_col(carrel_core.text.cut(b.text, r), mut b.col)
+}
+
+/// An odd run of backslashes before `at`: `\\#` is a backslash and then the
+/// author's own `#`.
+priv fn is_escaped(source: str, at: u32) -> bool {
+    let i = at.to_u64()
+    while i > 0 && source.byte(i - 1) == '\\' { i -= 1 }
+    (at.to_u64() - i) % 2 == 1
+}
+
+/// Records the `#`s of the run at `doc` that the author did not type bare.
+///
+/// The parser starts a new event at an escaped character, so `\#` is a run
+/// that opens with `#` after a backslash. An entity joins the text around it,
+/// so there the source is read for all that shows a `#`, and matched one for
+/// one. A piece of a split run carries the whole run's source, and which of
+/// its `#`s it holds is lost: then all are refused, because a missed tag is
+/// better than an invented one.
+priv fn mark_inert_hashes(mut b: Builder, source: str, src: carrel_core.Span, kind: carrel_core.ProvKind, doc: carrel_core.Span) {
+    let end = doc.end.to_u64()
+    let at = std.text.find_byte_in(b.text, doc.start.to_u64(), end, '#')
+    if at == end { return }
+    let escaped = at == doc.start.to_u64() && is_escaped(source, src.start)
+    if kind is .Verbatim {
+        if escaped { b.inert_hashes.push(doc.start) }
+        return
+    }
+    if b.hash_src != .Some(src) {
+        b.hash_src = .Some(src)
+        b.hash_read = if std.text.get_view(source, src.start.to_u64(), src.end.to_u64()) is .Some(s) { source_hashes(s) } else { .Unread }
+    }
+    let shown = carrel_core.text.count_byte(carrel_core.text.cut(b.text, doc), '#')
+    let i: u64 = 0
+    while at < end {
+        let inert = match b.hash_read {
+            .Bare => false,
+            .Inert(marks) => marks.len() != shown || marks[i],
+            .Unread => true,
+        }
+        // The backslash of a run's first `#` is just before what was read.
+        if inert || escaped && i == 0 { b.inert_hashes.push(at.to_u32()) }
+        i += 1
+        at = std.text.find_byte_in(b.text, at + 1, end, '#')
+    }
+}
+
+/// Pushes a text run, turning its bare URLs into links. Not inside a link,
+/// whose label may hold a `www.`, and not in code: **every pass of our own
+/// must decline there**, as the parser does.
+priv fn push_linkified(mut b: Builder, source: str, t: str, src: carrel_core.Span, runs_on: bool) {
+    if b.link is .Some(_) || (b.is_open && b.open.kind is .CodeBlock(_)) {
+        push(mut b, source, t, src, .Verbatim)
+        return
+    }
+    let hits = bare_urls(t, source, runs_on, b.smart)
+    if hits.len() == 0 {
+        push_scripted(mut b, source, t, src, .Verbatim)
+        return
+    }
+    let at: u32 = 0
+    for h in move hits {
+        // A piece of a run does not know which of its bytes are its own.
+        if h.at.start > at {
+            push_scripted(mut b, source, carrel_core.text.cut(t, carrel_core.Span { start: at, end: h.at.start }), src, .Substituted)
+        }
+        let shown = h.shown_as ?? carrel_core.text.cut(t, h.at).to_owned()
+        // Raw, as every address is: whoever writes one into an escape
+        // sequence strips its control characters.
+        push_link(mut b, source, shown, h.url, src, .Substituted)
+        at = h.at.end
+    }
+    if at.to_u64() < t.len() { push_scripted(mut b, source, t[at.to_u64()..], src, .Substituted) }
+}
+
+/// Pushes `shown` as a link of its own to `url`.
+priv fn push_link(mut b: Builder, source: str, shown: str, url: str, src: carrel_core.Span, kind: carrel_core.ProvKind) {
+    let link = b.link
+    let style = b.style
+    b.link = .Some(add_link(mut b, url.clone(), false))
+    b.style = style.with(carrel_core.Style.LINK)
+    push(mut b, source, shown, src, kind)
+    b.link = link
+    b.style = style
+}
+
+/// Pushes text, turning `x^2^` and `H~2~O` into the runs the parser makes of
+/// a script after a space, so that nobody downstream can tell them apart.
+priv fn push_scripted(mut b: Builder, source: str, t: str, src: carrel_core.Span, kind: carrel_core.ProvKind) {
+    let runs = attached_scripts(t)
+    if runs.len() == 0 {
+        push(mut b, source, t, src, kind)
+        return
+    }
+    let at: u32 = 0
+    for r in runs {
+        push(mut b, source, carrel_core.text.cut(t, carrel_core.Span { start: at, end: r.open }), src, .Substituted)
+        push_styled(mut b, source, carrel_core.text.cut(t, carrel_core.Span { start: r.open + 1, end: r.close }), src, r.style)
+        at = r.close + 1
+    }
+    push(mut b, source, t[at.to_u64()..], src, .Substituted)
+}

@@ -60,7 +60,7 @@ pub fn meta_split(line: str, format: MetaFormat) -> Option<MetaLine> {
             sep = at + 1
         }
     }
-    let key_end = std.text.trim_end_view(line[..sep]).len()
+    let key_end = carrel_core.text.space_tail(line[..sep], 0)
     if key_end == 0 { return .None }
     let value = sep + 1
     while value < line.len() && (line.byte(value) == ' ' || line.byte(value) == '\t') { value += 1 }

@@ -1,0 +1,288 @@
+/// Wikilinks with an empty label, `[[x|]]`: tests/empty_label_wikilinks.rs.
+/// The parser replays the rest of the paragraph after one, so the document
+/// masks it. What it should read as is the same text with the link escaped,
+/// `\[\[x|\]\]`, which the parser reads right.
+namespace carrel_core
+
+priv fn dests(doc: Document) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in doc.links { out.push(l.dest.clone()) }
+    out
+}
+
+/// The styled runs, those of one style joined: how the text splits into runs
+/// is not what this is about.
+priv fn styles(doc: Document) -> str {
+    let runs: Vec<Inline> = []
+    for n in doc.nodes {
+        for r in n.inlines {
+            let last = runs.len()
+            if last > 0 && runs[last - 1].doc.end == r.doc.start && runs[last - 1].style == r.style
+                && runs[last - 1].link.is_some() == r.link.is_some() {
+                runs[last - 1].doc.end = r.doc.end
+            } else {
+                runs.push(r)
+            }
+        }
+    }
+    let out = ""
+    for r in runs { out.push("${r.doc.start}-${r.doc.end} ${r.style.bits} ${r.link.is_some()}\n") }
+    out
+}
+
+/// Every wikilink the parser reads in `src`, and whether it has a label.
+priv fn wikilinks(src: str) -> Vec<(Span, bool)> {
+    let cmark.Parsed { events, .. } = cmark.parse(src, document.OPTIONS)
+    let out: Vec<(Span, bool)> = []
+    for e in events {
+        let .Start(tag) = e.event else { continue }
+        let .Link(link) = tag else { continue }
+        if link.link_type is .WikiLink { has_pothole } {
+            out.push((Span { start: e.span.start, end: e.span.end }, has_pothole))
+        }
+    }
+    out
+}
+
+/// Is an escaped wikilink in `src` inside one the parser reads?
+priv fn inside_a_wikilink(src: str) -> bool {
+    for w in wikilinks(src) { if text.cut(src, w.0).contains("\\[\\[") { return true } }
+    false
+}
+
+/// `src` with every empty-label wikilink the parser reads escaped. Repeated,
+/// since escaping one can uncover another that the replay hid.
+priv fn escaped(src: str) -> str {
+    let s = src.clone()
+    for _ in 0..8 {
+        let found: Vec<Span> = []
+        for w in wikilinks(s) {
+            let shown = text.cut(s, w.0)
+            if w.1 && shown.ends_with("|]]") && std.text.find_byte_in(shown, 0, shown.len(), '|') == shown.len() - 3 {
+                found.push(w.0)
+            }
+        }
+        if found.len() == 0 { break }
+        found.sort_by { a, b => b.start.cmp(a.start) }
+        let last: Option<Span> = .None
+        for r in found {
+            if last == .Some(r) { continue }
+            last = .Some(r)
+            let from = r.start.to_u64()
+            let to = r.end.to_u64()
+            s = "${s[..from]}\\[\\[${s[from + 2..to - 2]}\\]\\]${s[to..]}"
+        }
+    }
+    s
+}
+
+priv fn reads_as_escaped(src: str) {
+    let a = Document.parse(src)
+    let b = Document.parse(escaped(src))
+    assert a.text == b.text
+    assert styles(a) == styles(b)
+    assert dests(a) == dests(b)
+}
+
+test "a label ending in a pipe is still a wikilink" {
+    let cases: [(str, str, str); 4] = [
+        ("see [[notes|a|]] here\n", "see a| here", "notes"),
+        ("pipe [[x||]] here\n", "pipe | here", "x"),
+        ("[[notes|label *a*|]]\n", "label a|", "notes"),
+        ("[[a|\\|]] b\n", "| b", "a"),
+    ]
+    for (src, want, link) in cases {
+        let doc = Document.parse(src)
+        assert doc.links.len() == 1
+        assert doc.links[0].dest == link
+        assert doc.text.contains(want)
+    }
+}
+
+test "an empty label in emphasis closes the emphasis" {
+    for src in [
+        "see *[[x|]]* now\n", "a **[[x|]]** b\n", "a ~~[[x|]]~~ b\n", "_[[x|]]_\n", "***[[x|]]*** z [[y]] w\n",
+        "*[[x|]] a* b\n",
+    ] {
+        reads_as_escaped(src)
+        let text = shown(src)
+        assert !text.contains("*") && !text.contains("~") && !text.contains("_")
+    }
+}
+
+test "no phantom link from the replay" {
+    assert dests(Document.parse("[[x|]] a [](http://u)\n")) == ["http://u"]
+    assert count_of(shown("[[x|]] a ![](i.png) b\n"), " b") == 1
+}
+
+test "an unpaired bare url keeps its hyphens beside a typed dash" {
+    for dash in ["\u{2014}", "\u{2013}"] {
+        let doc = Document.parse("see https://x.example/a--b?c&amp;d ok ${dash} done\n")
+        assert doc.links[0].dest == "https://x.example/a--b?c&d"
+        assert doc.text.contains("see https://x.example/a--b?c&d ok ${dash} done")
+    }
+    let doc = Document.parse("x \u{2014} https://x.example/a---b--c?d&amp;e and www.q\u{2013}r.example/z&amp;y\n")
+    assert dests(doc) == ["https://x.example/a---b--c?d&e", "http://www.q\u{2013}r.example/z&y"]
+    assert doc.text.contains("https://x.example/a---b--c?d&e and www.q\u{2013}r.example/z&y")
+}
+
+test "a bare url's punctuation is what was typed at that place" {
+    let cases: [(str, str, str); 7] = [
+        ("range 1\u{2013}2 and https://a.b/1--2?x&amp;y", "https://a.b/1--2?x&y", "a.b/1--2?x&y"),
+        ("https://a.b/1\u{2013}2?x&amp;y and https://a.b/1--2?x&amp;y", "https://a.b/1--2?x&y", "a.b/1--2?x&y"),
+        ("a https://a.b/c\u{2013}d--e---f?x&amp;y z", "https://a.b/c\u{2013}d--e---f?x&y", "a.b/c\u{2013}d--e---f?x&y"),
+        ("a https://a.b/c\u{2013}d--e z", "https://a.b/c\u{2013}d--e", "a.b/c\u{2013}d--e"),
+        ("see https://a.b/x...y--z?q&amp;r ok", "https://a.b/x...y--z?q&r", "a.b/x\u{2026}y--z?q&r"),
+        ("see https://a.b/it's\"q\"x?q&amp;r ok", "https://a.b/it's\"q\"x?q&r", "a.b/it\u{2019}s\u{201c}q\u{201c}x?q&r"),
+        ("10\u{2014}20 www.a--b.c/10---20&amp;e", "http://www.a--b.c/10---20&e", "a--b.c/10---20&e"),
+    ]
+    for (src, link, want) in cases {
+        let doc = Document.parse("${src}\n")
+        assert doc.links[doc.links.len() - 1].dest == link
+        assert doc.text.contains(want)
+    }
+}
+
+test "an unpaired bare url copies its hyphens" {
+    let doc = Document.parse("see https://x.example/a--b?c&amp;d ok\n")
+    assert doc.links[0].dest == "https://x.example/a--b?c&d"
+    assert doc.text.contains("https://x.example/a--b?c&d ok")
+    assert address("see https://x.example/a---b?c&amp;d ok\n", 0) == "https://x.example/a---b?c&d"
+    let doc = Document.parse("see https://x.example/it's?c&amp;d ok\n")
+    assert doc.links[0].dest == "https://x.example/it's?c&d"
+    assert doc.text.contains("it\u{2019}s?c&d ok")
+}
+
+test "code and math keep the wikilink as typed" {
+    assert shown("a `[[x|]]` b [[y]]\n") == "a [[x|]] b y"
+    let math = shown("a $$[[x|]]$$ b\n")
+    assert count_of(math, " b") == 1
+    assert shown("```\n[[x|]] abc\n```\n").contains("[[x|]] abc")
+}
+
+test "a word typed around it reads as one" {
+    let doc = Document.parse("https://a.b/c[[x|]] z\n")
+    assert doc.text == "https://a.b/c[[x|]] z\n"
+    assert dests(doc) == ["https://a.b/c[[x|]]"]
+    assert Document.parse("a~[[x|]]~ z\n").text == "a[[x|]] z\n"
+}
+
+test "a quote after it reads as after a bracket" {
+    for src in ["it [[x|]]'s\n", "'a [[x|]]'b'\n", "[[x|]]''\n"] { assert shown(src) == shown(escaped(src)) }
+    assert Document.parse("[[x|]]'s\n").text == "[[x|]]\u{2019}s\n"
+}
+
+test "a quote after it costs no text before it" {
+    let cases: [(str, str); 7] = [
+        ("[[[](|]]'\n", "[[[](|]]\u{2019}\n"),
+        ("[[[x](|]]' more\n", "[[[x](|]]\u{2019} more\n"),
+        ("x [[[](|]]'s more\n", "x [[[](|]]\u{2019}s more\n"),
+        ("[[y[](|]]' more\n", "[[y[](|]]\u{2019} more\n"),
+        ("[t](u [[x|]]' z\n", "[t](u [[x|]]\u{2019} z\n"),
+        ("a (b [[x|]]'s c) d\n", "a (b [[x|]]\u{2019}s c) d\n"),
+        ("[[x|]]'[[y|]]'\n", "[[x|]]\u{2019}[[y|]]\u{2019}\n"),
+    ]
+    for (src, want) in cases {
+        let doc = Document.parse(src)
+        assert doc.text == want
+        assert doc.text == Document.parse(escaped(src)).text
+        assert doc.links.len() == 0
+    }
+    for src in [
+        "[[[x|]]]([[x|]]')\n", "[t]([[x|]]' \"[[x|]]'\") z\n", "![[[x|]]'](<[[x|]]'>) [[x|]]'s\n",
+        "[t [[x|]]'](u) z\n", "[t [[x|]]'s](u) z\n", "[a]: u (t [[x|]]'\n\n[a]\n",
+        "| a [[x|]]' |\n|---|\n| b [[x|]]'s |\n", "`[[x|]]'` and `a` [[x|]]'`\n",
+        "*[[x|]]'* **[[x|]]'s** z\n", "'a [[x|]]' b' [[x|]]'c' d'\n", "[^[[x|]]' z\n",
+        "![i [[x|]]'](u.png) z\n", "<a href=\"[[x|]]'\">[[x|]]'</a>\n", "[[x|]]'\\\n",
+        "# [[x|]]'s\n\n- [[x|]]'\n> [[x|]]'\n",
+    ] { reads_as_escaped(src) }
+}
+
+const MIXED: [str; 41] = [
+    "a", " ", "[[x|]]", "[[y]]", "*", "**", "_", "\n", "\n\n", "- ", "> ", "# ", "[t](u)", "![](i)", "[^1]",
+    "\n\n[^1]: ", "https://a.b/c", "&amp;", "<b>", "~~", "`", "$$m$$", "$$", "'", "\"", "--", "...", "<!--", "-->",
+    "\\", "[[n|a|]]", "|", "^", "~", "[", "]", "| a |\n|---|\n", "(", ")", "](", "[[[](|]]",
+]
+
+/// Is an escaped wikilink glued to a url or a script's delimiter? Then the
+/// escapes split a run that the reader's own passes take whole, and the two
+/// differ for that reason alone.
+priv fn glued(src: str) -> bool {
+    let i: u64 = 0
+    while i < src.len() {
+        let end = i
+        while end < src.len() && src.byte(end) != '<' && !std.text.is_whitespace(std.text.decode_char(src, end).c) {
+            end += std.text.decode_char(src, end).len
+        }
+        let w = src[i..end]
+        if (w.contains("\\[\\[") || w.contains("\\]\\]")) && (w.contains("https://") || w.contains("~") || w.contains("^")) {
+            return true
+        }
+        i = if end < src.len() { end + std.text.decode_char(src, end).len } else { end }
+    }
+    false
+}
+
+/// 20,000 cases, as in Rust.
+test "every empty label reads as the escaped form" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..2_500 {
+        let src = mix(mut d, MIXED, 14)
+        if roll(mut d, 8) == 0 { src.push("[[x|]]'") }
+        let oracle = escaped(src)
+        // Inside another wikilink the escapes show, as its target is raw.
+        if glued(oracle) || inside_a_wikilink(oracle) { continue }
+        let a = Document.parse(src)
+        let b = Document.parse(oracle)
+        assert a.text == b.text
+        assert styles(a) == styles(b)
+        assert dests(a) == dests(b)
+    }
+}
+
+test "the property skips only a wikilink inside a wikilink" {
+    assert inside_a_wikilink(escaped("[[[[x|]]a]]"))
+    assert inside_a_wikilink(escaped("\n\n[^1]: [[[[x|]]'\\[[x|]]a"))
+    assert !inside_a_wikilink(escaped("see [[x|]] here [[y]]"))
+    assert !inside_a_wikilink(escaped("*[[x|]]* now"))
+}
+
+// --- tests/git_log_messages.rs, of any document ---
+
+/// The parser gives the text after an empty-label wikilink twice.
+test "an empty-label wikilink does not duplicate text" {
+    let none: Vec<str> = []
+    for c in [
+        ["[[x|]] abc\n", "[[x|]] abc"], ["*[[x|]] a* b\n", "[[x|]] a b"], ["[[a\\|]] b\n", "[[a|]] b"],
+        ["[[x|]]\n[[x|]]\n[word#\n", "[[x|]] [[x|]] [word#"], ["- [[x|]] a\n- b\n", "[[x|]] a"],
+    ] {
+        let doc = Document.parse(c[0])
+        assert count_of(doc.text, c[1]) == 1
+        assert dests(doc) == none
+    }
+    let doc = Document.parse("q [[x|]] abc [[y]] d\n")
+    assert count_of(doc.text, "q [[x|]] abc y d") == 1
+    assert dests(doc) == ["y"]
+}
+
+test "a bare url shows as typed and drops a closing quote" {
+    let doc = Document.parse("see https://x.example/a--b ok\n")
+    assert doc.text.contains("https://x.example/a--b")
+    assert dests(doc) == ["https://x.example/a--b"]
+    let doc = Document.parse("see https://a.example/x=\"\n")
+    assert dests(doc) == ["https://a.example/x="]
+    assert std.text.trim_end_view(doc.text).ends_with("x=“")
+}
+
+test "every other wikilink reads as its label" {
+    for c in [["[[x]] abc\n", "x abc"], ["[[x|y]] abc\n", "y abc"], ["[[x| ]] abc\n", "  abc"], ["*[[x|y]]* b\n", "y b"]] {
+        let doc = Document.parse(c[0])
+        assert doc.text.contains(c[1])
+        assert dests(doc) == ["x"]
+    }
+    let doc = Document.parse("[[|]] abc\n")
+    assert doc.text.contains("[[|]] abc") && doc.links.is_empty()
+    let doc = Document.parse("a [[x|y]] b [[z]] c\n")
+    assert doc.text.contains("a y b z c")
+    assert dests(doc) == ["x", "z"]
+}

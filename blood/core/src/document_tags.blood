@@ -1,0 +1,188 @@
+/// Inline `#tags`: which `#`s the author typed, and which of those open a tag.
+namespace carrel_core.document
+
+/// The longest tag name, in characters. A longer run is a sentence, and a
+/// bound keeps a hostile one from being a button the width of the screen.
+pub const MAX_TAG_CHARS: u64 = 64
+
+/// What a run's source says about the `#`s its text holds.
+priv enum SourceHashes {
+    /// Every one is bare.
+    Bare,
+    /// For each in order, whether it is an escape or an entity, which opens
+    /// no tag.
+    Inert(Vec<bool>),
+    /// The range is not in the source; refuse them all.
+    Unread,
+}
+
+/// Whether the text at `at` is an entity that decodes to `#`, and its length:
+/// `&num;`, or a number of the length CommonMark allows.
+priv fn hash_entity_len(s: str, at: u64) -> Option<u64> {
+    if s.matches_at(at, "&num;") { return .Some(5) }
+    if !s.matches_at(at, "&#") { return .None }
+    let hex = at + 2 < s.len() && (s.byte(at + 2) == 'x' || s.byte(at + 2) == 'X')
+    let from = at + (if hex { 3 } else { 2 })
+    let most: u64 = if hex { 6 } else { 7 }
+    let base: u32 = if hex { 16 } else { 10 }
+    let value: u32 = 0
+    let i = from
+    while i < s.len() && i <= from + most {
+        let c = s.byte(i)
+        let digit: u32 = if std.text.is_ascii_digit(c) {
+            (c - '0').to_u32()
+        } else if hex && std.text.is_ascii_hexdigit(c) {
+            (std.text.ascii_lower(c) - 'a').to_u32() + 10
+        } else { break }
+        value = value * base + digit
+        i += 1
+    }
+    let digits = i - from
+    if digits == 0 || digits > most || i >= s.len() || s.byte(i) != ';' || value != '#' { return .None }
+    .Some(i + 1 - at)
+}
+
+priv fn is_punct(c: u8) -> bool { c > ' ' && c < 0x7F && !std.text.is_ascii_alnum(c) }
+
+/// Reads a run's source for every construct that shows a `#`: a bare one, an
+/// escaped one, and an entity.
+priv fn source_hashes(s: str) -> SourceHashes {
+    if !s.contains("&#") && !s.contains("&num;") && !s.contains("\\#") { return .Bare }
+    let out: Vec<bool> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        // An escape takes the next punctuation whole: `\\#` is a backslash
+        // and then a bare `#`.
+        if c == '\\' && i + 1 < s.len() && is_punct(s.byte(i + 1)) {
+            if s.byte(i + 1) == '#' { out.push(true) }
+            i += 2
+            continue
+        }
+        if c == '#' { out.push(false) }
+        if c == '&' {
+            if hash_entity_len(s, i) is .Some(n) {
+                out.push(true)
+                i += n
+                continue
+            }
+        }
+        i += 1
+    }
+    .Inert(out)
+}
+
+/// Is a block's text running prose, that may hold a tag? With no `_` arm, so
+/// that a new kind has to be put on a side.
+priv fn taggable(kind: carrel_core.NodeKind) -> bool {
+    match kind {
+        .Paragraph | .Item | .DefDetails | .DefTerm | .Heading(_) | .Table { .. } => true,
+        .Root | .List { .. } | .BlockQuote | .CodeBlock(_) | .AlertLabel(_) | .Math | .Metadata { .. } | .Image(_) | .Rule => false,
+    }
+}
+
+/// Does `name` look like a hex color? 3, 4, 6 or 8 hex digits that hold a
+/// decimal one, or are 6 or 8, or are one letter over and over. `#bad` and
+/// `#cafe` stay tags: they are words as often as colors.
+priv fn looks_like_color(name: str) -> bool {
+    let n = name.len()
+    if n != 3 && n != 4 && n != 6 && n != 8 { return false }
+    let digit = false
+    let same = true
+    for i in 0..n {
+        let c = name.byte(i)
+        if !std.text.is_ascii_hexdigit(c) { return false }
+        if std.text.is_ascii_digit(c) { digit = true }
+        if std.text.ascii_lower(c) != std.text.ascii_lower(name.byte(0)) { same = false }
+    }
+    digit || n >= 6 || same
+}
+
+/// Is the text after a `#` a tag's name? Obsidian's rule, at least one letter
+/// (so `#42` stays an issue number), with two refusals: a color, and a leading
+/// `/`, which is a path.
+priv fn is_tag_name(name: str) -> bool {
+    if name.is_empty() || name.starts_with("/") || looks_like_color(name) { return false }
+    let letters = false
+    let chars: u64 = 0
+    for c in name.chars() {
+        chars += 1
+        if std.text.is_alphabetic(c) { letters = true }
+    }
+    letters && chars <= MAX_TAG_CHARS
+}
+
+priv fn is_name_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c == '/' }
+
+/// How far a tag's name runs in `rest`, by cluster, so that a combining accent
+/// stays with its letter.
+priv fn name_len(rest: str) -> u64 {
+    let n: u64 = 0
+    while n < rest.len() && is_name_byte(rest.byte(n)) { n += 1 }
+    if n == rest.len() || rest.byte(n) < 128 { return n }
+    // What follows may be a mark on the last letter: read it all by cluster.
+    let at: u64 = 0
+    while at < rest.len() {
+        let c = std.text.decode_char(rest, at).c
+        let named = if c < 128 { is_name_byte(c.to_u8()) } else { std.text.is_alphanumeric(c) }
+        if !named { break }
+        at = carrel_core.grapheme.next(rest, at)
+    }
+    at
+}
+
+/// May no tag be in a run: code, math, or a link, which is already a button?
+priv fn no_tags_in(r: carrel_core.Inline) -> bool {
+    r.link is .Some(_) || r.style.contains(carrel_core.Style.CODE) || r.style.contains(carrel_core.Style.MATH)
+        || r.style.contains(carrel_core.Style.LINK)
+}
+
+/// The tag whose `#` is at `at` in the block `node`, if there is one.
+priv fn tag_from(text: str, node: carrel_core.Node, at: u32) -> Option<carrel_core.Span> {
+    let hash = at.to_u64()
+    // It opens the block, or follows white space: not `C#`, nor `##`.
+    if at != node.doc.start {
+        let before = std.text.scalar_at(text, std.text.char_start_before(text, hash))
+        if !carrel_core.text.is_space(before) { return .None }
+    }
+    // Look no further than the longest name could reach, or a paragraph of
+    // `#a #a …` is walked to its end at each. A name this cuts short still
+    // has too many characters.
+    let limit = std.num.min(hash + 5 + 4 * MAX_TAG_CHARS, node.doc.end.to_u64())
+    for i in node.inlines[..].partition_point({ r => r.doc.end <= at })..node.inlines.len() {
+        let r = node.inlines[i]
+        if r.doc.start.to_u64() >= limit { break }
+        if no_tags_in(r) {
+            if r.doc.start <= at { return .None }
+            limit = r.doc.start.to_u64()
+            break
+        }
+    }
+    let end = std.text.floor_char_boundary(text, limit)
+    let rest: view str = text[hash + 1..end]
+    let n = name_len(rest)
+    while n > 0 && rest.byte(n - 1) == '/' { n -= 1 }
+    if !is_tag_name(rest[..n]) { return .None }
+    .Some(carrel_core.Span { start: at, end: at + 1 + n.to_u32() })
+}
+
+/// Every inline tag of the finished text, in order. Over the whole text after
+/// the parse, because a run may arrive in pieces and `#foo\_bar` would be cut
+/// at the escape. `inert` holds the `#`s the author did not type bare.
+priv fn find_inline_tags(text: str, nodes: Vec<carrel_core.Node>, inert: Vec<u32>) -> Vec<carrel_core.Span> {
+    let out: Vec<carrel_core.Span> = []
+    let b: u64 = 0
+    let dead: u64 = 0
+    let i = std.text.find_byte_in(text, 0, text.len(), '#')
+    while i < text.len() {
+        let at = i.to_u32()
+        i = std.text.find_byte_in(text, i + 1, text.len(), '#')
+        while b < nodes.len() && nodes[b].doc.end <= at { b += 1 }
+        if b == nodes.len() { break }
+        while dead < inert.len() && inert[dead] < at { dead += 1 }
+        if dead < inert.len() && inert[dead] == at { continue }
+        if at < nodes[b].doc.start || !taggable(nodes[b].kind) { continue }
+        if tag_from(text, nodes[b], at) is .Some(tag) { out.push(tag) }
+    }
+    out
+}

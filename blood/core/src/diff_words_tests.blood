@@ -73,14 +73,15 @@ test "comparison budget falls back to line colors" {
 }
 
 /// From the Rust `diff` module: the grammar classifies the line, not just its
-/// sigil. (That a parsed fence reaches the highlighter waits for `document`.)
+/// sigil.
 test "a diff fence classifies whole lines not just the sigils" {
-    let text = "@@ -1,2 +1,2 @@\n ctx\n-gone\n+added\n"
+    let doc = carrel_core.Document.parse("```diff\n@@ -1,2 +1,2 @@\n ctx\n-gone\n+added\n```\n")
+    let h = carrel_core.highlight.Highlighter.new()
     let deleted = false
     let inserted = false
     let range = false
-    for t in emphasized(text) {
-        let says = text[(t.doc.start - BASE).to_u64()..(t.doc.end - BASE).to_u64()]
+    for t in doc.tokens(mut h, carrel_core.BlockIdx { raw: 0 }) {
+        let says = carrel_core.text.cut(doc.text, t.doc)
         if (t.kind is .Deleted | .DeletedWord) && says.contains("gone") { deleted = true }
         if (t.kind is .Inserted | .InsertedWord) && says.contains("added") { inserted = true }
         if t.kind == .Meta && says.contains("1,2") { range = true }

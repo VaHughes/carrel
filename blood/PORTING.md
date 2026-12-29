@@ -39,7 +39,8 @@ Blood is pre-alpha. This port is written against 0.0.25.
   `mut r` call. Write `r.s` at each use.
 - If a function's result passes through a call whose closure captured a view
   parameter, even an `Option<u64>` counts as borrowing it, and callers are
-  refused (`view_escapes`). `from {}` does not help. Write the loop out.
+  refused (`view_escapes`). `from {}` does not help. Take the text as `view str`
+  rather than `str`, or write the loop out.
 - An array of tuples takes no type from later use: annotate the `let`.
 - A test that needs a clock or a file asks for it with `test_caps`; `caps`
   stays empty.
@@ -160,6 +161,18 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - Letter case follows Unicode 17.0, as Rust 1.97 has it, not Blood's 18.0. When
   the Rust side moves on, change `cased.blood` with it.
 
+- A method that returns part of its argument says so: `-> [T] from { doc }`.
+- `partition_point` is on slices: `v[..].partition_point({ x => .. })`.
+- `if c { Option.None } else { .Some(x) }` has no type. Annotate the `let`; and
+  for a value lent by reference, pass `.None` or `.Some(x)` at each call.
+- `for i in 0..n` counts in `u64` unless a bound says otherwise: `0u16..n`.
+- A `let` may name a constant of a type: `pub const Style.CODE: Style = ..`.
+- `regex.ucd.general_ranges` and its like give `hi` as the first character past
+  the range, not the last one in it.
+- `buf<T>`, which `regex` returns, is no slice and no `for` walks it: index it.
+- A slow copy hides well: `text[a..b].clone()` in a check made once for each
+  opener is quadratic. Time each new pass on a file that is all openers.
+
 ## Where the port differs on purpose
 
 - `latex`: `math.tex` was tried first and does not match. It knows 381 fewer
@@ -170,6 +183,13 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `latex`: `\text a b` reads `a bb`, as in the Rust, which gives a text command
   with a bare argument the rest of its group. A run of them is quadratic, so
   past 128 MiB of text the formula is refused. The Rust builds it all.
+- `document`: 65,535 cells is the deepest indent. The Rust adds with `+=`, so
+  quotes nested past it wrap to nothing in a release build and panic in debug.
+- `search` runs on Blood's `regex` with `(?i)` for the case. Every character as
+  a needle finds what the Rust finds among all the others, and `\s` is the same.
+  The Rust finds nothing for a needle whose pattern compiles past 10 MiB.
+- `document`: a character new in Unicode 18.0 is a letter in a tag, in an
+  anchor and beside a bare URL. These are the 12,833 named above.
 - `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
   program, so a parent sees the signal. The Rust catches them and exits with
   128 + n. A shell shows the same number for both.
@@ -225,13 +245,8 @@ the Rust, and `golden.py WORK` rewrites the golden tests. `term/tools/smoke/run.
 WORK` runs a small program on a real pseudo-terminal and checks that every way
 out gives the terminal back.
 
-## The terminal app, waiting for `document`
+## The terminal app (`carrel/`)
 
-- `carrel.theme.Alert` stands in for the core's `AlertKind`, variant for
-  variant. To rejoin: delete the enum and name the core type in the signature of
-  `Theme.alert` and in `oracle_tests.blood`. `Theme.token` is joined already.
-- `Theme.inline` takes the bits of `carrel_core::Style`; the constants beside it
-  should become the core's.
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
 - `math_art`, `omarchy` and `trim` must not name `term`, which is rule 6 of
@@ -267,7 +282,6 @@ out gives the terminal back.
   in the repo: it prints `ParseState::parse_line`'s operations, `highlight`'s
   tokens and fancy-regex's groups.
 
-
 ## Ledger
 
 | Rust | Blood | State |
@@ -278,18 +292,19 @@ out gives the terminal back.
 | `pulldown-cmark` 0.13.6 | `cmark/` | done, for the options Carrel uses; not the HTML writer, heading attributes, old footnotes or the broken-link callback (nor their tests) |
 | `unicode-linebreak` 0.1.5, `unicode-segmentation` 1.13.3 (clusters), `unicode-width` 0.2.2 | `core/src/{linebreak,grapheme,width}.blood` | done; tables from `scripts/gen_unicode_tables.py` |
 | `core/layout/units.rs` | `core/src/layout_units.blood` | done, all tests; dividing a word is the caller's closures |
-| `core/layout/mod.rs` | `core/src/layout_{width,wrap}.blood` | `wrap_slice` and below done; see "Layout, waiting for `document`" |
+| `core/layout/mod.rs` | `core/src/layout_{width,wrap,blocks}.blood` | done, all tests |
 | `document.rs`: `meta_split` | `core/src/meta.blood` | done, its test too |
-| `core/hyphen` | `hyphen/` | done but for the `hyphenation_for(doc)` wrapper, which needs `document`; see `english.blood` |
-| `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | done but for the Markdown parser behind it: see below |
-| `core/math.rs`, `pulldown-latex` | `latex/src/*.blood` | done, all tests but the `Document` halves of `math_spaces.rs` and `math_stack.rs` |
-| `core/document.rs`, `html.rs` | | needs `cmark`, `latex` |
-| `core/search.rs`, `source_filter.rs` | | needs `document` |
+| `core/hyphen` | `hyphen/`, `core/src/document_language.blood` | done, all tests |
+| `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | done, all tests |
+| `core/math.rs`, `pulldown-latex` | `latex/src/*.blood` | done, all tests |
+| `core/document.rs` | `core/src/document*.blood`, `text.blood` | done, all tests |
+| `core/search.rs`, `regex` | `core/src/search.blood`, package `regex` | done, all tests |
+| `core/html.rs`, `source_filter.rs` | | to do; needs only what is here |
 | `core/highlight.rs` | `core/src/highlight.blood` | done, all tests |
 | `syntect` 5.3.0 (parsing), `fancy-regex` 0.16.2 | `grammars/` | done for the 75 bundled languages; see "The grammar engine" |
 | `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
 | `carrel-state`: state, marginalia, wiki, scan, links | `state/` | done but for what takes a `Document`: `block_hash`, `Place::of/kept/resolve`, `found`, titles, fragments, backlinks |
-| `carrel-state`: grep, tags | | needs `document` |
+| `carrel-state`: grep, tags | | to do; `document` and `search` are here now |
 | `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
 | `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |
@@ -299,45 +314,23 @@ out gives the terminal back.
 | `carrel-gtk` | | to do |
 | packaging, CI | | to do |
 
-## Diffs: what waits for the parser
+## The document (`core/src/document*.blood`)
 
-`to_markdown(src, events, definitions)` takes what `document` will give it as
-two closures: `events` is `document::body_events`, reduced to `Seen`s, and
-`definitions` is `document::reference_definitions`. The tests replay the Rust
-parser's recorded answers (`diff_answers_tests.blood`). When `document` is
-ported, pass it in, drop that file, and port what these Rust tests assert about
-the parsed `Document`. Until then:
+- `Document.parse(src)` gives a value of plain fields with nothing cached in it.
+  What the Rust keeps inside for speed, the program owns and lends:
+  `Highlighter` and `Hyphenators` for its life, and a `Tokens` for each document
+  open, which highlights a block at its first paint. A new document takes a new
+  `Tokens`.
+- `document_build.blood` goes over the parser's events with no catch-all arm, there
+  or in `opening` and `closing` of `diff_settle.blood`: a new kind must be placed.
+- Formulas are rendered as they are met: `Document.text` holds the result.
+- On 1 MB of mixed Markdown, parsing takes what the Rust takes (some 20 ms),
+  laying out at 80 columns about twice as long (20 ms to 11) and a search half
+  as long or less. `dump time FILE` and `blood-dump time FILE` measure again.
+- `tag_pass_cost`, a measurement the Rust ignores by default, is not ported.
 
-- Not ported at all: `only_the_headings_it_wrote`,
-  `a_50kb_message_settles_in_well_under_a_second`,
-  `an_empty_label_wikilink_does_not_duplicate_text`,
-  `a_bare_url_shows_as_typed_and_drops_a_closing_quote`,
-  `every_other_wikilink_reads_as_before`. The last three test `document` alone.
-- Half ported: `a_diffstat_under_any_message_is_fenced_and_changes_nothing_else`
-  runs over a stand-in parser and does not check the parsed structure.
-- Every other test that parses the result is held to the Rust build's markdown,
-  byte for byte (`diff_goldens_tests.blood`), and not to its `Document`.
-
-`extended_autolinks`, `typed_urls` and `unsmartened` in `diff_links.blood` are
-`document.rs`'s. That port should take them over, not write them again.
-
-Known difference: a character new in Unicode 18.0 right before `http` or right
-after `://` counts as a letter here and not in the Rust build.
-
-## Layout, waiting for `document`
-
-- `chunk_count`, `chunk_offsets`, `wrap_chunk`, `wrap_range`, `wrap`,
-  `wrap_with`, `wrap_divided`: the walks over a block. Each picks a `Slice` and
-  calls `wrap_slice`.
-- `soft_breaks`: which blocks may divide words at all (`divisible_kind`), and
-  the `fixed` closure over a block's inline runs of code, math, superscript and
-  subscript. `meta_value_col`: a card's value column.
-- Tests that need a parse: `only_running_prose_is_divided`,
-  `fill_is_wrap_with_exactly`,
-  `wrap_range_of_an_empty_or_whitespace_range_emits_nothing`, and the property
-  `search_results_survive_reflow`, which needs `search` too. The card tests,
-  `names_are_never_divided` and `a_declared_language_reaches_only_running_prose`
-  run on raw text here; repeat them through a parsed document.
-
-`core/tools/layout-oracle/run.sh WORK` compares this layer with the Rust, and
-`golden.py WORK` rewrites the golden tests from it.
+`core/tools/layout-oracle/run.sh WORK` compares the text layer with the Rust,
+and `golden.py WORK` rewrites its golden tests. `core/tools/document-oracle/`
+does the same for all that `Document` says, rows, searches, tokens and diffs, on
+real files, this repo's history and random documents: `run.sh WORK 20` tries a
+million of those. `describe_tests.blood` explains what it writes.

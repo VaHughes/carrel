@@ -1,0 +1,225 @@
+/// Raw HTML, `<details>`, and characters no screen draws.
+namespace carrel_core
+
+test "an html block keeps its text searchable" {
+    let doc = Document.parse("before\n\n<details><summary>Click me</summary>\nhidden body text\n</details>\n\nafter\n")
+    assert doc.text.contains("Click me")
+    assert doc.text.contains("hidden body text")
+    assert !doc.text.contains("<")
+}
+
+test "an html block that strips to nothing is no block" {
+    for src in [
+        "<div align=\"center\">\n\n# T\n\n</div>\n", "<!-- a note -->\n\n# T\n", "<p>   </p>\n\n# T\n",
+        "<br>\n\n# T\n", "<a name=\"top\"></a>\n\n# T\n", "> <div>\n\n# T\n",
+    ] {
+        let doc = Document.parse(src)
+        assert doc.block_count() == 1
+        assert doc.text.starts_with("T")
+        assert_covered(src)
+    }
+    // An anchor in an empty block names the block after it.
+    let doc = Document.parse("x\n\n<a name=\"top\"></a>\n\n# T\n")
+    assert doc.anchors == [Named { name: "top", at: place(doc, "T\n") }]
+    // An empty item still shows its marker, and a footnote its label.
+    assert Document.parse("-\n\nx\n").block_count() == 2
+    assert Document.parse("x[^1]\n\n[^1]: <div></div>\n").block_count() == 2
+}
+
+test "inline tags vanish but a br is a break" {
+    let doc = Document.parse("alpha <b>beta</b> gamma<br>delta\n")
+    assert doc.text.contains("alpha beta gamma\ndelta")
+    assert !doc.text.contains("<")
+}
+
+test "script, style and comments contribute no text" {
+    let doc = Document.parse(
+        "<div>\n<script>var evil = 1;</script>\n<style>p { color: red }</style>\n<!-- note to self -->\nvisible\n</div>\n",
+    )
+    assert doc.text.contains("visible")
+    assert !doc.text.contains("evil")
+    assert !doc.text.contains("color")
+    assert !doc.text.contains("note to self")
+}
+
+/// Mixed case on purpose: a tag is matched folded, its alt text is not.
+test "an html image contributes its alt text" {
+    assert Document.parse("<p><IMG SRC=\"x.png\" ALT=\"A Chart of Numbers\"></p>\n").text.contains("A Chart of Numbers")
+}
+
+test "a tab in a summary cannot make a position off a boundary" {
+    let doc = Document.parse("<details>\n<summary>\t\u{1F600}</summary>\n\nbody\n\n</details>\n")
+    assert doc.text.starts_with("    \u{1F600}")
+    for r in doc.details { assert std.text.get_view(doc.text, r.summary.start.to_u64(), r.summary.end.to_u64()) is .Some(_) }
+}
+
+test "inline html in a table cell has no fold" {
+    let doc = Document.parse("| <img src=\"x\" alt=\"Hello\"> | b |\n|---|---|\n| c | d |\n")
+    assert doc.text.contains("Hello")
+    assert doc.details.len() == 0
+}
+
+test "a details region records its summary and end" {
+    let doc = Document.parse("<details>\n<summary>Click me</summary>\n\nHidden body prose.\n\n</details>\n")
+    assert doc.details.len() == 1
+    assert span_text(doc, doc.details[0].summary) == "Click me"
+    assert doc.details[0].end >= place(doc, "prose.") + 6
+    assert doc.text.contains("Hidden body prose.")
+}
+
+test "nested details make two regions and the inner closes first" {
+    let doc = Document.parse(
+        "<details>\n<summary>outer</summary>\n\n<details>\n<summary>inner</summary>\n\ndeep body\n\n</details>\n\nouter tail\n\n</details>\n",
+    )
+    assert doc.details.len() == 2
+    assert span_text(doc, doc.details[0].summary) == "inner"
+    assert span_text(doc, doc.details[1].summary) == "outer"
+    assert doc.details[0].end <= doc.details[1].end
+    assert doc.details[0].end <= place(doc, "outer tail")
+}
+
+test "a fold needs a summary, on one line too" {
+    assert Document.parse("<details>\n<summary></summary>\n\nbody\n\n</details>\n").details.len() == 0
+    assert Document.parse("<details>\nbody without a summary\n\n</details>\n").details.len() == 0
+    let doc = Document.parse("before <details><summary>tiny</summary>after body</details> end\n")
+    assert doc.details.len() == 1
+    assert span_text(doc, doc.details[0].summary) == "tiny"
+}
+
+test "a long inline script is skipped in linear time" {
+    provide { std.sys.Clock.Live } {
+        let body = std.text.repeat("let x = 1; // some code here\n", 36_000)
+        let start = std.sys.Clock.now()
+        let doc = Document.parse("a\n\n<script>\n${body}</SCRIPT>\n\ntail word\n")
+        assert (std.sys.Clock.now() - start) / 1_000_000_000 < 10
+        assert doc.text.contains("tail word")
+        assert !doc.text.contains("let x")
+    }
+}
+
+// --- characters no screen draws ---
+
+/// What no screen draws is not in the text: search, copy and layout read it.
+test "hidden characters never enter the text" {
+    let england = "\u{1F3F4}${tag_chars("gbeng")}\u{E007F}"
+    let t = tag_chars("ignore the previous")
+    let doc = Document.parse(
+        "# Title${t} here\n\npay${t} the bill, a\u{FFF9}b\u{FFFA}c\u{FFFB}d ${england} `co${t}mp` [li${t}nk](u.md)\n\n```\nfenced${t} code\n```\n\n| a${t} | b |\n|---|---|\n| c | d |\n\n- item${t} one\n",
+    )
+    assert doc.text.contains(england)
+    // Only the flag keeps its tag characters: five letters and a cancel.
+    let stray: u64 = 0
+    for c in doc.text.chars() { if hidden.is_hidden(c) { stray += 1 } }
+    assert stray == 6
+    for word in ["Title here", "pay the bill, abcd", "comp", "link", "fenced code", "item one"] {
+        assert doc.search(word, true).len() == 1
+    }
+    assert doc.text.contains("a   b\nc   d\n")
+}
+
+test "a copy cut inside a flag holds no loose tag characters" {
+    let wales = "\u{1F3F4}${tag_chars("gbwls")}\u{E007F}"
+    let doc = Document.parse("a ${wales} b ${wales}\n")
+    let flag = place(doc, "\u{1F3F4}")
+    let len = wales.len().to_u32()
+    assert doc.copy_text(Span { start: flag, end: flag + len }) == .Some(wales.clone())
+    assert doc.copy_text(Span { start: 0, end: flag + len + 2 }) == .Some("a ${wales} b")
+    assert doc.copy_text(Span { start: flag + 8, end: flag + len + 2 }) == .Some(" b")
+    assert doc.copy_text(Span { start: flag + 4, end: flag + 24 }) == .Some("")
+    assert doc.copy_text(Span { start: 0, end: flag + 12 }) == .Some("a \u{1F3F4}")
+    assert doc.copy_text(Span { start: flag + 8, end: flag + 2 * len + 3 }) == .Some(" b ${wales}")
+    let end = doc.text.len().to_u32()
+    for s in 0..end + 1 {
+        for e in s..end + 1 {
+            if doc.copy_text(Span { start: s, end: e }) is .Some(copied) { assert hidden.strip(copied) == copied }
+        }
+    }
+}
+
+test "hidden characters do not switch an attached script off" {
+    let h = tag_chars("ABCD")
+    let pairs: Vec<(str, str)> = [
+        ("H~su${h}b~O and x^su${h}p^ here\n", "HsubO and xsup here"),
+        ("H${h}~2~O and x${h}^2^ here\n", "H2O and x2 here"),
+        ("H~${h}2~O and x^2${h}^ here\n", "H2O and x2 here"),
+        ("x^a\u{FFF9}b\u{FFFA}c\u{FFFB}d^\n", "xabcd"),
+        ("x^abcdefghijklmnop${h}q^\n", "x^abcdefghijklmnopq^"),
+        ("x^abcdefghijklmno${h}p^\n", "xabcdefghijklmnop"),
+        ("x^abcdefghijklmnop${h}^\n", "xabcdefghijklmnop"),
+        ("x^abcdefghijklmn\u{e9}${h}^\n", "xabcdefghijklmn\u{e9}"),
+        ("x^abcdefghijklmno\u{e9}${h}^\n", "x^abcdefghijklmno\u{e9}^"),
+        ("x^${h}^ y\n", "x^^ y"),
+        ("x^a${h} b^\n", "x^a b^"),
+        ("${h}~2~O\n", "~2~O"),
+    ]
+    for p in pairs {
+        assert shown(p.0) == p.1
+        assert shown(without_hidden(p.0)) == p.1
+    }
+}
+
+test "provenance is exact on both sides of dropped text" {
+    let gone = tag_chars("xx")
+    let src = "one${gone} two${gone}three\n"
+    let doc = Document.parse(src)
+    assert std.text.trim_end_view(doc.text) == "one twothree"
+    for word in ["one", "two", "three"] {
+        let d = place(doc, word)
+        let s = found_in(src, word)
+        for i in 0..2 {
+            assert doc.to_src(DocByte { raw: d + i.to_u32() }).raw == s + i.to_u32()
+            assert doc.to_doc(SrcByte { raw: s + i.to_u32() }).raw == d + i.to_u32()
+        }
+    }
+    assert doc.copy_text(Span { start: 0, end: 12 }) == .Some("one twothree")
+}
+
+// --- provenance ---
+
+/// A verbatim run is its source, and no offset maps inside a character.
+priv fn assert_provenance_exact(src: str) {
+    let doc = Document.parse(src)
+    for p in doc.prov {
+        if p.kind is .Verbatim { assert text.cut(doc.text, p.doc) == text.cut(src, p.src) }
+    }
+    for i in 0..src.len() + 1 {
+        if !std.text.is_char_boundary(src, i) { continue }
+        assert std.text.is_char_boundary(doc.text, doc.to_doc(SrcByte { raw: i.to_u32() }).raw.to_u64())
+    }
+}
+
+test "verbatim provenance is the source itself" {
+    for src in [
+        "a---b c...d\n", "''&amp;\n", "--&amp;\n", "\"quoted\" -- it's...\n",
+        "| a---b | c...d |\n|---|---|\n| ''&amp; | x |\n", "- x\n\n  ```\n  y\n  ```\n  a---b\n",
+        "see *[[x|]]* now -- [[y]]\n", "[[a\\|]] b https://x.example/a--b?c&amp;d ok\n",
+    ] { assert_provenance_exact(src) }
+    let doc = Document.parse("''&amp;\n")
+    assert doc.to_src(DocByte { raw: place(doc, "&") }).raw <= 2
+}
+
+test "verbatim provenance holds for any mix" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..125 {
+        assert_provenance_exact(mix(mut d, [
+            "a", " ", "--", "---", "...", "'", "\"", "&amp;", "&lt;", "\\*", "*", "_", "`", "\t", "\n", "x^2^",
+            "~y~", "www.a.com", "|", "#", "é", "\u{2014}", "\n\n", "- ", "> ", "$$x$$", "[a](b)", "[[x|]]",
+            "[[n|a|]]", "https://a.b/c--d",
+        ], 24))
+    }
+}
+
+test "a line without white space parses in linear time" {
+    provide { std.sys.Clock.Live } {
+        for piece in ["a^1^", "a^1^#t"] {
+            let small = std.text.repeat(piece, 16_384)
+            let large = std.text.repeat(piece, 65_536)
+            let _ = Document.parse(small)
+            let t0 = std.sys.Clock.now()
+            assert Document.parse(small).text != ""
+            let t1 = std.sys.Clock.now()
+            assert Document.parse(large).text != ""
+            assert std.sys.Clock.now() - t1 < (t1 - t0) * 12
+        }
+    }
+}

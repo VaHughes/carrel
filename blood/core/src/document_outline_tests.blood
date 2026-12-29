@@ -1,0 +1,250 @@
+/// Sections, fragments, footnotes and source lines.
+namespace carrel_core
+
+/// Nesting, a skipped level and a return to a sibling.
+const SECTIONED: str = "# Top\n\nintro\n\n## Mid\n\nmid body\n\n#### Deep\n\ndeep body\n\n## Next\n\ntail\n"
+
+priv fn heading_named(doc: Document, name: str) -> view Node {
+    for i in 0..doc.nodes.len() {
+        if is_heading(doc.nodes[i]) && span_text(doc, doc.nodes[i].doc) == name { return doc.nodes[i] }
+    }
+    doc.nodes[0]
+}
+priv fn path_names(doc: Document, at: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in doc.section_path(at) { out.push(span_text(doc, doc.node(id).doc).to_owned()) }
+    out
+}
+
+test "the section path stacks enclosing headings outermost first" {
+    let doc = Document.parse(SECTIONED)
+    assert path_names(doc, heading_named(doc, "Deep").doc.end + 2) == ["Top", "Mid", "Deep"]
+    // A sibling pops back to its own level, and a heading is in its section.
+    assert path_names(doc, heading_named(doc, "Next").doc.end + 2) == ["Top", "Next"]
+    assert path_names(doc, heading_named(doc, "Mid").doc.start) == ["Top", "Mid"]
+    assert Document.parse("plain text first\n\n# Then a heading\n").section_path(0).len() == 0
+}
+
+test "path levels strictly increase at every byte" {
+    let doc = Document.parse(SECTIONED)
+    for at in 0..doc.text.len() + 1 {
+        let last: u8 = 0
+        for id in doc.section_path(at.to_u32()) {
+            let .Heading(level) = doc.node(id).kind else { return std.test.fail_msg("not a heading") }
+            assert last < level
+            last = level
+        }
+    }
+}
+
+test "a section's end is the next heading of its level or higher" {
+    let doc = Document.parse(SECTIONED)
+    let end = doc.text.len().to_u32()
+    assert doc.section_end(heading_named(doc, "Mid").id) == heading_named(doc, "Next").doc.start
+    assert doc.section_end(heading_named(doc, "Top").id) == end
+    assert doc.section_end(heading_named(doc, "Next").id) == end
+}
+
+/// Headings of random levels, some in quotes and lists.
+priv fn sectioned_source(mut d: Dice) -> str {
+    let src = ""
+    for i in 0..roll(mut d, 60) {
+        let hashes = std.text.repeat("#", 1 + roll(mut d, 6))
+        src.push(match roll(mut d, 5) {
+            0 => "${hashes} h${i}\n\n",
+            1 => "${hashes} h${i}\n\nbody ${i}\n\n",
+            2 => "> ${hashes} q${i}\n\n",
+            3 => "- item\n\n  ${hashes} l${i}\n\n",
+            _ => "plain ${i}\n\n",
+        })
+    }
+    src
+}
+
+test "every section end at once is each one asked alone" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..32 {
+        let doc = Document.parse(sectioned_source(mut d))
+        let alone: Vec<SectionEnd> = []
+        for n in doc.nodes {
+            if is_heading(n) { alone.push(SectionEnd { heading: n.id, end: doc.section_end(n.id) }) }
+        }
+        assert doc.section_ends() == alone
+    }
+}
+
+test "fragments resolve to headings the way GitHub has them" {
+    let doc = Document.parse("# My Great Section!\n\nbody\n\n## Ünïcode & Symbols?\n\nmore\n\n# Dup\n\n# Dup\n")
+    assert doc.fragment_target("my-great-section") == .Some(place(doc, "My Great Section!"))
+    assert doc.fragment_target("ünïcode--symbols") == .Some(place(doc, "Ünïcode & Symbols?"))
+    assert doc.fragment_target("dup") == .Some(place(doc, "Dup"))
+    assert doc.fragment_target("dup-1") is .Some(_)
+    assert doc.fragment_target("dup-1") != doc.fragment_target("dup")
+    assert doc.fragment_target("no-such") is .None
+}
+
+test "a heading knows the fragment that names it" {
+    let doc = Document.parse("# Same\n\n## Same\n\n## Step 3: Do it!\n")
+    let want = ["same", "same-1", "step-3-do-it"]
+    let seen: u64 = 0
+    for n in doc.nodes {
+        if !is_heading(n) { continue }
+        assert doc.fragment_for(n.id) == .Some(want[seen].clone())
+        assert doc.fragment_target(want[seen]) == .Some(n.doc.start)
+        seen += 1
+    }
+    assert seen == 3
+}
+
+test "a numbered duplicate never collides with a heading that reads the same" {
+    let doc = Document.parse("# Setup\n\n# Setup\n\n# Setup 1\n\n# Setup\n")
+    let slugs = doc.heading_slugs()
+    let want = ["setup", "setup-1", "setup-1-1", "setup-2"]
+    assert slugs.len() == 4
+    for i in 0..4 {
+        assert slugs[i].slug == want[i]
+        assert doc.fragment_target(want[i]) == .Some(doc.node(slugs[i].heading).doc.start)
+    }
+}
+
+test "an html anchor is a place a fragment can name" {
+    let doc = Document.parse(
+        "# Top\n\n[go](#deep)\n\nfiller\n\n<a id=\"deep\"></a>\n\nThe place.\n\n<a name='older'></a>\n\nOlder style.\n",
+    )
+    assert doc.fragment_target("deep") == .Some(place(doc, "The place."))
+    assert doc.fragment_target("older") == .Some(place(doc, "Older style."))
+    assert doc.fragment_target("absent") is .None
+}
+
+// --- footnotes ---
+
+test "a footnote definition wears its label as a prefix" {
+    let doc = Document.parse("body[^a].\n\n[^a]: the definition text\n")
+    let def = nth_block(doc, 1)
+    assert span_text(doc, def.doc) == "the definition text"
+    let .Some(p) = def.prefix else { return std.test.fail_msg("no prefix") }
+    assert p.text == "[^a]: "
+    assert p.width == 6
+    assert def.indent >= p.width
+}
+
+test "a footnote mark in code is not a reference" {
+    let doc = Document.parse("write `[^x]` for a note, and here is one[^y].\n\n```\n[^z]\n```\n\n[^y]: the note\n")
+    let refs = doc.footnote_refs()
+    assert refs.len() == 1
+    assert refs[0].name == "y"
+    let doc = Document.parse("text[^a] then\n\n```rust\nlet x = \"[^not one]\";\n```\n")
+    let refs = doc.footnote_refs()
+    assert refs.len() == 1
+    assert refs[0].name == "a"
+    // One that never closes ends the scan.
+    assert Document.parse("oops [^ no closer here\n").footnote_refs().len() == 0
+}
+
+test "a footnote definition spans every block in it" {
+    let doc = Document.parse(
+        "Body[^a] and[^b].\n\n[^a]: First paragraph.\n\n    Second paragraph.\n\n    - one\n    - two\n\n    > quoted\n\n    ```\n    code line\n    ```\n\nNot the footnote.\n\n[^b]: Other.\n",
+    )
+    let defs = doc.footnote_defs()
+    assert defs.len() == 2
+    let .Some(r) = doc.footnote_def_range(defs[0].at) else { return std.test.fail_msg("no range") }
+    let inside = span_text(doc, r).to_owned()
+    for part in ["First paragraph.", "Second paragraph.", "one", "two", "quoted", "code line"] {
+        assert inside.contains(part)
+    }
+    assert !inside.contains("Not the footnote")
+    assert !inside.contains("Other")
+    let .Some(r) = doc.footnote_def_range(defs[1].at) else { return std.test.fail_msg("no range") }
+    assert span_text(doc, r) == "Other."
+    assert doc.footnote_def_range(0) is .None
+}
+
+test "a footnote defined inside a list item has a range" {
+    for src in [
+        "- tight\n  [^a]: in tight item\n\nx[^a]\n",
+        "- item\n\n  [^a]: in item\n\nx[^a]\n",
+        "- one\n- two\n  [^a]: in item\n  more\n\nx[^a]\n",
+    ] {
+        let doc = Document.parse(src)
+        let defs = doc.footnote_defs()
+        assert defs.len() == 1
+        let .Some(r) = doc.footnote_def_range(defs[0].at) else { return std.test.fail_msg("no range") }
+        let inside = span_text(doc, r).to_owned()
+        assert inside.starts_with("in item") || inside.starts_with("in tight")
+        assert !inside.contains("tight\n") && !inside.contains("x")
+    }
+}
+
+test "every footnote definition is found among many" {
+    let src = ""
+    for i in 0..40 { src.push("x[^n${i}]\n\n") }
+    for i in 0..40 { src.push("[^n${39 - i}]: note ${39 - i}\n\n") }
+    let doc = Document.parse(src)
+    let defs = doc.footnote_defs()
+    assert defs.len() == 40
+    for d in defs {
+        let .Some(r) = doc.footnote_def_range(d.at) else { return std.test.fail_msg("no range") }
+        assert span_text(doc, r) == "note ${d.name[1..]}"
+        assert doc.footnote_def_range(d.at + 1) is .None
+    }
+}
+
+test "footnote references and definitions are findable" {
+    let doc = Document.parse("a body[^one] with two[^two].\n\n[^one]: first note\n\n[^two]: second\n")
+    let refs = doc.footnote_refs()
+    let defs = doc.footnote_defs()
+    assert refs == [Named { name: "one", at: place(doc, "[^one]") }, Named { name: "two", at: place(doc, "[^two]") }]
+    assert defs == [Named { name: "one", at: place(doc, "first") }, Named { name: "two", at: place(doc, "second") }]
+}
+
+// --- source lines ---
+
+priv fn line_text(doc: Document, line: u32) -> view str { doc.text[doc.line_start(line).raw.to_u64()..] }
+
+test "a source line maps to the text that line shows" {
+    let doc = Document.parse("# Title\n\nfirst paragraph\nstill the first\n\n- item one\n- item **two**\n\n> quoted &amp; decoded\n")
+    assert line_text(doc, 1).starts_with("Title")
+    assert line_text(doc, 3).starts_with("first")
+    assert line_text(doc, 4).starts_with("still")
+    assert line_text(doc, 6).starts_with("item one")
+    assert line_text(doc, 7).starts_with("item")
+    assert line_text(doc, 9).starts_with("quoted")
+    // A blank line lands on what follows it; past the end is the end.
+    assert line_text(doc, 2).starts_with("first")
+    assert doc.line_start(999).raw.to_u64() == doc.text.len()
+    assert doc.line_start(0) == doc.line_start(1)
+}
+
+test "a display offset knows its source line" {
+    let doc = Document.parse("# Title\n\nfirst paragraph\nstill the first\n\n- item one\n- item two\n")
+    for line in [1u32, 3, 4, 6, 7] { assert doc.line_of(doc.line_start(line)) == line }
+    assert doc.line_of(DocByte { raw: doc.text.len().to_u32() }) >= 7
+}
+
+test "a byte with no source is on the line of the text beside it" {
+    let doc = Document.parse(
+        "# T\n\n| Name | Value |\n|------|------:|\n| a | 1 |\n| longer name | 22 |\n| c | 3 |\n\nafter\n\nlast\n",
+    )
+    let table = place(doc, "Name").to_u64()
+    let rows = std.text.trim_end_view(doc.text[table..place(doc, "after").to_u64()]).to_owned()
+    let want = [3u32, 5, 6, 7]
+    let row: u64 = 0
+    for i in 0..rows.len() {
+        if rows.byte(i) == '\n' {
+            row += 1
+        } else {
+            assert doc.line_of(DocByte { raw: (table + i).to_u32() }) == want[row]
+        }
+    }
+    assert row == 3
+    assert doc.line_of(DocByte { raw: place(doc, "after") + 5 }) == 9
+}
+
+test "a lone carriage return ends a line for line numbers too" {
+    let doc = Document.parse("alpha\r\rbeta\r\rthe needle here\r")
+    assert doc.line_of(DocByte { raw: place(doc, "needle") }) == 5
+    assert doc.line_start(5).raw == place(doc, "the needle")
+    let doc = Document.parse("a\r\n\r\nb\n\nc\n")
+    assert doc.line_of(DocByte { raw: place(doc, "c") }) == 5
+    assert doc.line_start(3).raw == place(doc, "b")
+}

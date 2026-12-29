@@ -26,7 +26,7 @@ priv fn is_header_line(l: str) -> bool {
 /// digits and hyphens, a colon, a space, a value.
 priv fn is_trailer_line(l: str) -> bool {
     let .Some(colon) = find_at(l, ": ") else { return false }
-    !is_blank(l[colon + 2..]) && colon > 0 && std.text.is_ascii_alnum(l.byte(0)) && is_name(l[..colon], false)
+    !carrel_core.text.is_blank(l[colon + 2..]) && colon > 0 && std.text.is_ascii_alnum(l.byte(0)) && is_name(l[..colon], false)
 }
 
 /// Does `c` mean something inline? Markup, and the quotes smart punctuation
@@ -107,7 +107,7 @@ priv fn block_safe(l: str, mut plan: Plan) {
         if n == 0 { break }
         plan.base.push(l[at..at + n - 1])
         plan.base.push(" ")
-        at = skip_space(l, at + n)
+        at = carrel_core.text.skip_space(l, at + n)
     }
     neutralize(l[at..], mut plan)
 }
@@ -164,7 +164,7 @@ priv fn is_glyph_run(line: str) -> bool {
 /// literal. A bare URL's are left, since an escape cuts the run of text it
 /// is found in; `settle` checks that the reader does link each.
 priv fn escape_dashes(mut plan: Plan) {
-    let urls = extended_autolinks(plan.base)
+    let urls = carrel_core.document.extended_autolinks(plan.base)
     let url: u64 = 0
     let add: Vec<u64> = []
     let bare: Vec<u64> = []
@@ -368,7 +368,7 @@ priv fn stat_block(lines: [str], paras: [Para], body: u64) -> Option<Para> {
 /// Where the trailer run of `p` starts: its closing trailer-shaped lines.
 priv fn trailers_from(lines: [str], p: Para) -> u64 {
     let from = p.to
-    while from > p.from && is_trailer_line(trimmed(lines[from - 1])) { from -= 1 }
+    while from > p.from && is_trailer_line(carrel_core.text.trimmed(lines[from - 1])) { from -= 1 }
     from
 }
 
@@ -386,12 +386,7 @@ priv fn trailers_from(lines: [str], p: Para) -> u64 {
 /// The few line starts that open a block are escaped; everything inline
 /// (`code`, *emphasis*, links) keeps working, and so do lists. Smart
 /// punctuation's dashes do not, nor raw HTML: `settle` sees to that.
-priv fn emit_message(
-    move lines: Vec<str>,
-    mut out: str,
-    events: str -> Vec<Seen>,
-    definitions: str -> Vec<u64>,
-) {
+priv fn emit_message(move lines: Vec<str>, mut out: str) {
     // A lone CR is a line ending to the markdown parser but not to a diff's
     // lines, so the line start after one was never neutralized. It is shown
     // as the space it looks like.
@@ -401,7 +396,7 @@ priv fn emit_message(
     let paras: Vec<Para> = []
     let from: u64 = 0
     for i in 0..=lines.len() {
-        if i < lines.len() && !is_blank(lines[i]) { continue }
+        if i < lines.len() && !carrel_core.text.is_blank(lines[i]) { continue }
         if from < i { paras.push(Para { from: from, to: i }) }
         from = i + 1
     }
@@ -450,7 +445,7 @@ priv fn emit_message(
         }
         let plan = Plan {}
         for j in 0..records.len() {
-            let line: view str = trimmed(lines[p.from + j])
+            let line: view str = carrel_core.text.trimmed(lines[p.from + j])
             if records[j] { record_safe(line, mut plan) } else { block_safe(line, mut plan) }
             // A hard break around a record. Where the parser would not read
             // it as one, `settle` takes it out again.
@@ -460,7 +455,7 @@ priv fn emit_message(
             plan.base.push("\n")
         }
         escape_dashes(mut plan)
-        out.push(settle(move plan, events, definitions))
+        out.push(settle(move plan))
         out.push("\n")
     }
     if stat is .Some(s) {

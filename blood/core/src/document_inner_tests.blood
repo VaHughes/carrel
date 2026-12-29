@@ -1,0 +1,9 @@
+/// What the tests in `carrel_core` ask of the document's own parts.
+namespace carrel_core.document
+
+fn column_after(s: str) -> u16 {
+    let col: u16 = 0
+    advance_col(s, mut col)
+    col
+}
+fn push_size() -> u64 { std.mem.size_of<PushCall>() }

@@ -1,0 +1,32 @@
+namespace carrel_core
+
+test "tagged code carries tokens inside its block and prose carries none" {
+    let doc = Document.parse("plain paragraph\n\n```rust\nfn main() {}\n```\n")
+    let h = highlight.Highlighter.new()
+    assert doc.tokens(mut h, BlockIdx { raw: 0 }).is_empty()
+    let code = nth_block(doc, 1).doc
+    let tokens = doc.tokens(mut h, BlockIdx { raw: 1 })
+    assert tokens.len() > 0
+    for t in tokens { assert t.doc.start >= code.start && t.doc.end <= code.end }
+}
+
+test "an untagged code block stays plain" {
+    let h = highlight.Highlighter.new()
+    assert Document.parse("```\nsomething\n```\n").tokens(mut h, BlockIdx { raw: 0 }).is_empty()
+}
+
+test "tokens asked for twice are the ones made once" {
+    let doc = Document.parse("a\n\n```rust\nlet x = 1;\n```\n\n```py\nx = 'a'\n```\n")
+    let h = highlight.Highlighter.new()
+    let cache = Tokens.new()
+    for _ in 0..2 {
+        for b in [2u32, 0, 1] {
+            let want = doc.tokens(mut h, BlockIdx { raw: b })
+            assert want.is_empty() == (b == 0)
+            assert cache.get(doc, mut h, BlockIdx { raw: b }) == want[..]
+        }
+    }
+    // The second asking reads the cache: another document gives no other answer.
+    let other = Document.parse("a\n\nb\n\nc\n")
+    assert cache.get(other, mut h, BlockIdx { raw: 1 }).len() > 0
+}

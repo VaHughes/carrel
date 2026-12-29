@@ -224,27 +224,18 @@ pub fn Theme.body(t: Theme) -> term.Style {
     tinted(t, term.Style { fg: p.fg, bg: p.bg, ..plain() })
 }
 
-/// The bits of `carrel_core`'s inline style, as `document.rs` numbers them.
-pub const EMPHASIS: u8 = 1
-pub const STRONG: u8 = 2
-pub const CODE: u8 = 4
-pub const STRIKETHROUGH: u8 = 8
-pub const LINK: u8 = 16
-pub const SUPERSCRIPT: u8 = 32
-pub const SUBSCRIPT: u8 = 64
-
-/// An inline run, given the bits of its style.
-pub fn Theme.inline(t: Theme, scope: u8) -> term.Style {
+/// An inline run.
+pub fn Theme.inline(t: Theme, scope: carrel_core.Style) -> term.Style {
     let p = active(t)
     let s = plain()
-    if scope & STRONG != 0 { s = s.add(term.BOLD) }
-    if scope & EMPHASIS != 0 { s = s.add(term.ITALIC) }
-    if scope & STRIKETHROUGH != 0 { s = s.add(term.CROSSED_OUT) }
-    if scope & CODE != 0 { s = s.fg(p.code_fg).bg(p.code_bg) }
-    if scope & LINK != 0 { s = s.fg(p.link).add(term.UNDERLINED) }
+    if scope.contains(carrel_core.Style.STRONG) { s = s.add(term.BOLD) }
+    if scope.contains(carrel_core.Style.EMPHASIS) { s = s.add(term.ITALIC) }
+    if scope.contains(carrel_core.Style.STRIKETHROUGH) { s = s.add(term.CROSSED_OUT) }
+    if scope.contains(carrel_core.Style.CODE) { s = s.fg(p.code_fg).bg(p.code_bg) }
+    if scope.contains(carrel_core.Style.LINK) { s = s.fg(p.link).add(term.UNDERLINED) }
     // No terminal raises or lowers text. Dim is what every one of them has
     // that says "not the main line".
-    if scope & (SUPERSCRIPT | SUBSCRIPT) != 0 { s = s.add(term.DIM) }
+    if scope.contains(carrel_core.Style.SUPERSCRIPT) || scope.contains(carrel_core.Style.SUBSCRIPT) { s = s.add(term.DIM) }
     tinted(t, s)
 }
 
@@ -304,13 +295,8 @@ pub fn Theme.annotation_current(t: Theme) -> term.Style {
 /// The name on the home screen.
 pub fn Theme.wordmark(t: Theme) -> term.Style { bold_ink(t, active(t).wordmark) }
 
-/// `carrel_core`'s `AlertKind`, for as long as `document` is being ported; it
-/// rejoins by deleting this enum and naming the core's type.
-@derive(Copy, Eq, Show)
-pub enum Alert { Note, Tip, Important, Warning, Caution }
-
 /// An alert's accent, from slots every palette has.
-pub fn Theme.alert(t: Theme, kind: Alert) -> term.Style {
+pub fn Theme.alert(t: Theme, kind: carrel_core.AlertKind) -> term.Style {
     let p = active(t)
     ink(t, match kind {
         .Note => p.link

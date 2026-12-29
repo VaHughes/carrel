@@ -1,0 +1,107 @@
+/// Inline `#tags`.
+namespace carrel_core
+
+/// The names of the tags in `src`, a space after each.
+priv fn tag_names(src: str) -> str {
+    let doc = Document.parse(src)
+    let out = ""
+    for r in doc.tags { out.push("${doc.tag_name(r)} ") }
+    out
+}
+
+test "an inline tag is a hash and a name after white space" {
+    assert tag_names("a note #rust and #web-dev\n") == "rust web-dev "
+    assert tag_names("#first word\n") == "first "
+    assert tag_names("line one\\\n#after_break\n") == "after_break "
+    let doc = Document.parse("see #rust\n")
+    let r = doc.tags[0]
+    assert span_text(doc, r) == "#rust"
+    assert (doc.tag_at(r.start) ?? "") == "rust"
+    assert (doc.tag_at(r.end - 1) ?? "") == "rust"
+    assert doc.tag_at(r.end) is .None
+    assert doc.tag_at(0) is .None
+}
+
+test "hashes that are not tags" {
+    for src in [
+        "I write C# and F# daily\n", "fixed in issue #42 and #1999\n", "a ## b\n", "##double\n",
+        "#!/bin/sh in prose\n", "url https://example.com/#frag and x.com/#y\n", "a # b\n", "a #. b\n",
+        "a #/usr/bin b\n", "colors #fff #FFF #0af #1e1e2e #ffffff #deadbeef #12345678\n",
+        "escaped \\#notatag here\n", "entity &#35;notatag and &num;nor\n", "code `#notatag` span\n",
+        "math $$#x$$ here\n", "[a #linktext](https://e.com) and [[#wiki]]\n", "www.example.com/#frag\n",
+        "<https://e.com/#auto>\n",
+    ] { assert tag_names(src) == "" }
+}
+
+test "an entity's hash refuses only itself" {
+    assert tag_names("Ent &#35;ent then #after here.\n") == "after "
+    assert tag_names("#before &#35;ent &num;n &#x23;x &#X00023;y #after\n") == "before after "
+    assert tag_names("&#035;a #b \\#c #d\n") == "b d "
+    assert tag_names("\\\\#x #live &#35;dead\n") == "live "
+    assert tag_names("&#35x #y\n") == "y "
+    assert tag_names("smart \"quotes\" -- and &amp; #kept &#35;gone #too\n") == "kept too "
+}
+
+test "no tag is read from code or the frontmatter card" {
+    for src in [
+        "```\n#include <stdio.h>\n#tag\n```\n", "    #indented code\n", "---\ntitle: x # #comment\n---\n",
+        "$$$$\n#x\n$$$$\n",
+    ] { assert tag_names(src) == "" }
+}
+
+test "a heading needs its space and a tag has none" {
+    assert tag_names("#notheading\n\n# Heading\n") == "notheading "
+    assert tag_names("- # heading in item\n- #tagged item\n") == "tagged "
+    assert tag_names("## Notes #todo\n") == "todo "
+    assert tag_names("| a | #cell |\n|---|---|\n| #row | b |\n") == "cell row "
+}
+
+test "a name ends at punctuation and keeps its unicode" {
+    assert tag_names("end #tag. next #tag2, (#paren) #slash/\n") == "tag tag2 slash "
+    assert tag_names("見て #日本語 です\n") == "日本語 "
+    assert tag_names("#café ok\n") == "café "
+    assert tag_names("#cafe\u{301} decomposed\n") == "cafe\u{301} "
+    assert tag_names("#party🎉 #🎉\n") == "party "
+    assert tag_names("#project/alpha/v2\n") == "project/alpha/v2 "
+    assert tag_names("words #bad #cafe #face\n") == "bad cafe face "
+    assert tag_names("見て#日本語\n") == ""
+}
+
+test "a tag split across text events is still one tag" {
+    assert tag_names("a #foo\\_bar b\n") == "foo_bar "
+    assert tag_names("don't #stop\n") == "stop "
+    assert tag_names("x^2^ #math-free\n") == "math-free "
+    assert tag_names("www.example.com #after\n") == "after "
+    assert tag_names("Tom &amp; Jerry #cartoon\n") == "cartoon "
+}
+
+test "a name ends where code or a link begins" {
+    assert tag_names("#tag`code` x\n") == "tag "
+    assert tag_names("#tag[link](u) x\n") == "tag "
+    assert tag_names("**#bold** *#em*\n") == "bold em "
+}
+
+test "an overlong name is not a tag at all" {
+    let ok = std.text.repeat("a", document.MAX_TAG_CHARS)
+    assert tag_names("#${ok} x\n") == "${ok} "
+    assert tag_names("#${ok}a x\n") == ""
+    assert tag_names("#${std.text.repeat("日", document.MAX_TAG_CHARS + 30)} x\n") == ""
+    assert tag_names("#${std.text.repeat("a", 10_000)}\n") == ""
+}
+
+test "a hostile document of tags parses in linear time" {
+    provide { std.sys.Clock.Live } {
+        let start = std.sys.Clock.now()
+        let doc = Document.parse(std.text.repeat("#a *b* ", 100_000))
+        assert doc.tags.len() == 100_000
+        assert (std.sys.Clock.now() - start) / 1_000_000_000 < 5
+        let mid = doc.tags[50_000]
+        assert doc.tags_in(mid).len() == 1
+        assert doc.tags_in(mid)[0] == mid
+        assert doc.tags_in(Span { start: 0, end: doc.text.len().to_u32() }).len() == 100_000
+    }
+}
+
+test "tags do not change the text" {
+    assert Document.parse("Notes on #rust and #web/dev.\n").text == "Notes on #rust and #web/dev.\n"
+}

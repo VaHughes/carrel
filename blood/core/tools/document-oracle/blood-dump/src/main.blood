@@ -1,0 +1,111 @@
+/// What the Blood document says, for run.sh to compare: see src/main.rs.
+namespace dump
+
+fn le(b: [u8], i: u64) -> u32 {
+    b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)
+}
+fn wraps(d: carrel_core.Document, w: u16, h: hyphen.Hyphenator) -> u64 {
+    let n: u64 = 0
+    for i in 0..d.block_count() {
+        n += carrel_core.layout.wrap_with(d, carrel_core.BlockIdx { raw: i.to_u32() }, w, { g => carrel_core.layout.cluster_width(g) }, .Some(h), { _ => () }).to_u64()
+    }
+    n
+}
+/// Answers the questions of `rust.scalars`: the character, a `*` if it was
+/// looked for among all characters, and its matches.
+fn scalars(asked: str, mut o: str) {
+    let all = ""
+    let spaced = ""
+    for c in 0..0x110000u32 {
+        if c >= 0xD800 && c < 0xE000 { continue }
+        if !carrel_core.hidden.is_hidden(c) { std.text.push_char(mut all, std.text.Char(c)) }
+        spaced.push("a")
+        std.text.push_char(mut spaced, std.text.Char(c))
+        spaced.push("b|")
+    }
+    for line in std.text.lines(asked) {
+        let word = std.text.split(line, " ")[0].clone()
+        o.push(word)
+        if word == "ws" { matches(mut o, "a b", true, spaced) } else {
+            let wide = word.ends_with("*")
+            let c: u32 = 0
+            for i in 0..word.len() - (if wide { 1u64 } else { 0 }) {
+                let x = word.byte(i)
+                c = c * 16 + (if x <= '9' { x - '0' } else { x - 'a' + 10 }).to_u32()
+            }
+            let s = ""
+            std.text.push_char(mut s, std.text.Char(c))
+            // Beside itself and its cases, as the Rust side lays them out.
+            if wide { matches(mut o, s, false, all) } else { matches(mut o, s, false, "\u{1}$s\u{1}$s\u{1}$s\u{1}") }
+        }
+        o.push("\n")
+    }
+}
+fn matches(mut o: str, needle: str, ws: bool, hay: str) {
+    if carrel_core.content_pattern(needle, ws) is .Some(p) { for x in p.find_in(hay) { carrel_core.describe.r(mut o, x) } }
+}
+pub fn main() fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let data = std.sys.Fs.read(a[1])?
+        let b: [u8] = data
+        if a[0] == "scalars" {
+            let o = ""
+            scalars(std.text.from_utf8_slice(b)?, mut o)
+            std.sys.Stdio.write_out(o)?
+            return
+        }
+        if a[0] == "time" {
+            let s = std.text.from_utf8_slice(b)?
+            for _ in 0..3 {
+                let t = std.perf.now_ns()
+                let d = carrel_core.Document.parse(s)
+                std.sys.Stdio.write_out("parse ${(std.perf.now_ns() - t) / 1000}us blocks ${d.nodes.len()}\n")?
+            }
+            let d = carrel_core.Document.parse(s)
+            let off = hyphen.Hyphenator.new(.Off)
+            let en = hyphen.Hyphenator.new(.English)
+            for _ in 0..3 {
+                let t = std.perf.now_ns()
+                let n = wraps(d, 80, off)
+                std.sys.Stdio.write_out("wrap ${(std.perf.now_ns() - t) / 1000}us rows $n\n")?
+            }
+            for _ in 0..3 {
+                let t = std.perf.now_ns()
+                let n = wraps(d, 40, en)
+                std.sys.Stdio.write_out("wrap40en ${(std.perf.now_ns() - t) / 1000}us rows $n\n")?
+            }
+            for n in ["t", "the", "The", "the reader", "don't", "zzzzq"] {
+                for _ in 0..2 {
+                    let t = std.perf.now_ns()
+                    let k = d.search(n, true).len()
+                    std.sys.Stdio.write_out("find $n ${(std.perf.now_ns() - t) / 1000}us $k\n")?
+                }
+            }
+            return
+        }
+        let h = carrel_core.highlight.Highlighter.new()
+        let i: u64 = 0
+        let k: u64 = 0
+        let want: Option<u64> = if a.len() > 2 { .Some(std.text.parse_u64(a[2]) ?? 0) } else { .None }
+        let out = ""
+        while i < b.len() {
+            let n = le(b, i).to_u64()
+            if want is .None || want == .Some(k) {
+                let s = std.text.from_utf8_slice(b[i + 8..i + 8 + n])?
+                let o = carrel_core.describe.said(a[0], s, mut h)
+                if want is .Some(_) { out.push(o) } else {
+                    out.push(carrel_core.describe.hex(carrel_core.describe.hash(o)))
+                    out.push("\n")
+                }
+                if out.len() > 60000 {
+                    std.sys.Stdio.write_out(out)?
+                    out = ""
+                }
+            }
+            i += 8 + n
+            k += 1
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+}
