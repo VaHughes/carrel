@@ -4,10 +4,7 @@
 
 after app-oracle/build.sh WORK. Needs Python 3.12 with pyte, and Linux.
 
-Each program is shut in a root of its own, which holds its copy of the session's
-folder as /s, the program, its libraries and the terminal, and nothing else. A
-session types paths and opens what it finds: without that it soon walks the whole
-disk and reads what is private there.
+Each program sees nothing but its own copy of the session's folder (terminal.py).
 
 A session is a folder of documents and what someone does there: keys, the mouse,
 sizes, pasted text, files that change. After each step both screens are read by
@@ -17,37 +14,26 @@ Everything comes from SEED. The first difference ends a session, and is shown.
 
 What stays out: auto-reading, whose steps are the clock's.
 """
-import ctypes
-import fcntl
 import os
-import pty
 import random
 import re
-import resource
-import select
 import shutil
 import signal
 import struct
-import subprocess
 import sys
-import termios
 import time
 import zlib
 from pathlib import Path
 
-import pyte
-from wcwidth import wcwidth
+from terminal import Terminal, programs, settle
 
 WORK = Path(sys.argv[1]).resolve()
 SEED, COUNT = int(sys.argv[2]), int(sys.argv[3])
 STEPS = int(sys.argv[4]) if len(sys.argv) > 4 else 40
-PROGRAMS = {"rust": WORK / "target/release/carrel", "blood": WORK / "blood-carrel"}
+PROGRAMS = programs(WORK)
 R = random.Random(SEED)
 WORDS = "river carrel lamp stone the a of and reading desk quiet window paper extraordinarily light 日本語 naïve hyphenation internationalization x^2^ H~2~O *quiet* **loud** `code`".split()
 NAMES = ["a.md", "b.md", "notes.md", "sub/c.md", "sub/Deep Note.md", "PLAN.md"]
-LIBC = ctypes.CDLL(None, use_errno=True)
-ALTERNATE = b"\x1b[?1049h"
-MODES = (1000, 1002, 1003, 1015, 1006, 2004, 1049)
 
 
 # --- what is read ---
@@ -84,149 +70,6 @@ def document():
     head = R.choice(["", "", "---\ntitle: A title\ntags: [one, two]\n---\n\n"])
     notes = "".join(f"\n[^n{i}]: {words(R.randint(2, 90))}\n" for i in (1, 2))
     return head + "\n".join(block(k) for k in range(R.choice([1, 4, 12, 30]))) + notes
-
-
-# --- a program on a terminal ---
-
-def libraries(program):
-    """The files the loader maps, as the loader itself lists them."""
-    out = subprocess.run(["ldd", str(program)], capture_output=True, text=True).stdout
-    return re.findall(r"(/\S+) \(0x", out) + re.findall(r"^\s*(/\S+) =>", out, re.M)
-
-
-LIBRARIES = {p: libraries(p) for p in PROGRAMS.values()}
-
-
-def shut_in(program, root):
-    """Make a root of `root`/../NAME.jail and go there. Fails rather than let the
-    program run outside of it."""
-    def mount(of, on, kind, how):
-        if LIBC.mount(of and os.fsencode(of), os.fsencode(on), kind, ctypes.c_ulong(how), None): raise OSError(ctypes.get_errno(), f"mount {on}")
-    def bind(of, on): mount(of, on, None, 0x1000)
-
-    jail = root.parent / (root.name + ".jail")
-    mount("none", "/", None, 0x44000)
-    mount("none", jail, b"tmpfs", 0)
-    (jail / "s").mkdir()
-    bind(root, jail / "s")
-    for of, on in [(program, "carrel"), ("/dev/tty", "dev/tty"), ("/dev/null", "dev/null"), *((lib, lib.lstrip("/")) for lib in LIBRARIES[program])]:
-        at = jail / on
-        at.parent.mkdir(parents=True, exist_ok=True)
-        at.touch()
-        bind(os.path.realpath(of), at)
-    os.chroot(jail)
-    os.chdir("/s/docs")
-    if os.path.exists("/home") or os.path.exists("/etc"): raise RuntimeError("not shut in")
-
-
-class Terminal:
-    def __init__(self, program, args, root, cols, rows, stdin):
-        self.cols, self.rows, self.raw, self.held, self.exit = cols, rows, b"", b"", None
-        self.master, self.slave = pty.openpty()
-        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        self.before = termios.tcgetattr(self.slave)
-        self.screen = pyte.Screen(cols, rows)
-        self.stream = pyte.ByteStream(self.screen)
-        env = {"PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8", "HOME": "/s/home"}
-        for k in ("CONFIG", "STATE", "CACHE"): env[f"XDG_{k}_HOME"] = f"/s/{k.lower()}"
-        ids = os.getuid(), os.getgid()
-        self.pid = os.fork()
-        if self.pid == 0:
-            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-            Path("/proc/self/setgroups").write_text("deny")
-            Path("/proc/self/uid_map").write_text(f"{ids[0]} {ids[0]} 1")
-            Path("/proc/self/gid_map").write_text(f"{ids[1]} {ids[1]} 1")
-            try:
-                shut_in(program, root)
-            except BaseException as e:
-                os.write(2, repr(e).encode())
-                os._exit(99)
-            os.setsid()
-            fcntl.ioctl(self.slave, termios.TIOCSCTTY, 0)
-            for fd in (0, 1, 2): os.dup2(stdin if fd == 0 and stdin is not None else self.slave, fd)
-            os.closerange(3, 256)
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            os.execve("/carrel", ["carrel", *args], env)
-
-    def take(self):
-        try: b = os.read(self.master, 1 << 16)
-        except OSError: return False
-        self.raw += b
-        # The emulator has no alternate screen, which a terminal gives empty. The
-        # Rust leaves its own and takes another on its way to the file list.
-        b = self.held + b
-        cut = next((n for n in range(min(7, len(b)), 0, -1) if ALTERNATE.startswith(b[-n:])), 0)
-        self.held = b[len(b) - cut:]
-        self.stream.feed(b[: len(b) - cut].replace(ALTERNATE, ALTERNATE + b"\x1b[2J"))
-        return bool(b)
-
-    def send(self, b):
-        try: os.write(self.master, b)
-        except OSError: pass
-
-    def resize(self, cols, rows):
-        self.cols, self.rows = cols, rows
-        self.screen.resize(rows, cols)
-        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-
-    def cells(self):
-        """What shows. Of a wide character that lost one half a terminal blanks the
-        other; the emulator keeps it."""
-        b = self.screen.buffer
-        rows = [[b[y][x] for x in range(self.cols)] for y in range(self.rows)]
-        for row in rows:
-            for x in range(self.cols):
-                if row[x].data == "" and (x == 0 or wcwidth(row[x - 1].data[:1] or " ") != 2): row[x] = row[x]._replace(data=" ")
-        return rows
-
-    def ended(self):
-        if self.exit is None:
-            pid, status = os.waitpid(self.pid, os.WNOHANG)
-            if pid:
-                code = os.waitstatus_to_exitcode(status)
-                # Blood dies of a signal where the Rust exits as a shell would say it.
-                self.exit = 128 - code if code < 0 else code
-        return self.exit
-
-    def end(self):
-        if self.ended() is None:
-            os.kill(self.pid, signal.SIGKILL)
-            os.waitpid(self.pid, 0)
-        os.close(self.master)
-        os.close(self.slave)
-
-    def copied(self): return re.findall(rb"\x1b\]52;c;([^\x07]*)\x07", self.raw)
-
-    def links(self):
-        """Those last handed over."""
-        out = []
-        for frame in self.raw.split(b"\x1b[?2026h"):
-            now = re.findall(rb"\x1b\[(\d+);(\d+)H\x1b\]8;;([^\x1b]+)\x1b\\(.*?)\x1b\]8;;\x1b\\", frame)
-            if now: out = [(y, x, url, re.sub(rb"\x1b\[[\d;]*m", b"", text)) for y, x, url, text in now]
-        return out
-
-    def left_on(self):
-        """What it set and did not undo."""
-        on = [m for m in MODES if self.raw.rfind(b"\x1b[?%dh" % m) > self.raw.rfind(b"\x1b[?%dl" % m)]
-        if self.raw.rfind(b"\x1b[?25l") > self.raw.rfind(b"\x1b[?25h"): on.append(25)
-        if self.raw.count(b"\x1b[?2026h") != self.raw.count(b"\x1b[?2026l"): on.append(2026)
-        if termios.tcgetattr(self.slave) != self.before: on.append("termios")
-        return on
-
-
-def settle(two, least, most=6.0):
-    """Read both until they are equal and still, or for `most` seconds."""
-    start = still = time.time()
-    was = None
-    while time.time() - start < most:
-        ready, _, _ = select.select([t.master for t in two], [], [], 0.02)
-        for t in two:
-            if t.master in ready: t.take()
-            t.ended()
-        now = [t.cells() for t in two]
-        if now != was: was, still = now, time.time()
-        if time.time() - start >= least and time.time() - still >= 0.06 and now[0] == now[1] and (two[0].exit is None) == (two[1].exit is None): return True
-    return False
 
 
 # --- what is done ---
