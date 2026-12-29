@@ -146,6 +146,9 @@ fn Ui.queued(ui: Ui, serial: u32) -> bool {
 /// thread may make.
 pub fn wake() needs { Toolkit } { C.g_main_context_wakeup(.None) }
 
+/// Whether the hook `data` has yet to be freed. Good while no other is made.
+fn is_hook(data: u64) -> bool { line(data).is_some() }
+
 fn Ui.hook(ui: Ui, s: Scope, tag: u32) -> u64 {
     std.hot.box_new<Hook>(Hook { queue: ui.queue, scope: s.n, tag })
 }

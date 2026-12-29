@@ -42,7 +42,7 @@ pub linear struct Ui {
     /// Scopes that have not ended.
     priv scopes: Vec<u32>,
     priv last_scope: u32,
-    /// What calls off the questions of a scope that has asked any.
+    /// What scopes have asked and may not have been told.
     priv asking: Vec<Asking>,
     priv last_timer: u32,
     /// Timers that have not fired: GLib's number, the scope and the tag.
@@ -50,8 +50,8 @@ pub linear struct Ui {
     priv stage_type: u64,
 }
 
-@derive(Copy)
-priv struct Asking { scope: u32, cancel: Obj }
+/// What calls off the questions of a scope, and the hook each answer brings.
+priv struct Asking { scope: u32, cancel: Obj, hooks: Vec<u64> }
 
 @derive(Copy)
 priv struct Timer { source: u32, scope: u32, tag: u32, serial: u32 }
@@ -172,21 +172,33 @@ pub fn Ui.count(ui: Ui, s: Scope) -> u64 {
     n
 }
 
-/// What calls off, when `s` ends, whatever is asked with it.
-fn Ui.cancel_of(mut ui: Ui, s: Scope) -> Obj needs { Toolkit } {
-    for a in ui.asking { if a.scope == s.n { return a.cancel } }
+/// For a question of `s`: what calls it off, and the hook of its answer.
+fn Ui.asks(mut ui: Ui, s: Scope, tag: u32) -> (Obj, u64) needs { Toolkit } {
+    let hook = ui.hook(s, tag)
+    for i in 0..ui.asking.len() {
+        if ui.asking[i].scope != s.n { continue }
+        ui.asking[i].hooks.retain({ h => is_hook(h) })
+        ui.asking[i].hooks.push(hook)
+        return (ui.asking[i].cancel, hook)
+    }
     let cancel = C.g_cancellable_new()
-    ui.asking.push(Asking { scope: s.n, cancel })
-    cancel
+    ui.asking.push(Asking { scope: s.n, cancel, hooks: [hook] })
+    (cancel, hook)
 }
 
-/// Call off what `s` has asked and not been told: each is answered now or
-/// soon, which frees what it holds.
+/// Call off what `s` has asked and not been told, and wait for the answers.
+/// Each frees what its question holds, the dialog too: were the window under
+/// the dialog gone by then, GTK would destroy the dialog twice.
 fn Ui.call_off(mut ui: Ui, s: Scope) needs { Toolkit } {
     let .Some(at) = ui.asking.find_index({ a => a.scope == s.n }) else { return }
-    let Asking { cancel, .. } = ui.asking[at]
-    let _ = ui.asking.remove(at) ?? Asking { scope: 0, cancel }
+    let cancel = ui.asking[at].cancel
+    let Asking { hooks, .. } = ui.asking.remove(at) ?? Asking { scope: 0, cancel, hooks: [] }
     C.g_cancellable_cancel(.Some(cancel))
+    // The answers are ready, and come within a turn or two of the loop.
+    for _ in 0..200 {
+        if !hooks.any({ h => is_hook(h) }) { break }
+        let _ = C.g_main_context_iteration(.None, 0)
+    }
     C.g_object_unref(cancel)
 }
 

@@ -23,6 +23,7 @@ RUST = HERE.parents[3] / "frontends" / "carrel-gtk"
 
 
 sys.path.insert(0, str(HERE.parents[2] / "gtk" / "tools"))
+sys.dont_write_bytecode = True
 import headless  # noqa: E402
 
 FOLDER = Path(sys.argv[2]).resolve()

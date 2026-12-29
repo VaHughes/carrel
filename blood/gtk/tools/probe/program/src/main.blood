@@ -175,7 +175,16 @@ fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
             ui.run_script(web, "probe", "probe.post($doc); document.title", 9)
         }
         ui.after(s, 1, 1)
+        // Asked and left: a question, a file or a folder, some with time to
+        // come up first.
         if i % 3 == 2 { ui.ask(w, "Question?", "Detail.", ["No", "Yes"], 10) }
+        if i % 5 == 1 { ui.pick_file(w, "File", .None, [], 10) }
+        if i % 5 == 3 { ui.pick_folder(w, "Folder", .None, 10) }
+        if i % 7 == 2 { ui.paste(s, 10) }
+        if i % 2 == 1 { during(mut ui, 300, { e =>
+            if e.what is .Fired && e.tag == 7 { gone += 1 }
+            false
+        }) }
         if i % 2 == 0 { ui.still(stage, beat) }
         if i % 4 == 0 { if watch is .Some(x) { ui.unwatch(x) } }
         ui.destroy(w)

@@ -256,7 +256,8 @@ drops events past 1,024.
   carry the turn of their slot: one used after its object went is a trap, never
   a read of freed memory.
 - A `Scope` is a window and all in it. Ending it disconnects handlers, stops
-  timers, calls off dialogs and drops the references.
+  timers, calls off dialogs and drops the references. Dialogs come first and
+  are waited for: GTK destroys one twice if its window goes before its answer.
 - No code of the program runs inside a C callback. Callbacks put an `Event` in a
   queue and `Ui.next` hands them over. What must be answered at once is data the
   callback reads: the `Gate` of a web view, `KeyRule`s, layouts (`Plan`) and

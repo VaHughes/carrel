@@ -20,6 +20,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.dont_write_bytecode = True
 import headless  # noqa: E402
 
 WORK = Path(sys.argv[1]).resolve()
