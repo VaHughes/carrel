@@ -1,0 +1,701 @@
+/// Trees to programs: fancy-regex's `analyze.rs` and `compile.rs`, and in
+/// place of the regex-automata engine it delegates to, code for the matcher
+/// in `regex_match.blood`.
+///
+/// A part of an expression is *hard* if it needs look-around, a word boundary,
+/// a back-reference or an atomic group. Hard parts run on the backtracking
+/// machine, with a limit on how often it may back up; the rest is *easy* and
+/// runs in time linear in the text. Which is which decides what counts against
+/// the limit, so the split is fancy-regex's exactly.
+namespace grammar_engine
+
+@derive(Copy, Eq, Show)
+priv enum Insn {
+    End,
+    /// Matches one byte; the common literal.
+    Byte { b: u8 },
+    /// `text[at..at + len]`.
+    Lit { at: u32, len: u32 },
+    Set { set: u32 },
+    /// As many of a class as there are, from `lo` to `hi`, given back never:
+    /// for when what follows could not use them.
+    Run { set: u32, lo: u32, hi: u32 },
+    Assert { what: Assertion },
+    /// Try `first`, then `second`. `id` numbers the expression's branches.
+    Split { first: u32, second: u32, id: u32 },
+    /// An alternation: only the branches that can start with the next byte are
+    /// tried. `cost` is the most the others could have added to the backtrack
+    /// count. On the hard machine the plain chain of `Split`s follows.
+    Dispatch { table: u32, id: u32, cost: u32 },
+    Jump { to: u32 },
+    Save { slot: u32 },
+    SaveZero { slot: u32 },
+    Restore { slot: u32 },
+    /// Counted repeats, on the hard machine only.
+    Repeat { lo: u32, hi: u32, next: u32, slot: u32, greedy: bool },
+    /// Repeats of what may match nothing: `slot + 1` is where the last began.
+    RepeatEmpty { lo: u32, next: u32, slot: u32, greedy: bool },
+    FailLook,
+    Back { chars: u32 },
+    Backref { slot: u32, fold: bool },
+    BeginAtomic,
+    EndAtomic,
+    /// Run the easy code from here to `next`. Its groups are `group` up.
+    Easy { next: u32, group: u32, groups: u32 },
+    Nop,
+}
+
+/// What a part can start with, by the next byte. `eats` holds the bytes it can
+/// begin to consume; `skips`, and `at_end` for the end of the text, where it
+/// can match nothing. `sure`: it always can.
+@derive(Copy, Eq)
+priv struct Start { eats: [u64; 4], skips: [u64; 4], at_end: bool, sure: bool }
+
+priv struct Regex {
+    code: Vec<Insn>,
+    text: Vec<u8>,
+    /// 257 entries a table: for each next byte, and for the end of the text,
+    /// an index into `lists`, where the branches to try stand up to a `NONE`.
+    tables: Vec<u32>,
+    lists: Vec<u32>,
+    /// Slots on the hard machine; the first `2 * groups` are the captures.
+    slots: u32,
+    /// Capture groups, with group 0.
+    groups: u32,
+    branches: u32,
+    hard: bool,
+    /// A loop may match nothing, so the easy matcher must remember its states.
+    loops_empty: bool,
+    /// Tried at the first position only.
+    anchored: bool,
+    /// The bytes a match can start at, and whether it can at the end.
+    first: [u64; 4],
+    first_at_end: bool,
+    /// The most backtracks a failed try at any other byte could take, or
+    /// `NONE` if there is no telling.
+    miss: u32,
+}
+
+priv const NONE: u32 = 0xFFFFFFFF
+/// Expressions of more instructions than this are refused.
+priv const MAX_CODE: u64 = 1_000_000
+
+/// fancy-regex's `Info`, for each node of the tree.
+@derive(Copy)
+priv struct Info { size: u32, fixed: bool, hard: bool, group: u32, groups: u32, start: Start }
+
+priv struct Builder { re: Regex, info: Vec<Info>, classes: Vec<Start>, look: Vec<bool>, looks: u64 }
+
+priv fn all_bytes() -> [u64; 4] { [std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX] }
+priv fn or4(a: [u64; 4], b: [u64; 4]) -> [u64; 4] { [a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]] }
+priv fn and4(a: [u64; 4], b: [u64; 4]) -> [u64; 4] { [a[0] & b[0], a[1] & b[1], a[2] & b[2], a[3] & b[3]] }
+@inline
+priv fn has4(a: [u64; 4], b: u8) -> bool { (a[(b >> 6).to_u64()] >> (b & 63).to_u64()) & 1 == 1 }
+
+priv fn nothing() -> Start { Start { eats: [0; 4], skips: all_bytes(), at_end: true, sure: true } }
+/// Matches nothing, but only sometimes, and not by what comes next.
+priv fn perhaps() -> Start { Start { sure: false, ..nothing() } }
+
+priv fn then(a: Start, b: Start) -> Start {
+    Start {
+        eats: or4(a.eats, and4(a.skips, b.eats)),
+        skips: and4(a.skips, b.skips),
+        at_end: a.at_end && b.at_end,
+        sure: a.sure && b.sure,
+    }
+}
+
+priv fn either(a: Start, b: Start) -> Start {
+    Start { eats: or4(a.eats, b.eats), skips: or4(a.skips, b.skips), at_end: a.at_end || b.at_end, sure: a.sure || b.sure }
+}
+
+priv fn lead_byte(c: u32) -> u8 {
+    if c < 0x80 { c.to_u8() }
+    else if c < 0x800 { (0xC0 | c >> 6).to_u8() }
+    else if c < 0x10000 { (0xE0 | c >> 12).to_u8() }
+    else { (0xF0 | c >> 18).to_u8() }
+}
+
+priv fn start_of_set(s: CharSet) -> Start {
+    let bits: [u64; 4] = [s.low, s.high, 0, 0]
+    for r in s.rest {
+        for b in lead_byte(r.from)..=lead_byte(r.to) { bits[(b >> 6).to_u64()] |= 1u64 << (b & 63).to_u64() }
+    }
+    Start { eats: bits, skips: [0; 4], at_end: false, sure: false }
+}
+
+priv fn start_of_char(c: u32) -> Start {
+    let bits: [u64; 4] = [0; 4]
+    let b = lead_byte(c)
+    bits[(b >> 6).to_u64()] = 1u64 << (b & 63).to_u64()
+    Start { eats: bits, skips: [0; 4], at_end: false, sure: false }
+}
+
+priv fn compile_regex(mut classes: Classes, re: str) -> Regex fails { Refused } {
+    let t = parse_regex(mut classes, re)?
+    let b = Builder {
+        re: Regex {
+            code: [], text: [], tables: [], lists: [], slots: (t.groups + 1) * 2, groups: t.groups + 1, branches: 0,
+            hard: false, loops_empty: false, anchored: false, first: [0; 4], first_at_end: false, miss: 0,
+        },
+        info: [],
+        classes: [],
+        look: [],
+        looks: 0,
+    }
+    analyze(mut b, classes, t)?
+    let root = b.info[t.root.to_u64()]
+    b.re.first = or4(root.start.eats, root.start.skips)
+    b.re.first_at_end = root.start.at_end
+    b.re.hard = root.hard
+    b.re.anchored = root.hard && starts_anchored(t)
+    if !t.group_zero { emit(mut b, .Save { slot: 0 })? }
+    if root.hard { hard(mut b, t, t.root, false)? } else { easy(mut b, t, t.root, nothing())? }
+    if !t.group_zero { emit(mut b, .Save { slot: 1 })? }
+    emit(mut b, .End)?
+    if root.hard {
+        let costs: Vec<u32> = Vec.filled<u32>(b.re.code.len(), UNKNOWN)
+        b.re.miss = miss_cost(b, mut costs, 0, 0)
+        let i: u64 = 0
+        while i < b.re.code.len() {
+            let next = i + 1
+            if b.re.code[i] is .Dispatch { table, id, .. } {
+                let cost = miss_cost(b, mut costs, next, 0)
+                b.re.code[i] = if cost == NONE { .Nop } else { .Dispatch { table: table, id: id, cost: cost } }
+            } else if b.re.code[i] is .Easy { next: end, .. } { next = end.to_u64() }
+            i = next
+        }
+    }
+    std.mem.replace(mut b.re, Regex {
+        code: [], text: [], tables: [], lists: [], slots: 0, groups: 0, branches: 0,
+        hard: false, loops_empty: false, anchored: false, first: [0; 4], first_at_end: false, miss: 0,
+    })
+}
+
+/// `can_compile_as_anchored`, which looks no deeper than the first child.
+priv fn starts_anchored(t: Tree) -> bool {
+    let n = t.nodes[t.root.to_u64()]
+    if n is .Concat { at, .. } { n = t.nodes[t.kids[at.to_u64()].to_u64()] }
+    n == Node.Assert { what: .StartText }
+}
+
+priv fn times(a: u32, b: u32) -> u32 { std.num.min(a.to_u64() * b.to_u64(), 0x7FFFFFFF).to_u32() }
+
+priv fn analyze(mut b: Builder, classes: Classes, t: Tree) fails { Refused } {
+    // Each group's size, for the back-references after it.
+    let group_size: Vec<(u32, bool)> = Vec.filled<(u32, bool)>(t.groups.to_u64() + 1, (0, false))
+    for i in 0..t.nodes.len() {
+        let easy = Info { size: 0, fixed: true, hard: false, group: 0, groups: 0, start: nothing() }
+        let out: Info = match t.nodes[i] {
+            .Empty => easy,
+            .Char { c } => Info { size: 1, start: start_of_char(c), ..easy },
+            .Set { set } => Info { size: 1, start: start_of_set(classes.sets[set.to_u64()]), ..easy },
+            .Assert { what } => match what {
+                .Boundary | .NotBoundary => Info { hard: true, start: perhaps(), ..easy },
+                .StartText | .StartLine => Info { start: perhaps(), ..easy },
+                .EndText => Info { start: Start { eats: [0; 4], skips: [0; 4], at_end: true, sure: false }, ..easy },
+                .EndLine => Info { start: Start { eats: [0; 4], skips: start_of_char('\n').eats, at_end: true, sure: false }, ..easy },
+            },
+            .Concat { at, len } => {
+                let all = easy
+                for k in t.kids[at.to_u64()..(at + len).to_u64()] { all = joined(all, b.info[k.to_u64()]) }
+                all
+            }
+            .Alt { at, len } => {
+                let all = b.info[t.kids[at.to_u64()].to_u64()]
+                for k in t.kids[(at + 1).to_u64()..(at + len).to_u64()] {
+                    let x = b.info[k.to_u64()]
+                    let both = joined(all, x)
+                    all = Info {
+                        size: std.num.min(all.size, x.size),
+                        fixed: all.fixed && x.fixed && all.size == x.size,
+                        start: either(all.start, x.start),
+                        ..both
+                    }
+                }
+                all
+            }
+            .Group { kid, group } => {
+                let x = b.info[kid.to_u64()]
+                group_size[group.to_u64()] = (x.size, x.fixed)
+                Info { hard: x.hard || (group > 0 && refers(t, group)), group: group, groups: x.groups + 1, ..x }
+            }
+            .Look { kid, look } => {
+                let x = b.info[kid.to_u64()]
+                let start = if look == .Ahead {
+                    Start { eats: [0; 4], skips: or4(x.start.eats, x.start.skips), at_end: x.start.at_end, sure: false }
+                } else { perhaps() }
+                Info { size: 0, fixed: true, hard: true, start: start, ..x }
+            }
+            .Atomic { kid } => {
+                let x = b.info[kid.to_u64()]
+                Info { hard: true, ..x }
+            }
+            .Repeat { kid, lo, hi, .. } => {
+                let x = b.info[kid.to_u64()]
+                Info {
+                    size: times(x.size, lo),
+                    fixed: x.fixed && lo == hi,
+                    start: if lo == 0 { either(x.start, nothing()) } else { x.start },
+                    ..x
+                }
+            }
+            .Backref { group, fold } => {
+                if fold { fail .Unsupported }
+                let (size, fixed) = group_size[group.to_u64()]
+                Info { size: size, fixed: fixed, hard: true, group: 0, groups: 0, start: Start { eats: all_bytes(), ..perhaps() } }
+            }
+        }
+        b.info.push(out)
+    }
+}
+
+/// `a` and then `b`.
+priv fn joined(a: Info, b: Info) -> Info {
+    Info {
+        size: times(a.size + b.size, 1),
+        fixed: a.fixed && b.fixed,
+        hard: a.hard || b.hard,
+        group: if a.groups > 0 { a.group } else { b.group },
+        groups: a.groups + b.groups,
+        start: then(a.start, b.start),
+    }
+}
+
+priv fn refers(t: Tree, group: u32) -> bool {
+    for g in t.backrefs { if g == group { return true } }
+    false
+}
+
+/// Adds an instruction and says where it is.
+priv fn emit_at(mut b: Builder, i: Insn) -> u64 fails { Refused } {
+    if b.re.code.len() >= MAX_CODE { fail .TooBig }
+    b.re.code.push(i)
+    b.look.push(b.looks > 0)
+    b.re.code.len() - 1
+}
+
+priv fn emit(mut b: Builder, i: Insn) fails { Refused } { let _ = emit_at(mut b, i)? }
+
+priv fn branch_id(mut b: Builder) -> u32 {
+    b.re.branches += 1
+    b.re.branches - 1
+}
+
+priv fn here(b: Builder) -> u32 { b.re.code.len().to_u32() }
+
+priv fn new_slot(mut b: Builder) -> u32 {
+    b.re.slots += 1
+    b.re.slots - 1
+}
+
+/// Point the instruction at `at` on: a `Split`'s second branch, or its first
+/// for a lazy one.
+priv fn patch(mut b: Builder, at: u64, to: u32, second: bool) {
+    let new: Insn = match b.re.code[at] {
+        .Split { first, second: old, id } => if second { .Split { first: first, second: to, id: id } } else { .Split { first: to, second: old, id: id } },
+        .Repeat { lo, hi, slot, greedy, .. } => .Repeat { lo: lo, hi: hi, next: to, slot: slot, greedy: greedy },
+        .RepeatEmpty { lo, slot, greedy, .. } => .RepeatEmpty { lo: lo, next: to, slot: slot, greedy: greedy },
+        .Easy { group, groups, .. } => .Easy { next: to, group: group, groups: groups },
+        _ => .Jump { to: to },
+    }
+    b.re.code[at] = new
+}
+
+/// A `Split` whose preferred branch is the next instruction. The other is
+/// patched in later.
+priv fn split_here(mut b: Builder) -> u64 fails { Refused } {
+    let next = here(b) + 1
+    let id = branch_id(mut b)
+    emit_at(mut b, .Split { first: next, second: next, id: id })?
+}
+
+// ---- the hard machine ------------------------------------------------------
+
+/// fancy-regex's `Compiler::visit`. `forced`: what surrounds this part may
+/// back up into it.
+priv fn hard(mut b: Builder, t: Tree, n: u32, forced: bool) fails { Refused } {
+    let info = b.info[n.to_u64()]
+    if !forced && !info.hard { return delegate(mut b, t, [n])? }
+    match t.nodes[n.to_u64()] {
+        .Empty => {}
+        .Char { c } => literal_text(mut b, [c])?,
+        .Set { set } => { emit(mut b, .Set { set: set })? }
+        .Assert { what } => { emit(mut b, .Assert { what: what })? }
+        .Concat { at, len } => hard_concat(mut b, t, t.kids[at.to_u64()..(at + len).to_u64()], forced)?,
+        .Alt { at, len } => {
+            let kids = t.kids[at.to_u64()..(at + len).to_u64()]
+            let table = if len > 2 { emit_at(mut b, .Nop)? } else { 0 }
+            let bodies: Vec<u32> = []
+            let jumps: Vec<u64> = []
+            for i in 0..kids.len() {
+                if i + 1 == kids.len() {
+                    bodies.push(here(b))
+                    hard(mut b, t, kids[i], forced)?
+                    break
+                }
+                let split = split_here(mut b)?
+                bodies.push(here(b))
+                hard(mut b, t, kids[i], forced)?
+                jumps.push(emit_at(mut b, .Jump { to: 0 })?)
+                let next = here(b)
+                patch(mut b, split, next, true)
+            }
+            let end = here(b)
+            for j in jumps { patch(mut b, j, end, true) }
+            if len > 2 {
+                let id = branch_id(mut b)
+                let index = dispatch_table(mut b, kids, bodies)
+                b.re.code[table] = .Dispatch { table: index, id: id, cost: 0 }
+            }
+        }
+        .Group { kid, group } => {
+            emit(mut b, .Save { slot: group * 2 })?
+            hard(mut b, t, kid, forced)?
+            emit(mut b, .Save { slot: group * 2 + 1 })?
+        }
+        .Look { kid, look } => hard_look(mut b, t, kid, look)?,
+        .Atomic { kid } => {
+            emit(mut b, .BeginAtomic)?
+            hard(mut b, t, kid, false)?
+            emit(mut b, .EndAtomic)?
+        }
+        .Repeat { kid, lo, hi, greedy } => hard_repeat(mut b, t, kid, (lo, hi), greedy, forced, info.hard)?,
+        .Backref { group, fold } => { emit(mut b, .Backref { slot: group * 2, fold: fold })? }
+    }
+}
+
+priv fn hard_concat(mut b: Builder, t: Tree, kids: [u32], forced: bool) fails { Refused } {
+    let from: u64 = 0
+    while from < kids.len() && b.info[kids[from].to_u64()].fixed && !b.info[kids[from].to_u64()].hard { from += 1 }
+    let to = kids.len()
+    while to > from {
+        let k = b.info[kids[to - 1].to_u64()]
+        if k.hard || (forced && !k.fixed) { break }
+        to -= 1
+    }
+    delegate(mut b, t, kids[0..from])?
+    for k in kids[from..to] { hard(mut b, t, k, true)? }
+    delegate(mut b, t, kids[to..])?
+}
+
+priv fn hard_repeat(mut b: Builder, t: Tree, kid: u32, count: (u32, u32), greedy: bool, was_forced: bool, is_hard: bool) fails { Refused } {
+    let (lo, hi) = count
+    if lo == 0 && hi == 1 {
+        let split = split_here(mut b)?
+        hard(mut b, t, kid, was_forced)?
+        let end = here(b)
+        patch(mut b, split, end, greedy)
+        return
+    }
+    let forced = was_forced || is_hard
+    if hi == NO_LIMIT && b.info[kid.to_u64()].size == 0 {
+        let slot = new_slot(mut b)
+        let _ = new_slot(mut b)
+        emit(mut b, .SaveZero { slot: slot })?
+        let head = emit_at(mut b, .RepeatEmpty { lo: lo, next: 0, slot: slot, greedy: greedy })?
+        hard(mut b, t, kid, forced)?
+        emit(mut b, .Jump { to: head.to_u32() })?
+        let end = here(b)
+        patch(mut b, head, end, true)
+    } else if lo == 0 && hi == NO_LIMIT {
+        let split = split_here(mut b)?
+        hard(mut b, t, kid, forced)?
+        emit(mut b, .Jump { to: split.to_u32() })?
+        let end = here(b)
+        patch(mut b, split, end, greedy)
+    } else if lo == 1 && hi == NO_LIMIT {
+        let body = here(b)
+        hard(mut b, t, kid, forced)?
+        let next = here(b) + 1
+        let id = branch_id(mut b)
+        emit(mut b, if greedy { .Split { first: body, second: next, id: id } } else { .Split { first: next, second: body, id: id } })?
+    } else {
+        let slot = new_slot(mut b)
+        emit(mut b, .SaveZero { slot: slot })?
+        let head = emit_at(mut b, .Repeat { lo: lo, hi: hi, next: 0, slot: slot, greedy: greedy })?
+        hard(mut b, t, kid, forced)?
+        emit(mut b, .Jump { to: head.to_u32() })?
+        let end = here(b)
+        patch(mut b, head, end, true)
+    }
+}
+
+priv fn hard_look(mut b: Builder, t: Tree, kid: u32, look: Look) fails { Refused } {
+    let behind = look == .Behind || look == .NotBehind
+    let negative = look == .NotAhead || look == .NotBehind
+    if behind && !b.info[kid.to_u64()].fixed {
+        if t.nodes[kid.to_u64()] is .Alt { at, len } {
+            // `(?<=a|bb)` is `(?<=a)|(?<=bb)`, and `(?<!a|bb)` is both apart.
+            let kids = t.kids[at.to_u64()..(at + len).to_u64()]
+            let jumps: Vec<u64> = []
+            for i in 0..kids.len() {
+                if negative {
+                    look_part(mut b, t, kids[i], true, true)?
+                } else if i + 1 == kids.len() {
+                    look_part(mut b, t, kids[i], true, false)?
+                } else {
+                    let split = split_here(mut b)?
+                    look_part(mut b, t, kids[i], true, false)?
+                    jumps.push(emit_at(mut b, .Jump { to: 0 })?)
+                    let next = here(b)
+                    patch(mut b, split, next, true)
+                }
+            }
+            let end = here(b)
+            for j in jumps { patch(mut b, j, end, true) }
+            return
+        }
+    }
+    look_part(mut b, t, kid, behind, negative)?
+}
+
+priv fn look_part(mut b: Builder, t: Tree, kid: u32, behind: bool, negative: bool) fails { Refused } {
+    let info = b.info[kid.to_u64()]
+    if behind && !info.fixed { fail .Unsupported }
+    b.looks += 1
+    if negative {
+        let split = split_here(mut b)?
+        if behind { emit(mut b, .Back { chars: info.size })? }
+        hard(mut b, t, kid, false)?
+        emit(mut b, .FailLook)?
+        let next = here(b)
+        patch(mut b, split, next, true)
+    } else {
+        let slot = new_slot(mut b)
+        emit(mut b, .Save { slot: slot })?
+        if behind { emit(mut b, .Back { chars: info.size })? }
+        hard(mut b, t, kid, false)?
+        emit(mut b, .Restore { slot: slot })?
+    }
+    b.looks -= 1
+}
+
+/// Easy parts in a row, run as one. Backing up into them is impossible.
+priv fn delegate(mut b: Builder, t: Tree, kids: [u32]) fails { Refused } {
+    if kids.len() == 0 { return }
+    let text: Vec<u32> = []
+    let literal = true
+    for k in kids { if !push_text(t, k, mut text) { literal = false; break } }
+    if literal { return literal_text(mut b, text)? }
+    let all = b.info[kids[0].to_u64()]
+    for k in kids[1..] { all = joined(all, b.info[k.to_u64()]) }
+    let head = emit_at(mut b, .Easy { next: 0, group: all.group, groups: all.groups })?
+    easy_concat(mut b, t, kids, nothing())?
+    for i in head + 1..b.re.code.len() {
+        if b.re.code[i] is .Split { .. } | .Dispatch { .. } {
+            emit(mut b, .End)?
+            let next = here(b)
+            patch(mut b, head, next, true)
+            return
+        }
+    }
+    // Nothing in it branches, so the hard machine can run it as it is.
+    b.re.code[head] = .Nop
+}
+
+/// Appends `n`'s characters, if characters are all it is.
+priv fn push_text(t: Tree, n: u32, mut out: Vec<u32>) -> bool {
+    match t.nodes[n.to_u64()] {
+        .Char { c } => { out.push(c); true }
+        .Concat { at, len } => {
+            for k in t.kids[at.to_u64()..(at + len).to_u64()] { if !push_text(t, k, mut out) { return false } }
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn literal_text(mut b: Builder, chars: [u32]) fails { Refused } {
+    if chars.len() == 0 { return }
+    let at = b.re.text.len()
+    for c in chars { b.re.text.push_scalar(c) }
+    let len = b.re.text.len() - at
+    if len == 1 {
+        let byte = b.re.text[at]
+        b.re.text.truncate(at)
+        emit(mut b, .Byte { b: byte })?
+    } else {
+        emit(mut b, .Lit { at: at.to_u32(), len: len.to_u32() })?
+    }
+}
+
+// ---- the easy matcher ------------------------------------------------------
+
+/// `after` is what the rest of the expression can start with.
+priv fn easy(mut b: Builder, t: Tree, n: u32, after: Start) fails { Refused } {
+    match t.nodes[n.to_u64()] {
+        .Empty => {}
+        .Char { c } => literal_text(mut b, [c])?,
+        .Set { set } => { emit(mut b, .Set { set: set })? }
+        .Assert { what } => { emit(mut b, .Assert { what: what })? }
+        .Concat { at, len } => easy_concat(mut b, t, t.kids[at.to_u64()..(at + len).to_u64()], after)?,
+        .Alt { at, len } => {
+            let kids = t.kids[at.to_u64()..(at + len).to_u64()]
+            let id = branch_id(mut b)
+            let head = emit_at(mut b, .Dispatch { table: 0, id: id, cost: 0 })?
+            let bodies: Vec<u32> = []
+            let jumps: Vec<u64> = []
+            for i in 0..kids.len() {
+                bodies.push(here(b))
+                easy(mut b, t, kids[i], after)?
+                if i + 1 < kids.len() { jumps.push(emit_at(mut b, .Jump { to: 0 })?) }
+            }
+            let end = here(b)
+            for j in jumps { patch(mut b, j, end, true) }
+            let table = dispatch_table(mut b, kids, bodies)
+            b.re.code[head] = .Dispatch { table: table, id: id, cost: 0 }
+        }
+        .Group { kid, group } => {
+            emit(mut b, .Save { slot: group * 2 })?
+            easy(mut b, t, kid, after)?
+            emit(mut b, .Save { slot: group * 2 + 1 })?
+        }
+        .Repeat { kid, lo, hi, greedy } => easy_repeat(mut b, t, kid, (lo, hi), greedy, after)?,
+        .Look { .. } | .Atomic { .. } | .Backref { .. } => fail .Unsupported,
+    }
+}
+
+priv fn easy_concat(mut b: Builder, t: Tree, kids: [u32], after: Start) fails { Refused } {
+    let i: u64 = 0
+    while i < kids.len() {
+        let text: Vec<u32> = []
+        let from = i
+        while i < kids.len() && t.nodes[kids[i].to_u64()] is .Char { c } {
+            text.push(c)
+            i += 1
+        }
+        if i > from { literal_text(mut b, text)?; continue }
+        // What follows matters to a repeat only.
+        let next = after
+        let j = kids.len()
+        while j > i + 1 {
+            j -= 1
+            next = then(b.info[kids[j].to_u64()].start, next)
+        }
+        easy(mut b, t, kids[i], next)?
+        i += 1
+    }
+}
+
+priv fn easy_repeat(mut b: Builder, t: Tree, kid: u32, count: (u32, u32), greedy: bool, after: Start) fails { Refused } {
+    let (lo, hi) = count
+    let info = b.info[kid.to_u64()]
+    if greedy && lo <= hi && t.nodes[kid.to_u64()] is .Set { set } {
+        let both = and4(info.start.eats, or4(after.eats, after.skips))
+        if after.sure || (both[0] | both[1] | both[2] | both[3]) == 0 {
+            emit(mut b, .Run { set: set, lo: lo, hi: hi })?
+            return
+        }
+    }
+    // Between two rounds, either another or what follows.
+    let again = Start { sure: after.sure, ..either(info.start, then(info.start, after)) }
+    again = Start { sure: after.sure, ..either(again, after) }
+    if hi != NO_LIMIT {
+        for _ in 0..lo { easy(mut b, t, kid, again)? }
+        let splits: Vec<u64> = []
+        for _ in lo..std.num.max(lo, hi) {
+            splits.push(split_here(mut b)?)
+            easy(mut b, t, kid, again)?
+        }
+        let end = here(b)
+        for s in splits { patch(mut b, s, end, greedy) }
+        return
+    }
+    let empty = info.size == 0
+    if empty { b.re.loops_empty = true }
+    for _ in 1..std.num.max(lo, 1) { easy(mut b, t, kid, again)? }
+    if lo == 0 && !empty {
+        let split = split_here(mut b)?
+        easy(mut b, t, kid, again)?
+        emit(mut b, .Jump { to: split.to_u32() })?
+        let end = here(b)
+        patch(mut b, split, end, greedy)
+        return
+    }
+    // `x+`, or `(x+)?` where `x` may be empty: `x*` would prefer another
+    // empty round to leaving.
+    let skip = if lo == 0 { split_here(mut b)? } else { 0 }
+    let body = here(b)
+    easy(mut b, t, kid, again)?
+    let next = here(b) + 1
+    let id = branch_id(mut b)
+    emit(mut b, if greedy { .Split { first: body, second: next, id: id } } else { .Split { first: next, second: body, id: id } })?
+    if lo == 0 { patch(mut b, skip, next, greedy) }
+}
+
+/// For each next byte, the branches of an alternation that can start with it.
+priv fn dispatch_table(mut b: Builder, kids: [u32], bodies: [u32]) -> u32 {
+    let table = b.re.tables.len()
+    // Where this alternation's lists begin, to share the equal ones.
+    let known: Vec<u32> = []
+    let picked: Vec<u32> = []
+    let word: u64 = 0
+    while word < 5 {
+        for bit in 0..64u64 {
+            if word == 4 && bit > 0 { break }
+            picked.clear()
+            for i in 0..kids.len() {
+                let s = b.info[kids[i].to_u64()].start
+                let takes = if word == 4 { s.at_end } else { ((s.eats[word] | s.skips[word]) >> bit) & 1 == 1 }
+                if takes { picked.push(bodies[i]) }
+            }
+            let list = NONE
+            for k in known { if same_list(b.re.lists, k, picked) { list = k; break } }
+            if list == NONE {
+                list = b.re.lists.len().to_u32()
+                b.re.lists.append_copy(picked)
+                b.re.lists.push(NONE)
+                known.push(list)
+            }
+            b.re.tables.push(list)
+        }
+        word += 1
+    }
+    (table / 257).to_u32()
+}
+
+priv fn same_list(lists: [u32], at: u32, want: [u32]) -> bool {
+    let i = at.to_u64()
+    if i + want.len() >= lists.len() || lists[i + want.len()] != NONE { return false }
+    for k in 0..want.len() { if lists[i + k] != want[k] { return false } }
+    true
+}
+
+// ---- what a failed try costs -----------------------------------------------
+
+priv const UNKNOWN: u32 = 0xFFFFFFFE
+priv const WORKING: u32 = 0xFFFFFFFD
+
+/// The most backtracks the code from `pc` can take before it fails, given that
+/// the next byte is one it cannot start with: every path then ends at or
+/// before the first character it would consume. `NONE` if there is no bound.
+priv fn miss_cost(b: Builder, mut costs: Vec<u32>, pc: u64, depth: u64) -> u32 {
+    if costs[pc] == WORKING || depth > 2000 { return NONE }
+    if costs[pc] != UNKNOWN { return costs[pc] }
+    costs[pc] = WORKING
+    let next = pc + 1
+    let out: u32 = match b.re.code[pc] {
+        .End | .FailLook => 0,
+        .Byte { .. } | .Lit { .. } | .Set { .. } => if b.look[pc] { miss_cost(b, mut costs, next, depth + 1) } else { 0 },
+        .Split { first, second, .. } => {
+            let x = miss_cost(b, mut costs, first.to_u64(), depth + 1)
+            let y = miss_cost(b, mut costs, second.to_u64(), depth + 1)
+            more(more(x, y), 1)
+        }
+        .Repeat { next: end, .. } | .RepeatEmpty { next: end, .. } => {
+            let x = miss_cost(b, mut costs, next, depth + 1)
+            let y = miss_cost(b, mut costs, end.to_u64(), depth + 1)
+            more(more(x, y), 1)
+        }
+        .Jump { to } => miss_cost(b, mut costs, to.to_u64(), depth + 1),
+        .Easy { next: end, .. } => miss_cost(b, mut costs, end.to_u64(), depth + 1),
+        _ => miss_cost(b, mut costs, next, depth + 1),
+    }
+    costs[pc] = out
+    out
+}
+
+priv fn more(a: u32, b: u32) -> u32 {
+    if a == NONE || b == NONE || a.to_u64() + b.to_u64() > 1_000_000 { NONE } else { a + b }
+}

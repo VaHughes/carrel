@@ -1,0 +1,349 @@
+/// Parsing by grammar, a line at a time: syntect's `parser.rs`, with its
+/// quirks. What a rule does to the scopes differs from Sublime Text's own
+/// documentation in places, and syntect is what is followed.
+namespace grammar_engine
+
+/// A context the parser is inside.
+priv struct Level {
+    context: u32,
+    /// Contexts whose rules come first at this level and above it.
+    along: Vec<u32>,
+    /// The groups of the match that got here and its line, when a rule here
+    /// refers to them.
+    groups: Vec<u64>,
+    line: Vec<u8>,
+}
+
+/// Where the parser stands between lines.
+pub struct State {
+    priv stack: Vec<Level>,
+    priv first_line: bool,
+    /// Stack heights below which `along` no longer applies.
+    priv floors: Vec<u64>,
+}
+
+/// No context may push past this height.
+priv const MAX_STACK_LEVELS: u64 = 100
+
+/// The start of a text in language `language`.
+pub fn State.new(g: Grammars, language: u32) -> State {
+    let start = Level { context: g.languages[language.to_u64()].start, along: [], groups: [], line: [] }
+    let stack: Vec<Level> = []
+    stack.push(move start)
+    State { stack: move stack, first_line: true, floors: [] }
+}
+
+/// The rule that won, and where in `Grammars.regions` its groups are.
+@derive(Copy)
+priv struct Best { rule: u32, spot: u64, along: bool, loops: bool }
+
+/// Parses `line`, which should end in its `\n`, adding to `ops`. False if the
+/// parser has lost its place: a rule popped the last context.
+pub fn Grammars.parse_line(mut g: Grammars, mut st: State, text: str, mut ops: Vec<Op>) -> bool {
+    let line: [u8] = text
+    if st.stack.len() == 0 { return false }
+    if st.first_line {
+        let c = st.stack[st.stack.len() - 1].context
+        need(mut g, c)
+        let content = g.contexts[c.to_u64()].content
+        if content.len > 0 { ops.push(Op { at: 0, change: .Push { scope: g.numbers[content.at.to_u64()] } }) }
+        st.first_line = false
+    }
+    if g.line == std.u32.MAX {
+        for i in 0..g.tried.len() { g.tried[i] = 0 }
+        g.line = 0
+    }
+    g.line += 1
+    g.regions.clear()
+    let start: u64 = 0
+    // Where a push consumed nothing, and the height it led to: a pop there
+    // that consumes nothing either would go round for ever.
+    let pushed_at: u64 = 0
+    let pushed_to: u64 = 0
+    while true {
+        let height = st.stack.len()
+        if height == 0 { return false }
+        while st.floors.len() > 0 && st.floors[st.floors.len() - 1] >= height { st.floors.truncate(st.floors.len() - 1) }
+        let watch = pushed_at == start && pushed_to == height
+        let .Some(best) = best_match(mut g, st, line, start, watch) else { return true }
+        if best.loops {
+            let next = if start < line.len() { start + char_len(line[start]) } else { start }
+            if next >= line.len() { return true }
+            start = next
+            continue
+        }
+        let end = g.regions[best.spot + 2]
+        if end <= start && g.rules[best.rule.to_u64()].move_by == .Push {
+            pushed_at = end
+            pushed_to = height + 1
+        }
+        start = end
+        if best.along { st.floors.push(height) }
+        run_rule(mut g, mut st, line, best, mut ops)
+    }
+    true
+}
+
+/// The earliest match at or after `start`, and of those the first in order.
+priv fn best_match(mut g: Grammars, st: State, line: [u8], start: u64, watch: bool) -> Option<Best> {
+    let height = st.stack.len()
+    let floor = if st.floors.len() > 0 { st.floors[st.floors.len() - 1] } else { 0 }
+    let top = st.stack[height - 1].context
+    need(mut g, top)
+    let first = NOWHERE
+    let best: Option<Best> = .None
+    // `with_prototype` contexts from the bottom up, then this context's own
+    // prototype, then the context.
+    for level in floor..height {
+        for c in st.stack[level].along {
+            if try_context(mut g, c, .Some(level), st, line, start, watch, true, mut first, mut best) { return best }
+        }
+    }
+    let prototype = g.contexts[top.to_u64()].prototype
+    if prototype != NONE {
+        if try_context(mut g, prototype, .None, st, line, start, watch, false, mut first, mut best) { return best }
+    }
+    let _ = try_context(mut g, top, .Some(height - 1), st, line, start, watch, false, mut first, mut best)
+    best
+}
+
+/// Tries context `c`'s rules. True if the search is over.
+priv fn try_context(mut g: Grammars, c: u32, held: Option<u64>, st: State, line: [u8], start: u64, watch: bool, along: bool, mut first: u64, mut best: Option<Best>) -> bool {
+    if !g.flat[c.to_u64()] { flatten(mut g, c) }
+    for i in 0..g.rules_of[c.to_u64()].len() {
+        let rule = g.rules_of[c.to_u64()][i]
+        let spot = if g.tried[rule.to_u64()] == g.line {
+            let f = g.found[rule.to_u64()]
+            if f == NONE { continue }
+            if g.regions[f.to_u64() + 1] >= start { f.to_u64() } else { search(mut g, rule, held, st, line, start) }
+        } else { search(mut g, rule, held, st, line, start) }
+        if spot == NOWHERE { continue }
+        let from = g.regions[spot + 1]
+        let loops_now = best is .Some(b) && b.loops
+        if from < first || (from == first && loops_now) {
+            first = from
+            let by = g.rules[rule.to_u64()].move_by
+            let loops = watch && g.regions[spot + 2] <= start && by == .Pop
+            if by == .Push && st.stack.len() >= MAX_STACK_LEVELS {
+                best = .None
+                return true
+            }
+            best = .Some(Best { rule: rule, spot: spot, along: along, loops: loops })
+            if from == start && !loops { return true }
+        }
+    }
+    false
+}
+
+/// Searches the line for `rule`'s expression. Answers where in `regions` the
+/// groups are: their number, then each one's start and end.
+priv fn search(mut g: Grammars, rule: u32, held: Option<u64>, st: State, line: [u8], start: u64) -> u64 {
+    let r = g.rules[rule.to_u64()]
+    let from_level = if held is .Some(level) { r.refers && st.stack[level].groups.len() > 0 } else { false }
+    let matched = if from_level {
+        let level = held ?? 0
+        let source = fill_in(g.sources[r.regex.to_u64()], st.stack[level].groups, st.stack[level].line)
+        let i = filled_regex(mut g, move source)
+        match g.filled[i].1 {
+            .Ready { re } => find(re, g.classes.sets, line, start, mut g.work),
+            _ => false,
+        }
+    } else {
+        let i = r.regex.to_u64()
+        if g.compiled[i] is .Waiting { g.compiled[i] = compiled(mut g.classes, g.sources[i]) }
+        match g.compiled[i] {
+            .Ready { re } => find(re, g.classes.sets, line, start, mut g.work),
+            _ => false,
+        }
+    }
+    if !matched {
+        if !from_level {
+            g.tried[rule.to_u64()] = g.line
+            g.found[rule.to_u64()] = NONE
+        }
+        return NOWHERE
+    }
+    // A rule that would do nothing did not match.
+    let does = match r.move_by {
+        .None => g.work.caps[0] != g.work.caps[1],
+        .Push => st.stack.len() < MAX_STACK_LEVELS,
+        _ => true,
+    }
+    if !does { return NOWHERE }
+    let spot = g.regions.len()
+    g.regions.push(g.work.caps.len() / 2)
+    g.regions.append_copy(g.work.caps)
+    if !from_level {
+        g.tried[rule.to_u64()] = g.line
+        g.found[rule.to_u64()] = spot.to_u32()
+    }
+    spot
+}
+
+priv fn compiled(mut classes: Classes, source: str) -> Compiled {
+    match try compile_regex(mut classes, source) {
+        .Ok(re) => .Ready { re: re },
+        .Err(_) => .Bad,
+    }
+}
+
+/// `source` with each `\1` replaced by what group 1 held, escaped.
+priv fn fill_in(source: str, groups: [u64], line: [u8]) -> str {
+    let text: [u8] = source
+    let out = Vec.with_capacity<u8>(text.len() + 16)
+    let escaped = false
+    for b in text {
+        if escaped && std.text.is_ascii_digit(b) {
+            let i = (b - '0').to_u64() * 2
+            if i + 1 < groups.len() && groups[i] != NOWHERE {
+                for x in line[groups[i]..groups[i + 1]] {
+                    if is_special(x.to_u32()) { out.push('\\') }
+                    out.push(x)
+                }
+            }
+        } else if escaped {
+            out.push('\\')
+            out.push(b)
+        } else if b != '\\' { out.push(b) }
+        escaped = b == '\\' && !escaped
+    }
+    if escaped { out.push('\\') }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// Compiled expressions with groups filled in that are kept at once.
+priv const MAX_FILLED: u64 = 64
+
+priv fn filled_regex(mut g: Grammars, move source: str) -> u64 {
+    for i in 0..g.filled.len() { if g.filled[i].0 == source { return i } }
+    if g.filled.len() >= MAX_FILLED { g.filled.clear() }
+    let re = compiled(mut g.classes, source)
+    g.filled.push((move source, move re))
+    g.filled.len() - 1
+}
+
+/// Emits what the winning rule does to the scopes, then moves.
+priv fn run_rule(mut g: Grammars, mut st: State, line: [u8], best: Best, mut ops: Vec<Op>) {
+    let r = g.rules[best.rule.to_u64()]
+    let from = g.regions[best.spot + 1].to_u32()
+    let to = g.regions[best.spot + 2].to_u32()
+    for i in 0..r.to.len { need(mut g, g.numbers[(r.to.at + i).to_u64()]) }
+    let here = g.contexts[st.stack[st.stack.len() - 1].context.to_u64()]
+    meta_before(g, r, here, from, mut ops)
+    push_scopes(g, r.scopes, from, mut ops)
+    if r.captures.len > 0 { capture_ops(g, r, best.spot, mut ops) }
+    if r.scopes.len > 0 { ops.push(Op { at: to, change: .Pop { count: r.scopes.len } }) }
+    meta_after(g, r, here, to, mut ops)
+    if r.move_by == .None { return }
+    let kept: Vec<u32> = []
+    if r.move_by != .Push {
+        if (try st.stack.pop()).ok() is .Some(old) {
+            // Set keeps the `with_prototype`s until the level is popped.
+            if r.move_by == .Set { kept = old.along.clone() }
+        }
+        if r.move_by == .Pop { return }
+    }
+    for i in 0..r.to.len {
+        let c = g.numbers[(r.to.at + i).to_u64()]
+        let along = std.mem.take(mut kept)
+        if i + 1 == r.to.len && r.along != NONE { along.push(r.along) }
+        let refers = g.contexts[c.to_u64()].refers
+        for a in along {
+            need(mut g, a)
+            refers = refers || g.contexts[a.to_u64()].refers
+        }
+        let level = Level { context: c, along: move along, groups: [], line: [] }
+        if refers {
+            let n = g.regions[best.spot]
+            level.groups = g.regions.view_of()[best.spot + 1..best.spot + 1 + n * 2].to_vec()
+            level.line = line.to_vec()
+        }
+        st.stack.push(move level)
+    }
+}
+
+priv fn push_scopes(g: Grammars, l: List, at: u32, mut ops: Vec<Op>) {
+    for i in l.at..l.at + l.len { ops.push(Op { at: at, change: .Push { scope: g.numbers[i.to_u64()] } }) }
+}
+
+/// Captures' scopes, outer before inner, each closed before any other opens
+/// at the same place. Groups may be listed in any order.
+priv fn capture_ops(g: Grammars, r: Rule, spot: u64, mut ops: Vec<Op>) {
+    let n = g.regions[spot]
+    let from = ops.len()
+    // The second key of each op past `from`: opening, minus the length.
+    let keys: Vec<i64> = []
+    for c in r.captures.at..r.captures.at + r.captures.len {
+        let (group, scopes) = g.captures[c.to_u64()]
+        if group.to_u64() >= n { continue }
+        let start = g.regions[spot + 1 + group.to_u64() * 2]
+        let end = g.regions[spot + 2 + group.to_u64() * 2]
+        if start == NOWHERE || start == end { continue }
+        for i in scopes.at..scopes.at + scopes.len {
+            sorted_in(mut ops, mut keys, from, Op { at: start.to_u32(), change: .Push { scope: g.numbers[i.to_u64()] } }, 0i64 - (end - start).to_i64())
+        }
+        sorted_in(mut ops, mut keys, from, Op { at: end.to_u32(), change: .Pop { count: scopes.len } }, std.i64.MIN)
+    }
+}
+
+/// Puts `op` after every op it does not come before.
+priv fn sorted_in(mut ops: Vec<Op>, mut keys: Vec<i64>, from: u64, op: Op, key: i64) {
+    ops.push(op)
+    keys.push(key)
+    let i = keys.len() - 1
+    while i > 0 {
+        let before = ops[from + i - 1]
+        if before.at < op.at || (before.at == op.at && keys[i - 1] <= key) { break }
+        ops[from + i] = before
+        keys[i] = keys[i - 1]
+        i -= 1
+    }
+    ops[from + i] = op
+    keys[i] = key
+}
+
+/// The contexts' own scopes, as the match begins.
+priv fn meta_before(g: Grammars, r: Rule, here: Context, at: u32, mut ops: Vec<Op>) {
+    match r.move_by {
+        .None => {}
+        .Pop => { if here.content.len > 0 { ops.push(Op { at: at, change: .Pop { count: here.content.len } }) } }
+        .Push | .Set => {
+            if r.move_by == .Set && here.clear != NONE { ops.push(Op { at: at, change: .Restore }) }
+            for i in r.to.at..r.to.at + r.to.len {
+                let c = g.contexts[g.numbers[i.to_u64()].to_u64()]
+                if r.move_by == .Push && c.clear != NONE { ops.push(Op { at: at, change: .Clear { count: c.clear } }) }
+                push_scopes(g, c.meta, at, mut ops)
+            }
+        }
+    }
+}
+
+/// And as it ends.
+priv fn meta_after(g: Grammars, r: Rule, here: Context, at: u32, mut ops: Vec<Op>) {
+    match r.move_by {
+        .None => {}
+        .Pop => {
+            if here.meta.len > 0 { ops.push(Op { at: at, change: .Pop { count: here.meta.len } }) }
+            if here.clear != NONE { ops.push(Op { at: at, change: .Restore }) }
+        }
+        .Push | .Set => {
+            let set = r.move_by == .Set
+            let again = set && (here.meta.len > 0 || here.content.len > 0)
+            let count: u32 = if set { here.meta.len + here.content.len } else { 0 }
+            for i in r.to.at..r.to.at + r.to.len {
+                let c = g.contexts[g.numbers[i.to_u64()].to_u64()]
+                again = again || c.content.len > 0 || (set && c.clear != NONE)
+                count += c.meta.len
+            }
+            if !again { return }
+            // Take off what `meta_before` put on, to put it back in order.
+            if count > 0 { ops.push(Op { at: at, change: .Pop { count: count } }) }
+            for i in r.to.at..r.to.at + r.to.len {
+                let c = g.contexts[g.numbers[i.to_u64()].to_u64()]
+                if set && c.clear != NONE { ops.push(Op { at: at, change: .Clear { count: c.clear } }) }
+                push_scopes(g, c.meta, at, mut ops)
+                push_scopes(g, c.content, at, mut ops)
+            }
+        }
+    }
+}

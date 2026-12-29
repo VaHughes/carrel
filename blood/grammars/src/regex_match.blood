@@ -1,0 +1,497 @@
+/// Running compiled expressions. `run_hard` is fancy-regex's `vm.rs`: a
+/// backtracking machine that gives up after `BACKTRACK_LIMIT` steps back, which
+/// syntect takes for no match. `run_easy` stands in for regex-automata: the
+/// same leftmost, first-choice matches, in time linear in the text, because
+/// once a search has run long it remembers every state it has been in.
+namespace grammar_engine
+
+/// fancy-regex's default.
+priv const BACKTRACK_LIMIT: u64 = 1_000_000
+priv const MAX_STACK: u64 = 1_000_000
+/// Branches an easy search takes before it starts to remember them.
+priv const REMEMBER_AFTER: u64 = 4096
+
+/// No position: a group that took no part, or a failed match.
+priv const NOWHERE: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Set in a stacked `pc` that is an index into `Regex.lists` instead.
+priv const LIST: u32 = 0x80000000
+/// A stacked change to a capture, to undo.
+priv const UNDO: u32 = 0xFFFFFFFF
+
+@derive(Copy)
+priv struct Branch { pc: u32, saved: u32, at: u64 }
+@derive(Copy)
+priv struct Saved { slot: u32, value: u64 }
+@derive(Copy)
+priv struct Frame { pc: u32, slot: u32, at: u64 }
+
+/// The buffers matching uses, kept from one search to the next. After a match
+/// `caps` holds where each group starts and ends.
+priv struct Work {
+    caps: Vec<u64>,
+    // The hard machine: its slots, the branches to go back to, and for each
+    // branch the slots changed since.
+    slots: Vec<u64>,
+    /// Slots the expression itself has; the next one holds the stack pointer
+    /// of the atomic groups' stack, which stands above it.
+    fixed: u64,
+    stack: Vec<Branch>,
+    old: Vec<Saved>,
+    saved: u32,
+    used: u64,
+    // The easy matcher.
+    groups: Vec<u64>,
+    frames: Vec<Frame>,
+    taken: u64,
+    remember: bool,
+    seen: Vec<u64>,
+    touched: Vec<u64>,
+}
+
+priv fn new_work() -> Work {
+    Work {
+        caps: [], slots: [], fixed: 0, stack: [], old: [], saved: 0, used: 0,
+        groups: [], frames: [], taken: 0, remember: false, seen: [], touched: [],
+    }
+}
+
+/// The first match at or after `from`, into `w.caps`.
+priv fn find(re: Regex, sets: [CharSet], s: [u8], from: u64, mut w: Work) -> bool {
+    if !re.hard { return find_easy(re, sets, s, from, mut w) }
+    if find_hard(re, sets, s, from, false, mut w) is .Some(found) { return found }
+    // The estimate passed the limit. Count again, exactly.
+    find_hard(re, sets, s, from, true, mut w) ?? false
+}
+
+/// The next place at or after `at` where a match could start.
+@inline
+priv fn next_start(re: Regex, s: [u8], from: u64) -> u64 {
+    let at = from
+    while at < s.len() {
+        if has4(re.first, s[at]) { return at }
+        at += 1
+    }
+    if re.first_at_end { at } else { NOWHERE }
+}
+
+@inline
+priv fn after_char(s: [u8], at: u64) -> u64 {
+    let i = at + 1
+    while i < s.len() && s[i] & 0xC0 == 0x80 { i += 1 }
+    i
+}
+
+priv fn fill(mut v: Vec<u64>, n: u64) {
+    v.clear()
+    for _ in 0..n { v.push(NOWHERE) }
+}
+
+// ---- easy --------------------------------------------------------------
+
+priv fn find_easy(re: Regex, sets: [CharSet], s: [u8], from: u64, mut w: Work) -> bool {
+    forget(re, mut w)
+    let at = next_start(re, s, from)
+    while at != NOWHERE {
+        fill(mut w.groups, re.groups.to_u64() * 2)
+        if run_easy(re, sets, s, 0, at, mut w) != NOWHERE {
+            std.mem.swap(mut w.caps, mut w.groups)
+            return true
+        }
+        if at >= s.len() { return false }
+        at = next_start(re, s, after_char(s, at))
+    }
+    false
+}
+
+priv fn forget(re: Regex, mut w: Work) {
+    for i in w.touched { w.seen[i] = 0 }
+    w.touched.clear()
+    w.taken = 0
+    w.remember = re.loops_empty
+}
+
+/// Whether this branch is new at `at`: a state that failed once fails again.
+priv fn first_visit(re: Regex, id: u32, at: u64, len: u64, mut w: Work) -> bool {
+    let bit = id.to_u64() * (len + 1) + at
+    let word = bit / 64
+    while w.seen.len() <= word { w.seen.push(0) }
+    let old = w.seen[word]
+    let mask = 1u64 << (bit % 64)
+    if old & mask != 0 { return false }
+    if old == 0 { w.touched.push(word) }
+    w.seen[word] = old | mask
+    true
+}
+
+/// Runs the easy code at `start` on the text at `from`. Answers where the
+/// match ends, with its groups in `w.groups`, or `NOWHERE`.
+priv fn run_easy(re: Regex, sets: [CharSet], s: [u8], start: u32, from: u64, mut w: Work) -> u64 {
+    let code = re.code.view_of()
+    let pc = start
+    let at = from
+    w.frames.clear()
+    while true {
+        let ok = true
+        match code[pc.to_u64()] {
+            .Byte { b } => {
+                if at < s.len() && s[at] == b { at += 1; pc += 1 } else { ok = false }
+            }
+            .Lit { at: t, len } => {
+                if literal_at(re.text, t, len, s, at) { at += len.to_u64(); pc += 1 } else { ok = false }
+            }
+            .Set { set } => {
+                let n = set_at(sets[set.to_u64()], s, at)
+                if n > 0 { at += n; pc += 1 } else { ok = false }
+            }
+            .Run { set, lo, hi } => {
+                let end = run_of(sets[set.to_u64()], s, at, lo, hi)
+                if end != NOWHERE { at = end; pc += 1 } else { ok = false }
+            }
+            .Assert { what } => { if holds(what, sets, s, at) { pc += 1 } else { ok = false } }
+            .Split { first, second, id } => {
+                w.taken += 1
+                if w.remember && !first_visit(re, id, at, s.len(), mut w) { ok = false } else {
+                    w.frames.push(Frame { pc: second, slot: 0, at: at })
+                    pc = first
+                }
+            }
+            .Dispatch { table, id, .. } => {
+                w.taken += 1
+                if w.remember && !first_visit(re, id, at, s.len(), mut w) { ok = false } else {
+                    let list = branch_list(re, table, s, at)
+                    let to = re.lists[list.to_u64()]
+                    if to == NONE { ok = false } else {
+                        if re.lists[list.to_u64() + 1] != NONE { w.frames.push(Frame { pc: LIST | (list + 1), slot: 0, at: at }) }
+                        pc = to
+                    }
+                }
+            }
+            .Jump { to } => { pc = to }
+            .Save { slot } => {
+                if slot.to_u64() < w.groups.len() {
+                    if w.frames.len() > 0 { w.frames.push(Frame { pc: UNDO, slot: slot, at: w.groups[slot.to_u64()] }) }
+                    w.groups[slot.to_u64()] = at
+                }
+                pc += 1
+            }
+            .Nop => { pc += 1 }
+            _ => return at,
+        }
+        if w.taken > REMEMBER_AFTER && !w.remember {
+            // Start this try over, remembering. What was undone on the way
+            // here is not, so clear the groups.
+            w.remember = true
+            w.frames.clear()
+            for i in 0..w.groups.len() { w.groups[i] = NOWHERE }
+            pc = start
+            at = from
+            continue
+        }
+        while !ok {
+            let n = w.frames.len()
+            if n == 0 { return NOWHERE }
+            let f = w.frames[n - 1]
+            if f.pc == UNDO {
+                w.groups[f.slot.to_u64()] = f.at
+                w.frames.truncate(n - 1)
+                continue
+            }
+            at = f.at
+            if f.pc & LIST == 0 {
+                pc = f.pc
+                w.frames.truncate(n - 1)
+            } else {
+                let i = (f.pc ^ LIST).to_u64()
+                pc = re.lists[i]
+                if re.lists[i + 1] == NONE { w.frames.truncate(n - 1) } else { w.frames[n - 1].pc = f.pc + 1 }
+            }
+            ok = true
+        }
+    }
+    NOWHERE
+}
+
+@inline
+priv fn branch_list(re: Regex, table: u32, s: [u8], at: u64) -> u32 {
+    re.tables[table.to_u64() * 257 + (if at < s.len() { s[at].to_u64() } else { 256 })]
+}
+
+priv fn literal_at(text: [u8], from: u32, len: u32, s: [u8], at: u64) -> bool {
+    let n = len.to_u64()
+    if at + n > s.len() { return false }
+    let t = from.to_u64()
+    for i in 0..n { if s[at + i] != text[t + i] { return false } }
+    true
+}
+
+/// The length of the character at `at` if the class has it, or 0.
+@inline
+priv fn set_at(set: CharSet, s: [u8], at: u64) -> u64 {
+    if at >= s.len() { return 0 }
+    let b = s[at]
+    if b < 64 { return (set.low >> b.to_u64()) & 1 }
+    if b < 128 { return (set.high >> (b - 64).to_u64()) & 1 }
+    let (c, n) = wide_char_at(s, at)
+    if in_rest(set, c) { n } else { 0 }
+}
+
+priv fn run_of(set: CharSet, s: [u8], from: u64, lo: u32, hi: u32) -> u64 {
+    let at = from
+    let n: u32 = 0
+    while n < hi {
+        let step = set_at(set, s, at)
+        if step == 0 { break }
+        at += step
+        n += 1
+    }
+    if n < lo { NOWHERE } else { at }
+}
+
+priv fn holds(what: Assertion, sets: [CharSet], s: [u8], at: u64) -> bool {
+    match what {
+        .StartText => at == 0,
+        .EndText => at == s.len(),
+        .StartLine => at == 0 || s[at - 1] == '\n',
+        .EndLine => at == s.len() || s[at] == '\n',
+        .Boundary => boundary(sets[WORD.to_u64()], s, at),
+        .NotBoundary => !boundary(sets[WORD.to_u64()], s, at),
+    }
+}
+
+priv fn boundary(word: CharSet, s: [u8], at: u64) -> bool {
+    let before = at > 0 && set_at(word, s, if s[at - 1] < 0x80 { at - 1 } else { char_before(s, at) }) > 0
+    before != (set_at(word, s, at) > 0)
+}
+
+// ---- hard --------------------------------------------------------------
+
+/// `.None` once `w.used`, the steps back, passes the limit. Unless `exact`,
+/// that is an estimate no lower than fancy-regex's count, since places and
+/// branches that cannot match are skipped and charged at their worst.
+priv fn find_hard(re: Regex, sets: [CharSet], s: [u8], from: u64, exact: bool, mut w: Work) -> Option<bool> {
+    w.used = 0
+    let skip = !exact && re.miss != NONE
+    let at = from
+    while true {
+        if skip && !re.anchored {
+            let next = next_start(re, s, at)
+            let passed = (if next == NOWHERE { s.len() } else { next }) - at
+            w.used += passed * (re.miss.to_u64() + 1)
+            if w.used > BACKTRACK_LIMIT { return .None }
+            if next == NOWHERE { return .Some(false) }
+            at = next
+        }
+        let .Some(found) = run_hard(re, sets, s, at, exact, mut w) else { return .None }
+        if found { return .Some(true) }
+        if re.anchored { return .Some(false) }
+        w.used += 1
+        if w.used > BACKTRACK_LIMIT { return .None }
+        if at >= s.len() { return .Some(false) }
+        at = after_char(s, at)
+    }
+    .None
+}
+
+priv fn save(mut w: Work, slot: u64, value: u64) {
+    let n = w.old.len()
+    let i = n - w.saved.to_u64()
+    while i < n {
+        if w.old[i].slot.to_u64() == slot { w.slots[slot] = value; return }
+        i += 1
+    }
+    w.old.push(Saved { slot: slot.to_u32(), value: w.slots[slot] })
+    w.saved += 1
+    w.slots[slot] = value
+}
+
+priv fn push_branch(mut w: Work, pc: u32, at: u64) -> bool {
+    if w.stack.len() >= MAX_STACK { return false }
+    w.stack.push(Branch { pc: pc, saved: w.saved, at: at })
+    w.saved = 0
+    true
+}
+
+priv fn pop_branch(mut w: Work) -> Branch {
+    let n = w.old.len()
+    for _ in 0..w.saved {
+        n -= 1
+        let o = w.old[n]
+        w.slots[o.slot.to_u64()] = o.value
+    }
+    w.old.truncate(n)
+    let top = w.stack[w.stack.len() - 1]
+    w.stack.truncate(w.stack.len() - 1)
+    w.saved = top.saved
+    top
+}
+
+/// Drops the branches above the first `count`, keeping the slots as they are
+/// and, for each slot, the oldest value to go back to.
+priv fn cut(mut w: Work, count: u64) {
+    if w.stack.len() == count { return }
+    let end = w.old.len() - w.saved.to_u64()
+    for i in count + 1..w.stack.len() { end -= w.stack[i].saved.to_u64() }
+    let start = end - w.stack[count].saved.to_u64()
+    let kept = end
+    for i in end..w.old.len() {
+        let o = w.old[i]
+        let known = false
+        for k in start..kept { if w.old[k].slot == o.slot { known = true; break } }
+        if !known {
+            w.old[kept] = o
+            kept += 1
+        }
+    }
+    w.stack.truncate(count)
+    w.old.truncate(kept)
+    w.saved = (kept - start).to_u32()
+}
+
+/// One try at `from`. `.None` means the limit was passed.
+priv fn run_hard(re: Regex, sets: [CharSet], s: [u8], from: u64, exact: bool, mut w: Work) -> Option<bool> {
+    let code = re.code.view_of()
+    fill(mut w.slots, re.slots.to_u64())
+    w.fixed = re.slots.to_u64()
+    w.slots.push(w.fixed + 1)
+    w.stack.clear()
+    w.old.clear()
+    w.saved = 0
+    let pc: u32 = 0
+    let at = from
+    while true {
+        let ok = true
+        match code[pc.to_u64()] {
+            .End => {
+                w.caps.clear()
+                for i in 0..re.groups.to_u64() * 2 { w.caps.push(w.slots[i]) }
+                return .Some(true)
+            }
+            .Byte { b } => {
+                if at < s.len() && s[at] == b { at += 1; pc += 1 } else { ok = false }
+            }
+            .Lit { at: t, len } => {
+                if literal_at(re.text, t, len, s, at) { at += len.to_u64(); pc += 1 } else { ok = false }
+            }
+            .Set { set } => {
+                let n = set_at(sets[set.to_u64()], s, at)
+                if n > 0 { at += n; pc += 1 } else { ok = false }
+            }
+            .Run { set, lo, hi } => {
+                let end = run_of(sets[set.to_u64()], s, at, lo, hi)
+                if end != NOWHERE { at = end; pc += 1 } else { ok = false }
+            }
+            .Assert { what } => { if holds(what, sets, s, at) { pc += 1 } else { ok = false } }
+            .Split { first, second, .. } => {
+                if !push_branch(mut w, second, at) { return .None }
+                pc = first
+            }
+            .Dispatch { table, cost, .. } => {
+                if exact { pc += 1 } else {
+                    w.used += cost.to_u64()
+                    let list = branch_list(re, table, s, at)
+                    let to = re.lists[list.to_u64()]
+                    if to == NONE { ok = false } else {
+                        if re.lists[list.to_u64() + 1] != NONE && !push_branch(mut w, LIST | (list + 1), at) { return .None }
+                        pc = to
+                    }
+                }
+            }
+            .Jump { to } => { pc = to }
+            .Save { slot } => { save(mut w, slot.to_u64(), at); pc += 1 }
+            .SaveZero { slot } => { save(mut w, slot.to_u64(), 0); pc += 1 }
+            .Restore { slot } => { at = w.slots[slot.to_u64()]; pc += 1 }
+            .Repeat { lo, hi, next, slot, greedy } => {
+                let n = w.slots[slot.to_u64()]
+                if n == hi.to_u64() { pc = next } else {
+                    save(mut w, slot.to_u64(), n + 1)
+                    pc += 1
+                    if n >= lo.to_u64() {
+                        if !push_branch(mut w, if greedy { next } else { pc }, at) { return .None }
+                        if !greedy { pc = next }
+                    }
+                }
+            }
+            .RepeatEmpty { lo, next, slot, greedy } => {
+                let n = w.slots[slot.to_u64()]
+                // A round that matched nothing: go on.
+                if n > 0 && w.slots[slot.to_u64() + 1] == at { pc = next } else {
+                    save(mut w, slot.to_u64(), n + 1)
+                    pc += 1
+                    if n >= lo.to_u64() {
+                        save(mut w, slot.to_u64() + 1, at)
+                        if !push_branch(mut w, if greedy { next } else { pc }, at) { return .None }
+                        if !greedy { pc = next }
+                    }
+                }
+            }
+            .Back { chars } => {
+                pc += 1
+                for _ in 0..chars {
+                    if at == 0 { ok = false; break }
+                    at = char_before(s, at)
+                }
+            }
+            .FailLook => {
+                // The part a negative look-around forbids has matched. Drop
+                // its branches, and the one that would have gone on.
+                while pop_branch(mut w).pc != pc + 1 {}
+                ok = false
+            }
+            .Backref { slot, .. } => {
+                let (lo, hi) = (w.slots[slot.to_u64()], w.slots[slot.to_u64() + 1])
+                if lo == NOWHERE || hi == NOWHERE || at + (hi - lo) > s.len() || s[lo..hi] != s[at..at + (hi - lo)] { ok = false } else {
+                    at += hi - lo
+                    pc += 1
+                }
+            }
+            .BeginAtomic => {
+                let top = w.fixed
+                let sp = w.slots[top]
+                let depth = w.stack.len()
+                if w.slots.len() == sp { w.slots.push(depth) } else { save(mut w, sp, depth) }
+                save(mut w, top, sp + 1)
+                pc += 1
+            }
+            .EndAtomic => {
+                let top = w.fixed
+                let sp = w.slots[top] - 1
+                let depth = w.slots[sp]
+                save(mut w, top, sp)
+                cut(mut w, depth)
+                pc += 1
+            }
+            .Easy { next, group, groups } => {
+                forget(re, mut w)
+                fill(mut w.groups, if groups > 0 { re.groups.to_u64() * 2 } else { 0 })
+                let end = run_easy(re, sets, s, pc + 1, at, mut w)
+                if end == NOWHERE { ok = false } else {
+                    for i in group * 2..(group + groups) * 2 {
+                        let v = w.groups[i.to_u64()]
+                        save(mut w, i.to_u64(), v)
+                    }
+                    at = end
+                    pc = next
+                }
+            }
+            .Nop => { pc += 1 }
+        }
+        if !ok {
+            let n = w.stack.len()
+            if n == 0 { return .Some(false) }
+            w.used += 1
+            if w.used > BACKTRACK_LIMIT { return .None }
+            let top = w.stack[n - 1]
+            at = top.at
+            if top.pc & LIST == 0 {
+                pc = pop_branch(mut w).pc
+            } else {
+                let i = (top.pc ^ LIST).to_u64()
+                let _ = pop_branch(mut w)
+                pc = re.lists[i]
+                if re.lists[i + 1] != NONE && !push_branch(mut w, top.pc + 1, at) { return .None }
+            }
+        }
+    }
+    .None
+}

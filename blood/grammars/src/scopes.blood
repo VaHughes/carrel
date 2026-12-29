@@ -1,0 +1,43 @@
+/// What parsing a line answers: changes to a stack of scopes.
+namespace grammar_engine
+
+@derive(Copy, Eq, Show)
+pub enum Change {
+    Push { scope: u32 },
+    Pop { count: u32 },
+    /// Set aside the top `count` scopes, or all of them for 0.
+    Clear { count: u32 },
+    /// Put back what the last `Clear` set aside.
+    Restore,
+}
+
+/// A change, and the byte of the line it happens at.
+@derive(Copy, Eq, Show)
+pub struct Op { pub at: u32, pub change: Change }
+
+/// The scopes at one place, outermost first.
+pub struct ScopeStack { pub scopes: Vec<u32>, priv cleared: Vec<Vec<u32>> }
+
+pub fn ScopeStack.new() -> ScopeStack { ScopeStack { scopes: [], cleared: [] } }
+
+/// False for a `Restore` with nothing to put back, which changes nothing.
+pub fn ScopeStack.apply(mut s: ScopeStack, change: Change) -> bool {
+    match change {
+        .Push { scope } => s.scopes.push(scope),
+        .Pop { count } => {
+            let n = s.scopes.len()
+            s.scopes.truncate(n - std.num.min(count.to_u64(), n))
+        }
+        .Clear { count } => {
+            let n = s.scopes.len()
+            let keep = if count == 0 { 0 } else { n - std.num.min(count.to_u64(), n) }
+            s.cleared.push(s.scopes.view_of()[keep..].to_vec())
+            s.scopes.truncate(keep)
+        }
+        .Restore => {
+            let .Some(back) = (try s.cleared.pop()).ok() else { return false }
+            s.scopes.append_copy(back)
+        }
+    }
+    true
+}

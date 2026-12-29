@@ -1,0 +1,390 @@
+/// Character classes: the `[..]` syntax and tables of the `regex-syntax`
+/// crate, which is what fancy-regex hands every class to. Sets nest, take
+/// `&&`, `--` and `~~`, and fold case before they negate.
+namespace grammar_engine
+
+/// An expression this engine will not run. syntect would panic on a bad one;
+/// here its rule never matches.
+@derive(Copy, Eq, Show)
+pub enum Refused { Syntax, Unsupported, TooBig }
+
+/// An inclusive range of characters. A set is a list of them, sorted, with a
+/// gap between any two.
+@derive(Copy, Eq, Show)
+priv struct Range { from: u32, to: u32 }
+
+/// A finished class: ASCII as a bitmap, the rest as ranges.
+@derive(Eq)
+priv struct CharSet { low: u64, high: u64, rest: Vec<Range> }
+
+priv const LAST_CHAR: u32 = 0x10FFFF
+
+/// Every class the loaded expressions use, each kept once, and the Unicode
+/// tables behind them. Class 0 is `\w`, which `\b` asks about.
+priv struct Classes {
+    sets: Vec<CharSet>,
+    named: Vec<(str, Vec<Range>)>,
+    /// `(character, one it folds to)`, sorted.
+    folds: Vec<(u32, u32)>,
+}
+
+priv const WORD: u32 = 0
+/// Everything but a line feed: `.`
+priv const NOT_NL: u32 = 1
+priv const ANY_CHAR: u32 = 2
+
+priv fn new_classes() -> Classes {
+    let data = inflated(UNICODE)
+    let r = Reader { data: data, at: 0 }
+    let named: Vec<(str, Vec<Range>)> = []
+    for _ in 0..read_num(mut r) {
+        let name = read_text(mut r)
+        let ranges: Vec<Range> = []
+        let last: u32 = 0
+        for _ in 0..read_num(mut r) {
+            let from = last + read_num(mut r).to_u32()
+            last = from + read_num(mut r).to_u32()
+            ranges.push(Range { from: from, to: last })
+        }
+        named.push((move name, move ranges))
+    }
+    let folds: Vec<(u32, u32)> = []
+    let last: u32 = 0
+    for _ in 0..read_num(mut r) {
+        last += read_num(mut r).to_u32()
+        let z = read_num(mut r).to_u32()
+        folds.push((last, if z % 2 == 1 { last - (z + 1) / 2 } else { last + z / 2 }))
+    }
+    let out = Classes { sets: [], named: move named, folds: move folds }
+    let word = named_ranges(out, "w") ?? []
+    intern(mut out, word)
+    intern(mut out, [Range { from: 0, to: 9 }, Range { from: 11, to: LAST_CHAR }])
+    intern(mut out, [Range { from: 0, to: LAST_CHAR }])
+    out
+}
+
+/// The number of the class holding exactly `ranges`.
+priv fn intern(mut c: Classes, ranges: [Range]) -> u32 {
+    let set = CharSet { low: 0, high: 0, rest: [] }
+    for r in ranges {
+        if r.from < 128 {
+            for x in r.from..=std.num.min(r.to, 127) {
+                if x < 64 { set.low |= 1u64 << x.to_u64() } else { set.high |= 1u64 << (x.to_u64() - 64) }
+            }
+        }
+        if r.to >= 128 { set.rest.push(Range { from: std.num.max(r.from, 128), to: r.to }) }
+    }
+    for i in 0..c.sets.len() {
+        if c.sets[i].low == set.low && c.sets[i].high == set.high && c.sets[i].rest.len() == set.rest.len() && c.sets[i] == set {
+            return i.to_u32()
+        }
+    }
+    c.sets.push(move set)
+    (c.sets.len() - 1).to_u32()
+}
+
+@inline
+priv fn in_set(s: CharSet, c: u32) -> bool {
+    if c < 64 { return (s.low >> c.to_u64()) & 1 == 1 }
+    if c < 128 { return (s.high >> (c.to_u64() - 64)) & 1 == 1 }
+    in_rest(s, c)
+}
+
+@inline(never)
+priv fn in_rest(s: CharSet, c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = s.rest.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.rest[mid].to < c { lo = mid + 1 } else { hi = mid }
+    }
+    lo < s.rest.len() && s.rest[lo].from <= c
+}
+
+/// Sorts, and joins what overlaps or touches.
+priv fn canonical(move v: Vec<Range>) -> Vec<Range> {
+    let sorted = true
+    for i in 1..v.len() {
+        if v[i].from <= v[i - 1].to || v[i].from - v[i - 1].to == 1 { sorted = false }
+    }
+    if sorted { return v }
+    v.sort_by({ (a: Range, b: Range) -> Ordering => a.from.cmp(b.from) })
+    let out: Vec<Range> = []
+    for r in v {
+        let n = out.len()
+        if n > 0 && r.from <= out[n - 1].to + 1 {
+            out[n - 1].to = std.num.max(out[n - 1].to, r.to)
+        } else {
+            out.push(r)
+        }
+    }
+    out
+}
+
+priv fn negated(v: [Range]) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let next: u32 = 0
+    for r in v {
+        if r.from > next { out.push(Range { from: next, to: r.from - 1 }) }
+        next = r.to + 1
+    }
+    if next <= LAST_CHAR { out.push(Range { from: next, to: LAST_CHAR }) }
+    out
+}
+
+priv fn union(a: [Range], b: [Range]) -> Vec<Range> {
+    let out = a.to_vec()
+    for r in b { out.push(r) }
+    canonical(move out)
+}
+
+priv fn intersection(a: [Range], b: [Range]) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let from = std.num.max(a[i].from, b[j].from)
+        let to = std.num.min(a[i].to, b[j].to)
+        if from <= to { out.push(Range { from: from, to: to }) }
+        if a[i].to < b[j].to { i += 1 } else { j += 1 }
+    }
+    out
+}
+
+/// `v` and every character that differs from one of its own only by case.
+priv fn folded(c: Classes, move v: Vec<Range>) -> Vec<Range> {
+    let extra: Vec<Range> = []
+    for r in v {
+        let lo: u64 = 0
+        let hi = c.folds.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if c.folds[mid].0 < r.from { lo = mid + 1 } else { hi = mid }
+        }
+        while lo < c.folds.len() && c.folds[lo].0 <= r.to {
+            let to = c.folds[lo].1
+            extra.push(Range { from: to, to: to })
+            lo += 1
+        }
+    }
+    if extra.len() == 0 { return v }
+    union(v, extra)
+}
+
+priv fn named_ranges(c: Classes, name: str) -> Option<Vec<Range>> {
+    for i in 0..c.named.len() {
+        if c.named[i].0 == name { return .Some(c.named[i].1.clone()) }
+    }
+    .None
+}
+
+priv fn span(from: u32, to: u32) -> Range { Range { from: from, to: to } }
+
+priv fn posix(name: str) -> Option<Vec<Range>> {
+    let out: Vec<Range> = match name {
+        "alnum" => [span('0', '9'), span('A', 'Z'), span('a', 'z')],
+        "alpha" => [span('A', 'Z'), span('a', 'z')],
+        "ascii" => [span(0, 127)],
+        "blank" => [span(9, 9), span(' ', ' ')],
+        "cntrl" => [span(0, 31), span(127, 127)],
+        "digit" => [span('0', '9')],
+        "graph" => [span('!', '~')],
+        "lower" => [span('a', 'z')],
+        "print" => [span(' ', '~')],
+        "punct" => [span('!', '/'), span(':', '@'), span('[', '`'), span('{', '~')],
+        "space" => [span(9, 13), span(' ', ' ')],
+        "upper" => [span('A', 'Z')],
+        "word" => [span('0', '9'), span('A', 'Z'), span('_', '_'), span('a', 'z')],
+        "xdigit" => [span('0', '9'), span('A', 'F'), span('a', 'f')],
+        _ => return .None,
+    }
+    .Some(move out)
+}
+
+/// `[..]`, `\w`, `\pL` and the like, already in regex-syntax's own spelling.
+priv struct ClassParser { text: Vec<u8>, at: u64, fold: bool, depth: u64 }
+
+priv enum Item { Char { c: u32 }, Set { ranges: Vec<Range> } }
+
+priv fn class_ranges(c: Classes, text: [u8], fold: bool) -> Vec<Range> fails { Refused } {
+    let p = ClassParser { text: text.to_vec(), at: 0, fold: fold, depth: 0 }
+    let out = if p.peek(0) == '[' { bracketed(c, mut p)? } else {
+        match class_item(c, mut p)? {
+            .Set { ranges } => ranges,
+            .Char { c: ch } => [Range { from: ch, to: ch }],
+        }
+    }
+    if p.at != p.text.len() { fail .Syntax }
+    out
+}
+
+/// The byte `n` ahead, or 0 past the end.
+priv fn ClassParser.peek(p: ClassParser, n: u64) -> u8 {
+    if p.at + n < p.text.len() { p.text[p.at + n] } else { 0 }
+}
+
+priv fn ClassParser.char(mut p: ClassParser) -> u32 fails { Refused } {
+    if p.at >= p.text.len() { fail .Syntax }
+    let (c, n) = char_at(p.text, p.at)
+    p.at += n
+    c
+}
+
+priv fn bracketed(c: Classes, mut p: ClassParser) -> Vec<Range> fails { Refused } {
+    p.depth += 1
+    if p.depth > 200 { fail .TooBig }
+    p.at += 1
+    let negate = p.peek(0) == '^'
+    if negate { p.at += 1 }
+    let items: Vec<Range> = []
+    let empty = true
+    while p.peek(0) == '-' {
+        items.push(Range { from: '-', to: '-' })
+        p.at += 1
+        empty = false
+    }
+    if empty && p.peek(0) == ']' {
+        items.push(Range { from: ']', to: ']' })
+        p.at += 1
+    }
+    // What stands left of a set operator, and which one: 0 for none yet.
+    let left: Vec<Range> = []
+    let op: u8 = 0
+    while true {
+        if p.at >= p.text.len() { fail .Syntax }
+        let b = p.peek(0)
+        if b == ']' { break }
+        if b == '[' {
+            if posix_class(c, mut p) is .Some(set) {
+                items.append_copy(set)
+            } else {
+                items.append_copy(bracketed(c, mut p)?)
+            }
+        } else if (b == '&' || b == '-' || b == '~') && p.peek(1) == b {
+            p.at += 2
+            left = combined(c, op, move left, std.mem.take(mut items), p.fold)
+            op = b
+        } else {
+            match class_item(c, mut p)? {
+                .Set { ranges } => items.append_copy(ranges),
+                .Char { c: from } => {
+                    let to = from
+                    if p.peek(0) == '-' && p.peek(1) != ']' && p.peek(1) != '-' {
+                        p.at += 1
+                        match class_item(c, mut p)? {
+                            .Char { c: ch } => { to = ch }
+                            .Set { .. } => fail .Syntax,
+                        }
+                        if to < from { fail .Syntax }
+                    }
+                    items.push(Range { from: from, to: to })
+                }
+            }
+        }
+    }
+    p.at += 1
+    p.depth -= 1
+    let out = combined(c, op, move left, move items, p.fold)
+    if p.fold { out = folded(c, move out) }
+    if negate { negated(out) } else { out }
+}
+
+priv fn combined(c: Classes, op: u8, move left: Vec<Range>, move right: Vec<Range>, fold: bool) -> Vec<Range> {
+    let r = canonical(move right)
+    if op == 0 { return r }
+    let l = left
+    if fold {
+        r = folded(c, move r)
+        l = folded(c, move l)
+    }
+    match op {
+        '&' => intersection(l, r),
+        '-' => intersection(l, negated(r)),
+        _ => intersection(union(l, r), negated(intersection(l, r))),
+    }
+}
+
+/// `[:alpha:]` or `[:^alpha:]`, inside a class. `.None` is a nested set.
+priv fn posix_class(c: Classes, mut p: ClassParser) -> Option<Vec<Range>> {
+    if p.peek(1) != ':' { return .None }
+    let from = p.at + 2
+    let negate = p.peek(2) == '^'
+    if negate { from += 1 }
+    let to = from
+    while to < p.text.len() && p.text[to] != ':' { to += 1 }
+    if to + 1 >= p.text.len() || p.text[to + 1] != ']' { return .None }
+    let .Some(set) = posix(ascii(p.text, from, to)) else { return .None }
+    p.at = to + 2
+    let out = if p.fold { folded(c, move set) } else { set }
+    .Some(if negate { negated(out) } else { out })
+}
+
+priv fn ascii(text: [u8], from: u64, to: u64) -> str {
+    let out = ""
+    for b in text[from..to] { if b < 128 { out.push_byte(b) } }
+    out
+}
+
+priv fn class_item(c: Classes, mut p: ClassParser) -> Item fails { Refused } {
+    if p.peek(0) != '\\' { return .Char { c: p.char()? } }
+    p.at += 1
+    let e = p.char()?
+    let set: Vec<Range> = match e {
+        'w' | 'W' => named_ranges(c, "w") ?? [],
+        'd' | 'D' => named_ranges(c, "Nd") ?? [],
+        's' | 'S' => named_ranges(c, "s") ?? [],
+        'p' | 'P' => {
+            let negate = e == 'P'
+            let name = ""
+            if p.peek(0) == '{' {
+                p.at += 1
+                if p.peek(0) == '^' { negate = !negate; p.at += 1 }
+                let from = p.at
+                while p.peek(0) != '}' { p.char()? }
+                name = ascii(p.text, from, p.at)
+                p.at += 1
+            } else {
+                name = ascii(p.text, p.at, p.at + 1)
+                p.at += 1
+            }
+            let .Some(found) = named_ranges(c, name) else { fail .Unsupported }
+            if p.fold { found = folded(c, move found) }
+            return .Set { ranges: if negate { negated(found) } else { found } }
+        }
+        _ => {
+            if e < 128 && (std.text.is_ascii_alpha(e.to_u8()) || std.text.is_ascii_digit(e.to_u8())) { fail .Syntax }
+            return .Char { c: e }
+        }
+    }
+    .Set { ranges: if e < 'a' { negated(set) } else { set } }
+}
+
+/// The character at `at` and its length. `text` is UTF-8.
+@inline
+priv fn char_at(text: [u8], at: u64) -> (u32, u64) {
+    let b = text[at]
+    if b < 0x80 { return (b.to_u32(), 1) }
+    wide_char_at(text, at)
+}
+
+@inline(never)
+priv fn wide_char_at(text: [u8], at: u64) -> (u32, u64) {
+    let b = text[at]
+    let n = char_len(b)
+    let c = b.to_u32() & (0x7Fu32 >> n.to_u32())
+    for i in 1..n { c = c << 6 | (text[at + i].to_u32() & 0x3F) }
+    (c, n)
+}
+
+@inline
+priv fn char_len(b: u8) -> u64 {
+    if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+}
+
+/// Where the character before `at` starts. `at` is above 0.
+@inline
+priv fn char_before(text: [u8], at: u64) -> u64 {
+    let i = at - 1
+    while i > 0 && text[i] & 0xC0 == 0x80 { i -= 1 }
+    i
+}
