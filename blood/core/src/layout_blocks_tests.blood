@@ -1,0 +1,379 @@
+/// The walks over a document: the tests of `layout/mod.rs` and of
+/// `tests/regressions.rs` that need one.
+namespace carrel_core.layout
+
+const FIRST: carrel_core.BlockIdx = carrel_core.BlockIdx { raw: 0 }
+
+/// Block `b`'s rows at `width`, dividing with `h`.
+priv fn block_rows(doc: carrel_core.Document, b: u32, width: u16, h: hyphen.Hyphenator, division: Division) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let n = wrap_divided(doc, carrel_core.BlockIdx { raw: b }, width, { g => cluster_width(g) }, .Some(h), division, { r => out.push(r) })
+    assert n.to_u64() == out.len()
+    out
+}
+/// The rows as text, each with the mark a frontend paints.
+priv fn block_marked(doc: carrel_core.Document, b: u32, width: u16, h: hyphen.Hyphenator) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in block_rows(doc, b, width, h, .Fill) {
+        assert !(r.hyphen && r.split)
+        out.push("${carrel_core.text.cut(doc.text, r.doc)}${if r.hyphen { SOFT } else if r.split { MARK } else { "" }}")
+    }
+    out
+}
+priv fn card_of(src: str, width: u16) -> Vec<str> {
+    let off = hyphen.Hyphenator.new(.Off)
+    let doc = carrel_core.Document.parse(src)
+    let out: Vec<str> = []
+    for r in block_rows(doc, 0, width, off, .Fill) {
+        out.push("${r.indent - doc.nodes[0].indent}:${std.text.trim_end_view(carrel_core.text.cut(doc.text, r.doc))}")
+    }
+    out
+}
+
+test "a parsed card hangs its values under its one column" {
+    assert card_of("---\ntitle: one two three four five\nid: x\n---\n", 24) == ["0:title: one two three", "7:four five", "0:id:    x"]
+    assert card_of("+++\nlonger = x\na=one two three four five six\n+++\n", 24)
+        == ["0:longer = x", "0:a=       one two three", "9:four five six"]
+    // Too narrow for a value column, the key stacks over its value.
+    assert card_of("---\ntitle: one two three four\nid: x\n---\n", 14) == ["0:title:", "0:one two", "0:three four", "0:id:    x"]
+}
+
+test "a parsed paragraph divides words to fill its rows, and loses no byte" {
+    let off = hyphen.Hyphenator.new(.Off)
+    let english = hyphen.Hyphenator.new(.English)
+    let doc = carrel_core.Document.parse(PROSE)
+    assert block_marked(doc, 0, 22, english) == [
+        "the reader keeps docu¬", "mentation readable", "when the terminal be¬", "comes uncomfortably",
+        "narrow for ordinary", "paragraphs",
+    ]
+    assert count_ending(block_marked(doc, 0, 22, off), SOFT) == 0
+    let joined = ""
+    let divided = true
+    for r in block_rows(doc, 0, 22, english, .Fill) {
+        if !divided { joined.push(" ") }
+        joined.push(carrel_core.text.cut(doc.text, r.doc))
+        divided = r.hyphen
+    }
+    assert joined == doc.block_text(FIRST)
+    for width in 8..NARROW_BELOW {
+        for row in block_marked(doc, 0, width, english) { assert display_width(row) <= width }
+    }
+}
+
+test "a full measure of a parsed paragraph is never hyphenated" {
+    let english = hyphen.Hyphenator.new(.English)
+    let doc = carrel_core.Document.parse(std.text.repeat(PROSE, 4))
+    for width in [NARROW_BELOW, 80, 90, 120] { assert count_ending(block_marked(doc, 0, width, english), SOFT) == 0 }
+    assert count_ending(block_marked(doc, 0, NARROW_BELOW - 1, english), SOFT) > 0
+}
+
+test "names in a parsed paragraph are never divided" {
+    let english = hyphen.Hyphenator.new(.English)
+    for src in [
+        "aaaa bbbb cccc `documentation` dddd eeee ffff", "aaaa bbbb cccc Documentation dddd eeee ffff",
+        "aaaa bbbb cccc docs/documentation dddd eeee", "aaaa bbbb cccc documentation_index dddd eeee",
+        "aaaa bbbb cccc x^documentation^ dddd eeee", "aaaa bbbb cccc self-documentation dddd eeee",
+        "aaaa bbbb cccc documentation-first dddd eee", "aaaa bbbb cccc xx\u{2014}documentation dddd eeee",
+        "aaaa bbbb cccc documentation\u{2014}xx dddd eeee",
+    ] { assert count_ending(block_marked(carrel_core.Document.parse(src), 0, 22, english), SOFT) == 0 }
+    let doc = carrel_core.Document.parse("aaaa bbbb cccc documentation dddd eeee ffff")
+    assert count_ending(block_marked(doc, 0, 22, english), SOFT) > 0
+}
+
+test "only running prose is divided" {
+    let english = hyphen.Hyphenator.new(.English)
+    let long = "aaaa bbbb cccc documentation dddd eeee ffff gggg"
+    for src in ["# ${long}", "```\n${long}\n```", "---\ntitle: ${long}\n---\n\nx"] {
+        assert count_ending(block_marked(carrel_core.Document.parse(src), 0, 22, english), SOFT) == 0
+    }
+    for src in ["- ${long}", "> ${long}"] {
+        assert count_ending(block_marked(carrel_core.Document.parse(src), 0, 24, english), SOFT) > 0
+    }
+}
+
+test "a run in a parsed paragraph is cut with a mark that fits" {
+    let off = hyphen.Hyphenator.new(.Off)
+    let hash = "3f2a9c4e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39"
+    let doc = carrel_core.Document.parse("commit ${hash} landed")
+    let rows = block_marked(doc, 0, 16, off)
+    assert count_ending(rows, MARK) >= 2
+    assert count_ending(rows, SOFT) == 0
+    for s in rows { assert display_width(s) <= 16 }
+    // The pieces put back together are the run, and its last is unmarked.
+    let start = (std.text.find(doc.text, hash) ?? 0).to_u32()
+    let end = start + 40
+    let pieces = ""
+    let last = false
+    for r in block_rows(doc, 0, 16, off, .Fill) {
+        if r.doc.start >= end || r.doc.end <= start { continue }
+        pieces.push(carrel_core.text.cut(doc.text, carrel_core.Span { start: std.num.max(r.doc.start, start), end: std.num.min(r.doc.end, end) }))
+        last = r.split
+    }
+    assert pieces == hash
+    assert !last
+    // A code line says it with the next row's own marker.
+    let code = block_marked(carrel_core.Document.parse("```\nlet id = \"${hash}\";\n```\n"), 0, 20, off)
+    assert code.len() >= 3
+    assert count_ending(code, MARK) == 0
+    let narrow = carrel_core.Document.parse("abcdef")
+    assert block_marked(narrow, 0, 1, off) == ["a", "b", "c", "d", "e", "f"]
+    assert block_marked(narrow, 0, 2, off)[0] == "a↩"
+}
+
+test "a parsed word longer than the row is divided where its language allows" {
+    let word = "Donaudampfschifffahrtsgesellschaft"
+    let doc = carrel_core.Document.parse("---\nlang: de\n---\n\nDie ${word} fährt.")
+    assert doc.hyphenation() == .German
+    let start = (std.text.find(doc.text, word) ?? 0).to_u32()
+    let german = hyphen.Hyphenator.new(.German)
+    let inside: u64 = 0
+    for r in block_rows(doc, 1, 16, german, .Fill) {
+        if r.doc.end <= start || r.doc.end >= start + word.len().to_u32() { continue }
+        inside += 1
+        assert r.hyphen
+        let made = false
+        for d in german.divisions(word) { if start + d.at.to_u32() == r.doc.end { made = true } }
+        assert made
+    }
+    assert inside >= 2
+    let undivided = block_marked(doc, 1, 16, hyphen.Hyphenator.new(.Off))
+    assert count_ending(undivided, MARK) > 0
+    assert count_ending(undivided, SOFT) == 0
+}
+
+test "a parsed compound the author divided breaks only where the author said" {
+    let german = hyphen.Hyphenator.new(.German)
+    let doc = carrel_core.Document.parse(
+        "---\nlang: de\n---\n\nAuf der Donau\u{AD}dampf\u{AD}schiff\u{AD}fahrts\u{AD}gesellschaft fährt man.",
+    )
+    let from = std.text.find(doc.text, "Donau") ?? 0
+    let to = std.text.find(doc.text, " fährt") ?? 0
+    let shown: u64 = 0
+    for width in 8u16..40 {
+        for r in block_rows(doc, 1, width, german, .Fill) {
+            let s = carrel_core.text.cut(doc.text, r.doc)
+            let end = r.doc.end.to_u64()
+            assert display_width(s) + (if r.hyphen { 1u16 } else { 0 }) <= width
+            if r.hyphen && end > from && end < to {
+                assert s.ends_with("\u{AD}")
+                shown += 1
+            }
+            assert !(s.ends_with("\u{AD}") && !r.hyphen && end < to)
+        }
+    }
+    assert shown > 10
+}
+
+test "a declared language reaches only running prose" {
+    let english = hyphen.Hyphenator.new(.English)
+    let doc = carrel_core.Document.parse(
+        "---\nlang: en\n---\n\n```\n// the documentation reader becomes uncomfortably international\n```\n\nRun `configurationdocumentation` and international documentation follows.\n",
+    )
+    assert doc.hyphenation() == .English
+    let prose = carrel_core.Document.parse("the documentation reader becomes uncomfortably international")
+    let control: u64 = 0
+    for width in 14u16..40 {
+        assert count_ending(block_marked(doc, 1, width, english), SOFT) == 0
+        control += count_ending(block_marked(prose, 0, width, english), SOFT)
+    }
+    assert control > 0
+    for s in block_marked(doc, 2, 20, english) { assert !s.contains("configurat") || !s.ends_with(SOFT) }
+}
+
+test "a parsed block's chunks never end at a soft hyphen" {
+    let off = hyphen.Hyphenator.new(.Off)
+    let doc = carrel_core.Document.parse("${std.text.repeat("a ", 32_767)}xx\u{AD}yy zz\n")
+    assert doc.block_text(FIRST).len() > CHUNK_BYTES
+    let whole = false
+    for r in block_rows(doc, 0, 80, off, .Never) {
+        if carrel_core.text.cut(doc.text, r.doc).contains("xx\u{AD}yy") { whole = true }
+    }
+    assert whole
+}
+
+test "Fill is wrap_with exactly" {
+    let off = hyphen.Hyphenator.new(.Off)
+    let doc = carrel_core.Document.parse("A para\u{AD}graph of some docu\u{AD}mentation with 0123456789abcdef0123 in it.\n")
+    let english = hyphen.Hyphenator.new(.English)
+    for width in 4u16..40 {
+        let a: Vec<Row> = []
+        let _ = wrap_with(doc, FIRST, width, { g => cluster_width(g) }, .Some(english), { r => a.push(r) })
+        assert a == block_rows(doc, 0, width, english, .Fill)
+        let b: Vec<Row> = []
+        let _ = wrap(doc, FIRST, width, { g => cluster_width(g) }, { r => b.push(r) })
+        assert b == block_rows(doc, 0, width, off, .Fill)
+    }
+}
+
+test "a part of a block is laid out at its own indent" {
+    let doc = carrel_core.Document.parse("alpha beta gamma delta\n")
+    let rows: Vec<Row> = []
+    let first = false
+    let part = carrel_core.Span { start: 6, end: doc.node_for_block(FIRST).doc.end }
+    let n = wrap_range(doc, FIRST, part, 14, 4, { g => cluster_width(g) }, mut first, { r => rows.push(r) })
+    assert n >= 2
+    assert rows[0].doc.start == 6
+    assert rows[0].indent == 4
+    assert !rows[0].first_in_block && !rows[0].continued && !rows[0].hyphen && !rows[0].split
+    assert rows[1].continued
+    assert rows[rows.len() - 1].doc.end == part.end
+}
+
+test "a part of white space, or of nothing, has no rows" {
+    let doc = carrel_core.Document.parse("a          b\n")
+    for end in [8u32, 2] {
+        let first = false
+        assert wrap_range(doc, FIRST, carrel_core.Span { start: 2, end: end }, 80, 0, { g => cluster_width(g) }, mut first, { _ => () }) == 0
+    }
+}
+
+// --- tests/regressions.rs ---
+
+test "an ordinary block is a single chunk" { assert chunk_count(carrel_core.Document.parse("a short paragraph"), FIRST) == 1 }
+
+test "a huge paragraph is chunked without losing content" {
+    let off = hyphen.Hyphenator.new(.Off)
+    let doc = carrel_core.Document.parse(std.text.repeat("word ", 20_000))
+    let whole = block_rows(doc, 0, 80, off, .Fill)
+    let chunks = chunk_count(doc, FIRST)
+    assert chunks > 1
+    let apart: Vec<Row> = []
+    let first = true
+    let summed: u32 = 0
+    for c in 0..chunks {
+        summed += wrap_chunk(doc, FIRST, c, 80, { g => cluster_width(g) }, .None, mut first, { r => apart.push(r) })
+    }
+    assert summed.to_u64() == whole.len()
+    assert apart == whole
+    let covered: u64 = 0
+    for i in 0..whole.len() {
+        if i > 0 { assert whole[i - 1].doc.end <= whole[i].doc.start }
+        covered += (whole[i].doc.end - whole[i].doc.start).to_u64()
+    }
+    assert covered >= 80_000
+}
+
+test "a wrapped item marks its first row alone and indents every one" {
+    let off = hyphen.Hyphenator.new(.Off)
+    let rows = block_rows(carrel_core.Document.parse("- alpha beta gamma delta epsilon zeta eta theta\n"), 0, 16, off, .Fill)
+    assert rows.len() > 1
+    for i in 0..rows.len() { assert rows[i].first_in_block == (i == 0) }
+    let rows = block_rows(carrel_core.Document.parse("10. alpha beta gamma delta epsilon zeta\n"), 0, 16, off, .Fill)
+    assert rows.len() > 1
+    for r in rows { assert r.indent == 4 }
+}
+
+test "prose and lists are indented as their block is" {
+    let off = hyphen.Hyphenator.new(.Off)
+    let doc = carrel_core.Document.parse(
+        "A paragraph long enough to wrap several times at a narrow width, with ordinary words and no leading whitespace anywhere inside it.\n\n- a list item that also wraps at a narrow width and must hang\n- another\n\n> a quoted paragraph that wraps too\n",
+    )
+    for width in [12u16, 20, 40, 80] {
+        for b in 0..doc.block_count() {
+            for r in block_rows(doc, b.to_u32(), width, off, .Fill) { assert r.indent == doc.nodes[b].indent }
+        }
+    }
+}
+
+/// Every row fits, but for one cluster wider than it; the rows tile their
+/// block in order, and only white space lies between two.
+priv fn assert_honest(doc: carrel_core.Document, width: u16, h: hyphen.Hyphenator) {
+    for b in 0..doc.block_count() {
+        let node = doc.node_for_block(carrel_core.BlockIdx { raw: b.to_u32() })
+        let at = node.doc.start
+        for r in block_rows(doc, b.to_u32(), width, h, .Fill) {
+            assert r.doc.start >= at && r.doc.start <= r.doc.end
+            assert carrel_core.text.is_blank(carrel_core.text.cut(doc.text, carrel_core.Span { start: at, end: r.doc.start }))
+            at = r.doc.end
+            let s = carrel_core.text.cut(doc.text, r.doc)
+            let mark: u16 = if r.hyphen || r.split { 1 } else { 0 }
+            assert display_width(s) + mark <= budget(width, r) || visible_clusters(s) == 1
+        }
+        assert carrel_core.text.is_blank(carrel_core.text.cut(doc.text, carrel_core.Span { start: at, end: node.doc.end }))
+    }
+}
+
+test "a run wider than sixty-five thousand cells still wraps to the row" {
+    let off = hyphen.Hyphenator.new(.Off)
+    let doc = carrel_core.Document.parse(std.text.repeat("abcdefghij", 10_000))
+    for r in block_rows(doc, 0, 20, off, .Fill) { assert r.doc.end - r.doc.start <= 20 }
+    assert_honest(doc, 20, off)
+}
+
+test "three hundred authored hyphens in a row are all shown" {
+    let doc = carrel_core.Document.parse(std.text.repeat("abcdefgh\u{AD}", 300))
+    for language in [hyphen.Hyphenation.Off, .English] {
+        let rows = block_rows(doc, 0, 10, hyphen.Hyphenator.new(language), .Fill)
+        assert rows.len() == 300
+        for i in 0..299 { assert rows[i].hyphen }
+    }
+}
+
+test "a cluster wider than the row overhangs alone" {
+    let off = hyphen.Hyphenator.new(.Off)
+    assert block_marked(carrel_core.Document.parse("日本語です。"), 0, 1, off) == ["日", "本", "語", "で", "す", "。"]
+    assert block_marked(carrel_core.Document.parse("「「「「"), 0, 1, off) == ["「", "「", "「", "「"]
+}
+
+const HOSTILE: [str; 30] = [
+    "\u{AD}", "abcdefgh\u{AD}", "hyphenation ", "internationalization ", "Donaudampfschifffahrtsgesellschaft ",
+    "anticonstitutionnellement ", "electroencefalografista ", "precipitevolissimevolmente ",
+    "inconstitucionalissimamente ", "arbeidsongeschiktheidsverzekering ", "uafhængighedserklæringerne ",
+    "konstantynopolitańczykowianeczka ", "abcdefghij", "日本語です。", "「「「", "（（", "e\u{301}", "\u{200B}",
+    "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", " ", "  ", "\n", "\n\n", "- ", "> ", "`co de` ", "(((", "))) ",
+    "https://example.com/a/b/c?d=e ", "4f2a1bcd9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b ",
+]
+
+/// 64 documents, as many as in Rust, at every width from 1 to 40.
+test "hostile text wraps honestly at every narrow width" (seed: u64) {
+    let off = hyphen.Hyphenator.new(.Off)
+    let r = rng(seed)
+    let langs = ["en", "de", "fr", "es", "it", "pt", "nl", "da", "no", "pl"]
+    for _ in 0..8 {
+        let src = "---\nlang: ${langs[below(mut r, 10)]}\n---\n\n"
+        for _ in 0..below(mut r, 40) {
+            // Now and then a run longer than any row.
+            let times: u64 = if below(mut r, 8) == 0 { 30 } else { 1 }
+            src.push(std.text.repeat(HOSTILE[below(mut r, 30)], times))
+        }
+        let doc = carrel_core.Document.parse(src)
+        let own = hyphen.Hyphenator.new(doc.hyphenation())
+        for width in 1u16..41 {
+            assert_honest(doc, width, off)
+            assert_honest(doc, width, own)
+        }
+    }
+}
+
+/// Four times the text may take twelve times as long, not sixteen.
+priv fn assert_linear(small: carrel_core.Document, large: carrel_core.Document, b: u32, width: u16, h: hyphen.Hyphenator) needs { std.sys.Clock } {
+    let block = carrel_core.BlockIdx { raw: b }
+    let _ = wrap_with(small, block, width, { g => cluster_width(g) }, .Some(h), { _ => () })
+    let t0 = std.sys.Clock.now()
+    let _ = wrap_with(small, block, width, { g => cluster_width(g) }, .Some(h), { _ => () })
+    let t1 = std.sys.Clock.now()
+    let _ = wrap_with(large, block, width, { g => cluster_width(g) }, .Some(h), { _ => () })
+    assert std.sys.Clock.now() - t1 < (t1 - t0) * 12
+}
+
+test "a huge paragraph wraps in linear time" {
+    let off = hyphen.Hyphenator.new(.Off)
+    provide { std.sys.Clock.Live } {
+        let small = carrel_core.Document.parse(std.text.repeat("word ", 200_000))
+        let large = carrel_core.Document.parse(std.text.repeat("word ", 800_000))
+        assert small.block_count() == 1 && large.block_count() == 1
+        assert_linear(small, large, 0, 80, off)
+    }
+}
+
+test "a long lowercase run wraps in linear time with hyphenation on" {
+    provide { std.sys.Clock.Live } {
+        for language in [hyphen.Hyphenation.English, .German] {
+            let h = hyphen.Hyphenator.new(language)
+            let small = carrel_core.Document.parse("some words ${std.text.repeat("abcdefghij", 1_600)} end\n")
+            let large = carrel_core.Document.parse("some words ${std.text.repeat("abcdefghij", 6_400)} end\n")
+            assert_linear(small, large, 0, 20, h)
+            assert_honest(large, 20, h)
+        }
+    }
+}

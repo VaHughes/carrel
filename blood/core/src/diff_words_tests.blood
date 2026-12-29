@@ -4,6 +4,12 @@ namespace carrel_core.diff
 
 const BASE: u32 = 137
 
+/// `12-34`, as a range.
+priv fn range_in(s: str) -> Run {
+    let dash = s.find("-") ?? 0
+    Run { start: (try s[..dash].parse_u64()).ok() ?? 0, end: (try s[dash + 1..].parse_u64()).ok() ?? 0 }
+}
+
 /// `emphasize` over what the highlighter gives `text`, the block at `BASE`.
 priv fn emphasized(text: str, recorded: str) -> Vec<Token> {
     let tokens: Vec<Token> = []
@@ -91,7 +97,7 @@ test "comparison budget falls back to line colors" {
 }
 
 /// From the Rust `diff` module: the grammar classifies the line, not just its
-/// sigil. (That a parsed fence reaches the highlighter waits for `document`.)
+/// sigil. (That a parsed fence reaches the highlighter waits for it.)
 test "a diff fence classifies whole lines not just the sigils" {
     let text = "@@ -1,2 +1,2 @@\n ctx\n-gone\n+added\n"
     let deleted = false

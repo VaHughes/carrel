@@ -1,0 +1,56 @@
+/// Which of a document's blocks are running prose, and in what language.
+namespace carrel_core
+
+/// Is this running prose: what may be hyphenated, and what a document's
+/// language is judged from? A heading is prose, but one that is divided is a
+/// fault in every style guide. No catch-all: a new kind must be classed.
+pub fn NodeKind.is_prose(k: NodeKind) -> bool {
+    match k {
+        .Paragraph | .Item | .DefDetails => true,
+        .Root | .List { .. } | .BlockQuote | .Heading(_) | .CodeBlock(_) | .AlertLabel(_) => false,
+        .Table { .. } | .Math | .DefTerm | .Metadata { .. } | .Image(_) | .Rule => false,
+    }
+}
+
+/// How this document's prose is hyphenated: by the language its frontmatter
+/// declares, else as English if it reads as English. A declared language with
+/// no patterns is `Off`: the wrong ones are worse than none.
+pub fn Document.hyphenation(doc: Document) -> hyphen.Hyphenation {
+    let declared = declared_language(doc)
+    // The prose is read only when nothing declares its language.
+    hyphen.hyphenation_of(declared, if declared is .Some(_) { hyphen.EnglishTally {} } else { english_share(doc) })
+}
+
+/// Does this document's prose read as English?
+pub fn Document.reads_as_english(doc: Document) -> bool { english_share(doc).reads_as_english() }
+
+/// The language `lang` or `language` names in the card, by the card's own rule
+/// for what a key is.
+priv fn declared_language(doc: Document) -> Option<hyphen.Hyphenation> {
+    if doc.block_count() == 0 { return .None }
+    let first = BlockIdx { raw: 0 }
+    let .Metadata { format, .. } = doc.node_for_block(first).kind else { return .None }
+    for line in std.text.lines(doc.block_text(first)) {
+        let .Some(m) = meta_split(line, format) else { continue }
+        if hyphen.declared_by(line[..m.key_end], line[m.value..]) is .Some(h) { return .Some(h) }
+    }
+    .None
+}
+
+/// Function words, words and foreign words over a sample of the prose, less
+/// the code and math in it.
+priv fn english_share(doc: Document) -> hyphen.EnglishTally {
+    let tally = hyphen.EnglishTally {}
+    for id in doc.layout_order {
+        let node = doc.node(id)
+        if !node.kind.is_prose() { continue }
+        let code: Vec<hyphen.Span> = []
+        for r in node.inlines {
+            if r.style.contains(Style.CODE) || r.style.contains(Style.MATH) {
+                code.push(hyphen.Span { start: (r.doc.start - node.doc.start).to_u64(), end: (r.doc.end - node.doc.start).to_u64() })
+            }
+        }
+        if !tally.add(text.cut(doc.text, node.doc), code) { break }
+    }
+    tally
+}

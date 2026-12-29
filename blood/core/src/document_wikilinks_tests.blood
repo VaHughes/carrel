@@ -246,3 +246,43 @@ test "the property skips only a wikilink inside a wikilink" {
     assert !inside_a_wikilink(escaped("see [[x|]] here [[y]]"))
     assert !inside_a_wikilink(escaped("*[[x|]]* now"))
 }
+
+// --- tests/git_log_messages.rs, of any document ---
+
+/// The parser gives the text after an empty-label wikilink twice.
+test "an empty-label wikilink does not duplicate text" {
+    let none: Vec<str> = []
+    for c in [
+        ["[[x|]] abc\n", "[[x|]] abc"], ["*[[x|]] a* b\n", "[[x|]] a b"], ["[[a\\|]] b\n", "[[a|]] b"],
+        ["[[x|]]\n[[x|]]\n[word#\n", "[[x|]] [[x|]] [word#"], ["- [[x|]] a\n- b\n", "[[x|]] a"],
+    ] {
+        let doc = Document.parse(c[0])
+        assert count_of(doc.text, c[1]) == 1
+        assert dests(doc) == none
+    }
+    let doc = Document.parse("q [[x|]] abc [[y]] d\n")
+    assert count_of(doc.text, "q [[x|]] abc y d") == 1
+    assert dests(doc) == ["y"]
+}
+
+test "a bare url shows as typed and drops a closing quote" {
+    let doc = Document.parse("see https://x.example/a--b ok\n")
+    assert doc.text.contains("https://x.example/a--b")
+    assert dests(doc) == ["https://x.example/a--b"]
+    let doc = Document.parse("see https://a.example/x=\"\n")
+    assert dests(doc) == ["https://a.example/x="]
+    assert std.text.trim_end_view(doc.text).ends_with("x=“")
+}
+
+test "every other wikilink reads as its label" {
+    for c in [["[[x]] abc\n", "x abc"], ["[[x|y]] abc\n", "y abc"], ["[[x| ]] abc\n", "  abc"], ["*[[x|y]]* b\n", "y b"]] {
+        let doc = Document.parse(c[0])
+        assert doc.text.contains(c[1])
+        assert dests(doc) == ["x"]
+    }
+    let doc = Document.parse("[[|]] abc\n")
+    assert doc.text.contains("[[|]] abc") && doc.links.is_empty()
+    let doc = Document.parse("a [[x|y]] b [[z]] c\n")
+    assert doc.text.contains("a y b z c")
+    assert dests(doc) == ["x", "z"]
+}

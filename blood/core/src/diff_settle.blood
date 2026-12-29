@@ -1,18 +1,12 @@
 /// The escapes a commit message needs, planned as data and then settled
-/// against the parse of the text they produce, never of something else.
-///
-/// The parser is not reached from here. Two closures stand for it, each with
-/// the contract of the function it replaces:
-///
-/// - `events` is `document::body_events`: every event of the parse of the
-///   text, made with the reader's own options, in order, as `Seen`;
-/// - `definitions` is `document::reference_definitions`: where each link
-///   reference definition of the text opens (its `[`), in order.
+/// against the parse of the text they produce, never of something else. The
+/// parse is `document.body_events`, with the reader's own options, so what is
+/// judged here is what the reader shows.
 namespace carrel_core.diff
 
 /// What a parse event is, as far as an escape can care.
 @derive(Copy, Eq, Show)
-pub enum Mark {
+priv enum Mark {
     /// `Seen.text` holds what is shown.
     Text,
     Code,
@@ -42,7 +36,58 @@ pub enum Mark {
 }
 
 /// One parse event: what it is and the bytes of the source it covers.
-pub struct Seen { pub mark: Mark, pub at: Run, pub text: str = "" }
+priv struct Seen { mark: Mark, at: Run, text: str = "" }
+
+/// The parse of `text`, as far as an escape can care. No catch-all, so that a
+/// new kind of event must be placed.
+priv fn seen_in(text: str) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    for e in carrel_core.document.body_events(text) {
+        let shown = ""
+        let mark: Mark = match e.event {
+            .Text(t) => {
+                shown = t.of(text).to_owned()
+                .Text
+            },
+            .Code(_) => .Code,
+            .Html(_) | .InlineHtml(_) => .Html,
+            .InlineMath(_) | .DisplayMath(_) => .Math,
+            .SoftBreak => .SoftBreak,
+            .HardBreak => .HardBreak,
+            .FootnoteReference(_) | .Rule | .TaskListMarker(_) => .Other,
+            .Start(tag) => opening(tag),
+            .End(tag) => closing(tag),
+        }
+        out.push(Seen { mark: mark, at: Run { start: e.span.start.to_u64(), end: e.span.end.to_u64() }, text: shown })
+    }
+    out
+}
+priv fn opening(tag: cmark.Tag) -> Mark {
+    match tag {
+        .Link(l) => match l.link_type {
+            .WikiLink { .. } => .WikiLink,
+            .Autolink | .Email => .AutoLink,
+            .Inline | .Reference | .Collapsed | .Shortcut => .Link,
+        },
+        .Image(l) => if l.link_type is .WikiLink { .. } { .Embed } else { .Image },
+        .CodeBlock(_) => .CodeBlock,
+        .Paragraph | .Heading(_) | .BlockQuote(_) | .HtmlBlock | .List(_) | .Item | .FootnoteDefinition(_) => .Open,
+        .DefinitionList | .DefinitionListTitle | .DefinitionListDefinition => .Open,
+        .Table(_) | .TableHead | .TableRow | .TableCell | .MetadataBlock(_) => .Open,
+        .Emphasis | .Strong | .Strikethrough | .Superscript | .Subscript => .Open,
+    }
+}
+priv fn closing(tag: cmark.TagEnd) -> Mark {
+    match tag {
+        .Link => .LinkEnd,
+        .Image => .ImageEnd,
+        .CodeBlock => .CodeBlockEnd,
+        .Paragraph | .Heading(_) | .BlockQuote(_) | .HtmlBlock | .List(_) | .Item | .FootnoteDefinition => .Close,
+        .DefinitionList | .DefinitionListTitle | .DefinitionListDefinition => .Close,
+        .Table | .TableHead | .TableRow | .TableCell | .MetadataBlock(_) => .Close,
+        .Emphasis | .Strong | .Strikethrough | .Superscript | .Subscript => .Close,
+    }
+}
 
 /// Who added a backslash, which decides what `settle` may do with it when
 /// the parse says it would be shown.
@@ -407,7 +452,7 @@ priv struct Held { pos: u64, by: Run }
 /// out at least one break, and neither is ever undone, so the rounds are
 /// bounded by the count of those. A paragraph with no character that opens a
 /// construct, and no break, is not parsed.
-priv fn settle(move p: Plan, events: str -> Vec<Seen>, definitions: str -> Vec<u64>) -> str {
+priv fn settle(move p: Plan) -> str {
     let breaks = count_esc(p, .Break)
     let openers: u64 = 0
     for i in 0..p.base.len() {
@@ -422,7 +467,7 @@ priv fn settle(move p: Plan, events: str -> Vec<Seen>, definitions: str -> Vec<u
     for round in 0..=rounds {
         if round == FALLBACK_ROUND { escape_every_opener(mut p) }
         let drawn = render_plan(p, [])
-        let parsed = read_parse(drawn.text, events(drawn.text), false)
+        let parsed = read_parse(drawn.text, seen_in(drawn.text), false)
         let shown = showing(parsed, drawn.at, false)
         if shown.len() > 0 {
             if break_all(mut p, shown, drawn.at) { continue }
@@ -441,7 +486,7 @@ priv fn settle(move p: Plan, events: str -> Vec<Seen>, definitions: str -> Vec<u
         }
         let drawn2 = render_plan(p, without)
         if held.len() > 0 || p.bare.len() > 0 {
-            parsed = read_parse(drawn2.text, events(drawn2.text), p.bare.len() > 0)
+            parsed = read_parse(drawn2.text, seen_in(drawn2.text), p.bare.len() > 0)
         }
         let found = showing(parsed, drawn2.at, true)
         found.append_copy(parsed.math)
@@ -451,7 +496,9 @@ priv fn settle(move p: Plan, events: str -> Vec<Seen>, definitions: str -> Vec<u
         // which lines are one is the parser's to say: a label holds escapes
         // and runs over lines. A message that defines none pays for no parse.
         if drawn2.text.contains("]:") {
-            for open in definitions(drawn2.text) { found.push(Run { start: open, end: open + 1 }) }
+            for open in carrel_core.document.reference_definitions(drawn2.text) {
+                found.push(Run { start: open.to_u64(), end: open.to_u64() + 1 })
+            }
         }
         if found.len() > 0 {
             if break_all(mut p, found, drawn2.at) { continue }

@@ -386,12 +386,7 @@ priv fn trailers_from(lines: [str], p: Para) -> u64 {
 /// The few line starts that open a block are escaped; everything inline
 /// (`code`, *emphasis*, links) keeps working, and so do lists. Smart
 /// punctuation's dashes do not, nor raw HTML: `settle` sees to that.
-priv fn emit_message(
-    move lines: Vec<str>,
-    mut out: str,
-    events: str -> Vec<Seen>,
-    definitions: str -> Vec<u64>,
-) {
+priv fn emit_message(move lines: Vec<str>, mut out: str) {
     // A lone CR is a line ending to the markdown parser but not to a diff's
     // lines, so the line start after one was never neutralized. It is shown
     // as the space it looks like.
@@ -460,7 +455,7 @@ priv fn emit_message(
             plan.base.push("\n")
         }
         escape_dashes(mut plan)
-        out.push(settle(move plan, events, definitions))
+        out.push(settle(move plan))
         out.push("\n")
     }
     if stat is .Some(s) {
