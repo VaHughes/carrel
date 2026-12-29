@@ -91,6 +91,8 @@ priv fn Scan.take(mut s: Scan, mut app: carrel.app.App, now: u64) needs { carrel
     if done is .None && over && !s.quiet { app.home.abort_scan() }
     s.folding += std.sys.Clock.now().saturating_sub(now)
     if done is .Some(_) || over {
+        // Its thread may take a moment longer to end, which is no interruption.
+        s.walk.leave()
         s.quiet = false
         s.next = std.sys.Clock.now() + carrel.clocks.rescan_pause(s.folding + (match done { .Some(d) => d.1, .None => 0 }))
     }
