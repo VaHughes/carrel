@@ -21,10 +21,16 @@ priv struct Board {
     last: u64 = 0,
     /// A node stands further out than the first column.
     broken: bool = false,
+    /// Nodes without a name so far.
+    unnamed: u64 = 0,
 }
 
 priv fn add(mut b: Board, move node: Node) fails { diagram_art.Refused } {
     if b.broken { fail .NotDrawable }
+    if node.id.is_empty() {
+        node.id = "kbn${b.unnamed}"
+        b.unnamed += 1
+    }
     if !b.nodes.is_empty() {
         let outer = b.nodes[0].level
         if node.level < outer { b.broken = true }
