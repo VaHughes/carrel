@@ -175,7 +175,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `dump time LIST NEEDLE..` and `blood-dump time LIST NEEDLE..` time a search.
   Over 6,500 files (70 MB) one that finds nothing or fills the cap takes 1 to 3
   times what the Rust takes, and one whose loose pattern starts with a common
-  letter 3 to 7 times.
+  letter 3 to 12 times.
 
 - A method that returns part of its argument says so: `-> [T] from { doc }`.
 - `partition_point` is on slices: `v[..].partition_point({ x => .. })`.
