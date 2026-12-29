@@ -119,3 +119,19 @@ test "the Esc key is told from a sequence by what comes with it" {
     assert got.len() == 1
     assert got[0] == .Key { key: .Right, mods: CONTROL, kind: .Press }
 }
+
+test "a wide character that stays hides what changes beneath it" {
+    let r = Rect.new(0, 0, 3, 1)
+    let was = Buffer.empty(r)
+    let _ = was.set_string(0, 0, "日", 3, Style.new())
+    let now = was.clone()
+    now.set_symbol(1, 0, "x")
+    let sent: Vec<u16> = []
+    each_change(was, now, |x, _, _| sent.push(x))
+    assert sent.is_empty()
+    // A half that shows is sent.
+    was.set_symbol(0, 0, "a")
+    now.set_symbol(0, 0, "a")
+    each_change(was, now, |x, _, _| sent.push(x))
+    assert sent == [1]
+}
