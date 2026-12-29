@@ -98,3 +98,33 @@ pub fn Shot.zones(s: Shot, a: carrel.Action) -> Vec<carrel.Zone> {
 
 /// The cells of a zone's first row.
 pub fn Shot.label(s: Shot, z: carrel.Zone) -> str { s.span(z.y, z.x, z.x + z.w) }
+
+/// The rows of the box titled `title`, from its border to its `×`, without its
+/// first and last: never the page around it, which may hold the same words.
+pub fn Shot.box_rows(s: Shot, title: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (left, top) = s.find("┌ $title") ?? (0, s.buf.area.height)
+    assert top < s.buf.area.height
+    let right = left
+    for x in left..s.buf.area.width { if s.buf.symbol(x, top) == "×" { right = x + 1 } }
+    let y = top + 1
+    while y < s.buf.area.height && s.buf.symbol(left, y) != "└" {
+        out.push(s.span(y, left, right + 1))
+        y += 1
+    }
+    assert y < s.buf.area.height
+    out
+}
+
+/// The status row, which is the one with `≡` at its end.
+pub fn Shot.status_row(s: Shot) -> Option<u16> {
+    for t in s.painted.targets.as_slice() { if t.action is .MenuOpen { .. } && t.zone.x + 1 == s.buf.area.width { return .Some(t.zone.y) } }
+    .None
+}
+
+/// How many of `rows` hold `needle`.
+pub fn holding(rows: Vec<str>, needle: str) -> u64 {
+    let n: u64 = 0
+    for r in rows { if r.contains(needle) { n += 1 } }
+    n
+}

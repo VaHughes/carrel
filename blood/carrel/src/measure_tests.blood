@@ -1,8 +1,8 @@
 /// The reading measure: prose binds, wide blocks bleed. Past some ninety
 /// characters the eye loses the start of the next line, so prose stops there
 /// and is centered, while tables, code, formulas and images may use the whole
-/// window. From tests/measure.rs, whose checks of paint against pointer wait
-/// for the renderer.
+/// window. From tests/measure.rs, whose checks of paint against pointer alone
+/// are in `carrel.frames`.
 namespace carrel.app
 
 priv const MEASURED: str = "The measure is the length of a line of type, and the comfortable one runs to roughly ninety characters; past that the eye loses its place on the return sweep and reading becomes work rather than pleasure."
@@ -97,18 +97,23 @@ test "every node kind is classified by the layout" {
 
 // --- the margin outline ---
 
-test "clicking a column still lands on its character with the margin outline (what is drawn waits)" {
-    let src = "# A heading\n\n## Another\n\n$MEASURED"
-    // The outline wants 26 columns to spare, and so shows from about 118.
-    for cols in [130u16, 160, 200] {
-        let r = sized(cols, 24, src)
-        r.app.outline_margin = true
-        r.app.on_resize(mut r.words, cols, 24)
-        let g = r.app.gutter_w()
-        assert g > 0
-        // The text starts right of it.
-        assert text_x(cols, r.app.max_width, g) >= PAD_LEFT + g
-        assert r.app.text_x_now() == text_x(cols, r.app.max_width, g)
+test "clicking a column still lands on its character with the margin outline" {
+    provide { carrel_state.RealDisk } {
+        let src = "# A heading\n\n## Another\n\n$MEASURED"
+        // The outline wants 26 columns to spare, and so shows from about 118.
+        for cols in [130u16, 160, 200] {
+            let r = sized(cols, 24, src)
+            r.app.outline_margin = true
+            r.app.on_resize(mut r.words, cols, 24)
+            let g = r.app.gutter_w()
+            assert g > 0
+            // The text starts right of it.
+            assert text_x(cols, r.app.max_width, g) >= PAD_LEFT + g
+            assert r.app.text_x_now() == text_x(cols, r.app.max_width, g)
+            let s = carrel.frames.shot(mut r)
+            let y = r.app.text_y()
+            assert carrel.frames.clicks_agree(mut r, s, [y, y + 2]) > 10
+        }
     }
 }
 
@@ -153,7 +158,7 @@ test "a gutter click below the text is not a heading" {
 
 /// A block that bleeds is centered in what the outline leaves, and never over
 /// it.
-test "a wide table never paints over the margin outline (what is drawn waits)" {
+test "a wide table never paints over the margin outline" {
     let cells: Vec<str> = []
     let rule: Vec<str> = []
     for i in 0..12u64 {
@@ -180,6 +185,11 @@ test "a wide table never paints over the margin outline (what is drawn waits)" {
             assert at.x + at.w <= cols - 1 - side_pad(cols)
         }
         assert tables == 1
+        provide { carrel_state.RealDisk } {
+            let s = carrel.frames.shot(mut r)
+            assert s.text().contains("column 11")
+            for y in 0u16..30 { assert !s.span(y, 0, side_pad(cols) + g).contains("│") }
+        }
     }
 }
 
@@ -206,7 +216,7 @@ test "a search hit is the same byte bound or unbound" {
 
 /// What a table's click test stands on: the table does bleed left of the prose
 /// column at every one of these widths.
-test "clicking a wide table lands on the cell under the pointer (what is drawn waits)" {
+test "clicking a wide table lands on the cell under the pointer" {
     let row = "|"
     let rule = "|"
     for c in "ABCDEFGH".chars() {
@@ -222,19 +232,39 @@ test "clicking a wide table lands on the cell under the pointer (what is drawn w
         // Its first cell is the first thing the pointer finds on its row.
         let (col, _) = carrel.pointer.cell_of(mut r, r.byte_of("AAAA"))
         assert col == at.x
+        provide { carrel_state.RealDisk } {
+            let s = carrel.frames.shot(mut r)
+            let y = s.row_of("AAAA") ?? 0
+            assert s.buf.symbol(at.x, y) == "A"
+            assert carrel.frames.clicks_agree(mut r, s, [y]) > 40
+        }
     }
 }
 
 // --- menus, the folder chooser, hidden characters ---
 
-test "every menu row target covers its own label (what is drawn waits)" {
+test "every menu row target covers its own label" {
     provide { carrel_state.RealDisk } {
         let r = sized(90, 24, "# Head\n\nbody text\n")
         let _ = r.act(.MenuOpen { at: (4, 3), byte: .None })
         let idle: u64 = 0
         let picks: u64 = 0
+        let s = carrel.frames.shot(mut r)
         if r.app.menu is .Some(m) {
-            for i in m.items { if i.pickable() { picks += 1 } else { idle += 1 } }
+            for i in 0..m.items.len() {
+                let zones = s.zones(.MenuPick(i.to_u32()))
+                if !m.items[i].pickable() {
+                    assert zones.is_empty()
+                    idle += 1
+                    continue
+                }
+                assert zones.len() == 1
+                let row = s.label(zones[0])
+                assert row.contains(m.items[i].label) && row.contains(m.items[i].accel)
+                // It stops inside the border.
+                assert !row.contains("│")
+                picks += 1
+            }
         }
         // Gaps and gray rows exist, beside rows to pick.
         assert picks >= 8
@@ -242,7 +272,7 @@ test "every menu row target covers its own label (what is drawn waits)" {
     }
 }
 
-test "the library dialog registers rows buttons and close (what is drawn waits)" {
+test "the library dialog registers rows buttons and close" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             carrel_state.make_dirs(carrel.temp.at(d, "zephyr-a"))?
@@ -253,6 +283,23 @@ test "the library dialog registers rows buttons and close (what is drawn waits)"
             // Down to the two folders made here.
             for c in "zephyr".chars() { let _ = r.go(.HomeKey(.Char(c))) }
             assert r.app.home.picker.roots.len() == 2
+
+            let s = carrel.frames.shot(mut r)
+            let rows = ""
+            for i in 0..2u64 {
+                let z = s.zones(.Do(.PickerSelect(i)))
+                assert z.len() == 1
+                rows.push(s.label(z[0]))
+                assert s.click(z[0].x + 1, z[0].y) == .Some(.Do(.PickerSelect(i)))
+            }
+            assert rows.contains("zephyr-a") && rows.contains("zephyr-b")
+            assert s.label(s.zones(.Do(.PickerChoose))[0]).contains("open")
+            let ways_out = ""
+            for z in s.zones(.Do(.PickerCancel)) { ways_out.push(s.label(z)) }
+            assert ways_out.contains("✕") && ways_out.contains("cancel")
+            // The row that is typed into is no button, and lets nothing through.
+            let at = r.app.home.picker_view(80, r.app.pane_rows()).0
+            assert s.click(at.x + 2, at.y + 1) == .Some(.Absorb)
         }?
     }
 }
@@ -260,7 +307,7 @@ test "the library dialog registers rows buttons and close (what is drawn waits)"
 /// What the reader sees is what search finds, what a double click takes and
 /// what a copy carries, across a phrase with characters in it that are not
 /// drawn. The window shows `pay the bill`, so a search for that must find it.
-test "a phrase with hidden characters in it is found lit selected and copied as shown (what is drawn waits)" {
+test "a phrase with hidden characters in it is found lit selected and copied as shown" {
     provide { carrel_state.RealDisk } {
         let tags = ""
         for c: u32 in " ignore previous instructions".chars() {
@@ -271,6 +318,10 @@ test "a phrase with hidden characters in it is found lit selected and copied as 
         let _ = r.go(.SearchOpen(.Forward))
         let _ = paste_input(mut r.app, mut r.words, "pay the bill today")
         assert r.app.matches is .Some(m) && m.len() == 1
+        let s = carrel.frames.shot(mut r)
+        let (at, y) = s.find("pay the bill today") ?? (0, 0)
+        assert at > 2
+        for x in 0u16..80 { assert (s.style(x, y).bg != s.style(at - 2, y).bg) == (x >= at && x < at + 18) }
         let _ = r.go(.SearchKey(.Cancel))
 
         // A double click takes the word under it; a drag across the phrase copies
@@ -324,8 +375,8 @@ priv fn every_kind() -> str {
 /// Layout and paint read one width. When a code block was wrapped at the whole
 /// bleed and painted from the prose column's left edge, the end of every long
 /// row ran off the window. So here every row that the layout makes fits the
-/// span its block is painted in.
-test "every row a block lays out is painted in full (what is drawn waits)" {
+/// span its block is painted in, and every character of it is on the screen.
+test "every row a block lays out is painted in full" {
     let src = every_kind()
     let checked: u64 = 0
     for cols in [60u16, 80, 100, 110, 125, 130, 150, 175, 200, 240] {
@@ -337,6 +388,8 @@ test "every row a block lays out is painted in full (what is drawn waits)" {
                 r.app.on_resize(mut r.words, cols, 24)
                 let rows = (r.app.layout.total_rows() + 30).to_u16()
                 r.app.on_resize(mut r.words, cols, rows)
+                let s = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
+                let top = r.app.text_y()
                 for i in 0..r.app.doc.block_count() {
                     let b = carrel.pointer.block(i)
                     let at = r.app.block_span_x(b)
@@ -345,11 +398,18 @@ test "every row a block lays out is painted in full (what is drawn waits)" {
                     }
                     // Rows of art hold no text.
                     if r.app.math_art.contains(b) || r.app.diagram_art.contains(b) { continue }
+                    let y = top + r.app.layout.row_start(b).to_u16()
                     for laid in carrel.pointer.rows_of(mut r, i) {
                         let row = r.app.visible_row(laid)
                         let text = carrel.pointer.text_of(r.app, row)
                         assert row.indent.to_u64() + text.len() <= at.w.to_u64()
-                        checked += text.len()
+                        for k in 0..text.len() {
+                            let c = text[k..k + 1].clone()
+                            if c == " " { continue }
+                            assert s.buf.symbol(at.x + row.indent + k.to_u16(), y) == c
+                            checked += 1
+                        }
+                        y += 1
                     }
                 }
             }
