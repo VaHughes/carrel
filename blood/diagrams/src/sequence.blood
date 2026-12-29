@@ -41,6 +41,8 @@ priv struct Person {
 priv struct Group { name: str, wrap: bool, members: Vec<u64> = [] }
 
 priv struct Scene {
+    /// How deep the blocks nest.
+    deepest: u64 = 0,
     title: str = "",
     people: Vec<Person> = [],
     groups: Vec<Group> = [],
@@ -104,6 +106,13 @@ priv fn rest(mut r: Reader) -> str fails { diagram_art.Refused } {
 
 /// The art of a sequence diagram.
 pub fn draw(s: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let scene = scene_of(s)?
+    scene.fits()?
+    scene.supported()?
+    drawn(scene)?
+}
+
+priv fn scene_of(s: diagram_art.Source) -> Scene fails { diagram_art.Refused } {
     let scene = Scene { wrap: s.config.flag("wrap") ?? s.config.flag("sequence.wrap") ?? false }
     let r = Reader { toks: read_words(s.code)? }
     while take(mut r, .Newline) {}
@@ -126,9 +135,8 @@ pub fn draw(s: diagram_art.Source) -> str fails { diagram_art.Refused } {
         if scene.index.get_cloned(u.id) is .Some(p) { scene.events[u.event] = if u.wakes { .Wake(p) } else { .Sleep(p) } } else { scene.odd = true }
     }
     scene.title = diagram_art.sanitized(scene.title, s.config)
-    scene.fits(deepest)?
-    scene.supported()?
-    drawn(scene)?
+    scene.deepest = deepest
+    scene
 }
 
 /// One statement. True if more may follow it on its line: the head of a block
@@ -422,14 +430,18 @@ priv fn signal(mut r: Reader, mut s: Scene) fails { diagram_art.Refused } {
 
 priv fn hundredths(n: f64) -> f64 { std.f64.round(n * 100.0) / 100.0 }
 
-/// The model's own limits, and an estimate of the grid.
-priv fn Scene.fits(s: Scene, deepest: u64) fails { diagram_art.Refused } {
-    let weight = diagram_art.Weight { items: s.people.len() + s.groups.len() + s.events.len() + s.notes, depth: deepest }
+/// The model's own limits, and the grid's.
+priv fn Scene.fits(s: Scene) fails { diagram_art.Refused } {
+    let weight = diagram_art.Weight { items: s.people.len() + s.groups.len() + s.events.len() + s.notes, depth: s.deepest }
     weight.check()?
-    let wide: u64 = 24 + deepest * 12 + s.title.len()
+    if sequence_cells(s) > diagram_art.MAX_SEQUENCE_CELLS { fail .TooLarge }
+}
+
+/// The cells of the grid that the drawing takes, or more.
+priv fn sequence_cells(s: Scene) -> u64 {
+    let wide: u64 = 24 + s.deepest * 12 + s.title.len()
     for p in s.people { wide += std.num.max(p.label.len(), s.longest) + 14 }
-    let high = (s.events.len() + s.notes) * 6 + 16
-    if wide * high > diagram_art.MAX_SEQUENCE_CELLS { fail .TooLarge }
+    wide * ((s.events.len() + s.notes) * 6 + 16)
 }
 
 /// Refuses what merman-ascii has no drawing for.
