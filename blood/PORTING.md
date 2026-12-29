@@ -247,11 +247,46 @@ out gives the terminal back.
 
 ## The terminal app (`carrel/`)
 
+Who owns what. Everything is a plain value; the event loop, `main`, owns three
+things and lends them down, and nothing below it keeps a view of another's.
+
+| Value | Owner | Lives for |
+|---|---|---|
+| `App`: `Document`, `Layout`, `ViewState`, `Matches`, panes, notes, outboxes | the loop | a session |
+| `Hyphenators`, `Highlighter` | the loop, beside `App` | the program; both start cold |
+| `Tokens` | the loop, beside `App` | one parse: `App.parses` counts them, and the loop starts a new `Tokens` when it moves |
+| `Theme`, `term.Screen`, `term.Session` | the loop | a session |
+
+- A change: `update(mut app, mut words, action) -> Outcome`. `words` is
+  `Hyphenators`, wanted wherever text is laid out; a `Layout` keeps only the
+  language it was made for and takes the patterns from `words` itself, so no
+  caller can lay out one way and draw another.
+- A frame: `draw(app, theme, mut words, mut tokens, mut highlighter, mut frame,
+  mut painted)`. `App` is lent to be read, so paint cannot change state. What it
+  finds out goes into `Painted` (links and `Targets`), which the loop hands back
+  as actions.
+- Effects show in signatures, so rule 6 is `needs` and a list of names. A pure
+  file (`action app layout view home keymap menu footer breadcrumb status peek
+  cli plain ansi images diagrams math_art annotation_state`) may need
+  `carrel_state.Disk`, where the Rust reads or saves a file, and nothing else:
+  no `Stdio`, no `Env`, no thread, no name from `term`. What is read once at the
+  start (the environment, the config, the working folder) the loop puts into
+  `App`, as in the Rust, and every constructor leaves it out. What takes a
+  thread (a scan, grep, backlinks, tags, images, the pipe) the loop runs, and
+  hands its results over as data. What only a terminal can do leaves through an
+  outbox field: `clipboard`, `theme_cycle`, `goto_home`.
+- `keys`, `theme`, `render` and `main` may name `term`.
+- `Action` is `.Do(Intent)` or an action of the terminal's own. The Rust has one
+  flat enum and two conversions of 110 arms; here the types say the same.
+- `layout.Row` is the core's row with `kind`, which can also be `Decoration`.
+- Seams. A pure file that wants a piece of `App` takes that piece: `setting_lines`
+  takes a label and a value, not a `SettingsRow`. Where that will not do, the
+  type stands in `seams.blood`, marked with the file that is to take it over.
+
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
-- `math_art`, `omarchy` and `trim` must not name `term`, which is rule 6 of
-  docs/ARCHITECTURE.md. Nothing checks that yet: `check-discipline.sh` reads
-  only the Rust.
+- Nothing checks the list of pure files yet: `check-discipline.sh` reads only
+  the Rust.
 - `theme_switching.rs`: its three looks at a drawn frame need `App` and
   `render`. The rest is ported. `tests/math.rs` needs `App` as well.
 

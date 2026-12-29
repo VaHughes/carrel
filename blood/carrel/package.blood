@@ -1,9 +1,12 @@
 Package {
     name: "carrel"
-    caps: []
+    caps: [.Fs, .Clock, .Env, .Stdio]
     deps: [
         Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "carrel_state", source: .Path { path: "../state" }, caps: [.Clock, .Env], allow_ffi: true }
+        Dep { name: "hyphen", source: .Path { path: "../hyphen" }, caps: [] }
         Dep { name: "latex", source: .Path { path: "../latex" }, caps: [] }
         Dep { name: "term", source: .Path { path: "../term" }, caps: [] }
     ]
+    ffi: Ffi {}
 }

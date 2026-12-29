@@ -1,0 +1,202 @@
+/// Where the reader is looking.
+///
+/// `anchor`, a byte of the text, is the authority, and `scroll_row` a cache of
+/// it at the current width. Every scroll takes a new anchor, which is what
+/// makes a stable resize the ordinary path and no special case.
+namespace carrel.view
+
+/// Empty cards of one column can share their byte with the rules beside them:
+/// which of the rows with that byte was on top.
+@derive(Copy, Eq, Show)
+priv struct CardRow { rule: bool, occurrence: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct ViewState {
+    /// The byte of the first content on the top row. **This is the scroll
+    /// position.**
+    pub anchor: u32,
+    pub affinity: carrel_core.Affinity,
+    /// Kept while this document is laid out again, and no longer.
+    priv card_row: Option<CardRow>,
+    /// DERIVED: the row at the top of the viewport at the current width. Made
+    /// from `anchor` after every layout, and never kept across one.
+    pub scroll_row: u32,
+}
+
+pub fn ViewState.new() -> ViewState { ViewState { anchor: 0, affinity: .Right, card_row: .None, scroll_row: 0 } }
+
+priv fn less(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
+
+/// Move to a row, or as near as there is one, and take the anchor from what
+/// is then on top.
+pub fn ViewState.scroll_to(
+    mut v: ViewState,
+    doc: carrel_core.Document,
+    l: carrel.layout.Layout,
+    mut words: hyphen.Hyphenators,
+    row: u32,
+    h: u16,
+) {
+    v.scroll_row = std.num.min(row, l.max_scroll(h))
+    reanchor(mut v, doc, l, mut words)
+}
+
+pub fn ViewState.scroll_by(
+    mut v: ViewState,
+    doc: carrel_core.Document,
+    l: carrel.layout.Layout,
+    mut words: hyphen.Hyphenators,
+    delta: i32,
+    h: u16,
+) {
+    let row = std.num.clamp(v.scroll_row.to_i64() + delta.to_i64(), 0i64, std.u32.MAX.to_i64())
+    v.scroll_to(doc, l, mut words, row.to_u32(), h)
+}
+
+/// Put `byte` on screen at the asked position.
+pub fn ViewState.reveal(
+    mut v: ViewState,
+    doc: carrel_core.Document,
+    l: carrel.layout.Layout,
+    mut words: hyphen.Hyphenators,
+    byte: u32,
+    h: u16,
+    at: carrel_state.intent.Where,
+) {
+    let row = row_of(doc, l, mut words, byte, .Right)
+    let above: u32 = match at {
+        .Top => 0,
+        .Middle => h.to_u32() / 2,
+        .Bottom => less(h.to_u32(), 1),
+    }
+    v.scroll_to(doc, l, mut words, less(row, above), h)
+}
+
+/// Take `scroll_row` from `anchor` again after a layout. The anchor stays: the
+/// end of the document can hold the view back, and the reader's place must
+/// outlive that.
+pub fn ViewState.restore(
+    mut v: ViewState,
+    doc: carrel_core.Document,
+    l: carrel.layout.Layout,
+    mut words: hyphen.Hyphenators,
+    h: u16,
+) {
+    let row = card_row_now(v, doc, l, mut words) ?? row_of(doc, l, mut words, v.anchor, v.affinity)
+    v.scroll_row = std.num.min(row, l.max_scroll(h))
+}
+
+pub fn ViewState.set_anchor(mut v: ViewState, byte: u32) {
+    v.anchor = byte
+    v.affinity = .Right
+    v.card_row = .None
+}
+
+/// The row that `card_row` remembers, where the table is cards of one column
+/// here as well.
+priv fn card_row_now(
+    v: ViewState,
+    doc: carrel_core.Document,
+    l: carrel.layout.Layout,
+    mut words: hyphen.Hyphenators,
+) -> Option<u32> {
+    let card = v.card_row?
+    let b = anchor_block(doc, v.anchor)
+    if !single_column_cards(doc, l, b) { return .None }
+    let rows: Vec<carrel.layout.Row> = []
+    l.rows_for(doc, mut words, b, mut rows)
+    let left = card.occurrence
+    for i in 0..std.num.min(rows.len(), l.content_height(doc, b).to_u64()) {
+        if rows[i].doc.start != v.anchor || rows[i].is_decoration() != card.rule { continue }
+        if left == 0 { return .Some(l.row_start(b) + i.to_u32()) }
+        left -= 1
+    }
+    .None
+}
+
+priv fn reanchor(mut v: ViewState, doc: carrel_core.Document, l: carrel.layout.Layout, mut words: hyphen.Hyphenators) {
+    let b = l.block_at_row(v.scroll_row)
+    if b.raw >= doc.block_count() { return }
+    let sub = v.scroll_row - l.row_start(b)
+    if !single_column_cards(doc, l, b) || sub >= l.content_height(doc, b) {
+        if row_anchor(doc, l, mut words, v.scroll_row) is .Some(at) { v.set_anchor(at) }
+        return
+    }
+    let rows: Vec<carrel.layout.Row> = []
+    l.rows_for(doc, mut words, b, mut rows)
+    let row = rows[sub.to_u64()]
+    v.set_anchor(row.doc.start)
+    if !row.doc.is_empty() { return }
+    let before: u64 = 0
+    for r in rows[..sub.to_u64()] {
+        if r.doc.start == v.anchor && r.is_decoration() == row.is_decoration() { before += 1 }
+    }
+    v.card_row = .Some(CardRow { rule: row.is_decoration(), occurrence: before })
+}
+
+priv fn single_column_cards(doc: carrel_core.Document, l: carrel.layout.Layout, b: carrel_core.BlockIdx) -> bool {
+    let node = doc.node_for_block(b)
+    let .Table { cols, .. } = node.kind else { return false }
+    cols.len() == 1 && !l.page.wrap_tables && carrel.layout.table_overflows(node, l.page.width)
+}
+
+/// The byte that names row `row`, which `row_of` turns back into it; `None`
+/// past the last row.
+pub fn row_anchor(
+    doc: carrel_core.Document,
+    l: carrel.layout.Layout,
+    mut words: hyphen.Hyphenators,
+    row: u32,
+) -> Option<u32> {
+    let b = l.block_at_row(row)
+    if b.raw >= doc.block_count() { return .None }
+    let sub = row - l.row_start(b)
+    // The blank row under a block is named by the separator after it, which is
+    // in no block and which `block_at_doc` gives to the next one. The block's
+    // start would send a reader who stopped there back to its first row.
+    if gap_byte(doc, l, b, sub) is .Some(at) { return .Some(at) }
+    let rows: Vec<carrel.layout.Row> = []
+    let base = l.rows_window(doc, mut words, b, sub, 1, mut rows)
+    let i = (sub - base).to_u64()
+    // An empty row's start is a byte that names it: art has its block's, and a
+    // card's rule one of its own.
+    if i < rows.len() { .Some(rows[i].doc.start) } else { .None }
+}
+
+/// The separator that names row `sub` of block `b`, when that is the gap under
+/// it and a separator stands before the next block. An empty block's start is
+/// its separator already, and the bottom margin has none.
+priv fn gap_byte(doc: carrel_core.Document, l: carrel.layout.Layout, b: carrel_core.BlockIdx, sub: u32) -> Option<u32> {
+    if sub < l.content_height(doc, b) || b.raw.to_u64() + 1 >= doc.block_count() { return .None }
+    let next = carrel_core.BlockIdx { raw: b.raw + 1 }
+    let end = doc.node_for_block(b).doc.end
+    if end < doc.node_for_block(next).doc.start && anchor_block(doc, end) == next { .Some(end) } else { .None }
+}
+
+/// The row a byte names: its row in its block, or for a separator the row just
+/// above the block after it. That is not always the previous block's last row,
+/// for a folded block has none.
+pub fn row_of(
+    doc: carrel_core.Document,
+    l: carrel.layout.Layout,
+    mut words: hyphen.Hyphenators,
+    byte: u32,
+    aff: carrel_core.Affinity,
+) -> u32 {
+    let b = anchor_block(doc, byte)
+    if b.raw > 0 && byte < doc.node_for_block(b).doc.start { return less(l.row_start(b), 1) }
+    l.row_start(b) + l.visual_row_of(doc, mut words, b, byte, aff)
+}
+
+/// The block an anchor names: `block_at_doc`, but for an empty block. That
+/// one holds no byte, so its row is named by its start, the separator after
+/// it. No two empty blocks start at one byte.
+pub fn anchor_block(doc: carrel_core.Document, anchor: u32) -> carrel_core.BlockIdx {
+    let b = doc.block_at_doc(carrel_core.DocByte { raw: anchor })
+    if b.raw > 0 {
+        let before = carrel_core.BlockIdx { raw: b.raw - 1 }
+        let at = doc.node_for_block(before).doc
+        if at.is_empty() && at.start == anchor { return before }
+    }
+    b
+}
