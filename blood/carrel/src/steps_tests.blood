@@ -1,0 +1,109 @@
+/// The small steps that the ports of the Rust's `tests/*.rs` share: files put
+/// beside a document, and a reader opened on one.
+namespace carrel.steps
+
+pub fn write(dir: [u8], name: str, src: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(carrel.temp.at(dir, std.bytes.of_str(name)), std.bytes.of_str(src))?
+}
+
+/// `dir/name`, for a name that is text.
+pub fn at(dir: [u8], name: str) -> Vec<u8> { carrel.temp.at(dir, std.bytes.of_str(name)) }
+
+pub fn read(path: [u8]) -> str needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let fd = carrel_state.open(path, std.os.O_RDONLY, 0)?
+    defer carrel_state.close(move fd)
+    std.text.from_utf8_lossy(carrel_state.read_past(fd, 1 << 30)?)
+}
+
+/// The names in `dir`, sorted.
+pub fn names(dir: [u8]) -> Vec<str> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let listed: Vec<carrel_state.Listed> = []
+    carrel_state.list_dir(dir, mut listed)?
+    let out: Vec<str> = []
+    for e in listed { out.push(std.text.from_utf8_lossy(e.name)) }
+    out.sort()
+    out
+}
+
+/// A document put together by hand and told where it lives, as the program does
+/// with a file named on the command line. The file itself is the caller's.
+pub fn told(dir: [u8], name: str, src: str, cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let r = carrel.fixture.named(name, src, cols, rows)
+    r.app.file = .Some(at(dir, name))
+    r.app.library_root = .Some(dir.to_vec())
+    r
+}
+
+/// What the status row says, or nothing.
+pub fn said(app: carrel.app.App) -> str { if app.note is .Some(n) { n.clone() } else { "" } }
+
+/// What waits for the clipboard.
+pub fn copied(app: carrel.app.App) -> Option<str> { if app.clipboard is .Some(c) { .Some(c.as_str().to_owned()) } else { .None } }
+
+/// The name of the file shown, or else what the document is called.
+pub fn shown_name(app: carrel.app.App) -> str {
+    match app.file {
+        .Some(f) => std.text.from_utf8_lossy(carrel_state.path.file_name(f) ?? f.clone()),
+        .None => app.path.clone(),
+    }
+}
+
+/// The text of the block a byte is in.
+pub fn block_at(app: carrel.app.App, byte: u32) -> str {
+    app.doc.block_text(app.doc.block_at_doc(carrel_core.DocByte { raw: byte })).to_owned()
+}
+
+pub fn chmod(dir: [u8], mode: u32) needs { carrel_state.Disk } fails { carrel_state.Fault, std.os.Errno } {
+    let fd = carrel_state.open(dir, std.os.O_RDONLY, 0)?
+    defer carrel_state.close(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), mode)?
+}
+
+/// Make `dir` one that nothing can be created in. `false`, and the folder as it
+/// was, where that cannot be arranged: for root, or without file modes.
+pub fn read_only(dir: [u8]) -> bool needs { carrel_state.Disk } fails { carrel_state.Fault, std.os.Errno } {
+    carrel_state.make_dirs(dir)?
+    chmod(dir, 0o500)?
+    if (try write(dir, "probe", "x")).is_err() { return true }
+    chmod(dir, 0o700)?
+    false
+}
+pub fn writable(dir: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault, std.os.Errno } { chmod(dir, 0o700)? }
+
+/// The first cell of the text at `byte`, asked of the way back from cells to
+/// text, which is what a click goes by.
+pub fn cell_of(mut r: carrel.fixture.Rig, byte: u32) -> (u16, u16) {
+    for y in 0..r.app.rows {
+        for x in 0..r.app.cols {
+            if r.app.doc_span_at(mut r.words, x, y) is .Some(c) && c.0 == byte { return (x, y) }
+        }
+    }
+    assert "the byte" == "on the screen"
+    (0, 0)
+}
+
+/// A click on the first `[^name]` that has a footnote and is on the screen.
+pub fn mark_click(mut r: carrel.fixture.Rig) -> carrel.Action {
+    let at = r.app.footnote_marks[0].start
+    .FootnotePeek { at: cell_of(mut r, at), byte: at }
+}
+
+/// The first block that reads `text`.
+pub fn find_block(app: carrel.app.App, text: str) -> carrel_core.BlockIdx {
+    for i in 0..app.doc.block_count().to_u32() {
+        let b = carrel_core.BlockIdx { raw: i }
+        if app.doc.block_text(b) == text { return b }
+    }
+    assert text == "a block of the document"
+    carrel_core.BlockIdx { raw: 0 }
+}
+
+/// One file that a search found, with one line in it.
+pub fn hit(path: [u8], lineno: u32, line: str) -> carrel_state.grep.Hit {
+    carrel_state.grep.Hit {
+        path: path.to_vec(),
+        count: 1,
+        first_line: line.clone(),
+        matches: [carrel_state.grep.HitLine { lineno: lineno, line: line.clone() }],
+    }
+}
