@@ -62,7 +62,7 @@ def write(name, title, pairs):
 commands = load("commands")
 per = 61  # templates a command
 picked = [p for i, p in enumerate(commands) if i % per in (0, 4, 7, 12)]
-write("corpus", "the math in the repository", load("corpus_md") + usable(load("corpus_rust")))
+write("corpus", "the math in the repository", usable(load("corpus_md") + load("corpus_rust")))
 write("upstream", "the formulas in pulldown-latex's own tests", usable(load("upstream")))
 write("commands", "every command the Rust parser knows", usable(picked))
 write("environments", "environments and what may follow them", every(load("envs"), 17))
