@@ -72,6 +72,22 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `let n = 0` followed only by `n += 1` has no type: write `let n: u32 = 0`.
 - `[u8; N]` constants of 30,000 entries compile fast and index in place.
 - `??` handles a failing call as well as an `Option`.
+- `"$x"` and `"${a.b}"` insert text; `"{x}"` is text as it stands and no one
+  warns. A dollar is `$$`.
+- A method on a `priv struct` is found only in the struct's own file, and
+  `priv fn T.method` is refused elsewhere too. Leave `priv` off both when
+  another file calls it.
+- A block's last expression is its value, so a function without `->` that ends
+  in a call returning something is refused: write `let _ = ..`.
+- `decode_char(..).c` is a `std.text.Char`. Write `let c: u32 = d.c` before
+  doing arithmetic on it.
+- A `str` made in a function from a view may be taken to borrow it. `from {}`
+  after the return type says that it does not.
+- Offsets inside `cmark` are `u64`, and `u32` in what it returns. The text is
+  passed beside the parser's state, not stored in it, so that views of it and
+  changes to the state do not meet.
+- `Map` is not seeded, so an author can pick keys that collide. Use
+  `std.BTreeMap` for keys that come from a document.
 
 ## Where the port differs on purpose
 
@@ -91,7 +107,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `core/position.rs` | `core/src/position.blood` | done |
 | `core/hidden.rs` | `core/src/hidden.blood` | done, all tests |
 | `core/layout/pack.rs` | `core/src/layout_pack.blood` | done, all tests |
-| `pulldown-cmark` | `cmark/` | to do: `md` gives no inline offsets |
+| `pulldown-cmark` 0.13.6 | `cmark/` | done, for the options Carrel uses; not the HTML writer, heading attributes, old footnotes or the broken-link callback (nor their tests) |
 | `unicode-linebreak` 0.1.5, `unicode-segmentation` 1.13.3 (clusters), `unicode-width` 0.2.2 | `core/src/{linebreak,grapheme,width}.blood` | done; tables from `scripts/gen_unicode_tables.py` |
 | `core/layout/units.rs` | `core/src/layout_units.blood` | done, all tests; dividing a word is the caller's closures |
 | `core/layout/mod.rs` | `core/src/layout_{width,wrap}.blood` | `wrap_slice` and below done; see "Layout, waiting for `document`" |

@@ -1,0 +1,174 @@
+/// Events as lines of text, for comparing with the crate's.
+namespace cmark
+
+/// The definitions and events of `text`, one per line, as
+/// `start..end event`. Text is given as `@start..end` when it is the
+/// source's own, else quoted, with bytes that are not plain as `\xhh`.
+pub fn describe(text: str, options: Options) -> str {
+    let Parsed { events, definitions } = parse(text, options)
+    let o = std.bytes.Bytes.new()
+    for d in definitions {
+        write_span(mut o, d.span)
+        o.push_str(" def ")
+        write_quoted(mut o, d.label.of(text))
+        write_piece(mut o, d.dest)
+        match d.title {
+            .Some(t) => write_piece(mut o, t),
+            .None => o.push_str(" -"),
+        }
+        o.push_byte('\n')
+    }
+    for e in events {
+        write_span(mut o, e.span)
+        o.push_byte(' ')
+        write_event(mut o, e.event)
+        o.push_byte('\n')
+    }
+    o.to_str() ?? ""
+}
+
+priv fn write_span(mut o: std.bytes.Bytes, s: Span) { o.push_str("${s.start}..${s.end}") }
+
+priv fn write_quoted(mut o: std.bytes.Bytes, s: [u8]) {
+    let digits: [u8] = "0123456789abcdef"
+    o.push_byte('"')
+    for c in s {
+        if c >= ' ' && c < 0x7F && c != '"' && c != '\\' {
+            o.push_byte(c)
+        } else {
+            o.push_str("\\x")
+            o.push_byte(digits[c.to_u64() / 16])
+            o.push_byte(digits[c.to_u64() % 16])
+        }
+    }
+    o.push_byte('"')
+}
+
+priv fn write_piece(mut o: std.bytes.Bytes, p: Piece) {
+    match p {
+        .Source(s) => {
+            o.push_str(" @")
+            write_span(mut o, s)
+        }
+        .Owned(s) => {
+            o.push_byte(' ')
+            write_quoted(mut o, s)
+        }
+    }
+}
+
+priv fn write_event(mut o: std.bytes.Bytes, e: Event) {
+    match e {
+        .Start(tag) => {
+            o.push_byte('+')
+            write_tag(mut o, tag)
+        }
+        .End(tag) => {
+            o.push_byte('-')
+            o.push_str(end_name(tag))
+        }
+        .Text(p) => write_named(mut o, "text", p),
+        .Code(p) => write_named(mut o, "code", p),
+        .InlineMath(p) => write_named(mut o, "inline_math", p),
+        .DisplayMath(p) => write_named(mut o, "display_math", p),
+        .Html(p) => write_named(mut o, "html", p),
+        .InlineHtml(p) => write_named(mut o, "inline_html", p),
+        .FootnoteReference(p) => write_named(mut o, "footnote_reference", p),
+        .SoftBreak => o.push_str("soft_break"),
+        .HardBreak => o.push_str("hard_break"),
+        .Rule => o.push_str("rule"),
+        .TaskListMarker(checked) => o.push_str(if checked { "task true" } else { "task false" }),
+    }
+}
+priv fn write_named(mut o: std.bytes.Bytes, name: str, p: Piece) {
+    o.push_str(name)
+    write_piece(mut o, p)
+}
+
+priv fn write_tag(mut o: std.bytes.Bytes, tag: Tag) {
+    match tag {
+        .Paragraph => o.push_str("paragraph"),
+        .Heading(level) => o.push_str("heading ${level}"),
+        .BlockQuote(kind) => o.push_str("blockquote ${quote_name(kind)}"),
+        .CodeBlock(.Indented) => o.push_str("code_block indented"),
+        .CodeBlock(.Fenced(info)) => write_named(mut o, "code_block fenced", info),
+        .HtmlBlock => o.push_str("html_block"),
+        .List(.None) => o.push_str("list -"),
+        .List(.Some(n)) => o.push_str("list ${n}"),
+        .Item => o.push_str("item"),
+        .FootnoteDefinition(label) => write_named(mut o, "footnote_definition", label),
+        .DefinitionList => o.push_str("definition_list"),
+        .DefinitionListTitle => o.push_str("definition_title"),
+        .DefinitionListDefinition => o.push_str("definition"),
+        .Table(columns) => {
+            o.push_str("table ")
+            for c in columns { o.push_str(match c { .None => "n", .Left => "l", .Center => "c", .Right => "r" }) }
+        }
+        .TableHead => o.push_str("table_head"),
+        .TableRow => o.push_str("table_row"),
+        .TableCell => o.push_str("table_cell"),
+        .Emphasis => o.push_str("emphasis"),
+        .Strong => o.push_str("strong"),
+        .Strikethrough => o.push_str("strikethrough"),
+        .Superscript => o.push_str("superscript"),
+        .Subscript => o.push_str("subscript"),
+        .Link(link) => write_link(mut o, "link", link),
+        .Image(link) => write_link(mut o, "image", link),
+        .MetadataBlock(kind) => o.push_str(if kind == .Yaml { "metadata yaml" } else { "metadata pluses" }),
+    }
+}
+
+priv fn write_link(mut o: std.bytes.Bytes, name: str, link: Link) {
+    o.push_str(name)
+    o.push_str(match link.link_type {
+        .Inline => " inline",
+        .Reference => " reference",
+        .Collapsed => " collapsed",
+        .Shortcut => " shortcut",
+        .Autolink => " autolink",
+        .Email => " email",
+        .WikiLink { has_pothole } => if has_pothole { " wikilink-pothole" } else { " wikilink" },
+    })
+    write_piece(mut o, link.dest)
+    write_piece(mut o, link.title)
+    write_piece(mut o, link.id)
+}
+
+priv fn quote_name(kind: Option<BlockQuoteKind>) -> str {
+    match kind {
+        .None => "-",
+        .Some(.Note) => "note",
+        .Some(.Tip) => "tip",
+        .Some(.Important) => "important",
+        .Some(.Warning) => "warning",
+        .Some(.Caution) => "caution",
+    }
+}
+
+priv fn end_name(tag: TagEnd) -> str {
+    match tag {
+        .Paragraph => "paragraph",
+        .Heading(level) => "heading ${level}",
+        .BlockQuote(kind) => "blockquote ${quote_name(kind)}",
+        .CodeBlock => "code_block",
+        .HtmlBlock => "html_block",
+        .List(ordered) => if ordered { "list ordered" } else { "list bullet" },
+        .Item => "item",
+        .FootnoteDefinition => "footnote_definition",
+        .DefinitionList => "definition_list",
+        .DefinitionListTitle => "definition_title",
+        .DefinitionListDefinition => "definition",
+        .Table => "table",
+        .TableHead => "table_head",
+        .TableRow => "table_row",
+        .TableCell => "table_cell",
+        .Emphasis => "emphasis",
+        .Strong => "strong",
+        .Strikethrough => "strikethrough",
+        .Superscript => "superscript",
+        .Subscript => "subscript",
+        .Link => "link",
+        .Image => "image",
+        .MetadataBlock(kind) => if kind == .Yaml { "metadata yaml" } else { "metadata pluses" },
+    }
+}

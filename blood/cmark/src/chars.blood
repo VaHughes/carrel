@@ -1,0 +1,105 @@
+/// Character classes and case folding, over the generated tables.
+namespace cmark
+
+/// The place of `x` in a sorted table.
+priv fn position(sorted: [u32], x: u32) -> Option<u64> {
+    let at = after(sorted, x)
+    if at > 0 && sorted[at - 1] == x { .Some(at - 1) } else { .None }
+}
+
+/// How many of a sorted table's entries are `x` or less.
+priv fn after(sorted: [u32], x: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if sorted[mid] <= x { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn is_ascii_punctuation(c: u8) -> bool {
+    c < 128 && PUNCT_ASCII[(c / 16).to_u64()] >> (c & 15).to_u16() & 1 != 0
+}
+
+/// Punctuation or a symbol, as CommonMark counts them for emphasis.
+priv fn is_punctuation(c: u32) -> bool {
+    if c < 128 { return is_ascii_punctuation(c.to_u8()) }
+    if c > 0x1FBCA { return false }
+    let block = c / 16
+    let lo: u64 = 0
+    let hi = PUNCT_BLOCKS.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at = PUNCT_BLOCKS[mid].to_u32()
+        if at == block { return PUNCT_MASKS[mid] >> (c & 15).to_u16() & 1 != 0 }
+        if at < block { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
+/// White space in the Unicode sense.
+priv fn is_space(c: u32) -> bool {
+    if c < 128 { c == ' ' || c >= 9 && c <= 13 } else { position(SPACES, c).is_some() }
+}
+
+priv fn is_ascii_whitespace(c: u8) -> bool { c >= 9 && c <= 13 || c == ' ' }
+priv fn is_ascii_whitespace_no_nl(c: u8) -> bool { c == '\t' || c == 11 || c == 12 || c == ' ' }
+priv fn is_eol(c: u8) -> bool { c == '\n' || c == '\r' }
+priv fn is_alpha(c: u8) -> bool { let l = c | 0x20; l >= 'a' && l <= 'z' }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn is_alnum(c: u8) -> bool { is_digit(c) || is_alpha(c) }
+
+/// `label` case-folded, for matching a reference with its definition.
+priv fn fold(label: str) -> str from {} {
+    let b: [u8] = label
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] < 128 {
+            out.push_byte(std.text.ascii_lower(b[i]))
+            i += 1
+            continue
+        }
+        let d = std.text.decode_char(label, i)
+        i += d.len
+        if position(FOLD_MANY, d.c) is .Some(at) {
+            out.push_str(FOLD_MANY_TO[at])
+            continue
+        }
+        let c: u32 = d.c
+        let run = after(FOLD_FIRST, c)
+        if run > 0 {
+            let r = run - 1
+            if c <= FOLD_LAST[r] && (c - FOLD_FIRST[r]) % FOLD_STEP[r] == 0 {
+                c = c - FOLD_FIRST[r] + FOLD_TO[r]
+            }
+        }
+        out.push_str(std.text.from_scalar(c))
+    }
+    // Whole characters only went in, so this is always text.
+    out.to_str() ?? ""
+}
+
+/// The text a named entity stands for, `name` without its `&` and `;`.
+priv fn entity(name: [u8]) -> Option<str> {
+    let lo: u64 = 0
+    let hi = ENTITY_NAMES.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match compare(ENTITY_NAMES[mid], name) {
+            .Equal => { return .Some(ENTITY_VALUES[mid].clone()) }
+            .Less => { lo = mid + 1 }
+            .Greater => { hi = mid }
+        }
+    }
+    .None
+}
+
+priv fn compare(a: [u8], b: [u8]) -> Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] { return a[i].cmp(b[i]) }
+    }
+    a.len().cmp(b.len())
+}
