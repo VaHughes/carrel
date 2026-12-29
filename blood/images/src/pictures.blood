@@ -144,6 +144,9 @@ fn Pictures.taken(mut p: Pictures, move m: Message) -> News {
     }
 }
 
+/// Count `bytes` against what this document may have.
+pub fn Pictures.spend(mut p: Pictures, bytes: u64) { p.spent += bytes }
+
 /// Have a block's picture without a worker: for whoever has the picture.
 pub fn Pictures.put(mut p: Pictures, block: carrel_core.BlockIdx, move picture: Picture, picker: Picker) {
     p.slots.insert(block.raw, Slot.new(move picture, picker, p.id))

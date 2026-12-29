@@ -202,7 +202,11 @@ def session(n, top):
     steps = 0
     why = ""
     try:
-        if not settle(two, 0.4): why = "screens"
+        settle(two, 0.4, 2)
+        # The list keeps to its row while the first walk adds others above it, and
+        # which row that is depends on what the first frame already had.
+        for t in two: t.send(b"\x1b[H")
+        if not settle(two, 0.1): why = "screens"
         elif two[0].exit is not None: why = "neither started"
         while not why and steps < STEPS and two[0].exit is None:
             name, least, act = step(two, roots)

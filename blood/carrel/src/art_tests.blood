@@ -69,58 +69,69 @@ test "a piped document has its diagrams drawn and so has what it grows to" {
     }
 }
 
-priv struct Answers { drawn: u64 = 0, over: u64 = 0, sent: u64 = 0 }
-priv fn note(mut a: Answers, r: Reply) {
-    a.sent += 1
-    match r.drawn {
-        .Ok(_) => { a.drawn += 1 },
-        .Err(why) => if why == .Budget { a.over += 1 },
-    }
-}
-priv fn asked(n: u32) -> Vec<carrel.diagrams.Request> {
-    [carrel.diagrams.Request { block: carrel_core.BlockIdx { raw: i }, source: "graph TD\n a[alpha]-->b[beta]\n" } for i in 0..n]
-}
-
-test "a spent budget refuses every diagram that is left" {
-    let a = Answers {}
-    // By the art: the first fits, and with the second it is too much.
-    let one: u64 = 0
-    if (try diagram_art.render("graph TD\n a[alpha]-->b[beta]\n")).ok() is .Some(lines) {
-        for l in lines { for _ in l.chars() { one += 1 } }
-    }
-    draw_all(asked(4), Budget { cells: one + 1, ns: 1 << 60 }, { => 0 }) { move r =>
-        note(mut a, r)
+priv fn verdicts(requests: [carrel.diagrams.Request], budget: Budget, clock: () -> u64) -> str {
+    let out: Vec<str> = []
+    draw_all(requests, budget, clock) { move r =>
+        out.push(match r.drawn {
+            .Ok(_) => "drawn",
+            .Err(.TooLarge) => "too large",
+            .Err(.Budget) => "budget",
+            .Err(.NotDrawable) => "nothing to say",
+        })
         true
     }
-    assert a.drawn == 1 && a.over == 3
-    // By the time: each look at the clock is a second later.
-    let b = Answers {}
+    std.text.join(out, "|")
+}
+priv fn asked(n: u32, source: str) -> Vec<carrel.diagrams.Request> {
+    [carrel.diagrams.Request { block: carrel_core.BlockIdx { raw: i }, source: source.clone() } for i in 0..n]
+}
+
+/// Every block is answered; what is past the budget is not sent, and its blocks
+/// say why.
+test "a document keeps a bounded amount of art and says what it dropped" {
+    // One node with a label of 996 characters: five rows of 1,000 cells.
+    let source = "graph TD\n a[${"x".repeat(996)}]\n"
+    assert verdicts(asked(4, source), Budget { cells: 10_000, ns: 1 << 60 }, { => 0 }) == "drawn|drawn|budget|budget"
+    assert verdicts(asked(4, source), Budget { cells: 9_999, ns: 1 << 60 }, { => 0 }) == "drawn|budget|budget|budget"
+}
+
+test "a document has a bounded time to be drawn in" {
     let now: u64 = 0
-    draw_all(asked(4), Budget { cells: 1 << 60, ns: 2_500_000_000 }, { =>
+    // Each look at the clock is a second later.
+    assert verdicts(asked(4, "graph TD\n a-->b\n"), Budget { cells: 1 << 60, ns: 2_500_000_000 }, { =>
         now += 1_000_000_000
         now
-    }) { move r =>
-        note(mut b, r)
-        true
-    }
-    assert b.drawn == 2 && b.over == 2
+    }) == "drawn|drawn|budget|budget"
 }
 
-test "what is no diagram is not answered and nobody listening ends it" {
-    let requests = asked(2)
-    requests[0].source = "not a diagram at all"
-    let a = Answers {}
-    draw_all(requests, BUDGET, { => 0 }) { move r =>
-        note(mut a, r)
-        true
+/// What the text alone refuses is told before anything is drawn, and a diagram
+/// refused after it was read is answered in its turn. A pie chart is no refusal.
+@timeout(ms: 60000)
+test "the worker reports each refusal with its reason" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        let fan = ""
+        for i in 0..300 { fan.push(" root-->n$i\n") }
+        let nest = "namespace N {\n".repeat(100)
+        let src = "```mermaid\ngraph TD\n a-->b\n```\n\n```mermaid\ngraph LR\n$fan```\n\n```mermaid\nclassDiagram\n$nest```\n\n```mermaid\npie\n \"A\": 1\n```\n"
+        let r = carrel.fixture.reader(src, 80, 24)
+        let d = Diagrams.new()
+        defer d.end()
+        d.turn(mut r.app, mut r.words)
+        // The nest of braces was not even copied.
+        assert r.app.diagram_refused.get_cloned(block(2)) == .Some(.TooLarge)
+        settle(mut d, mut r)
+        assert r.app.diagram_refused.len() == 2 && r.app.diagram_refused.get_cloned(block(1)) == .Some(.TooLarge)
+        assert r.app.diagram_art.len() == 1 && r.app.diagram_art.contains(block(0))
     }
-    assert a.sent == 1 && a.drawn == 1
-    let b = Answers {}
-    draw_all(asked(3), BUDGET, { => 0 }) { move r =>
-        note(mut b, r)
+}
+
+test "nobody listening ends the drawing" {
+    let sent: u64 = 0
+    draw_all(asked(3, "graph TD\n a-->b\n"), BUDGET, { => 0 }) { move _r =>
+        sent += 1
         false
     }
-    assert b.sent == 1
+    assert sent == 1
 }
 
 // --- pictures ---
@@ -182,6 +193,24 @@ test "consenting decodes the image and keeps the ones already shown" {
             assert r.app.image_dims.is_empty()
             turn_all(mut g, mut p, mut r)
             assert r.app.image_dims.len() == 2
+        }?
+    }
+}
+
+/// It shares one budget with the pictures that needed no asking.
+@timeout(ms: 60000)
+test "a consented image spends from the documents budget" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            let r = outside(d)?
+            let (g, p) = (Gallery.new(), images.Pictures.new(PLAIN, 1))
+            defer p.end()
+            turn_all(mut g, mut p, mut r)
+            p.spend(images.MAX_DOCUMENT_IMAGE_BYTES)
+            let _ = r.go(.ImageOpen(.Some(block(0))))
+            let _ = r.go(.ImageAllow(block(0), r.app.image_plan))
+            turn_all(mut g, mut p, mut r)
+            assert (r.app.image_errors.get_cloned(block(0)) ?? "").contains("budget") && !p.has(block(0))
         }?
     }
 }

@@ -1,0 +1,71 @@
+/// What the file list shows of the files. The first is from main.rs; the Rust
+/// has none for the rest.
+namespace carrel.glance
+
+/// The row of the file itself and that of the band, in percent.
+priv fn rows(app: carrel.app.App, doc: [u8]) -> (Option<u64>, Option<u64>) needs { carrel_state.Disk } {
+    let own: Option<u64> = .None
+    if app.home.reading.get_cloned(carrel.home.path_key(doc)) is .Some(r) { own = .Some(r.permille.to_u64() / 10) }
+    let band: Option<u64> = .None
+    for r in app.home.resume { if std.bytes.eq(r.path, doc) { band = .Some(r.percent.to_u64()) } }
+    (own, band)
+}
+
+test "coming home refreshes the continue row with the file's own row" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let root = carrel.temp.at(d, "docs")
+            carrel_state.make_dirs(root)?
+            let doc = carrel.temp.at(root, "long.md")
+            carrel.temp.put(doc, std.bytes.of_str("Paragraph.\n\n".repeat(400)))?
+            let found = carrel_state.scan.walk_blocking(root)
+            let r = carrel.fixture.at_home(root, move found.entries, 80, 24)
+            r.app.state_dir = .Some(carrel.temp.at(d, "state"))
+            let before: u64 = 0
+            for pages in [6u64, 14] {
+                r.app.open_path(mut r.words, doc)?
+                let _ = r.go(.GoToStart)
+                for _ in 0..pages { let _ = r.go(.Scroll(.Page, 1)) }
+                let _ = r.go(.GoHome)
+                assert r.app.is_home()
+                came_home(mut r.app)
+                let (own, band) = rows(r.app, doc)
+                let read = own ?? 0
+                assert read > before && read < 100
+                assert band == own
+                before = read
+            }
+        }?
+    }
+}
+
+@timeout(ms: 60000)
+test "the preview is of the row that is highlighted when it arrives" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            carrel.temp.put(carrel.temp.at(d, "a.md"), std.bytes.of_str("# One\n\nfirst\n"))?
+            carrel.temp.put(carrel.temp.at(d, "b.md"), std.bytes.of_str("# Two\n\nsecond\n"))?
+            let found = carrel_state.scan.walk_blocking(d)
+            let r = carrel.fixture.at_home(d, move found.entries, 140, 30)
+            let p = Preview.new()
+            defer p.end()
+            p.turn(mut r.app)
+            assert p.is_busy()
+            // The highlight moves on while the first is being read.
+            let _ = r.go(.HomeMove(1))
+            let want = r.app.home.selected_path() ?? Vec.new()
+            for _ in 0..2 {
+                p.turn(mut r.app)
+                while p.is_busy() { p.turn(mut r.app) }
+            }
+            assert r.app.home.preview is .Some(v) && std.bytes.eq(v.path, want)
+            // It is there, so nothing more is read, and the loop may sleep.
+            p.turn(mut r.app)
+            assert !p.is_busy()
+            // Nor is there anything to read for behind a document.
+            r.app.open_path(mut r.words, want)?
+            p.turn(mut r.app)
+            assert !p.is_busy()
+        }?
+    }
+}
