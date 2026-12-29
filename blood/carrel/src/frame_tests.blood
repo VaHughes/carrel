@@ -1,0 +1,100 @@
+/// What a test that looks at a frame holds: the cells, and what they left to
+/// click.
+namespace carrel.frames
+
+pub struct Shot { pub buf: term.Buffer, pub painted: carrel.render.Painted }
+
+/// Draw the app at its own size, in the first palette.
+pub fn shot(mut r: carrel.fixture.Rig) -> Shot needs { carrel_state.Disk } {
+    let pictures = no_pictures()
+    let s = shot_with(mut r, carrel.theme.Theme.new(), mut pictures)
+    pictures.end()
+    s
+}
+
+pub fn no_pictures() -> images.Pictures {
+    images.Pictures.new(images.Picker { protocol: .HalfBlocks, tmux: false, font: images.USUAL_FONT }, 1)
+}
+
+pub fn shot_with(mut r: carrel.fixture.Rig, theme: carrel.theme.Theme, mut pictures: images.Pictures) -> Shot needs { carrel_state.Disk } {
+    let buf = term.Buffer.empty(term.Rect.new(0, 0, r.app.cols, r.app.rows))
+    let painted = carrel.render.Painted.new()
+    let tokens = carrel_core.Tokens.new()
+    let highlighter = carrel_core.highlight.Highlighter.new()
+    carrel.render.draw(r.app, theme, mut r.words, mut tokens, mut highlighter, mut pictures, mut buf, mut painted)
+    Shot { buf: move buf, painted: move painted }
+}
+
+/// A row's cells from column `from` to `to`.
+pub fn Shot.span(s: Shot, y: u16, from: u16, to: u16) -> str {
+    let out = ""
+    for x in from..to { out.push(s.buf.symbol(x, y)) }
+    out
+}
+
+/// A row without the blanks at its end.
+pub fn Shot.line(s: Shot, y: u16) -> str { std.text.trim_end(s.span(y, 0, s.buf.area.width)) }
+
+pub fn Shot.lines(s: Shot) -> Vec<str> {
+    let out: Vec<str> = []
+    for y in 0..s.buf.area.height { out.push(s.line(y)) }
+    out
+}
+
+/// All of the frame, for `contains`.
+pub fn Shot.text(s: Shot) -> str { std.text.join(s.lines(), "\n") }
+
+/// The first row that holds `needle`.
+pub fn Shot.row_of(s: Shot, needle: str) -> Option<u16> {
+    for y in 0..s.buf.area.height { if s.line(y).contains(needle) { return .Some(y) } }
+    .None
+}
+
+/// Where `needle` starts, in cells.
+pub fn Shot.find(s: Shot, needle: str) -> Option<(u16, u16)> {
+    let y = s.row_of(needle)?
+    for x in 0..s.buf.area.width { if s.span(y, x, s.buf.area.width).starts_with(needle) { return .Some((x, y)) } }
+    .None
+}
+
+/// The first column and row of the page, past its margins.
+pub fn Shot.page(s: Shot) -> (u16, u16) {
+    (carrel.app.side_pad(s.buf.area.width), if s.buf.area.height < 12 { 0 } else { carrel.app.PAD_TOP })
+}
+
+/// A row counted from the top of the page, without its left margin.
+pub fn Shot.text_line(s: Shot, y: u16) -> str {
+    let (x0, y0) = s.page()
+    std.text.trim_end(s.span(y + y0, x0, s.buf.area.width))
+}
+
+pub fn Shot.style(s: Shot, x: u16, y: u16) -> term.Style {
+    let .Some(c) = s.buf.cell(x, y) else {
+        assert "a cell" == "$x,$y"
+        return term.Style.new()
+    }
+    term.Style { fg: .Some(c.fg), bg: .Some(c.bg), underline_color: .Some(c.underline_color), add_modifier: c.modifier }
+}
+
+/// The style at a cell counted from the top left of the page.
+pub fn Shot.text_style(s: Shot, x: u16, y: u16) -> term.Style {
+    let (x0, y0) = s.page()
+    s.style(x + x0, y + y0)
+}
+
+pub fn Shot.is(s: Shot, x: u16, y: u16, m: term.Modifier) -> bool { s.style(x, y).add_modifier.contains(m) }
+
+/// What a click on a cell would do.
+pub fn Shot.click(s: Shot, x: u16, y: u16) -> Option<carrel.Action> {
+    if s.painted.targets.hit(x, y) is .Some(h) { .Some(h.action) } else { .None }
+}
+
+/// Every target with this action.
+pub fn Shot.zones(s: Shot, a: carrel.Action) -> Vec<carrel.Zone> {
+    let out: Vec<carrel.Zone> = []
+    for t in s.painted.targets.as_slice() { if t.action == a { out.push(t.zone) } }
+    out
+}
+
+/// The cells of a zone's first row.
+pub fn Shot.label(s: Shot, z: carrel.Zone) -> str { s.span(z.y, z.x, z.x + z.w) }

@@ -4,6 +4,7 @@
 //! case N in full. `appdump keys` prints what keys do, and `appdump time FILE`
 //! measures.
 mod app;
+mod frame;
 mod keys;
 mod layout;
 mod text;
