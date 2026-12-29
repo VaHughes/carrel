@@ -3488,3 +3488,20 @@ test "documents give the events the crate gives, part 5" {
 8..14 -definition_list
 "##)
 }
+
+test "an underline outside the quote ends a definition in it" {
+    same(carrel(), "> [a]:\n===\n/u", r##"
+0..13 +blockquote -
+2..13 +paragraph
+2..3 text @2..3
+3..4 text @3..4
+4..5 text @4..5
+5..6 text @5..6
+6..7 soft_break
+7..10 text @7..10
+10..11 soft_break
+11..13 text @11..13
+2..13 -paragraph
+0..13 -blockquote -
+"##)
+}
