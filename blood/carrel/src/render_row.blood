@@ -1,0 +1,281 @@
+/// One row of a block: what stands before its text, the text, and what is laid
+/// over it. The box of a footnote paints its rows with the same pieces.
+namespace carrel.render
+
+/// Where a range of the text shows on a row.
+@derive(Copy)
+struct Span { x: u16, w: u16 }
+
+/// The cells of `r` on `row`, drawn at `y`'s row in `area`; `None` when none of
+/// it shows. Every button and every highlight is placed by this.
+fn span_on(app: carrel.app.App, row: carrel.layout.Row, area: term.Rect, r: carrel_core.Span) -> Option<Span> {
+    let held = clamp(r, row.doc)
+    if held.start >= held.end { return .None }
+    let c = carrel_core.layout.cols_for_doc_range(carrel_core.text.cut(app.doc.text, row.doc).to_owned(), row.doc.start, row.indent, held)
+    shown_cells(area, c)
+}
+
+priv fn shown_cells(area: term.Rect, c: carrel_core.layout.Cols) -> Option<Span> {
+    let x = carrel.layout.plus16(area.x, c.start)
+    let w = std.num.min(carrel.layout.less16(c.end, c.start), carrel.layout.less16(area.right(), x))
+    if w > 0 { .Some(Span { x: x, w: w }) } else { .None }
+}
+
+priv fn clamp(r: carrel_core.Span, to: carrel_core.Span) -> carrel_core.Span {
+    carrel_core.Span { start: std.num.max(r.start, to.start), end: std.num.min(r.end, to.end) }
+}
+
+/// Restyle a piece of a row.
+fn lay(mut buf: term.Buffer, s: Span, y: u16, style: term.Style) { buf.set_style(term.Rect.new(s.x, y, s.w, 1), style) }
+
+/// A row of the page. `last` says it is its block's last with text, which only
+/// whoever has all the rows can know.
+fn draw_row(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter, full: carrel.layout.Row, last: bool, area: term.Rect, y: u16,
+    mut buf: term.Buffer, mut painted: Painted,
+) needs { carrel_state.Disk } {
+    let node = app.doc.node_for_block(full.block)
+    let row = app.visible_row(full)
+    // By the rule the layout made the rows by.
+    let cards = !app.layout.page.wrap_tables && carrel.layout.table_overflows(node, app.layout.page.width)
+
+    // Quote bars are on every row, or a quote that wraps would lose its bar. A
+    // block nested too deep for its column is drawn in from the left: bars that
+    // would be off the edge are not drawn, and a `«` says there are more.
+    let shift = carrel.layout.nest_shift(node.indent, app.layout.block_width(node.kind))
+    for col in node.quote_cols {
+        if col >= shift && col - shift < area.width { put(mut buf, area.x + (col - shift), y, "│ ", 2, bar_style(theme, node)) }
+    }
+    if shift > 0 && !row.is_decoration() { put(mut buf, area.x, y, "«", 1, theme.dim()) }
+
+    if row.is_decoration() {
+        draw_pan(app, theme, node, row, area, y, mut buf, mut painted.targets)
+        if cards { draw_card_rule(theme, node, row, area, y, node.indent, app.layout.page.width, mut buf) }
+        return
+    }
+    draw_prefix(theme, node, row, area, y, true, mut buf)
+    if cards { draw_card_label(app, theme, node, row, area, y, node.indent, mut buf) }
+    let end = draw_text(app, theme, mut tokens, mut highlighter, row, area, y, mut buf)
+    draw_cut_mark(theme, row, end, area, y, mut buf)
+    if node.kind is .Metadata { .. } { draw_metadata(app, theme, node, row, last, area, y, mut buf, mut painted.targets) }
+    if node.kind is .Table { .. } {
+        if cards {
+            draw_legend_seps(app, theme, node, row, area, y, mut buf)
+        } else {
+            draw_column_seps(app, theme, node, row, area, y, carrel.layout.plus16(area.x, full.indent), app.table_offset(full.block), !app.wrap_tables, mut buf)
+        }
+    }
+    draw_links(app, theme, node, row, area, y, mut buf, mut painted)
+    push_footnotes(app, row, area, y, Z_DOC, mut painted.targets)
+    // The tags in the text open the page of tags at theirs, as a card's do.
+    for tag in app.doc.tags_in(row.doc) {
+        if span_on(app, row, area, tag) is .Some(s) {
+            lay(mut buf, s, y, theme.tag())
+            painted.targets.push(.Do(.TagOpen(tag.start)), carrel.Zone.new(s.x, y, s.w, 1), Z_DOC)
+        }
+    }
+    for i in 0..app.notes.entries.len() {
+        let .Some(range) = app.notes.entries[i].range else { continue }
+        if span_on(app, row, area, range) is .Some(s) {
+            lay(mut buf, s, y, if app.notes.current == Option.Some(i) { theme.annotation_current() } else { theme.annotation() })
+        }
+    }
+    // Before the matches, so that the current one shows in a selection.
+    if app.selection is .Some(sel) && span_on(app, row, area, sel) is .Some(s) { lay(mut buf, s, y, carrel.theme.selection()) }
+    draw_matches(app, theme, row, area, y, mut buf)
+}
+
+/// A quote's bar, in the color of the alert it belongs to.
+fn bar_style(theme: carrel.theme.Theme, node: carrel_core.Node) -> term.Style {
+    if node.alert is .Some(kind) { theme.alert(kind) } else { theme.quote_bar() }
+}
+
+/// What a row's own text is drawn in, before the style of its runs.
+priv fn base_style(theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row) -> term.Style {
+    match node.kind {
+        .Heading(level) => theme.heading(level),
+        .AlertLabel(kind) => theme.alert(kind).add(term.BOLD),
+        // An image shown as its alt text.
+        .Image(_) => theme.dim(),
+        .Metadata { .. } => theme.meta_value(),
+        .Table { .. } => if row.doc.start < header_end(node) { term.Style.new().add(term.BOLD) } else { term.Style.new() },
+        _ => term.Style.new(),
+    }
+}
+
+/// Where the header of a table ends and its body begins.
+fn header_end(node: carrel_core.Node) -> u32 {
+    let .Table { cols, cell_starts } = node.kind else { return node.doc.start }
+    if cols.len() < cell_starts.len() { cell_starts[cols.len()] } else { node.doc.end }
+}
+
+/// The bullet, on the first row, in the room its row keeps for it, so that the
+/// others hang under the text; and the `↳` of a line of code that goes on.
+fn draw_prefix(
+    theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row, area: term.Rect, y: u16, marker: bool,
+    mut buf: term.Buffer,
+) {
+    let .Text { first_in_block, continued, .. } = row.kind else { return }
+    if marker && first_in_block && node.prefix is .Some(p) {
+        let x = area.x + carrel.layout.less16(row.indent, p.width)
+        if x < area.right() { put(mut buf, x, y, p.text, p.width, theme.marker()) }
+    }
+    if continued && node.kind is .CodeBlock(_) {
+        let x = area.x + carrel.layout.less16(row.indent, carrel_core.layout.CONTINUATION_COLS)
+        if x < area.right() { put(mut buf, x, y, "↳ ", 2, theme.dim()) }
+    }
+}
+
+/// The text of a row in the styles of its runs. Returns the column after it.
+fn draw_text(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter, row: carrel.layout.Row, area: term.Rect, y: u16,
+    mut buf: term.Buffer,
+) -> u16 {
+    let node = app.doc.node_for_block(row.block)
+    let x = area.x + row.indent
+    if node.kind is .CodeBlock(_) {
+        // Made on the block's first paint.
+        let runs = tokens.get(app.doc, mut highlighter, row.block)
+        let i = runs.partition_point({ t => t.doc.end <= row.doc.start })
+        let at = row.doc.start
+        while at < row.doc.end && x < area.right() {
+            let inside = i < runs.len && runs[i].doc.start <= at
+            let end = if i >= runs.len { row.doc.end } else { std.num.min(if inside { runs[i].doc.end } else { runs[i].doc.start }, row.doc.end) }
+            x = put_piece(app, mut buf, x, y, area, at, end, theme.token(if inside { runs[i].kind } else { .Plain }))
+            if inside && runs[i].doc.end <= end { i += 1 }
+            at = end
+        }
+        return x
+    }
+    let base = base_style(theme, node, row)
+    let i = node.inlines[..].partition_point({ t => t.doc.end <= row.doc.start })
+    let at = row.doc.start
+    while at < row.doc.end && x < area.right() {
+        let runs = node.inlines[..]
+        let inside = i < runs.len && runs[i].doc.start <= at
+        let end = if i >= runs.len { row.doc.end } else { std.num.min(if inside { runs[i].doc.end } else { runs[i].doc.start }, row.doc.end) }
+        let style = base
+        if inside {
+            style = base.patch(theme.inline(runs[i].style))
+            // A link that leads nowhere says so before it is clicked.
+            if runs[i].link is .Some(id) && app.dead_links.contains(id) { style = style.patch(theme.dead_link()) }
+        }
+        x = put_piece(app, mut buf, x, y, area, at, end, style)
+        if inside && runs[i].doc.end <= end { i += 1 }
+        at = end
+    }
+    x
+}
+
+/// Bytes `from` to `to` of the text. The tab between two cells of a table is a
+/// boundary in the text, and is drawn as a blank.
+priv fn put_piece(app: carrel.app.App, mut buf: term.Buffer, x: u16, y: u16, area: term.Rect, from: u32, to: u32, style: term.Style) -> u16 {
+    let text = carrel_core.text.cut(app.doc.text, carrel_core.Span { start: from, end: to })
+    let room = (area.right() - x).to_u64()
+    if text.contains("\t") { buf.set_string(x, y, text.to_owned().replace("\t", " "), room, style).x } else { buf.set_string(x, y, text, room, style).x }
+}
+
+/// The mark of a word that was cut at the row's end, in the cell the core kept.
+/// A hyphen for a divided word, dim, since the author wrote none. For a run
+/// with no break in it, a hash or an address, a `↩`: a hyphen there would be
+/// typed back in. Neither is in any text.
+fn draw_cut_mark(theme: carrel.theme.Theme, row: carrel.layout.Row, x: u16, area: term.Rect, y: u16, mut buf: term.Buffer) {
+    let .Text { hyphen, split, .. } = row.kind else { return }
+    if x >= area.right() || !(hyphen || split) { return }
+    put(mut buf, x, y, if hyphen { "-" } else { SPLIT_MARK }, 1, theme.dim())
+}
+
+/// "This line goes on": one cell in every terminal.
+pub const SPLIT_MARK: str = "↩"
+
+/// The links on a row: buttons, the chosen one lit, and hyperlinks for the
+/// terminal where it can open what they name.
+priv fn draw_links(
+    app: carrel.app.App, theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row, area: term.Rect,
+    y: u16, mut buf: term.Buffer, mut painted: Painted,
+) needs { carrel_state.Disk } {
+    for i in node.inlines[..].partition_point({ t => t.doc.end <= row.doc.start })..node.inlines.len() {
+        let run = node.inlines[i]
+        if run.doc.start >= row.doc.end { break }
+        let .Some(id) = run.link else { continue }
+        let .Some(s) = span_on(app, row, area, run.doc) else { continue }
+        painted.targets.push(.Do(.LinkOpen(id.raw)), carrel.Zone.new(s.x, y, s.w, 1), Z_DOC)
+        if app.selected_link == Option.Some(id) { lay(mut buf, s, y, theme.link_selected()) }
+        if link_url(app, id) is .Some(url) { painted.links.push(term.Link.new(s.x, y, s.w, url)) }
+    }
+}
+
+/// What a terminal is told a link leads to; `None` for what no terminal can
+/// open: a link known to be dead, a `#heading`, a note that was not found, a
+/// path out of the folder. An address goes as written, in printable ASCII; a
+/// file as the one it was found to be when the document arrived.
+priv fn link_url(app: carrel.app.App, id: carrel_core.LinkId) -> Option<str> needs { carrel_state.Disk } {
+    if app.dead_links.contains(id) { return .None }
+    let dest = app.doc.links[id.raw.to_u64()].dest
+    let file = if app.doc.is_wikilink(id) { app.wiki.lookup(id)? }
+        else if carrel_state.links.has_scheme(dest) { return bounded(carrel.ansi.osc8_target(dest)) }
+        else { app.link_files.lookup(id)? }
+    bounded(carrel.ansi.osc8_local(file, dest))
+}
+
+/// A terminal gives up on a very long address, and every frame would carry it.
+priv fn bounded(url: str) -> Option<str> {
+    if url.is_empty() || url.len() > carrel_state.links.MAX_URL { .None } else { .Some(url.clone()) }
+}
+
+/// A footnote's mark shows its text where it is. `z` is the layer the row is
+/// on: the page's, or that of the box, for a mark inside a footnote.
+fn push_footnotes(app: carrel.app.App, row: carrel.layout.Row, area: term.Rect, y: u16, z: u8, mut targets: carrel.Targets) {
+    for i in app.footnote_marks[..].partition_point({ m => m.end <= row.doc.start })..app.footnote_marks.len() {
+        let mark = app.footnote_marks[i]
+        if mark.start >= row.doc.end { break }
+        let .Some(s) = span_on(app, row, area, mark) else { continue }
+        let at = std.num.max(mark.start, row.doc.start)
+        targets.push(.FootnotePeek { at: (s.x, y), byte: at }, carrel.Zone.new(s.x, y, s.w, 1), z)
+    }
+}
+
+/// The matches on a row, placed in one walk of it: a row is bounded in cells
+/// and not in bytes, and a walk for each would be bytes times matches.
+fn draw_matches(app: carrel.app.App, theme: carrel.theme.Theme, row: carrel.layout.Row, area: term.Rect, y: u16, mut buf: term.Buffer) {
+    let .Some(m) = app.matches else { return }
+    let (from, to) = m.intersecting(row.doc)
+    if from >= to { return }
+    let held: Vec<carrel_core.Span> = []
+    for i in from..to { held.push(clamp(m.ranges[i], row.doc)) }
+    let text = carrel_core.text.cut(app.doc.text, row.doc).to_owned()
+    let cols = carrel_core.layout.cols_for_doc_ranges(text, row.doc.start, row.indent, held)
+    for i in 0..cols.len() {
+        let .Some(s) = shown_cells(area, cols[i]) else { continue }
+        lay(mut buf, s, y, if m.current == Option.Some(from + i) { theme.match_current() } else { theme.match_normal() })
+    }
+}
+
+/// Under a table that is scrolled sideways, on the first row of its gap, the
+/// two buttons that move it, and which of its columns show.
+priv fn draw_pan(
+    app: carrel.app.App, theme: carrel.theme.Theme, node: carrel_core.Node, row: carrel.layout.Row, area: term.Rect,
+    y: u16, mut buf: term.Buffer, mut targets: carrel.Targets,
+) {
+    let max = app.table_max_offset(row.block)
+    if !app.wrap_tables || max == 0 || row.doc.start != node.doc.start { return }
+    let gap = app.layout.row_start(row.block) + app.layout.content_height(app.doc, row.block)
+    if app.view.scroll_row + (y - app.text_y()).to_u32() != gap { return }
+    let offset = app.table_offset(row.block)
+    let x = area.x + node.indent
+    for back in [true, false] {
+        let on = if back { offset > 0 } else { offset < max }
+        if carrel.layout.plus16(x, 3) <= area.right() {
+            put(mut buf, x, y, if back { "[←]" } else { "[→]" }, 3, if on { theme.marker() } else { theme.dim() })
+            let by = if back { 0 - 1i32 } else { 1i32 }
+            if on { targets.push(.Do(.TableScroll { block: .Some(row.block), delta: by }), carrel.Zone.new(x, y, 3, 1), Z_DOC) }
+        }
+        x = carrel.layout.plus16(x, 4)
+    }
+    if x < area.right() {
+        let end = offset + carrel.layout.less16(area.width, node.indent).to_u32()
+        put(mut buf, x, y, "table ${offset + 1}–$end", area.right() - x, theme.dim())
+    }
+}

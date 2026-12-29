@@ -33,10 +33,147 @@ pub fn draw(
     mut frame: term.Buffer,
     mut painted: Painted,
 ) needs { carrel_state.Disk } {
+    // What this frame does not paint, nobody can click.
     painted.links.clear()
     painted.targets.clear()
+    if frame.area.is_empty() { return }
+    draw_frame(app, theme, mut words, mut tokens, mut highlighter, mut pictures, mut frame, mut painted)
+    scrub(mut frame)
+    settle_links(frame, mut painted)
+}
+
+priv fn draw_frame(
+    app: carrel.app.App,
+    theme: carrel.theme.Theme,
+    mut words: hyphen.Hyphenators,
+    mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter,
+    mut pictures: images.Pictures,
+    mut frame: term.Buffer,
+    mut painted: Painted,
+) needs { carrel_state.Disk } {
     let area = frame.area
-    if area.is_empty() { return }
+    if app.blocked_pane() is .Some(card) {
+        small_panel(mut frame, theme, mut painted.targets, card.name, card.close)
+        return
+    }
+    if app.lightbox is .Some(_) {
+        draw_lightbox(app, theme, mut pictures, mut frame, mut painted.targets)
+        return
+    }
+    if area.width < 2 || area.height < (if app.is_home() { 3u16 } else { 2u16 }) {
+        put(mut frame, 0, 0, "carrel: window too small", area.width, theme.status())
+        return
+    }
     frame.set_style(area, theme.body())
-    let _ = frame.set_string(0, 0, app.path, area.width.to_u64(), theme.status())
+    if app.is_home() { draw_home(app, theme, mut words, mut frame, mut painted.targets) }
+    else { draw_reader(app, theme, mut words, mut tokens, mut highlighter, mut pictures, mut frame, mut painted) }
+    draw_pane(app, theme, mut words, mut frame, mut painted.targets)
+    // Beside a pane every click closes it and does nothing else: over the page
+    // and what is around it, under the pane. A menu has a rule of its own.
+    if app.pane() is .Some(p) && p != .Menu { painted.targets.push(.PaneClose, zone_of(area), Z_SCRIM) }
+    if !app.is_home() { draw_peek(app, theme, mut words, mut tokens, mut highlighter, mut frame, mut painted.targets) }
+    draw_menu(app, theme, mut frame, mut painted.targets)
+    blank_cut_glyphs(painted.targets, mut frame)
+    draw_hover(app, painted.targets, mut frame)
+}
+
+/// The page and what is around it, all measured by the functions that measure
+/// for the layout and for a click.
+priv fn draw_reader(
+    app: carrel.app.App,
+    theme: carrel.theme.Theme,
+    mut words: hyphen.Hyphenators,
+    mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter,
+    mut pictures: images.Pictures,
+    mut frame: term.Buffer,
+    mut painted: Painted,
+) needs { carrel_state.Disk } {
+    let area = frame.area
+    let size = carrel.app.text_size(area.width, area.height, app.hints, app.band(), app.max_width, app.gutter_w())
+    // All of the text area: each block has its own columns in it.
+    let text = term.Rect.new(carrel.app.side_pad(area.width), app.text_y(), size.bleed, size.height)
+    let hints = carrel.app.show_hints(area.height, app.hints)
+    let status = carrel.layout.less16(area.height, if hints { 2 } else { 1 })
+    draw_margin_outline(app, theme, text, mut frame)
+    draw_rows(app, theme, mut words, mut tokens, mut highlighter, mut pictures, text, mut frame, mut painted)
+    // As tall as the text, so that the thumb and a drag of it share their rows.
+    draw_scrollbar(app, theme, term.Rect.new(area.width - 1, text.y, 1, text.height), mut frame)
+    draw_status(app, theme, mut words, term.Rect.new(0, status, area.width, 1), mut frame, mut painted.targets)
+    draw_heading_bar(app, theme, text, mut frame, mut painted.targets)
+    if hints { draw_footer(app, theme, mut words, term.Rect.new(0, area.height - 1, area.width, 1), mut frame, mut painted.targets) }
+}
+
+/// The sections the page is in, each a button to its heading, over a rule as
+/// wide as the text area. `App.band` keeps the two rows.
+priv fn draw_heading_bar(app: carrel.app.App, theme: carrel.theme.Theme, text: term.Rect, mut buf: term.Buffer, mut targets: carrel.Targets) {
+    let .Some(crumb) = carrel.breadcrumb.of(app, app.text_w()) else { return }
+    put(mut buf, text.x, 1, std.text.repeat("─", text.width.to_u64()), text.width, theme.dim())
+    let x = app.text_x_now()
+    let right = carrel.layout.plus16(x, app.text_w())
+    if crumb.elided { put_run(mut buf, mut x, 0, right, carrel.breadcrumb.ELLIPSIS, theme.dim()) }
+    for i in 0..crumb.segments.len() {
+        if i > 0 { put_run(mut buf, mut x, 0, right, carrel.breadcrumb.SEP, theme.dim()) }
+        let from = x
+        put_run(mut buf, mut x, 0, right, crumb.segments[i].text, theme.dim())
+        let w = std.num.min(x - from, carrel.layout.less16(right, from))
+        targets.push(.Do(.CrumbJump(crumb.segments[i].heading)), carrel.Zone.new(from, 0, w, 1), Z_CHROME)
+    }
+}
+
+/// Blank a wide character that the left edge of an overlay cuts in half. It
+/// would still claim both its cells, and the terminal would draw it over the
+/// border.
+priv fn blank_cut_glyphs(targets: carrel.Targets, mut buf: term.Buffer) {
+    for t in targets.as_slice() {
+        if t.action != .Absorb || t.z < Z_OVERLAY || t.zone.x == 0 { continue }
+        for y in t.zone.y..carrel.layout.plus16(t.zone.y, t.zone.h) {
+            if carrel_core.layout.display_width(buf.symbol(t.zone.x - 1, y)) > 1 { buf.set_symbol(t.zone.x - 1, y, " ") }
+        }
+    }
+}
+
+/// Light what this frame has under the pointer: asked of this frame, so that a
+/// page that scrolls under a still pointer moves the light. Only cells where
+/// that button is what shows, for a link may run on under a pane. Not with a
+/// menu open, which has a lit row of its own.
+priv fn draw_hover(app: carrel.app.App, targets: carrel.Targets, mut buf: term.Buffer) {
+    if app.menu is .Some(_) { return }
+    let .Some((col, row)) = app.hover else { return }
+    let .Some(z) = targets.hoverable(col, row) else { return }
+    for y in z.y..carrel.layout.plus16(z.y, z.h) {
+        for x in z.x..carrel.layout.plus16(z.x, z.w) {
+            if targets.shows(z, x, y) { buf.set_cell_style(x, y, carrel.theme.hover()) }
+        }
+    }
+}
+
+/// Take out of the cells the characters that carry text nobody sees
+/// (`carrel_core.hidden`). A tag character joins the cluster before it and
+/// would go to the terminal in its cell. Done to the finished frame, so that no
+/// painter can forget. A cell that held nothing else is left blank, and nothing
+/// after it moves.
+priv fn scrub(mut buf: term.Buffer) {
+    let area = buf.area
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let .Some(cell) = buf.cell(x, y) else { continue }
+            if cell.symbol.len() < 3 || !carrel_core.hidden.may_hold(cell.symbol) { continue }
+            let clean = carrel_core.hidden.strip(cell.symbol)
+            if clean != cell.symbol { buf.set_symbol(x, y, if clean.is_empty() { " " } else { clean }) }
+        }
+    }
+}
+
+/// The links as the finished frame has them. What is under an overlay is gone,
+/// for a hyperlink is written to the terminal after the cells and would come
+/// out on top of it. The rest take their words and their look from the cells.
+priv fn settle_links(buf: term.Buffer, mut painted: Painted) {
+    let found = std.mem.take(mut painted.links)
+    for l in found {
+        let hidden = false
+        for x in l.x..carrel.layout.plus16(l.x, l.w) { if painted.targets.covered_at(x, l.y, Z_OVERLAY) { hidden = true } }
+        if !hidden { term.settle_link(buf, l, mut painted.links) }
+    }
 }
