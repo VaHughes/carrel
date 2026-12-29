@@ -13,12 +13,13 @@ priv fn scan_label(text: str, start: u64, end: u64, in_table: bool, next_line: u
     let b = all[start..end]
     let ix: u64 = 0
     let blank = true
-    // Characters, except that plain ASCII ones are not counted.
-    let chars: u64 = 0
+    // The crate's count: escapes, white space and bytes that are not ASCII.
+    // Plain ASCII is not in it.
+    let counted: u64 = 0
     let out = ""
     let mark: u64 = 0
     while true {
-        if chars >= 1000 || ix >= b.len() { return .None }
+        if counted >= 1000 || ix >= b.len() { return .None }
         let c = b[ix]
         if c == '[' { return .None }
         if c == ']' { break }
@@ -33,14 +34,14 @@ priv fn scan_label(text: str, start: u64, end: u64, in_table: bool, next_line: u
             out.push(text[start + mark..start + ix])
             out.push("|")
             ix += 2
-            chars += 1
+            counted += 1
             blank = false
             mark = ix
         } else if c == '\\' && ix + 1 >= b.len() {
             return .None
         } else if c == '\\' && is_ascii_punctuation(b[ix + 1]) {
             ix += 2
-            chars += 2
+            counted += 2
             blank = false
         } else if is_ascii_whitespace(c) {
             // A run of white space, one line end included, is one space.
@@ -64,14 +65,14 @@ priv fn scan_label(text: str, start: u64, end: u64, in_table: bool, next_line: u
                 out.push(text[start + mark..start + from])
                 out.push(" ")
                 mark = ix
-                chars += ix - from
+                counted += ix - from
             } else {
-                chars += 1
+                counted += 1
             }
         } else {
             blank = false
             ix += 1
-            if c >= 128 { chars += 1 }
+            if c >= 128 { counted += 1 }
         }
     }
     if blank { return .None }

@@ -658,7 +658,7 @@ priv struct Opening { start: u64, count: u64, length: u64, c: u8, both: bool }
 
 /// `bounds` holds, by kind of closer, how far down the stack no match is.
 /// That keeps the search from being made again for each closer.
-priv struct RunStack { items: Vec<Opening>, bounds: [u64; 9] }
+struct RunStack { items: Vec<Opening>, bounds: [u64; 9] }
 
 /// The place in `bounds` for the closers that can also open, by their length
 /// modulo three, and for those that cannot. The two may be the same.

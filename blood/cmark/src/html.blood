@@ -16,13 +16,9 @@ priv fn starts_block_tag(b: [u8]) -> bool {
     let from: u64 = if at(b, 0, '/') { 1 } else { 0 }
     let tail = b[from..]
     let n = count_alnum(tail)
-    let known = false
-    for tag in BLOCK_TAGS {
-        if tag.len() == n && starts_ignoring_case(tail, tag) {
-            known = true
-            break
-        }
-    }
+    let known = for tag in BLOCK_TAGS {
+        if tag.len() == n && starts_ignoring_case(tail, tag) { break true }
+    } else { false }
     if !known { return false }
     if n == tail.len() { return true }
     let c = tail[n]

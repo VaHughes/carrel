@@ -24,6 +24,22 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - Closures passed down cannot be stored and cannot name failures.
 - Rust's saturating arithmetic must be written out: `+` and `-` trap.
 - Integer conversions wrap silently, so clamp first.
+- `"$x"` and `"${a.b}"` insert text; `"{x}"` is text as it stands and no one
+  warns. A dollar is `$$`.
+- A method on a `priv struct` is found only in the struct's own file, and
+  `priv fn T.method` is refused elsewhere too. Leave `priv` off both when
+  another file calls it.
+- A block's last expression is its value, so a function without `->` that ends
+  in a call returning something is refused: write `let _ = ..`.
+- `decode_char(..).c` is a `std.text.Char`. Write `let c: u32 = d.c` before
+  doing arithmetic on it.
+- A `str` made in a function from a view may be taken to borrow it. `from {}`
+  after the return type says that it does not.
+- Offsets inside `cmark` are `u64`, and `u32` in what it returns. The text is
+  passed beside the parser's state, not stored in it, so that views of it and
+  changes to the state do not meet.
+- `Map` is not seeded, so an author can pick keys that collide. Use
+  `std.BTreeMap` for keys that come from a document.
 
 ## Ledger
 
@@ -32,7 +48,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `core/position.rs` | `core/src/position.blood` | done |
 | `core/hidden.rs` | `core/src/hidden.blood` | done, all tests |
 | `core/layout/pack.rs` | `core/src/layout_pack.blood` | done, all tests |
-| `pulldown-cmark` | `cmark/` | to do: `md` gives no inline offsets |
+| `pulldown-cmark` 0.13.6 | `cmark/` | done, for the options Carrel uses; not the HTML writer, heading attributes, old footnotes or the broken-link callback (nor their tests) |
 | `core/layout/units.rs`, `mod.rs`, UAX #14 | `core/src/layout_*.blood` | to do |
 | `core/hyphen` | `hyphen/` | to do |
 | `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | to do |
