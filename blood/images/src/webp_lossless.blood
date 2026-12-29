@@ -1,0 +1,598 @@
+/// The lossless half of WebP: pictures, and the alpha of lossy ones.
+///
+/// A port of `image-webp` 0.2.4 (MIT OR Apache-2.0; see `notices/images.txt`).
+/// Its reader takes bits in goes of at least 56 and refuses a file that wants
+/// more than a go has, even with more behind it, so the goes are kept too.
+namespace images
+
+fn webp_wrong(why: str) -> Refused { bad("WebP", why) }
+/// The file stops too soon, as this crate has it.
+fn unfilled() -> Refused { .Because("failed to fill whole buffer") }
+priv fn torn() -> Refused { webp_wrong("Corrupt bitstream") }
+priv fn no_code() -> Refused { webp_wrong("Invalid Huffman code") }
+
+/// Bytes that the codes of one picture may take. An encoder has a few
+/// thousand sets of them at most, and a file could ask for 65,536.
+priv const MOST_CODES: u64 = 67108864
+
+priv struct Bits56 {
+    pos: u64,
+    end: u64,
+    buffer: u64,
+    count: u64,
+}
+
+@inline
+priv fn Bits56.fill(mut b: Bits56, f: [u8]) {
+    if b.pos + 8 <= b.end {
+        b.buffer |= std.bytes.load_u64_le(f, b.pos) << b.count
+        b.pos += (63 - b.count) >> 3
+        b.count |= 56
+        return
+    }
+    while b.pos < b.end && b.count < 56 {
+        b.buffer |= f[b.pos].to_u64() << b.count
+        b.count += 8
+        b.pos += 1
+    }
+}
+
+@inline
+priv fn Bits56.drop(mut b: Bits56, n: u64) fails { Refused } {
+    if b.count < n { fail torn() }
+    b.buffer >>= n
+    b.count -= n
+}
+
+@inline
+priv fn Bits56.take(mut b: Bits56, f: [u8], n: u64) -> u64 fails { Refused } {
+    if b.count < n { b.fill(f) }
+    let v = b.buffer & ((1u64 << n) - 1)
+    b.drop(n)?
+    v
+}
+
+/// One set of codes. Its tables lie with those of the others in `Codes`.
+@derive(Copy)
+priv struct Tree {
+    /// The one symbol there is, which takes no bits.
+    only: Option<u32>,
+    table: u64,
+    mask: u64,
+    nodes: u64,
+}
+
+priv struct Codes {
+    /// For the next bits: a code's length above, its symbol below. Without a
+    /// length it is one past the node to go on from; 0 is nothing at all.
+    table: Vec<u32>,
+    /// Below 0 a symbol, above it how far away the two children are, and 0 for
+    /// an end no code comes to.
+    nodes: Vec<i32>,
+}
+
+priv fn Codes.new() -> Codes { Codes { table: Vec.with_capacity<u32>(1024), nodes: Vec.with_capacity<i32>(16) } }
+
+priv fn single(symbol: u32) -> Tree { Tree { only: .Some(symbol), table: 0, mask: 0, nodes: 0 } }
+
+priv fn reversed(code: u64, length: u64) -> u64 {
+    let r: u64 = 0
+    for i in 0..length { r |= ((code >> i) & 1) << (length - 1 - i) }
+    r
+}
+
+/// The codes that such lengths stand for. Sums are of 16 bits, as in the
+/// crate, so a set that is too full can pass; what the crate would come to
+/// grief on is refused.
+priv fn Codes.build(mut c: Codes, lengths: [u8]) -> Tree fails { Refused } {
+    let count: [u64; 17] = [0; 17]
+    let any: u64 = 0
+    let first: u64 = 0
+    for i in 0..lengths.len() {
+        if lengths[i] == 0 { continue }
+        if any == 0 { first = i }
+        count[lengths[i].to_u64()] += 1
+        any += 1
+    }
+    if any == 0 { fail no_code() }
+    if any == 1 { return single(first.to_u32()) }
+    let most: u64 = 15
+    while count[most] == 0 { most -= 1 }
+    let next: [u64; 17] = [0; 17]
+    let code: u64 = 0
+    for l in 1..most + 1 {
+        next[l] = code
+        code = ((code + count[l]) << 1) & 0xffff
+    }
+    if code != ((2u64 << most) & 0xffff) { fail no_code() }
+
+    let bits = std.num.min(most, 10)
+    let size = 1u64 << bits
+    let t = Tree { only: .None, table: c.table.len(), mask: size - 1, nodes: c.nodes.len() }
+    if (c.table.len() + c.nodes.len()) * 4 > MOST_CODES { fail no_room() }
+    for _ in 0..size { c.table.push(0) }
+    for i in 0..lengths.len() {
+        let l = lengths[i].to_u64()
+        if l == 0 { continue }
+        let mine = next[l]
+        next[l] = (mine + 1) & 0xffff
+        let back = reversed(mine, l)
+        if l <= bits {
+            let e = (l << 16 | i).to_u32()
+            let at = back
+            while at < size {
+                c.table[t.table + at] = e
+                at += 1u64 << l
+            }
+            continue
+        }
+        let slot = t.table + (back & t.mask)
+        let e = c.table[slot].to_u64()
+        // A shorter code is there already.
+        if e >> 16 != 0 { fail no_code() }
+        let at = e.wrapping_sub(1)
+        if e == 0 {
+            at = c.nodes.len() - t.nodes
+            c.table[slot] = (at + 1).to_u32()
+            c.nodes.push(0)
+        }
+        for d in 0..l - bits {
+            let n = c.nodes[t.nodes + at]
+            if n < 0 { fail no_code() }
+            if n == 0 {
+                n = (c.nodes.len() - t.nodes - at).to_i32()
+                c.nodes[t.nodes + at] = n
+                c.nodes.push(0)
+                c.nodes.push(0)
+            }
+            at += n.to_u64() + ((mine >> (l - bits - 1 - d)) & 1)
+        }
+        if c.nodes[t.nodes + at] != 0 { fail no_code() }
+        c.nodes[t.nodes + at] = -(i.to_i32()) - 1
+    }
+    t
+}
+
+priv fn Codes.two(mut c: Codes, zero: u32, one: u32) -> Tree {
+    let t = Tree { only: .None, table: c.table.len(), mask: 1, nodes: 0 }
+    c.table.push((1 << 16) | zero)
+    c.table.push((1 << 16) | one)
+    t
+}
+
+@inline
+priv fn Codes.read(c: Codes, t: Tree, mut b: Bits56) -> u64 fails { Refused } {
+    if t.only is .Some(s) { return s.to_u64() }
+    let e = c.table[t.table + (b.buffer & t.mask)].to_u64()
+    if e >> 16 != 0 {
+        b.drop(e >> 16)?
+        return e & 0xffff
+    }
+    c.read_on(t, e, mut b)?
+}
+
+priv fn Codes.read_on(c: Codes, t: Tree, e: u64, mut b: Bits56) -> u64 fails { Refused } {
+    if e == 0 { fail no_code() }
+    let at = t.nodes + e - 1
+    let used: u64 = 10
+    loop {
+        let n = c.nodes[at]
+        if n == 0 { fail no_code() }
+        if n < 0 {
+            b.drop(used)?
+            return (-(n + 1)).to_u64()
+        }
+        at += n.to_u64() + ((b.buffer >> used) & 1)
+        used += 1
+    }
+}
+
+priv enum Change {
+    Predict { bits: u64, data: Vec<u8> },
+    Colors { bits: u64, data: Vec<u8> },
+    Green,
+    Index { size: u64, table: Vec<u8> },
+}
+
+priv struct Lossless { b: Bits56 }
+
+/// So many blocks of 1 << `bits` cover `size`.
+@inline
+priv fn blocks_in(size: u64, bits: u64) -> u64 { (size + (1u64 << bits) - 1) >> bits }
+
+/// A picture of 4 bytes to a pixel into `out`, which is its size exactly and
+/// all zeros. `bare` is one without a header: the size has to be known.
+fn decode_lossless(f: [u8], width: u64, height: u64, bare: bool, mut out: Vec<u8>, left: () -> bool) fails { Refused } {
+    let d = Lossless { b: Bits56 { pos: 0, end: f.len(), buffer: 0, count: 0 } }
+    if !bare {
+        let signature = d.b.take(f, 8)?
+        if signature != 0x2f { fail webp_wrong("Invalid lossless signature: ${hex_of(signature.to_u32())}") }
+        let w = d.b.take(f, 14)? + 1
+        let h = d.b.take(f, 14)? + 1
+        if w != width || h != height { fail webp_wrong("Inconsistent image sizes") }
+        let _ = d.b.take(f, 1)?
+        let version = d.b.take(f, 3)?
+        if version != 0 { fail webp_wrong("Invalid lossless version number: $version") }
+    }
+    let changes = Vec.with_capacity<Change>(4)
+    let across = d.changes(f, width, height, mut changes, left)?
+    d.stream(f, across, height, true, mut out, left)?
+
+    for k in 0..changes.len() {
+        match changes[changes.len() - 1 - k] {
+            .Predict { bits, data } => predict(mut out, across, height, bits, data.view_of(), left)?,
+            .Colors { bits, data } => recolor(mut out, across, height, bits, data.view_of(), left)?,
+            .Green => {
+                let n = across * height * 4
+                let at: u64 = 0
+                while at < n {
+                    if at % 4194304 == 0 && left() { fail Refused.Left }
+                    let g = out[at + 1]
+                    out[at] = out[at].wrapping_add(g)
+                    out[at + 2] = out[at + 2].wrapping_add(g)
+                    at += 4
+                }
+            },
+            .Index { size, table } => {
+                look_up(mut out, width, height, size, table.view_of(), left)?
+                across = width
+            },
+        }
+    }
+}
+
+/// What was done to the picture, in that order. What comes back is how wide it
+/// is afterwards.
+priv fn Lossless.changes(
+    mut d: Lossless, f: [u8], width: u64, height: u64, mut changes: Vec<Change>, left: () -> bool
+) -> u64 fails { Refused } {
+    let across = width
+    let seen: u64 = 0
+    while d.b.take(f, 1)? == 1 {
+        let kind = d.b.take(f, 2)?
+        if (seen >> kind) & 1 == 1 { fail webp_wrong("Invalid transform") }
+        seen |= 1u64 << kind
+        match kind {
+            2 => changes.push(Change.Green),
+            3 => {
+                let size = d.b.take(f, 8)? + 1
+                let table = Vec.filled(size * 4, 0u8)
+                d.stream(f, size, 1, false, mut table, left)?
+                for i in 4..size * 4 { table[i] = table[i].wrapping_add(table[i - 4]) }
+                let bits: u64 = if size <= 2 { 3 } else if size <= 4 { 2 } else if size <= 16 { 1 } else { 0 }
+                across = blocks_in(across, bits)
+                changes.push(Change.Index { size, table })
+            },
+            _ => {
+                let bits = d.b.take(f, 3)? + 2
+                let (w, h) = (blocks_in(across, bits), blocks_in(height, bits))
+                let data = Vec.filled(w * h * 4, 0u8)
+                d.stream(f, w, h, false, mut data, left)?
+                changes.push(if kind == 0 { Change.Predict { bits, data } } else { Change.Colors { bits, data } })
+            },
+        }
+    }
+    across
+}
+
+/// The order in which the lengths of the codes for lengths come.
+priv const LENGTH_ORDER: [u8; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+priv fn Lossless.tree(mut d: Lossless, f: [u8], symbols: u64, mut codes: Codes) -> Tree fails { Refused } {
+    if d.b.take(f, 1)? == 1 {
+        let two = d.b.take(f, 1)? == 1
+        let long = d.b.take(f, 1)?
+        let zero = d.b.take(f, 1 + 7 * long)?
+        if zero >= symbols { fail torn() }
+        if !two { return single(zero.to_u32()) }
+        let one = d.b.take(f, 8)?
+        if one >= symbols { fail torn() }
+        return codes.two(zero.to_u32(), one.to_u32())
+    }
+    let first: [u8; 19] = [0; 19]
+    let n = 4 + d.b.take(f, 4)?
+    for i in 0..n { first[LENGTH_ORDER[i].to_u64()] = d.b.take(f, 3)?.to_u8() }
+    let inner = Codes.new()
+    let t = inner.build(first[..])?
+    let most = symbols
+    if d.b.take(f, 1)? == 1 {
+        let bits = 2 + 2 * d.b.take(f, 3)?
+        let v = d.b.take(f, bits)?
+        if v > symbols - 2 { fail torn() }
+        most = 2 + v
+    }
+    let lengths = Vec.filled(symbols, 0u8)
+    let last: u8 = 8
+    let at: u64 = 0
+    while at < symbols && most > 0 {
+        most -= 1
+        d.b.fill(f)
+        let l = inner.read(t, mut d.b)?
+        if l < 16 {
+            lengths[at] = l.to_u8()
+            at += 1
+            if l != 0 { last = l.to_u8() }
+            continue
+        }
+        let (bits, base) = if l == 16 { (2u64, 3u64) } else if l == 17 { (3u64, 3u64) } else { (7u64, 11u64) }
+        let times = d.b.take(f, bits)? + base
+        if at + times > symbols { fail torn() }
+        if l == 16 {
+            for i in at..at + times { lengths[i] = last }
+        }
+        at += times
+    }
+    codes.build(lengths.view_of())?
+}
+
+/// What a length or a distance starts with, and the rest of it.
+@inline
+priv fn Bits56.stretch(mut b: Bits56, prefix: u64) -> u64 fails { Refused } {
+    if prefix < 4 { return prefix + 1 }
+    let extra = (prefix - 2) >> 1
+    let v = b.buffer & ((1u64 << extra) - 1)
+    b.drop(extra)?
+    ((2 + (prefix & 1)) << extra) + v + 1
+}
+
+/// Where the first 120 distances point: to the left or right, and up.
+priv const NEAR: [(i8, i8); 120] = [
+    (0, 1), (1, 0), (1, 1), (-1, 1), (0, 2), (2, 0), (1, 2), (-1, 2),
+    (2, 1), (-2, 1), (2, 2), (-2, 2), (0, 3), (3, 0), (1, 3), (-1, 3),
+    (3, 1), (-3, 1), (2, 3), (-2, 3), (3, 2), (-3, 2), (0, 4), (4, 0),
+    (1, 4), (-1, 4), (4, 1), (-4, 1), (3, 3), (-3, 3), (2, 4), (-2, 4),
+    (4, 2), (-4, 2), (0, 5), (3, 4), (-3, 4), (4, 3), (-4, 3), (5, 0),
+    (1, 5), (-1, 5), (5, 1), (-5, 1), (2, 5), (-2, 5), (5, 2), (-5, 2),
+    (4, 4), (-4, 4), (3, 5), (-3, 5), (5, 3), (-5, 3), (0, 6), (6, 0),
+    (1, 6), (-1, 6), (6, 1), (-6, 1), (2, 6), (-2, 6), (6, 2), (-6, 2),
+    (4, 5), (-4, 5), (5, 4), (-5, 4), (3, 6), (-3, 6), (6, 3), (-6, 3),
+    (0, 7), (7, 0), (1, 7), (-1, 7), (5, 5), (-5, 5), (7, 1), (-7, 1),
+    (4, 6), (-4, 6), (6, 4), (-6, 4), (2, 7), (-2, 7), (7, 2), (-7, 2),
+    (3, 7), (-3, 7), (7, 3), (-7, 3), (5, 6), (-5, 6), (6, 5), (-6, 5),
+    (8, 0), (4, 7), (-4, 7), (7, 4), (-7, 4), (8, 1), (8, 2), (6, 6),
+    (-6, 6), (8, 3), (5, 7), (-5, 7), (7, 5), (-7, 5), (8, 4), (6, 7),
+    (-6, 7), (7, 6), (-7, 6), (8, 5), (7, 7), (-7, 7), (8, 6), (8, 7),
+]
+
+priv fn away(width: u64, code: u64) -> u64 {
+    if code > 120 { return code - 120 }
+    let (x, y) = NEAR[code - 1]
+    let d = x.to_i64() + y.to_i64() * width.to_i64()
+    if d < 1 { 1 } else { d.to_u64() }
+}
+
+@inline
+priv fn put4(mut out: Vec<u8>, i: u64, v: u32) { std.bytes.store_u32_le_slice(mut out[..], i * 4, v) }
+
+@inline
+priv fn slot(v: u32, bits: u32) -> u64 {
+    // Alpha, red, green, blue from the top.
+    let argb = (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >> 16) & 0xff)
+    (argb.wrapping_mul(0x1e35a7bd) >> (32 - bits)).to_u64()
+}
+
+/// A picture as it is coded, whole or a small one that belongs to it.
+priv fn Lossless.stream(
+    mut d: Lossless, f: [u8], width: u64, height: u64, whole: bool, mut out: Vec<u8>, left: () -> bool
+) fails { Refused } {
+    let cached: u32 = 0
+    if d.b.take(f, 1)? == 1 {
+        cached = d.b.take(f, 4)?.to_u32()
+        if cached < 1 || cached > 11 { fail webp_wrong("Invalid color cache bits: $cached") }
+    }
+    let cache = Vec.filled(1u64 << cached.to_u64(), 0u32)
+
+    let sets: u64 = 1
+    let bits: u64 = 0
+    let across: u64 = 1
+    let which = Vec.with_capacity<u16>(0)
+    if whole && d.b.take(f, 1)? == 1 {
+        bits = d.b.take(f, 3)? + 2
+        across = blocks_in(width, bits)
+        let down = blocks_in(height, bits)
+        let data = Vec.filled(across * down * 4, 0u8)
+        d.stream(f, across, down, false, mut data, left)?
+        which = Vec.with_capacity<u16>(across * down)
+        for i in 0..across * down {
+            let set = (data[i * 4].to_u16() << 8) | data[i * 4 + 1].to_u16()
+            which.push(set)
+            sets = std.num.max(sets, set.to_u64() + 1)
+        }
+    }
+    let codes = Codes.new()
+    let trees = Vec.with_capacity<[Tree; 5]>(sets)
+    for i in 0..sets {
+        if i % 256 == 0 && left() { fail Refused.Left }
+        let g = d.tree(f, 280 + (if cached == 0 { 0 } else { 1u64 << cached.to_u64() }), mut codes)?
+        let r = d.tree(f, 256, mut codes)?
+        let b = d.tree(f, 256, mut codes)?
+        let a = d.tree(f, 256, mut codes)?
+        let far = d.tree(f, 40, mut codes)?
+        trees.push([g, r, b, a, far])
+    }
+
+    let total = width * height
+    let mask = if bits == 0 { 0xffffu64 } else { (1u64 << bits) - 1 }
+    let (i, block) = (0u64, 0u64)
+    let t = trees[0]
+    while i < total {
+        d.b.fill(f)
+        if i >= block {
+            let (x, y) = (i % width, i / width)
+            if left() { fail Refused.Left }
+            block = std.num.min(x | mask, width - 1) + y * width + 1
+            if bits != 0 { t = trees[which[(y >> bits) * across + (x >> bits)].to_u64()] }
+            if t[0].only is .Some(g) {
+                if g < 256 && t[1].only is .Some(r) && t[2].only is .Some(b) && t[3].only is .Some(a) {
+                    let v = r | (g << 8) | (b << 16) | (a << 24)
+                    let to = if bits == 0 { total } else { block }
+                    while i < to {
+                        put4(mut out, i, v)
+                        i += 1
+                    }
+                    if cached != 0 { cache[slot(v, cached)] = v }
+                    continue
+                }
+            }
+        }
+        let code = codes.read(t[0], mut d.b)?
+        if code < 256 {
+            let r = codes.read(t[1], mut d.b)?
+            let b = codes.read(t[2], mut d.b)?
+            if d.b.count < 15 { d.b.fill(f) }
+            let a = codes.read(t[3], mut d.b)?
+            let v = ((r & 255) | (code << 8) | ((b & 255) << 16) | ((a & 255) << 24)).to_u32()
+            put4(mut out, i, v)
+            if cached != 0 { cache[slot(v, cached)] = v }
+            i += 1
+        } else if code < 280 {
+            let n = d.b.stretch(code - 256)?
+            let far = away(width, d.b.stretch(codes.read(t[4], mut d.b)?)?)
+            if i < far || total - i < n { fail torn() }
+            if far >= n {
+                out.copy_within(i * 4, (i - far) * 4, n * 4)
+            } else {
+                for k in i..i + n { put4(mut out, k, std.bytes.load_u32_le(out[..], (k - far) * 4)) }
+            }
+            // One color over and over is in there already.
+            if cached != 0 && far != 1 {
+                for k in i..i + n {
+                    let v = std.bytes.load_u32_le(out[..], k * 4)
+                    cache[slot(v, cached)] = v
+                }
+            }
+            i += n
+        } else {
+            put4(mut out, i, cache[code - 280])
+            i += 1
+        }
+    }
+}
+
+@inline
+priv fn mean(a: u8, b: u8) -> u8 { (a & b) + ((a ^ b) >> 1) }
+
+@inline
+priv fn into_byte(v: i32) -> u8 { std.num.clamp(v, 0, 255).to_u8() }
+
+/// Add to every pixel what its neighbors made expect.
+priv fn predict(
+    mut d: Vec<u8>, width: u64, height: u64, bits: u64, modes: [u8], left: () -> bool
+) fails { Refused } {
+    let across = blocks_in(width, bits)
+    let row = width * 4
+    d[3] = d[3].wrapping_add(255)
+    for i in 4..row { d[i] = d[i].wrapping_add(d[i - 4]) }
+    for y in 1..height {
+        if left() { fail Refused.Left }
+        for i in y * row..y * row + 4 { d[i] = d[i].wrapping_add(d[i - row]) }
+        for block in 0..across {
+            let from = y * row + std.num.max(block << bits, 1) * 4
+            let to = y * row + std.num.min((block + 1) << bits, width) * 4
+            if from < to { predict_run(mut d[..to], from, row, modes[((y >> bits) * across + block) * 4 + 1]) }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn predict_run(mut d: [u8], from: u64, row: u64, mode: u8) {
+    let to = d.len()
+    match mode {
+        0 => {
+            let i = from + 3
+            while i < to {
+                d[i] = d[i] + 255
+                i += 4
+            }
+        },
+        1 => for i in from..to { d[i] = d[i] + d[i - 4] },
+        2 => for i in from..to { d[i] = d[i] + d[i - row] },
+        3 => for i in from..to { d[i] = d[i] + d[i - row + 4] },
+        4 => for i in from..to { d[i] = d[i] + d[i - row - 4] },
+        5 => for i in from..to { d[i] = d[i] + mean(mean(d[i - 4], d[i - row + 4]), d[i - row]) },
+        6 => for i in from..to { d[i] = d[i] + mean(d[i - 4], d[i - row - 4]) },
+        7 => for i in from..to { d[i] = d[i] + mean(d[i - 4], d[i - row]) },
+        8 => for i in from..to { d[i] = d[i] + mean(d[i - row - 4], d[i - row]) },
+        9 => for i in from..to { d[i] = d[i] + mean(d[i - row], d[i - row + 4]) },
+        10 => for i in from..to {
+            d[i] = d[i] + mean(mean(d[i - 4], d[i - row - 4]), mean(d[i - row], d[i - row + 4]))
+        },
+        11 => {
+            let i = from
+            while i < to {
+                let (by_left, by_top) = (0i32, 0i32)
+                for c in i..i + 4 {
+                    let corner = d[c - row - 4].to_i32()
+                    by_left += (d[c - row].to_i32() - corner).abs()
+                    by_top += (d[c - 4].to_i32() - corner).abs()
+                }
+                let back = if by_left < by_top { 4u64 } else { row }
+                for c in i..i + 4 { d[c] = d[c] + d[c - back] }
+                i += 4
+            }
+        },
+        12 => for i in from..to {
+            d[i] = d[i] + into_byte(d[i - 4].to_i32() + d[i - row].to_i32() - d[i - row - 4].to_i32())
+        },
+        13 => for i in from..to {
+            let m = (d[i - 4].to_i32() + d[i - row].to_i32()) / 2
+            d[i] = d[i] + into_byte(m + (m - d[i - row - 4].to_i32()) / 2)
+        },
+        _ => {},
+    }
+}
+
+/// Take back what of one color was mixed into another.
+priv fn recolor(
+    mut d: Vec<u8>, width: u64, height: u64, bits: u64, by: [u8], left: () -> bool
+) fails { Refused } {
+    let across = blocks_in(width, bits)
+    for y in 0..height {
+        if left() { fail Refused.Left }
+        for block in 0..across {
+            let k = ((y >> bits) * across + block) * 4
+            let from = (y * width + (block << bits)) * 4
+            let to = (y * width + std.num.min((block + 1) << bits, width)) * 4
+            recolor_run(mut d[from..to], signed(by[k]), signed(by[k + 1]), signed(by[k + 2]))
+        }
+    }
+}
+
+@inline
+priv fn signed(v: u8) -> i32 { v.to_i8().to_i32() }
+
+@overflow(wrap)
+priv fn recolor_run(mut d: [u8], red_to_blue: i32, green_to_blue: i32, green_to_red: i32) {
+    let i: u64 = 0
+    while i + 4 <= d.len() {
+        let g = signed(d[i + 1])
+        let r = (d[i].to_i32() + ((green_to_red * g) >> 5)).to_u8()
+        d[i] = r
+        d[i + 2] = (d[i + 2].to_i32() + ((green_to_blue * g) >> 5) + ((red_to_blue * signed(r)) >> 5)).to_u8()
+        i += 4
+    }
+}
+
+/// Colors for their numbers. Up to 16 of them, several are in one pixel, so the
+/// picture gets wider: from its end to its start, for it stays in its place.
+priv fn look_up(
+    mut d: Vec<u8>, width: u64, height: u64, size: u64, table: [u8], left: () -> bool
+) fails { Refused } {
+    let colors = Vec.filled(256, 0u32)
+    for i in 0..size { colors[i] = std.bytes.load_u32_le(table, i * 4) }
+    let bits: u64 = if size <= 2 { 3 } else if size <= 4 { 2 } else if size <= 16 { 1 } else { 0 }
+    let across = blocks_in(width, bits)
+    let each = 8u64 >> bits
+    let mask = (1u64 << each) - 1
+    let row = Vec.filled(across, 0u8)
+    let y = height
+    while y > 0 {
+        y -= 1
+        if left() { fail Refused.Left }
+        for x in 0..across { row[x] = d[(y * across + x) * 4 + 1] }
+        for x in 0..width {
+            let k = (row[x >> bits].to_u64() >> ((x & ((1u64 << bits) - 1)) * each)) & mask
+            put4(mut d, y * width + x, colors[k])
+        }
+    }
+}
