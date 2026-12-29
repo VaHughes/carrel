@@ -138,6 +138,20 @@ same carrel.spec "$(sed -n 's/^Version: *//p' "$SPEC")" "$version"
 same "carrel.spec's newest %changelog entry" "$(sed -n '/^%changelog/,$s/^\* .* - \([0-9.]*\)-[0-9]*$/\1/p' "$SPEC" | head -1)" "$version"
 same carrel-package.nix "$(sed -n 's/^  version = "\(.*\)";$/\1/p' "$NIX")" "$version"
 
+# --- every flag, wherever flags are listed ----------------------------------
+echo
+echo "the flags of carrel --help"
+flags=$(grep -oE '(^|[ ,|[(])--[a-z][a-z-]*' blood/carrel/text/usage.txt | grep -oE -- '--[a-z-]+' | sort -u)
+[ "$(wc -w <<<"$flags")" -ge 8 ] || note "blood/carrel/text/usage.txt names only: $flags. Has its shape changed?"
+for f in contrib/carrel.1 contrib/completions/carrel.bash contrib/completions/carrel.zsh contrib/completions/carrel.fish; do
+  missing=
+  for flag in $flags; do
+    # A man page writes \-\-flag, and fish's completions `-l flag`.
+    sed 's/\\-/-/g; s/-l \([a-z]\)/--\1/g' "$(at "$f")" | grep -E -- "$flag([^a-z-]|\$)" >/dev/null || missing="$missing $flag"
+  done
+  if [ -z "$missing" ]; then ok "$f"; else note "$f lacks:$missing"; fi
+done
+
 # --- one toolchain ----------------------------------------------------------
 echo
 echo "Blood $toolchain, which blood/workspace.blood pins"

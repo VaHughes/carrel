@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Enforces the rules that let two readers stand on one core.
 
-    check-discipline.sh [--complete]
-
 Every project surveyed that planned a second frontend for "later" never got one,
 because the first one's assumptions had set in the shared core. So these are
 checked and not remembered; docs/ARCHITECTURE.md has the reasons.
@@ -13,7 +11,6 @@ taken out, sees all there is. Effects are part of a signature and spread to
 callers, so what a file `needs` includes what it calls. The compiler refuses the
 rest: `blood check` holds each package to the caps of its manifest.
 
---complete drops the exceptions for what is not written yet (PENDING, FOR_NOW).
 break-checks.py breaks each rule in a copy and sees it reported.
 """
 from pathlib import Path
@@ -27,13 +24,6 @@ BLOOD = ROOT / "blood"
 # or a file of that name; none may reach the terminal.
 PURE = """action app layout view home keymap menu footer breadcrumb status peek cli plain ansi images
           diagrams math_art annotation_state""".split()
-# Of those, the ones the port has not come to. Empty this when it has: with the
-# Rust gone, a missing file is a file someone renamed.
-PENDING = "app home menu footer breadcrumb status peek images diagrams annotation_state".split()
-# And what a listed file may need until then: the two seams hold a piece of
-# app.blood and of home.blood, which take them over.
-FOR_NOW = {"cli.blood needs std.sys.Env", "home_seam.blood needs std.sys.Env"}
-STAND_INS = {"app_seam.blood", "home_seam.blood"}
 
 failed = False
 
@@ -160,31 +150,22 @@ for f, text in texts.items():
     # `namespace carrel` itself is one file by name: action, trim.
     module[f] = name[1] if name and name[1] else f.stem
 is_pure = {f: f.stem in PURE or module[f] in PURE for f in files}
-missing = [n for n in PURE if not any((f.stem == n or module[f] == n) and f.name not in STAND_INS for f in files)]
-excused = [] if "--complete" in sys.argv else [n for n in missing if n in PENDING]
-rule([f"carrel.{n}" for n in missing if n not in excused], "a file on the list is not there: write it, or change the list with its name",
-     "every file on the list is there" + (f", but for {len(excused)} not ported yet: {', '.join(excused)}" if excused else ""))
-if "--complete" not in sys.argv:
-    rule([f"carrel.{n}" for n in PENDING if n not in missing], "ported, so take it out of PENDING in this script", "PENDING is current")
+missing = [n for n in PURE if not any((f.stem == n or module[f] == n) for f in files)]
+rule([f"carrel.{n}" for n in missing], "a file on the list is not there: write it, or change the list with its name",
+     "every file on the list is there")
 
 pure = [f for f in files if is_pure[f]]
 TERM = r"(?<![\w.])term\.\w"
 rule(hits(pure, TERM), "a file that must not know the terminal names `term`", "none names `term`")
-found, used = [], set()
+found = []
 for f in pure:
     for m in re.finditer(r"\bneeds\s*\{([^}]*)\}", texts[f]):
         extra = [n.strip() for n in m[1].split(",") if n.strip() and n.strip() != "carrel_state.Disk"]
-        if "--complete" not in sys.argv:
-            used |= FOR_NOW & {f"{f.name} needs {n}" for n in extra}
-            extra = [n for n in extra if f"{f.name} needs {n}" not in FOR_NOW]
         if extra:
             line = texts[f][:m.start()].count("\n") + 1
             found.append(f"{f.relative_to(ROOT)}:{line}: needs {', '.join(extra)}")
     found += hits([f], r"\bprovide\b *\{|\bpub bundle\b|\bstd\.os\.(args|env)")
-rule(found, "a file that may need only carrel_state.Disk needs or provides more", "none needs more than carrel_state.Disk"
-     + (f", but for now: {'; '.join(sorted(used))}" if used else ""))
-if "--complete" not in sys.argv:
-    rule(sorted(FOR_NOW - used), "no longer so, so take it out of FOR_NOW in this script", "FOR_NOW is current")
+rule(found, "a file that may need only carrel_state.Disk needs or provides more", "none needs more than carrel_state.Disk")
 
 # What a listed file reaches must not name `term` either, however many steps on.
 defines = {}

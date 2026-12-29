@@ -15,6 +15,7 @@ ROOT = next(p for p in Path(__file__).resolve().parents if (p / "blood/VERSION")
 DRAFT = (ROOT / "blood/release").is_dir()
 R = "blood/release/" if DRAFT else ""
 P = R + "contrib/packaging/"
+CONTRIB = "contrib/"
 
 
 def add(text):
@@ -68,6 +69,8 @@ PACKAGING = [
     ("the spec's version", P + "carrel.spec", sub(r"^Version:.*", "Version: 2020.1.1"), "carrel.spec is"),
     ("the spec's changelog", P + "carrel.spec", sub(r"^(\* .* - )[0-9.]+-1$", "* Fri Jan 03 2020 x - 2020.1.3-1"), "newest %changelog entry is"),
     ("the nix version", P + "carrel-package.nix", sub(r'^  version = .*', '  version = "2020.1.1";'), "carrel-package.nix is"),
+    ("a flag fish does not know", CONTRIB + "completions/carrel.fish", sub(r"-l tasks", "-l taks"), "carrel.fish lacks: --tasks"),
+    ("a new flag", "blood/carrel/text/usage.txt", add("  --brand-new"), "carrel.1 lacks: --brand-new"),
     ("a recipe's toolchain", P + "PKGBUILD-carrel", sub(r"^_blood=.*", "_blood=0.0.24"), "PKGBUILD-carrel is '0.0.24'"),
     ("a toolchain's sum", P + "PKGBUILD-carrel", sub(r"^sha256sums_x86_64=\('.", "sha256sums_x86_64=('f"), "x86_64 sum is"),
     ("nix's toolchain sum", P + "carrel-package.nix", sub(r'sha256 = ".', 'sha256 = "f'), "linux-x86_64 sum is"),

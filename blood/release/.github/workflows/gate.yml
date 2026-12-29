@@ -56,7 +56,7 @@ jobs:
         run: runuser -u builder -- env HOME=/home/builder PATH="/opt/blood:$PATH" scripts/test.sh
 
       - name: Architectural discipline
-        run: scripts/check-discipline.sh --complete
+        run: scripts/check-discipline.sh
 
       - name: Packaging recipes match what ships
         run: scripts/check-packaging.sh

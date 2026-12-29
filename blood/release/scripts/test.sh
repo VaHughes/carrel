@@ -24,6 +24,10 @@ else
   cd blood
 fi
 
+# Blood gives a test 30 seconds. A few properties need more on a loaded or slow
+# machine, as the builders of the distributions are.
+export BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-300000}
+
 echo "== blood check"
 blood check --frozen
 echo "== blood test"

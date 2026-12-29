@@ -1,0 +1,19 @@
+diff --git a/contrib/screenshot.tape b/contrib/screenshot.tape
+index b9ed18a..b44f7a5 100644
+--- a/contrib/screenshot.tape
++++ b/contrib/screenshot.tape
+@@ -1,4 +1,4 @@
+-# Run from the repository root after `cargo build`:
++# Run from the repository root after `scripts/build.sh`:
+ #     vhs contrib/screenshot.tape
+ # Requires vhs, ttyd, ffmpeg, Chromium and JetBrainsMono Nerd Font (or change FontFamily).
+ # Only the checked-in sample and a temporary config/state directory are shown.
+@@ -12,7 +12,7 @@ Set Padding 16
+ Set TypingSpeed 1ms
+ 
+ Hide
+-Type 'CARREL_CAPTURE_ROOT=$(mktemp -d); cp contrib/preview.md "$CARREL_CAPTURE_ROOT/field-notes.md"; export XDG_CONFIG_HOME="$CARREL_CAPTURE_ROOT/config" XDG_STATE_HOME="$CARREL_CAPTURE_ROOT/state" XDG_CACHE_HOME="$CARREL_CAPTURE_ROOT/cache"; mkdir -p "$XDG_CONFIG_HOME/carrel"; echo "theme = dark" > "$XDG_CONFIG_HOME/carrel/config"; unset NO_COLOR; target/debug/carrel "$CARREL_CAPTURE_ROOT/field-notes.md"'
++Type 'CARREL_CAPTURE_ROOT=$(mktemp -d); cp contrib/preview.md "$CARREL_CAPTURE_ROOT/field-notes.md"; export XDG_CONFIG_HOME="$CARREL_CAPTURE_ROOT/config" XDG_STATE_HOME="$CARREL_CAPTURE_ROOT/state" XDG_CACHE_HOME="$CARREL_CAPTURE_ROOT/cache"; mkdir -p "$XDG_CONFIG_HOME/carrel"; echo "theme = dark" > "$XDG_CONFIG_HOME/carrel/config"; unset NO_COLOR; target/blood/carrel "$CARREL_CAPTURE_ROOT/field-notes.md"'
+ Enter
+ Sleep 2s
+ Show
