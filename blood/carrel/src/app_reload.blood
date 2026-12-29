@@ -194,7 +194,7 @@ pub fn App.relayout(mut app: App, mut words: hyphen.Hyphenators) {
     let area = app.area()
     let drawn: Map<carrel_core.BlockIdx, u32> = Map.new()
     for (b, px) in app.image_dims.entries() {
-        drawn.insert(b, carrel.images.rows_for_dims(px, app.font_px, std.num.max(app.budget(area, b), 1)))
+        drawn.insert(b, images.rows_for(px.w, px.h, images.Font { width: app.font_px.0, height: app.font_px.1 }, std.num.max(app.budget(area, b), 1)))
     }
     if app.show_rendered {
         for (b, art) in app.diagram_art.entries() { drawn.insert(b, art.len().to_u32()) }

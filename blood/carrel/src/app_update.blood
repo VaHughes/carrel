@@ -229,7 +229,7 @@ fn App.lightbox_update(mut app: App, action: carrel.Action) -> Outcome {
     match i {
         .Dismiss | .CloseFile | .Back => app.lightbox = .None,
         .ImageStep(n) => {
-            let blocks = carrel.images.image_blocks(app.doc)
+            let blocks = images.image_blocks(app.doc)
             if blocks.is_empty() { return .Redraw }
             let at: i64 = 0
             for k in 0..blocks.len() { if app.lightbox == Option.Some(blocks[k]) { at = k.to_i64() } }
@@ -252,7 +252,7 @@ fn App.lightbox_update(mut app: App, action: carrel.Action) -> Outcome {
 
 /// Open an image: the one named, or the next from the top, or the first.
 fn App.open_image(mut app: App, wanted: Option<carrel_core.BlockIdx>) {
-    let blocks = carrel.images.image_blocks(app.doc)
+    let blocks = images.image_blocks(app.doc)
     let found: Option<carrel_core.BlockIdx> = .None
     if wanted is .Some(b) {
         if blocks.contains(b) { found = .Some(b) }

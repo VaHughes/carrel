@@ -7,6 +7,7 @@ Package {
         Dep { name: "diagram_art", source: .Path { path: "../diagrams" }, caps: [] },
         Dep { name: "carrel_state", source: .Path { path: "../state" }, caps: [.Clock, .Env], allow_ffi: true }
         Dep { name: "hyphen", source: .Path { path: "../hyphen" }, caps: [] }
+        Dep { name: "images", source: .Path { path: "../images" }, caps: [.Clock, .Env], allow_ffi: true }
         Dep { name: "latex", source: .Path { path: "../latex" }, caps: [] }
         Dep { name: "term", source: .Path { path: "../term" }, caps: [] }
     ]
