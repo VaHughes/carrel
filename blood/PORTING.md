@@ -190,6 +190,10 @@ Blood is pre-alpha. This port is written against 0.0.25.
   The Rust finds nothing for a needle whose pattern compiles past 10 MiB.
 - `document`: a character new in Unicode 18.0 is a letter in a tag, in an
   anchor and beside a bare URL. These are the 12,833 named above.
+- `source_filter`: three kinds of file that the Rust passes over although the
+  reader finds the needle in them are passed here: a tag that wraps inside a
+  quote, a needle holding a character no screen draws, and a line that starts
+  with a bare `\r` after indented code, which both parsers lose.
 - `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
   program, so a parent sees the signal. The Rust catches them and exits with
   128 + n. A shell shows the same number for both.
@@ -299,7 +303,8 @@ out gives the terminal back.
 | `core/math.rs`, `pulldown-latex` | `latex/src/*.blood` | done, all tests |
 | `core/document.rs` | `core/src/document*.blood`, `text.blood` | done, all tests |
 | `core/search.rs`, `regex` | `core/src/search.blood`, package `regex` | done, all tests |
-| `core/html.rs`, `source_filter.rs` | | to do; needs only what is here |
+| `core/source_filter.rs` | `core/src/source_filter.blood` | done, all tests |
+| `core/html.rs` | | to do; needs only what is here |
 | `core/highlight.rs` | `core/src/highlight.blood` | done, all tests |
 | `syntect` 5.3.0 (parsing), `fancy-regex` 0.16.2 | `grammars/` | done for the 75 bundled languages; see "The grammar engine" |
 | `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
