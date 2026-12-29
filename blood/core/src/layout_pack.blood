@@ -77,6 +77,15 @@ priv fn believable(u: Unit, h: Halves, avail: u32) -> bool {
         && u.start < h.head.end && h.head.end < u.content_end() && fits
 }
 
+/// What a unit is asked to be cut for.
+@derive(Copy, Eq, Show)
+pub enum Room {
+    /// The rest of a row it missed the end of.
+    Rest,
+    /// A whole empty row it is wider than.
+    Row,
+}
+
 /// Greedily pack one logical line's units into rows, returning the row count.
 ///
 /// `divide` is asked, when a unit misses the end of a row, for a head no wider
@@ -92,6 +101,22 @@ pub fn pack(
     sink: Row -> (),
     divide: (Unit, u32) -> Option<Halves>,
     split: (Unit, u32) -> Option<Halves>,
+) -> u32 {
+    pack_asking(units, doc_base, block, fit, mut first, sink, { room, u, n =>
+        if room == .Rest { divide(u, n) } else { split(u, n) }
+    })
+}
+
+/// `pack` with both questions in one closure, for a caller whose two answers
+/// need the same things: two closures may not capture one closure.
+pub fn pack_asking(
+    units: [Unit],
+    doc_base: u32,
+    block: carrel_core.BlockIdx,
+    fit: LineFit,
+    mut first: bool,
+    sink: Row -> (),
+    ask: (Room, Unit, u32) -> Option<Halves>,
 ) -> u32 {
     let rows: u32 = 0
     let indent = fit.first_indent
@@ -113,7 +138,7 @@ pub fn pack(
             // A line's last word is never divided: its tail would be a row.
             let divided: Option<Halves> = .None
             if ladder < MAX_LADDER && !u.mandatory && room >= min_room(avail) {
-                if divide(u, room) is .Some(h) {
+                if ask(.Rest, u, room) is .Some(h) {
                     if plus(h.head.content_width(), MARK_COLS) <= room { divided = .Some(h) }
                 }
             }
@@ -136,7 +161,7 @@ pub fn pack(
             avail = fit.cont_avail.to_u32()
         }
         while col == 0 && u.end_width() > avail {
-            let .Some(h) = split(u, avail) else { break }
+            let .Some(h) = ask(.Row, u, avail) else { break }
             if !believable(u, h, avail) { break }
             let s = row_start ?? h.head.start
             row_start = .None

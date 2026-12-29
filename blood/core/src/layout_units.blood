@@ -1,0 +1,306 @@
+/// Text to break units, and the cuts the packer asks for inside one. All the
+/// Unicode in the layout is asked for here, so `pack` never sees a string.
+///
+/// Three closures carry what lives elsewhere. `word_in(content)` finds the
+/// word that may be divided in a unit's content and answers `.None` when there
+/// is none, or when nothing here may be divided at all. `divisions(word)`
+/// lists where it may be. `fixed(range)` says whether any byte of a range of
+/// the line sits in a style run that must not divide.
+namespace carrel_core.layout
+
+/// A point a word may be divided at, in letters and in bytes from its start.
+@derive(Copy, Eq, Show)
+pub struct WordPoint { pub letters: u32, pub byte: u32 }
+
+/// U+00AD, the author's own division point, is C2 AD.
+priv fn ends_soft(s: str) -> bool {
+    s.len() >= 2 && s.byte(s.len() - 1) == 0xAD && s.byte(s.len() - 2) == 0xC2
+}
+
+/// The most letters of a word the patterns divide, as `hyphen` has it.
+const MAX_WORD: u64 = 63
+/// Bytes past which a run is no word any language here divides: the longest
+/// word at UTF-8's widest, with its punctuation. It bounds how far `divide`
+/// and `divide_long` look, so each answers in constant time.
+const LONGEST_WORD: u64 = 4 * MAX_WORD + 32
+
+/// Where `s` ends without its trailing whitespace.
+priv fn content_len(s: str) -> u64 {
+    let end = s.len()
+    while end > 0 {
+        let at = std.text.char_start_before(s, end)
+        if !is_space(std.text.decode_char(s, at).c) { break }
+        end = at
+    }
+    end
+}
+
+/// Bytes of whitespace `s` starts with.
+priv fn space_len(s: str) -> u64 {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !is_space(d.c) { break }
+        at += d.len
+    }
+    at
+}
+
+/// Cells of `s`. Printable ASCII is a cell a byte, which `w` promises.
+priv fn sum_width(s: view str, w: view str -> u16) -> u32 {
+    let ascii = for i in 0..s.len() {
+        if s.byte(i) < 0x20 || s.byte(i) >= 0x7F { break false }
+    } else { true }
+    if ascii { return s.len().to_u32() }
+    let cells: u32 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let end = carrel_core.grapheme.next(s, at)
+        cells = plus(cells, w(s[at..end]).to_u32())
+        at = end
+    }
+    cells
+}
+
+/// LB20.1's shape at `at`: the text before ends in a hyphen that starts its
+/// word, and a letter follows.
+priv fn leading_hyphen_before(text: str, at: u64) -> bool {
+    if at == 0 || at >= text.len() { return false }
+    let hyphen = std.text.char_start_before(text, at)
+    let c = std.text.decode_char(text, hyphen).c
+    if c != '-' && c != 0x2010 { return false }
+    if hyphen > 0 {
+        let before = std.text.decode_char(text, std.text.char_start_before(text, hyphen)).c
+        if !is_space(before) && before != 0x200B { return false }
+    }
+    carrel_core.grapheme.is_alphabetic(std.text.decode_char(text, at).c)
+}
+
+/// Every place a row may end: UAX #14, and LB20.1 on top. That rule is newer
+/// than the breaker's Unicode; without it `use the -v flag` could end a row at
+/// `-`, dividing an option. The one function every pass asks.
+pub fn each_opportunity(text: view str, sink: (u64, bool) -> ()) {
+    carrel_core.linebreak.each_break(text, { at, mandatory =>
+        if mandatory || !leading_hyphen_before(text, at) { sink(at, mandatory) }
+    })
+}
+
+/// `text` split at every opportunity and measured. Width-independent.
+pub fn units(text: view str, w: view str -> u16) -> Vec<Unit> {
+    let out: Vec<Unit> = []
+    let start: u64 = 0
+    each_opportunity(text, { at, mandatory =>
+        let s: view str = text[start..at]
+        let content = content_len(s)
+        let tail = sum_width(s[content..], w)
+        out.push(Unit {
+            start: start.to_u32(),
+            end: at.to_u32(),
+            width: plus(sum_width(s[..content], w), tail),
+            trailing_ws: tail,
+            trailing_ws_bytes: (s.len() - content).to_u32(),
+            mandatory: mandatory,
+            // Only where the break is AT the soft hyphen: one before a space
+            // breaks at the space, and shows nothing.
+            soft_hyphen: content == s.len() && ends_soft(s),
+        })
+        start = at
+    })
+    out
+}
+
+/// `units` joined across the author's soft hyphens, for linear output, which
+/// cannot draw a hyphen there and so must pack the word whole.
+pub fn whole_words(units: [Unit]) -> Vec<Unit> {
+    let out: Vec<Unit> = []
+    let open = false
+    for u in units {
+        if open {
+            let i = out.len() - 1
+            let head = out[i]
+            // A soft unit has no trailing whitespace: its width is content.
+            out[i] = Unit { start: head.start, width: plus(head.width, u.width), ..u }
+        } else {
+            out.push(u)
+        }
+        open = u.soft_hyphen && !u.mandatory
+    }
+    out
+}
+
+/// `u` cut at byte `at`, the head `cells` wide.
+priv fn halves(u: Unit, at: u64, cells: u32, cut: Cut) -> Halves {
+    Halves {
+        head: Unit { start: u.start, end: at.to_u32(), width: cells },
+        tail: Unit { start: at.to_u32(), width: less(u.width, cells), ..u },
+        cut: cut,
+    }
+}
+
+/// The emergency break: `u`, wider than a whole row of `avail` cells, cut into
+/// a head that fills the row and the tail that follows.
+///
+/// A word its language can divide is divided at the latest point that fits
+/// with its hyphen. Anything else is cut between clusters, leaving a cell for
+/// a continuation mark when `mark` is set and the row can spare one; never for
+/// a hyphen, which in a URL is a character somebody types back in. `.None` for
+/// a single cluster wider than the row: it is placed whole and overhangs.
+pub fn split(
+    u: Unit,
+    text: view str,
+    avail: u32,
+    w: view str -> u16,
+    mark: bool,
+    word_in: view str -> Option<carrel_core.Span>,
+    divisions: view str -> Vec<WordPoint>,
+    fixed: carrel_core.Span -> bool,
+) -> Option<Halves> {
+    if divide_long(u, text, avail, w, word_in, divisions, fixed) is .Some(h) { return .Some(h) }
+    let reserve: u32 = if mark && avail > MARK_COLS { MARK_COLS } else { 0 }
+    let budget = avail - reserve
+    let content_end = u.content_end().to_u64()
+    let run: view str = text[..content_end]
+    let col: u32 = 0
+    let at = u.start.to_u64()
+    while at < content_end {
+        let end = carrel_core.grapheme.next(run, at)
+        let cells = w(run[at..end]).to_u32()
+        if col > 0 && plus(col, cells) > budget { break }
+        col = plus(col, cells)
+        at = end
+    }
+    if at >= content_end { return .None }
+    if cut_at_spaces(u, text, at, col, w) is .Some(h) { return .Some(h) }
+    // A first cluster wider than the budget keeps its mark only when the mark
+    // still fits beside it.
+    .Some(halves(u, at, col, if reserve > 0 && plus(col, reserve) <= avail { .Marked } else { .Plain }))
+}
+
+/// `split` for a unit `whole_words` joined: first at the latest soft hyphen
+/// whose head fits with its hyphen, where the screen would have ended the row;
+/// failing that as `split` cuts, marked.
+pub fn split_whole(
+    u: Unit,
+    text: view str,
+    avail: u32,
+    w: view str -> u16,
+    word_in: view str -> Option<carrel_core.Span>,
+    divisions: view str -> Vec<WordPoint>,
+    fixed: carrel_core.Span -> bool,
+) -> Option<Halves> {
+    let content_end = u.content_end().to_u64()
+    let run: view str = text[..content_end]
+    let max_head = less(avail, MARK_COLS)
+    let col: u32 = 0
+    let best: Option<Halves> = .None
+    let at = u.start.to_u64()
+    while at < content_end {
+        let end = carrel_core.grapheme.next(run, at)
+        let g: view str = run[at..end]
+        col = plus(col, w(g).to_u32())
+        if col > max_head { break }
+        // A head must show something, or its row is nothing but a hyphen.
+        if g.len() == 2 && ends_soft(g) && col > 0 && end < content_end { best = .Some(halves(u, end, col, .Hyphen)) }
+        at = end
+    }
+    if best.is_some() { return best }
+    split(u, text, avail, w, true, word_in, divisions, fixed)
+}
+
+/// `split`'s cut at `at`, moved to the spaces it touches when there are any
+/// with something on both sides. UAX #14 keeps `( x` whole, and a cut inside
+/// its spaces began the next row with one. The head carries them as trailing
+/// whitespace, which a row's end never shows, so there is no mark.
+priv fn cut_at_spaces(u: Unit, text: view str, at: u64, col: u32, w: view str -> u16) -> Option<Halves> {
+    let start = u.start.to_u64()
+    let content_end = u.content_end().to_u64()
+    let ws_start = start + content_len(text[start..at])
+    let ws_end = at + space_len(text[at..content_end])
+    if ws_start == ws_end || ws_start == start || ws_end == content_end { return .None }
+    let spaces = sum_width(text[ws_start..ws_end], w)
+    let h = halves(u, ws_end, less(col, sum_width(text[ws_start..at], w)) + spaces, .Plain)
+    .Some(Halves { head: Unit { trailing_ws: spaces, trailing_ws_bytes: (ws_end - ws_start).to_u32(), ..h.head }, ..h })
+}
+
+/// `split`'s first choice: a word longer than the row, divided at its latest
+/// point that fits `avail` with the hyphen. `u` may be the tail of a word an
+/// earlier row divided, so the word is found by looking back to the whitespace
+/// before it, and no further than `LONGEST_WORD`.
+priv fn divide_long(
+    u: Unit,
+    text: view str,
+    avail: u32,
+    w: view str -> u16,
+    word_in: view str -> Option<carrel_core.Span>,
+    divisions: view str -> Vec<WordPoint>,
+    fixed: carrel_core.Span -> bool,
+) -> Option<Halves> {
+    let start = u.start.to_u64()
+    let end = u.content_end().to_u64()
+    if end - start > LONGEST_WORD { return .None }
+    if end < text.len() && !is_space(std.text.decode_char(text, end).c) { return .None }
+    let reach = LONGEST_WORD - (end - start)
+    let floor = if start > reach { start - reach } else { 0 }
+    while !text.is_char_boundary(floor) { floor += 1 }
+    let word_start = start
+    while word_start > floor {
+        let before = std.text.char_start_before(text, word_start)
+        if is_space(std.text.decode_char(text, before).c) { break }
+        word_start = before
+    }
+    // The word would be longer than any the patterns divide.
+    if word_start == floor && floor > 0 { return .None }
+    let content: view str = text[word_start..end]
+    let .Some(word) = word_in(content) else { return .None }
+    let ws = word_start + word.start.to_u64()
+    let we = word_start + word.end.to_u64()
+    if fixed(carrel_core.Span { start: ws.to_u32(), end: we.to_u32() }) { return .None }
+    if avail < MARK_COLS { return .None }
+    let max_head = avail - MARK_COLS
+    let best: Option<Halves> = .None
+    for d in divisions(text[ws..we]) {
+        let at = ws + d.byte.to_u64()
+        if at > start {
+            let cells = sum_width(text[start..at], w)
+            if cells > max_head { break }
+            best = .Some(halves(u, at, cells, .Hyphen))
+        }
+    }
+    best
+}
+
+/// Divide a word that missed the end of its row: a head that fits in `room`
+/// cells with its hyphen, and the tail that starts the next row.
+///
+/// Only a free-standing word, with whitespace on both sides. UAX #14 breaks
+/// after the `/` of `src/main` too, and what is beside that is part of
+/// something larger; so is the tail of a word an earlier row divided.
+pub fn divide(
+    u: Unit,
+    text: view str,
+    room: u32,
+    w: view str -> u16,
+    word_in: view str -> Option<carrel_core.Span>,
+    divisions: view str -> Vec<WordPoint>,
+    fixed: carrel_core.Span -> bool,
+) -> Option<Halves> {
+    let start = u.start.to_u64()
+    let end = u.content_end().to_u64()
+    if start > 0 && !is_space(std.text.decode_char(text, std.text.char_start_before(text, start)).c) { return .None }
+    if u.trailing_ws_bytes == 0 || end - start > LONGEST_WORD { return .None }
+    let content: view str = text[start..end]
+    let .Some(word) = word_in(content) else { return .None }
+    if fixed(carrel_core.Span { start: u.start + word.start, end: u.start + word.end }) { return .None }
+    // Opening punctuation rides with the head and costs cells like any other.
+    let lead = plus(sum_width(content[..word.start.to_u64()], w), MARK_COLS)
+    if lead > room { return .None }
+    let max_head = room - lead
+    let best: Option<u32> = .None
+    for d in divisions(content[word.start.to_u64()..word.end.to_u64()]) {
+        if d.letters > max_head { break }
+        best = .Some(d.byte)
+    }
+    let .Some(byte) = best else { return .None }
+    let at = start + word.start.to_u64() + byte.to_u64()
+    .Some(halves(u, at, sum_width(text[start..at], w), .Hyphen))
+}

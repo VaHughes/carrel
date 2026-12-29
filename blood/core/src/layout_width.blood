@@ -1,0 +1,149 @@
+/// Cells: how wide a cluster is, and which cells of a row a byte range is.
+///
+/// Measured by cluster, never by adding up characters: a family emoji is two
+/// cells as a cluster and six as a sum.
+namespace carrel_core.layout
+
+/// Whitespace as Rust's `char::is_whitespace` has it.
+priv fn is_space(c: std.text.Char) -> bool { std.text.is_whitespace(c) }
+
+/// The default measurement of one grapheme cluster: UAX #29 clusters, UAX #11
+/// widths, and zero for a cluster that is drawn as nothing.
+///
+/// A cluster measures what a frontend's cells will hold, or every position
+/// after it on the row is hit-tested and highlighted a column from where it is
+/// painted. A soft hyphen, a control character and a cluster of no width at
+/// all are dropped by the cells, so they are zero; a tab (a table's synthetic
+/// cell boundary, painted as a space) and a line break keep their one. The
+/// halfwidth katakana voiced marks U+FF9E and U+FF9F are zero in UAX #11 and
+/// one in every terminal.
+pub fn cluster_width(g: view str) -> u16 {
+    if g.len() == 1 {
+        let b = g.byte(0)
+        return if (b >= 0x20 && b != 0x7F) || b == '\t' || b == '\n' { 1 } else { 0 }
+    }
+    if g == "\r\n" { return 1 }
+    let voiced: u64 = 0
+    for c in g.chars() {
+        if c == 0xAD || c < 0x20 || (c >= 0x7F && c < 0xA0) { return 0 }
+        if c == 0xFF9E || c == 0xFF9F { voiced += 1 }
+    }
+    let cells = carrel_core.width.str_width(g)
+    // The Rust falls back to one cell for a width no row can hold.
+    if cells > std.u16.MAX.to_u64() || cells + voiced > std.u16.MAX.to_u64() { return 1 }
+    (cells + voiced).to_u16()
+}
+
+priv fn plus16(a: u16, b: u16) -> u16 { if a > std.u16.MAX - b { std.u16.MAX } else { a + b } }
+priv fn less16(a: u16, b: u16) -> u16 { if a > b { a - b } else { 0 } }
+
+/// `s` measured cluster by cluster with `w`, as a row counts cells.
+priv fn measure16(s: view str, w: view str -> u16) -> u16 {
+    let cells: u16 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let end = carrel_core.grapheme.next(s, at)
+        cells = plus16(cells, w(s[at..end]))
+        at = end
+    }
+    cells
+}
+
+/// The display width of a string, measured cluster by cluster.
+pub fn display_width(s: view str) -> u16 { measure16(s, { g => cluster_width(g) }) }
+
+/// A half-open range of cells on a row.
+@derive(Copy, Eq, Show)
+pub struct Cols { pub start: u16, pub end: u16 }
+
+/// `at`, a document byte, counted from a row's start.
+priv fn row_byte(at: u32, row_doc_start: u32) -> u64 { less(at, row_doc_start).to_u64() }
+
+/// The cells a doc-byte range takes on a row, snapped OUTWARD to clusters: a
+/// terminal writes a cluster into its first cell, so styling only the second
+/// half of a wide one paints a gap. A range that misses the row is empty.
+pub fn cols_for_doc_range(row_text: str, row_doc_start: u32, indent: u16, r: carrel_core.Span) -> Cols {
+    let row_end = plus(row_doc_start, row_text.len().to_u32())
+    if r.end <= row_doc_start || r.start >= row_end { return Cols { start: indent, end: indent } }
+    let lo = row_byte(r.start, row_doc_start)
+    let hi = row_byte(r.end, row_doc_start)
+    let col = indent
+    let out = Cols { start: indent, end: indent }
+    let seen_start = false
+    let at: u64 = 0
+    while at < row_text.len() {
+        let end = carrel_core.grapheme.next(row_text, at)
+        if !seen_start && end > lo {
+            out.start = col
+            seen_start = true
+        }
+        if at >= hi { break }
+        col = plus16(col, cluster_width(row_text[at..end]))
+        out.end = col
+        at = end
+    }
+    Cols { start: out.start, end: std.num.max(out.end, out.start) }
+}
+
+/// `cols_for_doc_range` for many ranges of one row in ONE walk of it, which is
+/// O(row + hits). `ranges` must be sorted by start and must not overlap; the
+/// answers come back in their order.
+pub fn cols_for_doc_ranges(row_text: str, row_doc_start: u32, indent: u16, ranges: [carrel_core.Span]) -> Vec<Cols> {
+    let row_end = plus(row_doc_start, row_text.len().to_u32())
+    let out: Vec<Cols> = []
+    // A range missing the row paints nothing and takes no part in the walk.
+    let live: Vec<u64> = []
+    for j in 0..ranges.len() {
+        out.push(Cols { start: indent, end: indent })
+        if ranges[j].end > row_doc_start && ranges[j].start < row_end { live.push(j) }
+    }
+    // The first live range whose start is not found, and whose end is not
+    // passed. Both only move forward.
+    let next_start: u64 = 0
+    let next_end: u64 = 0
+    let col = indent
+    let at: u64 = 0
+    while at < row_text.len() && next_end < live.len() {
+        let end = carrel_core.grapheme.next(row_text, at)
+        // A range ends on the last cluster that starts before its end, whose
+        // right edge is `col`.
+        while next_end < next_start && row_byte(ranges[live[next_end]].end, row_doc_start) <= at {
+            out[live[next_end]].end = col
+            next_end += 1
+        }
+        // It starts on the first cluster that ends after its start.
+        while next_start < live.len() && row_byte(ranges[live[next_start]].start, row_doc_start) < end {
+            out[live[next_start]].start = col
+            next_start += 1
+        }
+        while next_end < next_start && row_byte(ranges[live[next_end]].end, row_doc_start) <= at {
+            out[live[next_end]].end = col
+            next_end += 1
+        }
+        col = plus16(col, cluster_width(row_text[at..end]))
+        at = end
+    }
+    // Whatever is still open runs to the end of the walk.
+    for k in next_end..live.len() { out[live[k]].end = col }
+    for j in 0..out.len() {
+        if out[j].end < out[j].start { out[j].end = out[j].start }
+    }
+    out
+}
+
+/// The doc bytes of the cluster drawn at column `col` of a row: the inverse of
+/// `cols_for_doc_range`, for a pointer. A column before `indent` is the first
+/// cluster; one past the last is the empty range at the row's end.
+pub fn cluster_at_col(row_text: str, row_doc_start: u32, indent: u16, col: u16) -> carrel_core.Span {
+    // Counted in `u32`: one cluster can be 65,535 cells wide.
+    let edge = indent.to_u32()
+    let at: u64 = 0
+    while at < row_text.len() {
+        let end = carrel_core.grapheme.next(row_text, at)
+        edge = plus(edge, cluster_width(row_text[at..end]).to_u32())
+        if col < edge { return carrel_core.Span { start: row_doc_start + at.to_u32(), end: row_doc_start + end.to_u32() } }
+        at = end
+    }
+    let end = row_doc_start + row_text.len().to_u32()
+    carrel_core.Span { start: end, end: end }
+}

@@ -1,0 +1,235 @@
+/// Lines to rows: the whole pipeline, minus the document. What a block adds
+/// (its text, indent, kind and style runs) is the caller's to pass, so every
+/// block wraps through `wrap_slice` and none can fall out of step.
+namespace carrel_core.layout
+
+/// Bytes after which a block is split into another layout chunk. A paragraph
+/// can be hundreds of KB, and wrapping is greedy, so a caller lays out only
+/// the chunks a viewport shows.
+pub const CHUNK_BYTES: u32 = 65_536
+
+/// Cells reserved on a code block's continuation rows for a marker the
+/// frontend draws. A reservation, not a glyph.
+pub const CONTINUATION_COLS: u16 = 2
+
+/// Rows at least this wide never divide a word to fill themselves: at a full
+/// measure the hole a missed word leaves goes unnoticed, and a hyphen is noise.
+pub const NARROW_BELOW: u16 = 70
+
+/// The narrowest value column a frontmatter card keeps beside its keys.
+/// Twelve cells hold an ISO date with room to spare.
+const MIN_VALUE_COLS: u16 = 12
+
+/// What a layout may do inside a word. Every mode breaks at the same places
+/// between words.
+@derive(Copy, Eq, Show)
+pub enum Division {
+    /// The screen: a soft hyphen is a break, a word may be divided to fill a
+    /// row, and a run wider than a row is cut until what is left fits.
+    Fill,
+    /// Linear output that can draw a mark: only a run wider than a whole row
+    /// is cut, as the screen cuts it, and never on a code line.
+    Overwide,
+    /// Linear text, `fmt`'s rule: nothing is divided and nothing added; a run
+    /// wider than the row overhangs on a row of its own.
+    Never,
+}
+
+/// A frontmatter card's shared value column, and its dialect.
+@derive(Copy, Eq, Show)
+pub struct MetaCol { pub value_col: u16, pub format: carrel_core.MetaFormat }
+
+/// Where a slice of text sits and how wide it may be.
+@derive(Copy)
+pub struct Slice {
+    pub doc_base: u32,
+    pub block: carrel_core.BlockIdx,
+    pub width: u16,
+    pub indent: u16 = 0,
+    /// Code reserves `CONTINUATION_COLS` on its continuation rows.
+    pub code: bool = false,
+    /// A card's key line hangs its continuation rows under its value column.
+    pub meta: Option<MetaCol> = .None,
+    pub division: Division = .Fill,
+}
+
+/// Every character UAX #14 classes as a mandatory break, but for the lone CR,
+/// as the Rust has it.
+priv fn ends_line(c: u32) -> bool {
+    c == '\n' || c == 0x0B || c == 0x0C || c == 0x85 || c == 0x2028 || c == 0x2029
+}
+
+/// The end of the logical line that starts at `at`, its terminator included.
+priv fn line_end(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() {
+        let d = std.text.decode_char(text, end)
+        end += d.len
+        if ends_line(d.c) { break }
+    }
+    end
+}
+
+/// Byte offsets each layout chunk of `text` starts at; always `0` first. A
+/// boundary is the first opportunity at or past each `CHUNK_BYTES`, so it
+/// depends on the text alone, and is never one at a soft hyphen: linear
+/// output does not break there.
+pub fn chunk_starts(text: str) -> Vec<u32> {
+    let starts: Vec<u32> = [0]
+    if text.len() <= CHUNK_BYTES { return starts }
+    let target = CHUNK_BYTES
+    each_opportunity(text, { at, _ =>
+        if at >= target && at < text.len() && !ends_soft(text[..at]) {
+            starts.push(at.to_u32())
+            target = plus(at.to_u32(), CHUNK_BYTES)
+        }
+    })
+    starts
+}
+
+/// The byte range of one chunk of `text`; empty, at its end, past the last.
+pub fn chunk_range(text: str, chunk: u64) -> carrel_core.Span {
+    let starts = chunk_starts(text)
+    let end = text.len().to_u32()
+    carrel_core.Span {
+        start: if chunk < starts.len() { starts[chunk] } else { end },
+        end: if chunk + 1 < starts.len() { starts[chunk + 1] } else { end },
+    }
+}
+
+/// The fit of a line whose leading whitespace is `lead` cells wide, with
+/// `reserve` more kept on continuation rows. When the row cannot hold both it
+/// gives up the reservation, then the hanging indent: something must show.
+pub fn LineFit.new(width: u16, block_indent: u16, lead: u16, reserve: u16) -> LineFit {
+    let hung = plus16(block_indent, lead)
+    let cont = plus16(hung, reserve)
+    if width <= cont { cont = hung }
+    if width <= cont { cont = block_indent }
+    LineFit {
+        first_indent: block_indent,
+        cont_indent: cont,
+        first_avail: std.num.max(less16(width, block_indent), 1),
+        cont_avail: std.num.max(less16(width, cont), 1),
+    }
+}
+
+/// Cells of `line`'s leading whitespace, a character at a time: whitespace
+/// never combines into a wider cluster.
+priv fn leading_width(line: view str, w: view str -> u16) -> u16 {
+    let cells: u16 = 0
+    let at: u64 = 0
+    while at < line.len() {
+        let d = std.text.decode_char(line, at)
+        if !is_space(d.c) || ends_line(d.c) { break }
+        cells = plus16(cells, w(line[at..at + d.len]))
+        at += d.len
+    }
+    cells
+}
+
+/// How one frontmatter line fits. A key line's continuation rows hang under
+/// the card's value column, any other line's under its leading blanks. When
+/// that leaves the value too few cells the hang is dropped, and a key line
+/// that does not fit on one row STACKS: the key alone on its first row, by
+/// giving that row only the key's own width.
+priv fn meta_fit(line: view str, meta: MetaCol, at: Slice, w: view str -> u16) -> LineFit {
+    let avail = less16(at.width, at.indent)
+    let split = carrel_core.meta_split(line, meta.format)
+    if split is .Some(m) {
+        if content_len(line[m.value..]) == 0 { split = .None }
+    }
+    let hang: u16 = 0
+    if split is .Some(m) {
+        hang = std.num.min(meta.value_col, measure16(line[..m.value], w))
+    } else {
+        hang = leading_width(line, w)
+    }
+    if less16(avail, hang) >= std.num.max(hang, MIN_VALUE_COLS) { return LineFit.new(at.width, at.indent, hang, 0) }
+    let fit = LineFit.new(at.width, at.indent, 0, 0)
+    if split is .Some(m) {
+        if measure16(line[..content_len(line)], w) > fit.first_avail {
+            fit.first_avail = std.num.clamp(measure16(line[..m.sep_end], w), 1, fit.first_avail)
+        }
+    }
+    fit
+}
+
+priv fn reserve(at: Slice) -> u16 { if at.code { CONTINUATION_COLS } else { 0 } }
+
+priv fn line_fit(line: view str, at: Slice, w: view str -> u16) -> LineFit {
+    if at.meta is .Some(meta) { return meta_fit(line, meta, at, w) }
+    LineFit.new(at.width, at.indent, leading_width(line, w), reserve(at))
+}
+
+priv fn carrel_core.Span.shift(s: carrel_core.Span, by: u32) -> carrel_core.Span {
+    carrel_core.Span { start: s.start + by, end: s.end + by }
+}
+
+/// Wrap one logical line, `base` its first byte in the document.
+///
+/// Apart from `wrap_slice` because 0.0.25 moves a closure parameter into the
+/// first closure that captures it, and a loop's second turn has none left.
+priv fn wrap_line(
+    line: view str,
+    base: u32,
+    at: Slice,
+    w: view str -> u16,
+    mut first: bool,
+    sink: Row -> (),
+    word_in: view str -> Option<carrel_core.Span>,
+    divisions: view str -> Vec<WordPoint>,
+    fixed: carrel_core.Span -> bool,
+) -> u32 {
+    let fit = line_fit(line, at, w)
+    // Judged against the space a row really has, so a deeply nested item in a
+    // wide window divides and a full measure does not.
+    let narrow = fit.cont_avail < NARROW_BELOW
+    let fill = at.division == .Fill
+    let us = units(line, w)
+    if !fill { us = whole_words(us) }
+    pack_asking(us, base, at.block, fit, mut first, sink, { room, u, cells =>
+        if room == .Rest {
+            if !fill || !narrow { return .None }
+            return divide(u, line, cells, w, word_in, divisions, { r => fixed(r.shift(base)) })
+        }
+        // A code row's continuation carries a marker of its own; linear output
+        // has none to draw, so it does not cut code at all.
+        if at.division == .Never || (at.division == .Overwide && at.code) { return .None }
+        if !fill {
+            return split_whole(u, line, cells, w, { s => if narrow { word_in(s) } else { .None } }, divisions, { r => fixed(r.shift(base)) })
+        }
+        split(u, line, cells, w, !at.code, { s => if narrow { word_in(s) } else { .None } }, divisions, { r => fixed(r.shift(base)) })
+    })
+}
+
+/// Wrap a slice of a block, returning the row count.
+///
+/// By logical line, because the hanging indent is a line's own. `first` says
+/// whether the next row is the block's first, and is kept across calls: a
+/// chunk boundary is not a block boundary. See `layout_units.blood` for
+/// `word_in`, `divisions` and `fixed`; here `fixed` is asked about ranges of
+/// the document. They are asked only on rows narrower than `NARROW_BELOW`.
+pub fn wrap_slice(
+    text: view str,
+    at: Slice,
+    w: view str -> u16,
+    mut first: bool,
+    sink: Row -> (),
+    word_in: view str -> Option<carrel_core.Span>,
+    divisions: view str -> Vec<WordPoint>,
+    fixed: carrel_core.Span -> bool,
+) -> u32 {
+    let rows: u32 = 0
+    let offset: u64 = 0
+    while offset < text.len() {
+        let end = line_end(text, offset)
+        rows = plus(rows, wrap_line(text[offset..end], at.doc_base + offset.to_u32(), at, w, mut first, sink, word_in, divisions, fixed))
+        offset = end
+    }
+    // An empty slice has no lines, but a block is at least one row.
+    if rows == 0 {
+        let fit = LineFit.new(at.width, at.indent, 0, reserve(at))
+        rows = pack([], at.doc_base, at.block, fit, mut first, sink, { _, _ => .None }, { _, _ => .None })
+    }
+    rows
+}
