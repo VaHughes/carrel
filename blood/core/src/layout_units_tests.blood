@@ -1,0 +1,86 @@
+namespace carrel_core.layout
+
+/// The offsets `text` may be broken at, its end left out.
+priv fn breaks_in(text: view str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    each_opportunity(text, { at, _ => if at < text.len() { out.push(at) } })
+    out
+}
+priv fn units_of(text: str) -> Vec<Unit> { units(text, { g => cluster_width(g) }) }
+priv fn slice_of(text: str, u: Unit) -> str { text[u.start.to_u64()..u.end.to_u64()] }
+/// `split` with nothing divisible.
+priv fn split_plainly(u: Unit, text: str, avail: u32) -> Option<Halves> {
+    split(u, text, avail, { g => cluster_width(g) }, true, { _ => .None }, { _ => [] }, { _ => false })
+}
+
+test "a hyphen that starts a word is not a break" {
+    assert breaks_in("use the -v flag") == [4, 8, 11]
+    assert breaks_in("-v").is_empty()
+    assert breaks_in("a \u{2010}word") == [2]
+    assert breaks_in("a\u{A0}-x").is_empty()
+    assert breaks_in("e-mail").contains(2)
+    assert !breaks_in("a -1").contains(3)
+}
+
+test "a trailing space is measured separately from content" {
+    let u = units_of("abc def")[0]
+    assert slice_of("abc def", u) == "abc "
+    assert u.width == 4
+    assert u.trailing_ws == 1
+    assert u.content_width() == 3
+}
+
+test "a hard newline is a mandatory break needing no special case" {
+    let us = units_of("a\nb")
+    assert us[0].mandatory
+    assert us[0].content_end() == 1
+}
+
+test "an emergency break never falls inside a cluster" {
+    let text = "e\u{301}e\u{301}"
+    let u = units_of(text)[0]
+    assert u.content_width() == 2
+    let .Some(h) = split_plainly(u, text, 1) else { assert false; return }
+    assert slice_of(text, h.head) == "e\u{301}"
+    assert slice_of(text, h.tail) == "e\u{301}"
+    // One cell has no room for a mark.
+    assert h.cut == .Plain
+}
+
+test "whole_words joins across soft hyphens and nowhere else" {
+    let text = "ab\u{AD}cd\u{AD}ef gh\u{AD} ij\u{AD}"
+    let us = whole_words(units_of(text))
+    assert us.len() == 3
+    // A soft hyphen before a space, or at the end, was never a break.
+    assert slice_of(text, us[0]) == "ab\u{AD}cd\u{AD}ef "
+    assert slice_of(text, us[1]) == "gh\u{AD} "
+    assert slice_of(text, us[2]) == "ij\u{AD}"
+    // Six letters and the space, zero for each soft hyphen.
+    assert us[0].width == 7
+    assert us[0].trailing_ws == 1
+    assert !us[0].soft_hyphen && us[2].mandatory
+}
+
+test "a cluster wider than the viewport overhangs rather than vanishing" {
+    assert split_plainly(units_of("日")[0], "日", 1).is_none()
+}
+
+/// How often `split` looks for a word when cutting the last ten of `n` letters.
+priv fn words_sought(n: u32) -> u32 {
+    let text = ""
+    for _ in 0..n { text.push("x") }
+    let asked: u32 = 0
+    let u = Unit { start: n - 10, end: n, width: 10 }
+    split(u, text, 5, { g => cluster_width(g) }, true, { _ =>
+        asked += 1
+        .None
+    }, { _ => [] }, { _ => false })
+    asked
+}
+
+// Not in the Rust's tests: a word reaching farther back than any that divides
+// is not looked for in a piece of it.
+test "a run longer than any word is never searched for one" {
+    assert words_sought(284) == 1
+    assert words_sought(285) == 0
+}
