@@ -1,0 +1,312 @@
+/// How bar and line charts are drawn: merman-ascii's `xychart/`. Copyright (c)
+/// 2026 merman contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.xychart
+
+/// The rows of an upright chart.
+const HEIGHT: i64 = 5
+/// The columns of a name in an upright chart, with one more between two.
+const BAND: i64 = 3
+/// The columns of a chart that lies on its side.
+const WIDTH: i64 = 10
+const EPSILON: f64 = 2.220446049250313e-16
+
+@derive(Copy)
+priv struct Shows { labels: bool, title: bool, ticks: bool, line: bool }
+
+priv fn shows(config: diagram_art.Config, axis: str) -> Shows {
+    Shows {
+        labels: config.flag("xyChart.$axis.showLabel") ?? true,
+        title: config.flag("xyChart.$axis.showTitle") ?? true,
+        ticks: config.flag("xyChart.$axis.showTick") ?? true,
+        line: config.flag("xyChart.$axis.showAxisLine") ?? true,
+    }
+}
+
+/// The mark between an axis's labels and the drawing.
+priv fn Shows.mark(s: Shows) -> Option<u32> { if s.ticks { .Some('┤') } else if s.line { .Some('│') } else { .None } }
+
+/// A number with one decimal, if it has any.
+priv fn shown(n: f64) -> str {
+    let whole = std.f64.round(n)
+    if std.f64.abs(n - whole) <= 1e-9 { return std.text.fmt_f64_fixed_ties_even(whole, 0) }
+    let s = std.text.fmt_f64_fixed_ties_even(n, 1)
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { move s }
+}
+
+/// How much of `size` cells the value fills.
+priv fn filled(n: f64, range: (f64, f64), size: i64) -> i64 {
+    let span = range.1 - range.0
+    if std.f64.abs(span) <= EPSILON { return 0 }
+    let part = (n - range.0) / span
+    if std.f64.is_nan(part) { return 0 }
+    std.f64.round(std.f64.clamp(part, 0.0, 1.0) * size.to_f64()).to_i64()
+}
+
+/// The same for a line, which is always somewhere.
+priv fn level(n: f64, range: (f64, f64), size: i64) -> i64 { std.num.clamp(filled(n, range, size), 1, size) }
+
+/// `s` in the middle of a name's columns, cut to them.
+priv fn centered(s: str) -> str {
+    let cut = diagram_art.clipped(s, BAND).to_owned()
+    let room = BAND - diagram_art.cells(cut)
+    let left = room / 2
+    "${std.text.repeat(" ", left.to_u64())}$cut${std.text.repeat(" ", (room - left).to_u64())}"
+}
+
+priv fn bands(names: Vec<str>) -> str {
+    let all: Vec<str> = []
+    for n in names { all.push(centered(n)) }
+    diagram_art.joined(all, " ")
+}
+
+/// The names under an upright chart, or beside one on its side.
+priv fn names_of(c: Chart) -> Vec<str> {
+    let count: u64 = 0
+    for s in c.series { count = std.num.max(count, s.values.len()) }
+    let out: Vec<str> = []
+    if c.x.range is .Some(r) {
+        let from = if std.f64.is_finite(r.0) { r.0 } else { 1.0 }
+        let to = if std.f64.is_finite(r.1) { r.1 } else { count.to_f64() }
+        if count == 1 { return [shown(from)] }
+        let step = (to - from) / (count.to_f64() - 1.0)
+        for i in 0..count { out.push(shown(from + step * i.to_f64())) }
+        return move out
+    }
+    out = c.x.names.clone()
+    while out.len() < count { out.push("${out.len() + 1}") }
+    out
+}
+
+/// The smaller, and 0 rather than -0 when it is either. Which of the two Rust
+/// shows depends on how many values there are and where they stand.
+pub fn lesser(a: f64, b: f64) -> f64 { if a == 0.0 && b == 0.0 { a + b } else { std.f64.min(a, b) } }
+
+pub fn greater(a: f64, b: f64) -> f64 { if a == 0.0 && b == 0.0 { a + b } else { std.f64.max(a, b) } }
+
+/// The values at the ends of the y axis.
+priv fn ends_of(c: Chart) -> (f64, f64) {
+    let least = std.f64.INFINITY
+    let most = std.f64.NEG_INFINITY
+    for s in c.series {
+        for v in s.values {
+            least = lesser(least, v)
+            most = greater(most, v)
+        }
+    }
+    least = lesser(least, 0.0)
+    if c.y.range is .Some(r) {
+        if std.f64.is_finite(r.0) { least = r.0 }
+        if std.f64.is_finite(r.1) { most = r.1 }
+    }
+    if !std.f64.is_finite(least) { least = 0.0 }
+    if !std.f64.is_finite(most) { most = least + 1.0 }
+    if std.f64.abs(most - least) <= EPSILON { most = least + 1.0 }
+    (least, most)
+}
+
+/// A chart being drawn.
+priv struct Sheet {
+    rows: Vec<diagram_art.Row> = [],
+    names: Vec<str>,
+    ends: (f64, f64),
+    /// The columns of the labels at the left.
+    gutter: i64 = 0,
+}
+
+priv fn mark_of(bars: bool) -> u32 { if bars { '█' } else { '●' } }
+
+/// What each series is called.
+priv fn titles_of(c: Chart) -> Vec<str> {
+    let bars: u64 = 0
+    let lines: u64 = 0
+    let out: Vec<str> = []
+    for s in c.series {
+        if s.bars { bars += 1 } else { lines += 1 }
+        out.push(if !s.title.is_empty() { s.title.clone() } else if s.bars { "Bar $bars" } else { "Line $lines" })
+    }
+    out
+}
+
+priv fn say(mut p: Sheet, line: str) { p.rows.push(diagram_art.Row.painted(line)) }
+
+/// What stands above the drawing.
+priv fn heading(mut p: Sheet, c: Chart, config: diagram_art.Config, values: bool) {
+    if (config.flag("xyChart.showTitle") ?? true) && !diagram_art.is_blank(c.title) { say(mut p, c.title) }
+    if shows(config, "yAxis").title && !diagram_art.is_blank(c.y.title) { say(mut p, "y: ${diagram_art.trimmed(c.y.title)}") }
+    let titles = titles_of(c)
+    if titles.len() > 1 {
+        let line = diagram_art.Row.new()
+        for i in 0..titles.len() {
+            if i > 0 { line.space(2) }
+            line.run(mark_of(c.series[i].bars), 1)
+            line.push(" ")
+            line.push(titles[i])
+        }
+        p.rows.push(move line)
+    }
+    if !values { return }
+    for i in 0..titles.len() {
+        if c.series[i].values.is_empty() { continue }
+        let line = diagram_art.Row.painted("values: ")
+        line.run(mark_of(c.series[i].bars), 1)
+        line.push(" ${titles[i]}: ")
+        for n in 0..c.series[i].values.len() {
+            if n > 0 { line.push(", ") }
+            if n < p.names.len() && !diagram_art.is_blank(p.names[n]) { line.push("${diagram_art.trimmed(p.names[n])}=") }
+            line.push(shown(c.series[i].values[n]))
+        }
+        p.rows.push(move line)
+    }
+}
+
+/// The start of a row of the drawing: its label and the axis.
+priv fn opened(label: str, gutter: i64, labels: bool, mark: Option<u32>, blank: bool) -> diagram_art.Row {
+    let r = diagram_art.Row.new()
+    if labels {
+        r.space(diagram_art.less(gutter, diagram_art.cells(label)))
+        r.push(label)
+        r.push(" ")
+    }
+    if mark is .Some(c) { r.run(c, 1) } else if labels && blank { r.space(1) }
+    r
+}
+
+/// The columns before the drawing.
+priv fn before(gutter: i64, labels: bool, mark: Option<u32>) -> i64 {
+    let one: i64 = if mark is .None { 0 } else { 1 }
+    if labels { gutter + 1 + one } else { one }
+}
+
+/// The axis along the bottom, `width` wide, with a tick at each of `ticks`.
+priv fn bottom(mut p: Sheet, label: str, side: Shows, along: Shows, width: i64, ticks: Vec<i64>) {
+    let mark: Option<u32> = if along.line || along.ticks { .Some('┼') } else { side.mark() }
+    let r = opened(label, p.gutter, side.labels, mark, false)
+    if along.line { r.run('─', width) } else if along.ticks { r.space(width) }
+    if along.ticks {
+        let from = before(p.gutter, side.labels, side.mark())
+        for t in ticks { r.set(from + t, '┬') }
+    }
+    p.rows.push(move r)
+}
+
+priv fn upright(mut p: Sheet, c: Chart, config: diagram_art.Config) {
+    let count = p.names.len().to_i64()
+    let wide = count * (BAND + 1) - 1
+    let plot: Vec<diagram_art.Row> = []
+    for _k in 0..HEIGHT { plot.push(diagram_art.Row.blank(wide)) }
+    for s in c.series {
+        if !s.bars { continue }
+        for i in 0..s.values.len() {
+            for up in 1..filled(s.values[i], p.ends, HEIGHT) + 1 {
+                for x in 0..BAND { plot[(HEIGHT - up).to_u64()].set(i.to_i64() * (BAND + 1) + x, '█') }
+            }
+        }
+    }
+    for s in c.series { if !s.bars { line_of(mut plot, s, p.ends) } }
+    let along = shows(config, "xAxis")
+    let side = shows(config, "yAxis")
+    let mark = side.mark()
+    let labels: Vec<str> = []
+    for k in 0..HEIGHT {
+        labels.push(if side.labels { shown(p.ends.0 + (p.ends.1 - p.ends.0) * (HEIGHT - k).to_f64() / HEIGHT.to_f64()) } else { "" })
+    }
+    labels.push(if side.labels { shown(p.ends.0) } else { "" })
+    p.gutter = diagram_art.widest(labels)
+    let from = before(p.gutter, side.labels, mark)
+    if (config.flag("xyChart.showDataLabel") ?? false) && c.series.len() == 1 && c.series[0].bars {
+        let values: Vec<str> = []
+        for v in c.series[0].values { values.push(shown(v)) }
+        if config.flag("xyChart.showDataLabelOutsideBar") ?? false {
+            let r = diagram_art.Row.blank(from)
+            r.push(bands(values))
+            p.rows.push(move r)
+        } else {
+            for i in 0..values.len() {
+                let up = filled(c.series[0].values[i], p.ends, HEIGHT)
+                if up > 0 { plot[(HEIGHT - up).to_u64()].write(i.to_i64() * (BAND + 1), centered(values[i])) }
+            }
+        }
+    }
+    for k in 0..plot.len() {
+        let r = opened(labels[k], p.gutter, side.labels, mark, true)
+        r.append(plot[k])
+        p.rows.push(move r)
+    }
+    if side.labels || along.line || along.ticks || !(mark is .None) {
+        let ticks: Vec<i64> = []
+        for i in 0..count { ticks.push(i * (BAND + 1) + BAND / 2) }
+        bottom(mut p, labels[HEIGHT.to_u64()], side, along, wide, ticks)
+    }
+    if along.labels {
+        let r = diagram_art.Row.blank(from)
+        r.push(bands(p.names))
+        p.rows.push(move r)
+    }
+}
+
+priv fn line_of(mut plot: Vec<diagram_art.Row>, s: Series, ends: (f64, f64)) {
+    let points: Vec<(i64, i64)> = []
+    for i in 0..s.values.len() { points.push((i.to_i64() * (BAND + 1) + BAND / 2, HEIGHT - level(s.values[i], ends, HEIGHT))) }
+    for i in 1..points.len() {
+        let a = points[i - 1]
+        let b = points[i]
+        let middle = if a.1 == b.1 { b.0 } else { (a.0 + b.0) / 2 }
+        for x in a.0..middle + 1 { plot[a.1.to_u64()].set(x, '─') }
+        if a.1 == b.1 { continue }
+        for y in std.num.min(a.1, b.1)..std.num.max(a.1, b.1) + 1 { plot[y.to_u64()].set(middle, '│') }
+        for x in middle..b.0 + 1 { plot[b.1.to_u64()].set(x, '─') }
+    }
+    for p in points { plot[p.1.to_u64()].set(p.0, '●') }
+}
+
+priv fn sideways(mut p: Sheet, c: Chart, config: diagram_art.Config) {
+    let side = shows(config, "xAxis")
+    let along = shows(config, "yAxis")
+    let mark = side.mark()
+    p.gutter = if side.labels { diagram_art.widest(p.names) } else { 0 }
+    let from = before(p.gutter, side.labels, mark)
+    let valued = (config.flag("xyChart.showDataLabel") ?? false) && c.series.len() == 1 && c.series[0].bars
+    let outside = config.flag("xyChart.showDataLabelOutsideBar") ?? false
+    for i in 0..p.names.len() {
+        let bar = diagram_art.Row.blank(WIDTH)
+        for s in c.series {
+            if i >= s.values.len() { continue }
+            if s.bars {
+                for x in 0..filled(s.values[i], p.ends, WIDTH) { bar.set(x, '█') }
+            } else {
+                bar.set(level(s.values[i], p.ends, WIDTH) - 1, '●')
+            }
+        }
+        let r = opened(p.names[i], p.gutter, side.labels, mark, true)
+        r.append(bar)
+        if valued && i < c.series[0].values.len() {
+            let label = shown(c.series[0].values[i])
+            let long = filled(c.series[0].values[i], p.ends, WIDTH)
+            if outside || diagram_art.cells(label) > long { r.push(" $label") } else { r.write(from + long - diagram_art.cells(label), label) }
+        }
+        p.rows.push(move r)
+    }
+    if along.labels || along.line || along.ticks || !(mark is .None) { bottom(mut p, "", side, along, WIDTH, [0, WIDTH - 1]) }
+    if along.labels {
+        let ends = diagram_art.Row.blank(WIDTH)
+        ends.write(0, diagram_art.clipped(shown(p.ends.0), WIDTH).to_owned())
+        let most = diagram_art.clipped(shown(p.ends.1), WIDTH).to_owned()
+        ends.write(WIDTH - diagram_art.cells(most), most)
+        let r = diagram_art.Row.blank(from)
+        r.append(ends)
+        p.rows.push(move r)
+    }
+}
+
+pub fn picture(c: Chart, config: diagram_art.Config) -> str fails { diagram_art.Refused } {
+    let names = names_of(c)
+    if names.is_empty() || c.series.is_empty() { fail .NotDrawable }
+    let p = Sheet { names: move names, ends: ends_of(c) }
+    heading(mut p, c, config, (config.flag("xyChart.showDataLabel") ?? false) && !(c.series.len() == 1 && c.series[0].bars))
+    if c.sideways { sideways(mut p, c, config) } else { upright(mut p, c, config) }
+    if shows(config, "xAxis").title && !diagram_art.is_blank(c.x.title) { say(mut p, "x: ${diagram_art.trimmed(c.x.title)}") }
+    let lines: Vec<str> = []
+    for r in p.rows { lines.push(diagram_art.trim_back(r.text()).to_owned()) }
+    // The last line may be blank, and stays.
+    "${diagram_art.joined(lines, "\n")}\n"
+}

@@ -20,6 +20,8 @@ pub fn render(src: view str) -> Vec<str> fails { Refused } {
         .Mindmap => diagram_art.mindmap.draw(s)?
         .Kanban => diagram_art.kanban.draw(s)?
         .GitGraph => diagram_art.git_graph.draw(s)?
+        .Gantt => diagram_art.gantt.draw(s)?
+        .XyChart => diagram_art.xychart.draw(s)?
         _ => fail .NotDrawable
     }
     let cells: i64 = 0
