@@ -1,0 +1,1031 @@
+/// Reading JPEG files.
+///
+/// A port of `zune-jpeg` 0.5.15 (MIT OR Apache-2.0 OR Zlib) as the `image`
+/// crate 0.25.10 uses it (MIT OR Apache-2.0; see `notices/images.txt`): gray
+/// files as gray, all others as 8-bit color, and a damaged one as far as it
+/// can be read, with the rest gray.
+///
+/// Three kinds of file are refused here that the crate does something else
+/// with: those it panics on, those that start more than a hundred scans, which
+/// it takes only from progressive ones, and those that keep starting scans
+/// after the picture is whole, which are shown at once.
+namespace images
+
+@derive(Copy, Eq)
+priv enum Space { Rgb, Ycc, Luma, Cmyk, Ycck, Bands(u64) }
+
+priv fn Space.planes(s: Space) -> u64 {
+    match s {
+        .Rgb | .Ycc => 3,
+        .Cmyk | .Ycck => 4,
+        .Luma => 1,
+        .Bands(n) => n,
+    }
+}
+
+/// How much smaller than the picture a plane is.
+@derive(Copy, Eq)
+priv enum Ratio { Same, Wide, High, Both, Other(u64, u64) }
+
+priv fn ratio_of(h: u64, v: u64) -> Ratio {
+    match (h, v) {
+        (1, 1) => Ratio.Same,
+        (2, 1) => Ratio.Wide,
+        (1, 2) => Ratio.High,
+        (2, 2) => Ratio.Both,
+        _ => Ratio.Other(h, v),
+    }
+}
+
+priv fn Ratio.size(r: Ratio) -> u64 {
+    match r {
+        .Same => 1,
+        .Wide | .High => 2,
+        .Both => 4,
+        .Other(h, v) => h * v,
+    }
+}
+
+priv fn Ratio.is_high(r: Ratio) -> bool { r == .High || r == .Both }
+
+/// A plane of the picture, with a row of blocks at a time.
+priv struct Plane {
+    id: u8,
+    h: u64,
+    v: u64,
+    dc: u64,
+    ac: u64,
+    scale_at: u8,
+    scale: Vec<i32>,
+    last: i32,
+    /// Samples to a row.
+    stride: u64,
+    needed: bool,
+    ratio: Ratio,
+    /// 2 for planes that are not as the first one's size has them.
+    odd: u64,
+    raw: Vec<i16>,
+    /// The same as large as the picture.
+    full: Vec<i16>,
+    /// The last row but one of the blocks before, and the last.
+    above: Vec<i16>,
+    row: Vec<i16>,
+    /// That last row as large as the picture.
+    seam: Vec<i16>,
+}
+
+priv struct Jpeg {
+    pos: u64,
+    width: u64,
+    height: u64,
+    seen_frame: bool,
+    progressive: bool,
+    space: Space,
+    /// 1 or 3 bytes to a pixel.
+    out: u64,
+    ratio: Ratio,
+    planes: Vec<Plane>,
+    scales: Vec<Option<Vec<i32>>>,
+    dc: Vec<Option<Huffman>>,
+    ac: Vec<Option<Huffman>>,
+    h: u64,
+    v: u64,
+    across: u64,
+    down: u64,
+    /// The planes of the scan it is in.
+    scan: Vec<u64>,
+    scan_is_mixed: bool,
+    from: u8,
+    to: u8,
+    high: u8,
+    low: u8,
+    /// Blocks between two restarts, and until the next.
+    restart: u64,
+    todo: u64,
+    is_mjpeg: bool,
+}
+
+/// A fault in the crate's words, which it shows in quotes.
+fn quoted(why: str) -> Refused { bad("Jpeg", "\"$why\"") }
+priv fn of_huffman(why: str) -> Refused { bad("Jpeg", "Error decoding huffman values: $why") }
+priv fn of_scale(why: str) -> Refused { bad("Jpeg", "Error parsing DQT segment. Reason:$why") }
+priv fn of_scan(why: str) -> Refused { bad("Jpeg", "Error parsing SOS Segment. Reason:$why") }
+priv fn of_frame(why: str) -> Refused { bad("Jpeg", "Error parsing SOF segment. Reason:$why") }
+/// Where the crate would panic.
+priv fn no_sense() -> Refused { quoted("Planes that do not fit together") }
+
+/// `n` bytes at `at`, without going past them.
+priv fn peek(f: [u8], at: u64, n: u64) -> [u8] from { f } fails { Refused } {
+    let from = std.num.min(at, f.len())
+    let got = f.len() - from
+    if got < n { fail bad("Jpeg", "I/O errors Not enough bytes, expected $n but found $got\n") }
+    f[from..from + n]
+}
+
+priv fn Jpeg.take(mut j: Jpeg, f: [u8], n: u64) -> [u8] from { f } fails { Refused } {
+    let b = peek(f, j.pos, n)?
+    j.pos += n
+    b
+}
+
+priv fn Jpeg.byte(mut j: Jpeg, f: [u8]) -> u8 fails { Refused } { j.take(f, 1)?[0] }
+priv fn Jpeg.number(mut j: Jpeg, f: [u8]) -> u64 fails { Refused } {
+    let b = j.take(f, 2)?
+    b[0].to_u64() * 256 + b[1].to_u64()
+}
+
+/// A number, with zeros for what is past the end.
+priv fn Jpeg.any_number(mut j: Jpeg, f: [u8]) -> u64 {
+    let n: u64 = 0
+    for s in [256u64, 1] {
+        if j.pos < f.len() {
+            n += f[j.pos].to_u64() * s
+            j.pos += 1
+        }
+    }
+    n
+}
+
+/// Whether what comes next is `mark` with more behind it in a part of `size`
+/// bytes.
+priv fn Jpeg.has(j: Jpeg, f: [u8], mark: str, size: u64) -> bool fails { Refused } {
+    let m: [u8] = mark
+    size > m.len() && peek(f, j.pos, m.len())? == m
+}
+
+/// What follows a marker, and is done with it.
+priv fn Jpeg.part(mut j: Jpeg, f: [u8], m: u8) fails { Refused } {
+    match m {
+        0xc0 | 0xc1 | 0xc2 => {
+            if m == 0xc2 { j.progressive = true }
+            j.frame(f)?
+        },
+        0xc4 => j.codes(f)?,
+        0xda => j.start_scan(f)?,
+        0xdb => j.scale_tables(f)?,
+        0xd9 => fail quoted("Premature End of image"),
+        0xcc => fail quoted("Parsing of the following header `DAC` is not supported,cannot continue"),
+        0xdc => fail quoted("Parsing of the following header `DNL` is not supported,cannot continue"),
+        0xdd => {
+            if j.number(f)? != 4 { fail quoted("Bad DRI length, Corrupt JPEG") }
+            j.restart = j.number(f)?
+            j.todo = j.restart
+        },
+        0xe1 => {
+            let n = j.any_number(f)
+            if n < 2 { fail quoted("Too small app1 length") }
+            n -= 2
+            let data = j.pos
+            if n > 6 && j.has(f, "Exif\0\0", n)? { data += 6 }
+            else if j.has(f, "http://ns.adobe.com/xap/1.0/\0", n)? { data += 29 }
+            else if j.has(f, "http://ns.adobe.com/xmp/extension/\0", n)? {
+                if n < 35 + 40 { fail quoted("Too small Extended XMP segment") }
+                let _ = peek(f, data + 35, 40)?
+                data += 35 + 40
+            }
+            if data != j.pos { let _ = peek(f, data, j.pos + n - data)? }
+            j.pos += n
+        },
+        0xe2 => {
+            let n = j.any_number(f)
+            if n < 2 { fail quoted("Too small app2 segment") }
+            n -= 2
+            let data = j.pos
+            if n > 14 && j.has(f, "ICC_PROFILE\0", n)? { data += 14 }
+            else if j.has(f, "urn:iso:std:iso:ts:21496:-1\0", n)? {
+                data += 28
+                // Four bytes are read, whether they are there or not.
+                if n == 32 {
+                    j.pos = data
+                    let _ = j.any_number(f)
+                    let _ = j.any_number(f)
+                    return
+                }
+                if n < 32 { data = j.pos }
+            }
+            else if j.has(f, "MPF\0", n)? { data += 4 }
+            if data != j.pos { let _ = peek(f, std.num.min(data, std.num.max(f.len(), j.pos)), j.pos + n - data)? }
+            j.pos += n
+        },
+        0xed => {
+            let n = j.any_number(f)
+            if n < 2 { fail quoted("Too small APP13 length") }
+            n -= 2
+            if j.has(f, "Photoshop 3.0\0", n)? { let _ = peek(f, j.pos + 14, n - 14)? }
+            j.pos += n
+        },
+        0xee => {
+            let n = j.any_number(f)
+            if n < 2 { fail quoted("Too small APP14 length") }
+            let mark: [u8] = "Adobe"
+            if peek(f, j.pos, 5)? == mark {
+                if n < 14 { fail quoted("Too short of a length for App14 segment") }
+                j.pos += 11
+                let kind = next(f, mut j.pos)
+                j.space = match kind {
+                    0 => Space.Cmyk,
+                    1 => Space.Ycc,
+                    2 => Space.Ycck,
+                    _ => fail quoted("Unknown Adobe colorspace $kind"),
+                }
+                j.pos += n - 14
+            } else { j.pos += n - 2 }
+        },
+        _ => {
+            let n = j.number(f)?
+            if n < 2 { fail quoted("Found a marker with invalid length:$n\\n") }
+            if m == 0xe0 && n > 5 {
+                let mark: [u8] = "AVI1\0"
+                if j.take(f, 5)? == mark { j.is_mjpeg = true }
+                n = std.num.max(n - 5, 2)
+            }
+            j.pos += n - 2
+        },
+    }
+}
+
+priv fn Jpeg.codes(mut j: Jpeg, f: [u8]) fails { Refused } {
+    let n = j.number(f)?
+    if n < 2 { fail quoted("Invalid Huffman length in image") }
+    n -= 2
+    while n > 16 {
+        let what = j.byte(f)?
+        let (kind, at) = (what >> 4, what & 15)
+        if at >= 4 { fail of_huffman("Invalid DHT index $at, expected between 0 and 3") }
+        if kind > 1 { fail of_huffman("Invalid DHT position $kind, should be 0 or 1") }
+        let bits = Vec.filled(1, 0u8)
+        bits.push_bytes(j.take(f, 16)?)
+        n -= 17
+        let sum: u64 = 0
+        for b in bits { sum += b.to_u64() }
+        if sum > 256 { fail quoted("Encountered Huffman table with excessive length in DHT") }
+        if sum > n { fail of_huffman("Excessive Huffman table of length $sum found when header length is $n") }
+        n -= sum
+        let Some(t) = Huffman.new(bits.view_of(), j.take(f, sum)?, kind == 0) else { fail of_huffman("Bad Huffman Table") }
+        if kind == 0 { j.dc[at.to_u64()] = .Some(t) } else { j.ac[at.to_u64()] = .Some(t) }
+    }
+    if n > 0 { fail quoted("Bogus Huffman table definition") }
+}
+
+priv fn Jpeg.scale_tables(mut j: Jpeg, f: [u8]) fails { Refused } {
+    let n = j.number(f)?
+    if n < 2 { fail quoted("Invalid DQT length. Length should be greater than 2") }
+    n -= 2
+    while n > 0 {
+        let what = j.byte(f)?
+        let wide = (what >> 4).to_u64()
+        let at = (what & 15).to_u64()
+        let size = 64 * (wide + 1) + 1
+        if size > n { fail of_scale("Invalid QT table bytes left :$n. Too small to construct a valid qt table which should be $size long") }
+        if wide > 1 { fail of_scale("Expected QT precision value of either 0 or 1, found $wide") }
+        let t = Vec.filled(64, 0i32)
+        if wide == 0 {
+            let b = j.take(f, 64)?
+            for i in 0..64 { t[ZIGZAG[i].to_u64()] = b[i].to_i32() }
+        } else {
+            for i in 0..64 { t[ZIGZAG[i].to_u64()] = j.number(f)?.to_i32() }
+        }
+        n -= size
+        if at >= 4 { fail of_scale("Too large table position for QT :$at, expected between 0 and 3") }
+        j.scales[at] = .Some(t)
+    }
+}
+
+priv fn Jpeg.frame(mut j: Jpeg, f: [u8]) fails { Refused } {
+    if j.seen_frame { fail of_frame("Two Start of Frame Markers") }
+    let n = j.number(f)?
+    let depth = j.byte(f)?
+    if depth != 8 { fail of_frame("The library can only parse 8-bit images, the image has $depth bits of precision") }
+    j.height = j.number(f)?
+    j.width = j.number(f)?
+    if j.width == 0 || j.height == 0 { fail bad("Jpeg", "Image width or height is set to zero, cannot continue") }
+    let count = j.byte(f)?.to_u64()
+    if count == 0 { fail of_frame("Number of components cannot be zero.") }
+    if n != 8 + 3 * count { fail of_frame("Length of start of frame differs from expected ${8 + 3 * count},value is $n") }
+    if count == 1 { j.space = .Luma }
+    if count == 4 && j.space == .Ycc { j.space = .Cmyk }
+    let (most_h, most_v) = (1u64, 1u64)
+    for i in 0..count {
+        let b = j.take(f, 3)?
+        let (id, size, scale_at) = (b[0], b[1], b[2])
+        if i >= 4 { fail quoted("Unknown component id found,$i, expected value between 1 and 4") }
+        let h = (size >> 4).to_u64()
+        let v = (size & 15).to_u64()
+        if h > 4 { fail quoted("Bogus Horizontal Sampling Factor $h") }
+        if v > 4 { fail quoted("Bogus Vertical Sampling Factor $v") }
+        if scale_at >= 4 { fail quoted("Too large quantization number :$scale_at, expected value between 0 and 4") }
+        if h == 0 || h == 3 { fail quoted("Horizontal sample is not a power of two($h) cannot decode") }
+        if v == 0 { fail quoted("Vertical sample is zero") }
+        most_h = std.num.max(most_h, h)
+        most_v = std.num.max(most_v, v)
+        j.planes.push(Plane {
+            id, h, v, dc: 0, ac: 0, scale_at, scale: [], last: 0, stride: h, needed: true, ratio: .Same, odd: 1,
+            raw: [], full: [], above: [], row: [], seam: [],
+        })
+    }
+    j.seen_frame = true
+    j.ratio = ratio_of(most_h, most_v)
+}
+
+priv fn Jpeg.start_scan(mut j: Jpeg, f: [u8]) fails { Refused } {
+    let size = j.number(f)?
+    let count = j.byte(f)?.to_u64()
+    if size != 6 + 2 * count { fail of_scan("Bad SOS length $size,corrupt jpeg") }
+    if count < 1 || count > 4 { fail of_scan("Invalid number of components in start of scan $count, expected in range 1..5") }
+    if j.planes.is_empty() { fail quoted("Error decoding SOF Marker, Number of components cannot be zero.") }
+    j.scan_is_mixed = false
+    j.scan.clear()
+    let seen = Vec.with_capacity<u8>(4)
+    for _ in 0..count {
+        let id = j.byte(f)?
+        for s in seen {
+            if s == id { fail of_frame("Duplicate ID $id seen twice in the same component") }
+        }
+        seen.push(id)
+        let codes = j.byte(f)?
+        let at: u64 = 0
+        while at < j.planes.len() && j.planes[at].id != id { at += 1 }
+        if at == j.planes.len() {
+            let all = ""
+            for i in 0..at { all = if i == 0 { "${j.planes[i].id}" } else { "$all, ${j.planes[i].id}" } }
+            fail of_frame("Invalid component id $id, expected one one of [$all]")
+        }
+        j.planes[at].dc = (codes >> 4).to_u64()
+        j.planes[at].ac = (codes & 15).to_u64()
+        j.scan.push(at)
+        if j.planes[at].h != 1 || j.planes[at].v != 1 { j.scan_is_mixed = true }
+    }
+    j.from = j.byte(f)?
+    j.to = j.byte(f)?
+    let bits = j.byte(f)?
+    j.high = bits >> 4
+    if j.to > 63 { fail of_scan("Invalid Se parameter ${j.to}, range should be 0-63") }
+    if j.from > 63 { fail of_scan("Invalid Ss parameter ${j.from}, range should be 0-63") }
+    if j.high > 13 { fail of_scan("Invalid Ah parameter ${j.low}, range should be 0-13") }
+    j.low = bits & 15
+    if j.low > 13 { fail of_scan("Invalid Al parameter ${j.low}, range should be 0-13") }
+}
+
+/// All up to the first scan.
+priv fn Jpeg.head(mut j: Jpeg, f: [u8], left: () -> bool) fails { Refused } {
+    j.pos = 2
+    let last: u8 = 0
+    loop {
+        let m = j.byte(f)?
+        if last == 0xff {
+            while m == 0xff || m == 0 {
+                last = m
+                m = j.byte(f)?
+            }
+        }
+        if last == 0xff {
+            if left() { fail Refused.Left }
+            j.part(f, m)?
+            if m == 0xda { break }
+        }
+        last = m
+    }
+    if j.planes.len() == 3 && j.planes[0].id == 'R' && j.planes[1].id == 'G' && j.planes[2].id == 'B' { j.space = .Rgb }
+}
+
+priv const PLANE_NAMES: [str; 4] = ["Y", "Cb", "Cr", "Q"]
+
+/// Work out how large everything is.
+priv fn Jpeg.measure(mut j: Jpeg) fails { Refused } {
+    if j.planes.len() == 3 && j.space == .Cmyk { j.space = .Rgb }
+    for i in 0..j.planes.len() {
+        j.h = std.num.max(j.h, j.planes[i].h)
+        j.v = std.num.max(j.v, j.planes[i].v)
+        j.across = over(j.width, j.h * 8)
+        j.down = over(j.height, j.v * 8)
+        let Some(t) = j.scales[j.planes[i].scale_at.to_u64()] else {
+            fail of_scale("No quantization table for component ${PLANE_NAMES[i]}")
+        }
+        j.planes[i].scale = t.clone()
+        // With what is known of the planes so far, as in the crate.
+        j.planes[i].stride *= j.across * 8
+    }
+    if j.planes[0].h == 2 || j.planes[0].v == 2 {
+        for i in 1..j.planes.len() {
+            if j.planes[i].h != 1 || j.planes[i].v != 1 { j.planes[i].odd = 2 }
+        }
+    }
+    if j.is_mjpeg { j.usual_codes() }
+    if j.space.planes() > j.planes.len() { j.space = if j.space == .Ycck { Space.Ycc } else { Space.Bands(j.planes.len()) } }
+}
+
+/// The codes that the frames of a video leave out.
+priv fn Jpeg.usual_codes(mut j: Jpeg) {
+    let known = [
+        ("0000010501010101010100000000000000", "000102030405060708090a0b"),
+        ("0000030101010101010101010000000000", "000102030405060708090a0b"),
+        ("000002010303020403050504040000017d", "01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9fa"),
+        ("0000020102040403040705040400010277", "000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9fa"),
+    ]
+    for i in 0u64..4 {
+        let has = if i < 2 { j.dc[i].is_some() } else { j.ac[i - 2].is_some() }
+        if has { continue }
+        let bits = std.enc.hex_decode_vec(known[i].0) catch { _ => return }
+        let values = std.enc.hex_decode_vec(known[i].1) catch { _ => return }
+        let t = Huffman.new(bits.view_of(), values.view_of(), i < 2)
+        if i < 2 { j.dc[i] = move t } else { j.ac[i - 2] = move t }
+    }
+}
+
+/// Take a gray picture for what it is, whatever the file says of its size.
+priv fn Jpeg.make_plain(mut j: Jpeg) {
+    j.h = 1
+    j.v = 1
+    j.ratio = .Same
+    j.planes[0].h = 1
+    j.planes[0].v = 1
+    j.planes[0].stride = over(j.width, 8) * 8
+}
+
+priv fn Jpeg.is_mixed(j: Jpeg) -> bool { j.h != 1 || j.v != 1 }
+
+/// Get ready to make small planes larger.
+priv fn Jpeg.make_room(mut j: Jpeg) {
+    for i in 0..j.planes.len() {
+        let ratio = ratio_of(j.h / j.planes[i].h, j.v / j.planes[i].v)
+        let row = j.planes[i].stride * j.planes[i].v
+        j.planes[i].ratio = ratio
+        j.planes[i].row = Vec.filled(row, 0i16)
+        j.planes[i].above = Vec.filled(row, 0i16)
+        j.planes[i].seam = Vec.filled(row * ratio.size(), 128i16)
+        j.planes[i].full = Vec.filled(j.planes[i].stride * ratio.size() * j.planes[i].odd * 8, 0i16)
+    }
+}
+
+/// The next marker, over whatever lies before it.
+priv fn Jpeg.find(mut j: Jpeg, f: [u8], mut b: Flow) -> u8 fails { Refused } {
+    if b.marker is .Some(m) {
+        b.marker = .None
+        return m
+    }
+    while j.pos < f.len() {
+        if j.byte(f)? != 0xff { continue }
+        let m = j.byte(f)?
+        while m == 0xff { m = j.byte(f)? }
+        if m != 0 { return m }
+    }
+    fail bad("Jpeg", "Exhausted data in the image")
+}
+
+priv fn is_restart(m: u8) -> bool { m >= 0xd0 && m <= 0xd7 }
+
+/// At a place where the data starts afresh, if there is one now.
+priv fn Jpeg.restart(mut j: Jpeg, f: [u8], mut b: Flow) fails { Refused } {
+    if j.todo != 0 { return }
+    b.refill(f, mut j.pos)?
+    if j.restart != 0 && b.marker.is_none() && !b.seen_end {
+        let m = j.find(f, mut b) catch { _ => 0u8 }
+        if m != 0 { b.marker = .Some(m) }
+    }
+    j.restart_now(mut b)
+}
+
+priv fn Jpeg.restart_now(mut j: Jpeg, mut b: Flow) {
+    j.todo = j.restart
+    let Some(m) = b.marker else { return }
+    if is_restart(m) {
+        b.reset()
+        for i in 0..j.planes.len() { j.planes[i].last = 0 }
+    }
+}
+
+/// What to do after a row of blocks.
+@derive(Copy, Eq)
+priv enum Then { On, Scan, Part(u8), Stop }
+
+/// A row of blocks from the file. With `whole`, planes come one after the
+/// other and are kept there.
+priv fn Jpeg.row(mut j: Jpeg, f: [u8], mut b: Flow, across: u64, row: u64, mut whole: Vec<Vec<i16>>, apart: bool) -> Then fails { Refused } {
+    let count = across
+    if apart {
+        count = over(j.width * j.planes[j.scan[0]].h, j.h * 8)
+        if j.scan.len() > 1 {
+            for k in j.scan { count = std.num.min(count, j.planes[k].stride / 8) }
+        }
+    }
+    let block: [i32; 64] = [0; 64]
+    let used = false
+    for x in 0..count {
+        for s in 0..j.scan.len() {
+            let k = j.scan[s]
+            let (h, v, stride) = (j.planes[k].h, j.planes[k].v, j.planes[k].stride)
+            let Some(dc) = j.dc[j.planes[k].dc % 4] else { fail quoted("DC table not found") }
+            let Some(ac) = j.ac[j.planes[k].ac % 4] else { fail quoted("AC table not found") }
+            let start: u64 = 0
+            if apart {
+                start = row * stride * 8 * v
+                if start >= whole[k].len() { fail quoted("Would panic on slice iteration") }
+            }
+            let one = apart || !j.scan_is_mixed
+            for y in 0..if one { 1u64 } else { v } {
+                for z in 0..if one { 1u64 } else { h } {
+                    let keep = j.planes[k].needed
+                    if used && keep {
+                        block = [0; 64]
+                        used = false
+                    }
+                    let far = b.block(f, mut j.pos, dc, ac, j.planes[k].scale[..], mut block[..], mut j.planes[k].last, keep) catch {
+                        _ => return Then.Stop
+                    }
+                    if !keep { continue }
+                    used = true
+                    let at = start + if apart { x * 8 } else { stride * y * 8 + (x * h + z) * 8 }
+                    if apart {
+                        if at + 7 * stride + 8 > whole[k].len() { fail no_sense() }
+                        transform(block[..], far, mut whole[k], at, stride)
+                    } else {
+                        if at + 7 * stride + 8 > j.planes[k].raw.len() { fail no_sense() }
+                        transform(block[..], far, mut j.planes[k].raw, at, stride)
+                    }
+                }
+            }
+        }
+        j.todo = j.todo.wrapping_sub(1)
+        if j.todo == 0 {
+            j.restart(f, mut b)?
+            continue
+        }
+        if b.marker.is_some() && b.left == 0 { break }
+    }
+    j.after_row(f, mut b)?
+}
+
+priv fn Jpeg.after_row(mut j: Jpeg, f: [u8], mut b: Flow) -> Then fails { Refused } {
+    let Some(m) = b.marker else { return .On }
+    if m == 0xd9 {
+        b.marker = .None
+        b.seen_end = true
+        return .On
+    }
+    if is_restart(m) {
+        if j.todo == 0 { j.restart_now(mut b) }
+        return .On
+    }
+    match m {
+        0xda => {
+            j.part(f, m)?
+            b.reset()
+            return .Scan
+        },
+        0xc4 | 0xdb | 0xdd | 0xfe | 0xe0 | 0xe1 | 0xe2 | 0xed | 0xee => {
+            b.marker = .None
+            return .Part(m)
+        },
+        _ => {
+            j.part(f, m)?
+            b.reset()
+            return .Stop
+        },
+    }
+}
+
+/// On to the next scan, over what lies between. False if the file ends.
+priv fn Jpeg.next_scan(mut j: Jpeg, f: [u8], mut b: Flow, first: u8) -> bool fails { Refused } {
+    j.part(f, first)?
+    b.reset()
+    for _ in 0..64 {
+        let m = j.find(f, mut b)?
+        match m {
+            0xda => {
+                j.part(f, m)?
+                b.reset()
+                return true
+            },
+            0xd9 => {
+                b.seen_end = true
+                return false
+            },
+            0xc4 | 0xdb | 0xdd | 0xfe | 0xe0 | 0xe1 | 0xe2 | 0xed | 0xee => j.part(f, m)?,
+            _ => {
+                let n = j.number(f)?
+                if n >= 2 { j.pos += n - 2 }
+            },
+        }
+    }
+    fail quoted("Too many markers between scans (exceeded limit of 64)")
+}
+
+/// The picture as it is written.
+priv struct Paper { pixels: Vec<u8>, at: u64 }
+
+priv const MOST_SCANS: u64 = 100
+
+priv fn Jpeg.baseline(mut j: Jpeg, f: [u8], mut p: Paper, left: () -> bool) fails { Refused } {
+    j.measure()?
+    for i in 0..j.planes.len() {
+        let name = PLANE_NAMES[i]
+        if j.planes[i].dc >= 4 { fail of_huffman("No Huffman DC table for component $name ") }
+        if j.dc[j.planes[i].dc].is_none() { fail of_huffman("No DC table for component $name") }
+        if j.planes[i].ac >= 4 { fail of_huffman("No Huffman AC table for component $name ") }
+        if j.ac[j.planes[i].ac].is_none() { fail of_huffman("No AC table for component $name") }
+    }
+    if j.is_mixed() { j.make_room() }
+    if j.space == .Luma && j.is_mixed() { j.make_plain() }
+    let mixed = j.is_mixed()
+    let across = if mixed { j.across } else { over(j.width, 8) }
+    let down = if mixed { j.down } else { over(j.height, 8) }
+
+    let widest: u64 = 0
+    for i in 0..j.planes.len() {
+        widest = std.num.max(widest, j.planes[i].stride)
+        j.planes[i].needed = i < j.out || j.planes.len() == 4
+        if j.planes[i].needed { j.planes[i].raw = Vec.filled(j.planes[i].stride * j.planes[i].v * 8, 0i16) }
+    }
+    let apart = j.scan.len() != j.planes.len()
+    let whole: Vec<Vec<i16>> = []
+    if apart {
+        for i in 0..j.planes.len() { whole.push(Vec.filled(across * j.planes[i].v * j.planes[i].h * down * 64, 0i16)) }
+    }
+    let b = Flow.new()
+    let scans: u64 = 0
+    let again = true
+    while again {
+        again = false
+        scans += 1
+        if scans > MOST_SCANS { fail quoted("Too many scans, exceeded limit of $MOST_SCANS") }
+        for i in 0..down {
+            if left() { fail Refused.Left }
+            if b.over > 0 {
+                p.gray()
+                break
+            }
+            let then = j.row(f, mut b, across, i, mut whole, apart)?
+            if !apart {
+                j.finish_row(mut p, i, down, widest * 8)?
+            }
+            match then {
+                .On => {},
+                .Scan => {
+                    if !apart { return }
+                    again = true
+                    break
+                },
+                .Part(m) => {
+                    if j.next_scan(f, mut b, m)? {
+                        if !apart && p.at == p.pixels.len() { return }
+                        again = true
+                    }
+                    break
+                },
+                .Stop => {
+                    p.gray()
+                    return
+                },
+            }
+        }
+    }
+    if !apart { return }
+    j.still_needed()
+    for i in 0..j.down {
+        if left() { fail Refused.Left }
+        for k in 0..j.planes.len() {
+            if !j.planes[k].needed { continue }
+            let step = whole[k].len() / j.down
+            if j.planes[k].raw.len() < step { fail no_sense() }
+            lay(mut j.planes[k].raw[..step], whole[k][i * step..i * step + step])
+        }
+        j.finish_row(mut p, i, j.down, j.planes[0].stride)?
+    }
+}
+
+/// Which planes the colors are made of, now that all is read.
+priv fn Jpeg.still_needed(mut j: Jpeg) {
+    for i in 0..j.planes.len() { j.planes[i].needed = i < j.out || j.space == .Ycck || j.space == .Cmyk }
+}
+
+/// The rest of the picture.
+priv fn Paper.gray(mut p: Paper) {
+    for i in p.at..p.pixels.len() { p.pixels[i] = 128 }
+}
+
+priv fn Jpeg.in_steps(mut j: Jpeg, f: [u8], mut p: Paper, left: () -> bool) fails { Refused } {
+    j.measure()?
+    if j.space == .Luma && j.is_mixed() { j.make_plain() }
+    let mixed = j.is_mixed()
+    if mixed { j.make_room() }
+    let across = if mixed { j.across } else { over(j.width, 8) }
+    let down = if mixed { j.down } else { over(j.height, 8) }
+    if j.space.planes() > j.planes.len() { fail no_sense() }
+    let whole: Vec<Vec<i16>> = []
+    for i in 0..j.planes.len() {
+        let n = if i < j.space.planes() { across * j.planes[i].v * j.planes[i].h * down * 64 } else { 0u64 }
+        whole.push(Vec.filled(n, 0i16))
+    }
+    let b = Flow.new()
+    b.set(j)
+    let fine = j.scan_all(f, mut b, mut whole, left)?
+    if fine {
+        let Some(m) = b.marker else { fail quoted("Marker missing where expected") }
+        b.marker = .None
+        let scans: u64 = 1
+        while m != 0xd9 {
+            if m == 0xda {
+                j.start_scan(f)?
+                b.set(j)
+                if !j.scan_all(f, mut b, mut whole, left)? { break }
+                m = j.find(f, mut b) catch { _ => break }
+                scans += 1
+                if scans > MOST_SCANS { fail quoted("Too many scans, exceeded limit of $MOST_SCANS") }
+                b.reset()
+                continue
+            }
+            if is_restart(m) { j.restart_now(mut b) } else { j.part(f, m)? }
+            m = j.find(f, mut b) catch { _ => break }
+        }
+    }
+
+    j.still_needed()
+    for i in 0..j.planes.len() {
+        if j.planes[i].needed { j.planes[i].raw = Vec.filled(j.planes[i].stride * j.planes[i].v * 8, 0i16) }
+    }
+    let block: [i32; 64] = [0; 64]
+    for i in 0..down {
+        if left() { fail Refused.Left }
+        for k in 0..j.planes.len() {
+            if !j.planes[k].needed { continue }
+            let step = whole[k].len() / down
+            let stride = j.planes[k].stride
+            for y in 0..j.planes[k].v {
+                for x in 0..stride / 8 {
+                    let at = x * 64 + y * 8 * stride
+                    if at + 64 > step { fail quoted("Invalid slice , would panic, invalid image") }
+                    let from = whole[k][i * step + at..i * step + at + 64]
+                    let scale = j.planes[k].scale[..64]
+                    for n in 0..64 { block[n] = from[n].to_i32() * scale[n] }
+                    transform(block[..], 64, mut j.planes[k].raw, y * 8 * stride + x * 8, stride)
+                }
+            }
+        }
+        j.finish_row(mut p, i, down, j.planes[0].stride)?
+    }
+}
+
+/// Ready for a scan as the last header has it.
+priv fn Flow.set(mut b: Flow, j: Jpeg) {
+    b.low = 1i16 << j.low.to_i16()
+    b.from = j.from.to_u64()
+    b.to = j.to.to_u64()
+}
+
+/// A scan of a file that comes in steps. False if a fault ended it, which
+/// leaves what was read so far.
+priv fn Jpeg.scan_all(mut j: Jpeg, f: [u8], mut b: Flow, mut whole: Vec<Vec<i16>>, left: () -> bool) -> bool fails { Refused } {
+    j.scan_most(f, mut b, mut whole, left) catch {
+        Refused.Left => fail Refused.Left,
+        _ => return false,
+    }
+    true
+}
+
+priv fn Jpeg.scan_most(mut j: Jpeg, f: [u8], mut b: Flow, mut whole: Vec<Vec<i16>>, left: () -> bool) fails { Refused } {
+    b.reset()
+    for i in 0..j.planes.len() { j.planes[i].last = 0 }
+    j.todo = if j.restart != 0 { j.restart } else { 0xffffffffffffffffu64 }
+    if j.scan.len() > j.space.planes() { fail quoted("Too many planes in a scan") }
+    if j.scan.len() == 1 {
+        if j.to != 0 && j.from == 0 { fail quoted("Can't merge DC and AC corrupt jpeg") }
+        let k = j.scan[0]
+        let across = over(j.width * j.planes[k].h, j.h * 8)
+        let down = over(j.height * j.planes[k].v, j.v * 8)
+        let wide = j.planes[k].stride / 8
+        for y in 0..down {
+            if left() { fail Refused.Left }
+            for x in 0..across {
+                if j.from != 0 && j.high == 0 && b.run > 0 { b.run -= 1 } else {
+                    let at = 64 * (x + y * wide)
+                    if at + 64 > whole[k].len() { fail quoted("Slice to Small") }
+                    if j.from == 0 {
+                        let Some(t) = j.dc[j.planes[k].dc % 4] else { fail quoted("Huffman table not initialized") }
+                        if j.high == 0 { b.dc_first(f, mut j.pos, t, mut whole[k][at], mut j.planes[k].last)? }
+                        else { b.dc_more(f, mut j.pos, mut whole[k][at])? }
+                    } else {
+                        if j.planes[k].ac >= 4 { fail quoted("No huffman table for component") }
+                        let Some(t) = j.ac[j.planes[k].ac] else { fail quoted("Huffman table not initialized") }
+                        if j.high == 0 { b.ac_first(f, mut j.pos, t, mut whole[k][at..at + 64])? }
+                        else { b.ac_more(f, mut j.pos, t, mut whole[k][at..at + 64])? }
+                    }
+                }
+                j.todo -= 1
+                j.restart(f, mut b)?
+            }
+        }
+        return
+    }
+    if j.to != 0 { fail quoted("Can't merge dc and AC corrupt jpeg") }
+    for k in j.scan {
+        if j.planes[k].dc >= 4 || j.dc[j.planes[k].dc].is_none() { fail quoted("Huffman table not initialized") }
+    }
+    for y in 0..j.down {
+        if left() { fail Refused.Left }
+        for x in 0..j.across {
+            for s in 0..j.scan.len() {
+                let k = j.scan[s]
+                let (h, v, stride) = (j.planes[k].h, j.planes[k].v, j.planes[k].stride)
+                let Some(t) = j.dc[j.planes[k].dc] else { return }
+                for down in 0..v {
+                    for beside in 0..h {
+                        let at = 64 * (x * h + beside + (y * v + down) * stride / 8)
+                        if at >= whole[k].len() { fail quoted("Invalid image") }
+                        if j.high == 0 { b.dc_first(f, mut j.pos, t, mut whole[k][at], mut j.planes[k].last)? }
+                        else { b.dc_more(f, mut j.pos, mut whole[k][at])? }
+                    }
+                }
+            }
+            j.todo -= 1
+            j.restart(f, mut b)?
+        }
+    }
+}
+
+/// A row of blocks onto the paper. `room` is what the crate has for rows made
+/// twice as high, and it panics where that is too little.
+priv fn Jpeg.finish_row(mut j: Jpeg, mut p: Paper, i: u64, down: u64, room: u64) fails { Refused } {
+    if !j.is_mixed() { return j.paint(mut p, 8, .Raw)? }
+    let high = false
+    for k in 0..j.planes.len() { high = high || j.planes[k].ratio.is_high() }
+    for k in 0..j.planes.len() { j.planes[k].enlarge(i, down, room, high)? }
+    if high {
+        if i > 0 { j.paint(mut p, j.v, .Seam)? }
+        for k in 0..j.planes.len() {
+            if j.planes[k].ratio != .Wide { j.planes[k].keep_last()? }
+        }
+    }
+    // Where rows lean on the ones below, the last waits for the next blocks.
+    j.paint(mut p, if high && i + 1 != down { 7 * j.v } else { 8 * j.v }, .Full)?
+}
+
+/// Two rows from one: as seen from the row above, and from the one below.
+priv fn both_ways(a: [i16], above: [i16], below: [i16], is_wide: bool, mut out: [i16]) {
+    let n = a.len()
+    if !is_wide {
+        lean(a, above, mut out[..n])
+        lean(a, below, mut out[n..n * 2])
+        return
+    }
+    let t = Vec.filled(n, 0i16)
+    lean(a, above, mut t[..])
+    widen(t[..], mut out[..n * 2])
+    lean(a, below, mut t[..])
+    widen(t[..], mut out[n * 2..n * 4])
+}
+
+/// `from` over all of `to`.
+priv fn lay(mut to: [i16], from: [i16]) {
+    for i in 0..to.len() { to[i] = from[i] }
+}
+
+/// Its last rows, for when the blocks below are there.
+priv fn Plane.keep_last(mut c: Plane) fails { Refused } {
+    let n = c.seam.len()
+    if c.raw.len() < n { fail no_sense() }
+    lay(mut c.seam[..], c.raw[c.raw.len() - n..])
+}
+
+/// The plane as large as the picture.
+priv fn Plane.enlarge(mut c: Plane, i: u64, down: u64, room: u64, high: bool) fails { Refused } {
+    let n = c.stride
+    match c.ratio {
+        .Same => {},
+        .High | .Both => {
+            let is_wide = c.ratio == .Both
+            let step = n * c.ratio.size()
+            if c.v != 1 { fail quoted("Invalid component dimensions, would panic") }
+            if c.raw.is_empty() || (is_wide && n * 2 > room) { fail no_sense() }
+            if i > 0 { both_ways(c.row[..], c.above[..], c.raw[..n], is_wide, mut c.seam[..step]) }
+            for y in 0u64..8 {
+                let row = c.raw[y * n..y * n + n]
+                if y == 7 && i + 1 != down {
+                    lay(mut c.above[..], c.raw[6 * n..7 * n])
+                    lay(mut c.row[..], row)
+                    break
+                }
+                let below = if y == 7 { row } else { c.raw[y * n + n..y * n + 2 * n] }
+                let above = if y > 0 { c.raw[y * n - n..y * n] } else if i > 0 { c.row[..] } else { row }
+                both_ways(row, above, below, is_wide, mut c.full[y * step..y * step + step])
+            }
+        },
+        .Wide => {
+            c.full.truncate(c.raw.len() * 2)
+            while c.full.len() < c.raw.len() * 2 { c.full.push(0) }
+            if high {
+                let k = c.seam.len()
+                if c.full.len() < k { fail no_sense() }
+                lay(mut c.seam[..], c.full[c.full.len() - k..])
+            }
+            for y in 0..c.raw.len() / n { widen(c.raw[y * n..y * n + n], mut c.full[y * n * 2..y * n * 2 + n * 2]) }
+        },
+        .Other(h, v) => {
+            let step = n * h
+            for y in 0..std.num.min(c.raw.len() / n, c.full.len() / (step * v)) {
+                for k in 0..v {
+                    let to = (y * v + k) * step
+                    for x in 0..step { c.full[to + x] = c.raw[y * n + x / h] }
+                }
+            }
+        },
+    }
+}
+
+/// Which samples to paint.
+@derive(Copy, Eq)
+priv enum Which { Raw, Full, Seam }
+
+priv fn Plane.samples(c: Plane, w: Which) -> [i16] from { c } {
+    if w == .Seam { c.seam[..] } else if w == .Raw || c.ratio == .Same { c.raw[..] } else { c.full[..] }
+}
+
+/// So many rows, or as many as there is room for.
+priv fn Jpeg.paint(mut j: Jpeg, mut p: Paper, rows: u64, which: Which) fails { Refused } {
+    let step = match j.ratio {
+        .Same | .High => 8u64,
+        .Wide | .Both => 16,
+        .Other(h, _) => h * 8,
+    }
+    let wide = over(j.width, step) * step
+    let size = j.width * j.out
+    let count = if j.out == 1 { 1u64 } else { j.planes.len() }
+    for y in 0..rows {
+        if p.pixels.len() - p.at < size { return }
+        for k in 0..count {
+            if j.planes[k].samples(which).len() < (y + 1) * wide { fail quoted("Missing samples") }
+        }
+        color_row(j, y * wide, which, mut p.pixels[p.at..p.at + size])?
+        p.at += size
+    }
+}
+
+priv fn color_row(j: Jpeg, at: u64, which: Which, mut out: [u8]) fails { Refused } {
+    let w = j.width
+    let a = j.planes[0].samples(which)[at..at + w]
+    let count = j.planes.len()
+    if j.out == 1 {
+        match j.space {
+            .Ycc | .Luma => for x in 0..w { out[x] = a[x].to_u8() },
+            .Rgb => fail quoted("Unimplemented colorspace mapping from RGB to Luma"),
+            .Cmyk => fail quoted("Unimplemented colorspace mapping from CMYK to Luma"),
+            .Ycck => fail quoted("Unimplemented colorspace mapping from YCCK to Luma"),
+            .Bands(n) => fail quoted("Unknown multiband sample ($n), please share sample"),
+        }
+        return
+    }
+    if j.space is .Bands(n) {
+        if n != 2 { fail quoted("Unknown multiband sample ($n), please share sample") }
+        let b = j.planes[1].samples(which)[at..at + w]
+        for x in 0..w {
+            out[x * 2] = a[x].to_u8()
+            out[x * 2 + 1] = b[x].to_u8()
+        }
+        return
+    }
+    if count < 3 { return }
+    let b = j.planes[1].samples(which)[at..at + w]
+    let c = j.planes[2].samples(which)[at..at + w]
+    match j.space {
+        .Rgb => for x in 0..w {
+            out[x * 3] = a[x].to_u8()
+            out[x * 3 + 1] = b[x].to_u8()
+            out[x * 3 + 2] = c[x].to_u8()
+        },
+        .Ycc | .Ycck => ycc_to_rgb(a, b, c, mut out, w),
+        _ => {},
+    }
+    if count < 4 { return }
+    let k = j.planes[3].samples(which)[at..at + w]
+    match j.space {
+        .Ycck => for x in 0..w * 3 { out[x] = inked(255 - out[x], k[x / 3]) },
+        .Cmyk => for x in 0..w {
+            out[x * 3] = inked(a[x].to_u8(), k[x])
+            out[x * 3 + 1] = inked(b[x].to_u8(), k[x])
+            out[x * 3 + 2] = inked(c[x].to_u8(), k[x])
+        },
+        _ => {},
+    }
+}
+
+fn decode_jpeg(f: [u8], left: () -> bool) -> Picture fails { Refused } {
+    let j = Jpeg {
+        pos: 0, width: 0, height: 0, seen_frame: false, progressive: false, space: .Ycc, out: 3, ratio: .Same,
+        planes: [], scales: [.None, .None, .None, .None], dc: [.None, .None, .None, .None],
+        ac: [.None, .None, .None, .None], h: 1, v: 1, across: 0, down: 0, scan: [], scan_is_mixed: false, from: 0,
+        to: 0, high: 0, low: 0, restart: 0, todo: 0x7fffffff, is_mjpeg: false,
+    }
+    j.head(f, left)?
+    if j.space == .Luma { j.out = 1 }
+    if j.width * j.height * j.out > MAX_DECODE_BYTES { fail no_room() }
+    if j.width > MAX_IMAGE_AXIS_PX.to_u64() || j.height > MAX_IMAGE_AXIS_PX.to_u64() { fail too_big() }
+    let p = Paper { pixels: Vec.filled(j.width * j.height * j.out, 0u8), at: 0 }
+    if j.progressive { j.in_steps(f, mut p, left)? } else { j.baseline(f, mut p, left)? }
+    Picture {
+        color: if j.out == 1 { .L8 } else { .Rgb8 }, width: j.width.to_u32(), height: j.height.to_u32(),
+        data: move p.pixels,
+    }
+}
+
+/// Rounded up.
+@inline
+priv fn over(a: u64, b: u64) -> u64 { (a + b - 1) / b }

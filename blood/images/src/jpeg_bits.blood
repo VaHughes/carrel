@@ -1,0 +1,384 @@
+/// The coded data of JPEG files: the bits, and what they stand for.
+///
+/// A port of `zune-jpeg` 0.5.15 (MIT OR Apache-2.0 OR Zlib; see
+/// `notices/images.txt`). A damaged file is shown as far as it can be, so what
+/// comes out of the bits after a fault, or past the end, matters: it is kept
+/// here, down to the ones that turn up again after they were used.
+namespace images
+
+/// Flow looked up at once.
+priv const LOOK: u64 = 9
+
+/// Where the numbers of a block belong, in the order they come.
+const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+struct Huffman {
+    priv most: Vec<i32>,
+    priv offset: Vec<i32>,
+    /// For the next bits, a code's length and value.
+    priv look: Vec<i32>,
+    /// For the next bits, a whole number: its value, the zeros before it and
+    /// its bits. 0 if they do not hold one.
+    priv whole: Vec<i32>,
+    priv values: Vec<u8>,
+}
+
+/// `bits` has the number of codes of each length up to 16. None if they
+/// cannot be.
+fn Huffman.new(bits: [u8], given: [u8], is_dc: bool) -> Option<Huffman> {
+    let values = given.to_vec()
+    values.resize_u8(256, 0)
+    let sizes = Vec.with_capacity<u64>(257)
+    for l in 1..17 {
+        for _ in 0..bits[l] { sizes.push(l) }
+    }
+    let count = sizes.len()
+    sizes.push(0)
+    let codes = Vec.filled(257, 0u64)
+    let most = Vec.filled(18, 0i32)
+    let offset = Vec.filled(18, 0i32)
+    let look = Vec.filled(512, 10i32 << 9)
+    let whole = Vec.filled(512, 0i32)
+
+    let (code, size, p) = (0u64, sizes[0], 0u64)
+    while sizes[p] != 0 {
+        while sizes[p] == size {
+            codes[p] = code
+            code += 1
+            p += 1
+        }
+        most[size] = (code << (16 - size)).to_i32()
+        if code >= (1u64 << size) { return .None }
+        code <<= 1
+        size += 1
+    }
+    p = 0
+    for l in 0..17 {
+        if l == 0 || bits[l] == 0 { most[l] = -1 } else {
+            offset[l] = p.to_i32() - codes[p].to_i32()
+            p += bits[l].to_u64()
+        }
+    }
+    most[17] = 0xfffff
+
+    for i in 0..count {
+        let l = sizes[i]
+        if l > LOOK { break }
+        let v = values[i].to_u64()
+        let (run, n) = (v >> 4, v & 15)
+        for at in codes[i] << (LOOK - l)..(codes[i] + 1) << (LOOK - l) {
+            look[at] = ((l << 9) | v).to_i32()
+            if is_dc || n == 0 || l + n > LOOK { continue }
+            let k = (((at << l) & 511) >> (LOOK - n)).to_i32()
+            if k < (1i32 << (n - 1).to_i32()) { k += 1 - (1i32 << n.to_i32()) }
+            if k >= -128 && k <= 127 { whole[at] = k * 256 + ((run << 4) + l + n).to_i32() }
+        }
+    }
+    if is_dc {
+        for i in 0..count {
+            if values[i] > 15 { return .None }
+        }
+    }
+    .Some(Huffman { most, offset, look, whole, values })
+}
+
+/// The bits of a scan.
+struct Flow {
+    /// What is left, from the top bit down.
+    priv top: u64,
+    priv buffer: u64,
+    /// Flow left. A byte that wraps, as in the crate.
+    left: u8,
+    /// The marker that ended the data.
+    marker: Option<u8>,
+    /// Bytes read past the end.
+    over: u64,
+    seen_end: bool,
+    /// Blocks still without a number of their own.
+    run: i32,
+    /// What a bit of this scan is worth.
+    low: i16,
+    from: u64,
+    to: u64,
+}
+
+fn Flow.new() -> Flow {
+    Flow { top: 0, buffer: 0, left: 0, marker: .None, over: 0, seen_end: false, run: 0, low: 1, from: 0, to: 0 }
+}
+
+fn Flow.reset(mut b: Flow) {
+    b.left = 0
+    b.marker = .None
+    b.buffer = 0
+    b.top = 0
+    b.run = 0
+}
+
+/// The markers a JPEG file has a meaning for. Others are taken for a fault.
+fn is_marker(m: u8) -> bool {
+    (m >= 0xd0 && m <= 0xdd) || (m >= 0xc0 && m <= 0xc2) || m == 0xc4 || m == 0xcc
+        || (m >= 0xe0 && m <= 0xe2) || m == 0xed || m == 0xee || m == 0xfe
+}
+
+/// A byte, or 0 at the end.
+@inline
+fn next(f: [u8], mut pos: u64) -> u8 {
+    if pos >= f.len() { return 0 }
+    pos += 1
+    f[pos - 1]
+}
+
+@inline
+fn Flow.refill(mut b: Flow, f: [u8], mut pos: u64) fails { Refused } {
+    if b.left >= 32 { return }
+    if b.marker.is_none() && !b.seen_end && b.over == 0 && pos <= f.len() && f.len() - pos >= 4 {
+        let v = std.bytes.load_u32_be(f, pos)
+        // No byte of all ones.
+        if (((v & 0x7f7f7f7f).wrapping_add(0x01010101)) & v & 0x80808080) == 0 {
+            pos += 4
+            b.left += 32
+            b.buffer = (b.buffer << 32) | v.to_u64()
+            b.top = b.buffer << (64 - b.left.to_u64())
+            return
+        }
+    }
+    b.refill_slowly(f, mut pos)?
+}
+
+priv fn Flow.refill_slowly(mut b: Flow, f: [u8], mut pos: u64) fails { Refused } {
+    if b.marker.is_some() || b.seen_end {
+        b.buffer <<= 32
+        b.left += 32
+        b.top = b.buffer << (64 - b.left.to_u64())
+        return
+    }
+    if b.over > 0 {
+        if b.left == 0 { fail bad("Jpeg", "Exhausted data in the image") }
+        return
+    }
+    for _ in 0..4 {
+        let byte = next(f, mut pos)
+        if pos >= f.len() { b.over += 1 }
+        if byte == 0xff {
+            let m = next(f, mut pos)
+            while m == 0xff { m = next(f, mut pos) }
+            if m != 0 {
+                if b.left != 0 { b.top = b.buffer << (64 - b.left.to_u64()) }
+                b.marker = .Some(m)
+                if !is_marker(m) { fail quoted("Unknown marker in bit stream") }
+                if m == 0xd9 {
+                    b.buffer <<= 8
+                    b.left += 8
+                    b.top = b.buffer << (64 - b.left.to_u64())
+                }
+                return
+            }
+        }
+        b.buffer = (b.buffer << 8) | byte.to_u64()
+        b.left += 8
+    }
+    b.top = b.buffer << (64 - b.left.to_u64())
+}
+
+@inline
+priv fn Flow.drop(mut b: Flow, n: u8) {
+    b.left = if n > b.left { 0 } else { b.left - n }
+    b.top <<= n.to_u64()
+}
+
+/// The next `n` bits, below 16. They go round to the other end, and that shows
+/// in damaged files.
+@inline
+priv fn Flow.take(mut b: Flow, n: i32) -> i32 {
+    let k = n.to_u64()
+    b.top = b.top.rotate_left(k)
+    b.left = b.left.wrapping_sub(n.to_u8())
+    (b.top & ((1u64 << k) - 1)).to_i32()
+}
+
+@inline
+priv fn Flow.bit(mut b: Flow) -> bool {
+    let k = b.top >> 63
+    b.drop(1)
+    k == 1
+}
+
+/// The number that `n` bits stand for.
+@inline
+priv fn extend(x: i32, n: i32) -> i32 { if x < (1i32 << (n - 1)) { x + 1 - (1i32 << n) } else { x } }
+
+/// The next code's value.
+@inline
+priv fn Flow.code(mut b: Flow, t: Huffman) -> i32 fails { Refused } {
+    let e = t.look[b.top >> 55]
+    let n = e >> 9
+    let v = e & 511
+    if n > 9 {
+        v = (b.top >> 48).to_i32()
+        while n < 17 && v >= t.most[n.to_u64()] { n += 1 }
+        if n == 17 { fail quoted("Bad Huffman Code") }
+        v = t.values[(((v >> (16 - n)) + t.offset[n.to_u64()]) & 255).to_u64()].to_i32()
+    }
+    if n > b.left.to_i32() { fail quoted("Code length more than bits left") }
+    b.drop(n.to_u8())
+    v
+}
+
+@inline
+priv fn Flow.first(mut b: Flow, f: [u8], mut pos: u64, dc: Huffman, mut last: i32) fails { Refused } {
+    b.refill(f, mut pos)?
+    let n = b.code(dc)?
+    if n != 0 { last = last.wrapping_add(extend(b.take(n), n)) }
+}
+
+/// A whole block into zeros, or past it if there is no `block`. What comes
+/// back is how far into the order it went.
+fn Flow.block(
+    mut b: Flow, f: [u8], mut pos: u64, dc: Huffman, ac: Huffman, scale: [i32], mut block: [i32], mut last: i32,
+    keep: bool
+) -> u64 fails { Refused } {
+    if keep {
+        if b.left < 1 && b.marker.is_some() { fail quoted("No more bytes left in stream before marker") }
+        b.first(f, mut pos, dc, mut last)?
+        block[0] = last.wrapping_mul(scale[0])
+    } else {
+        let no: i32 = 0
+        b.first(f, mut pos, dc, mut no)?
+    }
+    let at: u64 = 1
+    while at < 64 {
+        b.refill(f, mut pos)?
+        let fast = ac.whole[b.top >> 55]
+        if fast != 0 {
+            at += ((fast >> 4) & 15).to_u64()
+            if keep {
+                let to = ZIGZAG[std.num.min(at, 63)].to_u64()
+                block[to] = (fast >> 8).wrapping_mul(scale[to])
+            }
+            b.drop((fast & 15).to_u8())
+            at += 1
+            continue
+        }
+        let v = b.code(ac)?
+        let (run, n) = (v >> 4, v & 15)
+        if n != 0 {
+            at += run.to_u64()
+            let x = extend(b.take(n), n)
+            if keep {
+                let to = ZIGZAG[at & 63].to_u64()
+                block[to] = x.wrapping_mul(scale[to])
+            }
+            at += 1
+        } else if run != 15 { return at } else { at += 16 }
+    }
+    64
+}
+
+/// The first number of a block, in a scan of only those.
+fn Flow.dc_first(mut b: Flow, f: [u8], mut pos: u64, dc: Huffman, mut to: i16, mut last: i32) fails { Refused } {
+    b.first(f, mut pos, dc, mut last)?
+    to = last.to_i16().wrapping_mul(b.low)
+}
+
+/// One bit more of it.
+fn Flow.dc_more(mut b: Flow, f: [u8], mut pos: u64, mut to: i16) fails { Refused } {
+    if b.left < 1 {
+        b.refill(f, mut pos)?
+        if b.left < 1 { fail quoted("Marker found where not expected in refine bit") }
+    }
+    if b.bit() { to = to.wrapping_add(b.low) }
+}
+
+/// The other numbers of a block, those from `from` to `to`.
+fn Flow.ac_first(mut b: Flow, f: [u8], mut pos: u64, ac: Huffman, mut block: [i16]) fails { Refused } {
+    let k = b.from
+    loop {
+        b.refill(f, mut pos)?
+        let fast = ac.whole[b.top >> 55]
+        if fast != 0 {
+            k += ((fast >> 4) & 15).to_u64()
+            block[ZIGZAG[std.num.min(k, 63)].to_u64()] = (fast >> 8).to_i16().wrapping_mul(b.low)
+            b.drop((fast & 15).to_u8())
+            k += 1
+        } else {
+            let v = b.code(ac)?
+            let (run, n) = (v >> 4, v & 15)
+            if n != 0 {
+                k += run.to_u64()
+                block[ZIGZAG[k & 63].to_u64()] = extend(b.take(n), n).to_i16().wrapping_mul(b.low)
+                k += 1
+            } else if run != 15 {
+                b.run = (1i32 << run) - 1
+                b.run += b.take(run)
+                return
+            } else { k += 16 }
+        }
+        if k > b.to { return }
+    }
+}
+
+/// A number away from 0 by the bit, unless it has that already.
+@inline
+priv fn grown(v: i16, low: i16) -> i16 {
+    if v & low != 0 { v } else if v > 0 { v.wrapping_add(low) } else { v.wrapping_sub(low) }
+}
+
+/// One bit more of them.
+fn Flow.ac_more(mut b: Flow, f: [u8], mut pos: u64, ac: Huffman, mut block: [i16]) fails { Refused } {
+    let k = b.from
+    if b.run == 0 {
+        loop {
+            b.refill(f, mut pos)?
+            let v = b.code(ac)?
+            let run = v >> 4
+            let new: i16 = 0
+            if v & 15 == 0 {
+                if run != 15 {
+                    b.run = 1i32 << run
+                    b.run += b.take(run)
+                    break
+                }
+            } else { new = if b.bit() { b.low } else { -b.low } }
+
+            while k <= b.to {
+                let at = ZIGZAG[k & 63].to_u64()
+                if block[at] != 0 {
+                    if b.left < 1 {
+                        b.refill(f, mut pos)?
+                        if b.left < 1 && b.marker.is_some() { fail quoted("Marker found where not expected in refine bit") }
+                    }
+                    if b.bit() { block[at] = grown(block[at], b.low) }
+                } else {
+                    run -= 1
+                    if run < 0 { break }
+                }
+                if k == b.to { break }
+                k += 1
+            }
+            if new != 0 { block[ZIGZAG[k & 63].to_u64()] = new }
+            k += 1
+            if k > b.to { break }
+        }
+    }
+    if b.run > 0 {
+        let any = false
+        for i in 1..64 {
+            if block[i] != 0 { any = true }
+        }
+        if any {
+            b.refill(f, mut pos)?
+            while k <= b.to {
+                let at = ZIGZAG[k & 63].to_u64()
+                if block[at] != 0 && b.bit() { block[at] = grown(block[at], b.low) }
+                if b.left < 1 { b.refill(f, mut pos)? }
+                k += 1
+            }
+        }
+        b.run -= 1
+    }
+}

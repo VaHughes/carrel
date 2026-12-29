@@ -47,6 +47,7 @@ priv fn unread(f: [u8]) -> Option<str> {
 pub fn decode(file: [u8], left: () -> bool) -> Picture fails { Refused } {
     let f = file
     if f.len() >= 8 && std.bytes.load_u64_be(f, 0) == 0x89504e470d0a1a0a { return decode_png(f, left)? }
+    if f.len() >= 3 && f[0] == 0xff && f[1] == 0xd8 && f[2] == 0xff { return decode_jpeg(f, left)? }
     if begins(f, "GIF87a") || begins(f, "GIF89a") { return decode_gif(f, left)? }
     if unread(f) is .Some(name) { fail .Because("The image format $name is not supported") }
     fail .Because("The image format could not be determined")
