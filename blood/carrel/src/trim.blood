@@ -1,0 +1,21 @@
+/// The terminal reader. Only `theme` and what paints with it touch `term`; the
+/// rest is told nothing of terminals, as rule 6 of docs/ARCHITECTURE.md has it.
+namespace carrel
+
+/// `s` without the whitespace around it, Unicode's included: `std.text.trim`
+/// knows ASCII's only.
+pub fn trim(s: str) -> view str {
+    let from: u64 = 0
+    while from < s.len() {
+        let d = std.text.decode_char(s, from)
+        if !std.text.is_whitespace(std.text.Char(d.c)) { break }
+        from += d.len
+    }
+    let to = s.len()
+    while to > from {
+        let before = std.text.char_start_before(s, to)
+        if !std.text.is_whitespace(std.text.Char(std.text.decode_char(s, before).c)) { break }
+        to = before
+    }
+    s[from..to]
+}

@@ -1,0 +1,70 @@
+namespace carrel.omarchy
+
+const AETHER: str = r##"
+accent = "#6e6080"
+cursor = "#dc8f7c"
+foreground = "#dc8f7c"
+background = "#0e091d"
+selection_foreground = "#dc8f7c"
+selection_background = "#6e6080"
+
+color0 = "#0e091d"
+color1 = "#c53253"
+color2 = "#a68e5a"
+color4 = "#6e6080"
+color15 = "#dc8f7c"
+"##
+
+fn parsed(text: str) -> Colors {
+    let d = parse(text)
+    assert d is .Some(_)
+    d ?? Colors { background: 0, foreground: 0, accent: 0, selection: 0, ansi: [0; 16] }
+}
+
+test "reads a real omarchy palette" {
+    let d = parsed(AETHER)
+    assert d.background == 0x0e091d
+    assert d.foreground == 0xdc8f7c
+    assert d.accent == 0x6e6080
+    assert d.selection == 0x6e6080
+    assert d.ansi[1] == 0xc53253
+    assert d.ansi[4] == 0x6e6080
+    assert d.ansi[15] == 0xdc8f7c
+    // Absent, so the foreground: dull, but it can always be read.
+    assert d.ansi[3] == d.foreground
+}
+
+test "the accent falls back to the blue slot, then the foreground" {
+    let a = parsed("background = \"#000000\"\nforeground = \"#ffffff\"\ncolor4 = \"#0000ff\"")
+    assert a.accent == 0x0000ff
+    let b = parsed("background = \"#000000\"\nforeground = \"#ffffff\"")
+    assert b.accent == 0xffffff
+}
+
+test "a file without a page color is no theme" {
+    assert parse("accent = \"#6e6080\"") is .None
+    assert parse("background = \"#0e091d\"") is .None
+    assert parse("") is .None
+}
+
+test "tolerates the shapes a hand-edited file takes" {
+    let file = "# a comment\n[colors]\nbackground = '#0e091d'\nforeground = #dc8f7c\nnonsense\nopacity = 0.9\ncolor99 = \"#ffffff\"\n"
+    let d = parsed(file)
+    assert d.background == 0x0e091d
+    assert d.foreground == 0xdc8f7c
+}
+
+test "refuses values that are not six hex digits" {
+    assert hex("\"#fff\"") is .None
+    assert hex("\"#gggggg\"") is .None
+    assert hex("\"#0e091d\"") == .Some(0x0e091d)
+    assert hex("0e091d") == .Some(0x0e091d)
+}
+
+test "bytes that are not text are no theme" {
+    let b = std.bytes.Bytes.new()
+    b.push_str(AETHER)
+    assert read(b.view_of()) is .Some(_)
+    b.push_byte(0xff)
+    assert read(b.view_of()) is .None
+}

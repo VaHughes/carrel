@@ -1,0 +1,146 @@
+// Math art and themes, spelled the way `tools/oracle` spells the Rust's. The
+// oracle's program is built from this file too, which is why its functions
+// are public.
+namespace carrel
+
+priv fn show_box(b: carrel.math_art.MathBox) -> str {
+    let o = std.bytes.Bytes.new()
+    o.push_str("${b.width} ${b.baseline} ")
+    let all = std.text.join(b.rows, "\n")
+    for i in 0..all.len() { o.push_hex(all.byte(i).to_u64(), 2, .Lower) }
+    o.to_str() ?? "BAD"
+}
+
+/// One formula in one mode: the art, or `none`, and the art that always is.
+pub fn oracle_art(formula: str, mode: carrel.math_art.Mode) -> str {
+    let .Some(e) = latex.parse(formula) else { return "-" }
+    let art = carrel.math_art.try_lay_out(e, mode)
+    let shown = if art is .Some(b) { show_box(b) } else { "none" }
+    let line = "$shown|${show_box(carrel.math_art.lay_out(e, mode))}"
+    if line.len() <= 20000 { return line }
+    // Too long to keep: its length and its FNV-1a hash.
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..line.len() { h = (h ^ line.byte(i).to_u64()).wrapping_mul(0x100000001b3) }
+    let o = std.bytes.Bytes.new()
+    o.push_str("# ${line.len()} ")
+    o.push_hex(h, 16, .Lower)
+    o.to_str() ?? "BAD"
+}
+
+/// Formulas split on U+001E, two lines each.
+pub fn oracle_math(all: str, mut o: std.bytes.Bytes) {
+    for f in all.split("\u{1e}") {
+        o.push_str(oracle_art(f, .Display))
+        o.push_str("\n")
+        o.push_str(oracle_art(f, .Inline))
+        o.push_str("\n")
+    }
+}
+
+priv fn push_color(mut o: std.bytes.Bytes, c: Option<term.Color>) {
+    match c {
+        .None => o.push_str("-")
+        .Some(.Rgb { r, g, b }) => {
+            o.push_str("#")
+            for x in [r, g, b] { o.push_hex(x.to_u64(), 2, .Lower) }
+        }
+        .Some(.Reset) => o.push_str("r")
+        .Some(_) => o.push_str("named")
+    }
+}
+
+priv fn put(mut o: std.bytes.Bytes, tag: str, name: str, s: term.Style) {
+    o.push_str("$tag $name ")
+    push_color(mut o, s.fg)
+    o.push_str(",")
+    push_color(mut o, s.bg)
+    o.push_str(",")
+    push_color(mut o, s.underline_color)
+    o.push_str(",${s.add_modifier.bits},${s.sub_modifier.bits}\n")
+}
+
+/// Every style there is, in the theme as it stands.
+pub fn oracle_styles(t: carrel.theme.Theme, tag: str, mut o: std.bytes.Bytes) {
+    put(mut o, tag, "body", t.body())
+    for b in 0..256 { put(mut o, tag, "inline$b", t.inline(b.to_u8())) }
+    for l in 0..8 { put(mut o, tag, "heading$l", t.heading(l.to_u8())) }
+    put(mut o, tag, "marker", t.marker())
+    put(mut o, tag, "quote_bar", t.quote_bar())
+    put(mut o, tag, "status", t.status())
+    put(mut o, tag, "match_normal", t.match_normal())
+    put(mut o, tag, "match_current", t.match_current())
+    let kinds: Vec<carrel.theme.Token> = [
+        .Keyword, .String, .Comment, .Number, .Function, .Type, .Punctuation,
+        .Inserted, .Deleted, .Meta, .InsertedWord, .DeletedWord, .Plain,
+    ]
+    for k in kinds { put(mut o, tag, bare("$k"), t.token(k)) }
+    put(mut o, tag, "annotation", t.annotation())
+    put(mut o, tag, "annotation_current", t.annotation_current())
+    put(mut o, tag, "wordmark", t.wordmark())
+    let alerts: Vec<carrel.theme.Alert> = [.Note, .Tip, .Important, .Warning, .Caution]
+    for k in alerts { put(mut o, tag, bare("$k"), t.alert(k)) }
+    put(mut o, tag, "lamp", t.lamp())
+    put(mut o, tag, "bar_cut", carrel.theme.bar_cut(t.lamp()))
+    put(mut o, tag, "button", t.button())
+    put(mut o, tag, "button_key", t.button_key())
+    put(mut o, tag, "dim", t.dim())
+    put(mut o, tag, "meta_key", t.meta_key())
+    put(mut o, tag, "meta_value", t.meta_value())
+    put(mut o, tag, "tag", t.tag())
+    put(mut o, tag, "selected", t.selected())
+    put(mut o, tag, "link_selected", t.link_selected())
+    put(mut o, tag, "dead_link", t.dead_link())
+    put(mut o, tag, "hover", carrel.theme.hover())
+    put(mut o, tag, "selection", carrel.theme.selection())
+}
+
+/// `Token.Keyword` as `Keyword`.
+priv fn bare(shown: str) -> str {
+    let at = (try shown.find(".")).ok() ?? 0
+    shown[at + 1..].clone()
+}
+
+/// Every shipped palette, with color and without.
+pub fn oracle_palettes(mut t: carrel.theme.Theme, mut o: std.bytes.Bytes) {
+    for i in 0..carrel.theme.shipped() {
+        for mono in [false, true] {
+            t.set(carrel.theme.shipped_name(i))
+            t.set_mono(mono)
+            oracle_styles(t, "${t.name()} $mono", mut o)
+        }
+    }
+}
+
+/// The palette made from one desktop file.
+pub fn oracle_desktop(mut t: carrel.theme.Theme, name: str, file: [u8], mut o: std.bytes.Bytes) {
+    let .Some(d) = carrel.omarchy.read(file) else {
+        o.push_str("$name none\n")
+        return
+    }
+    o.push_str(name)
+    for x in [d.background, d.foreground, d.accent, d.selection] {
+        o.push_str(" ")
+        o.push_hex(x.to_u64(), 6, .Lower)
+    }
+    for i in 0..16 {
+        o.push_str(if i == 0 { " " } else { "," })
+        o.push_hex(d.ansi[i].to_u64(), 6, .Lower)
+    }
+    o.push_str("\n")
+    let moved = t.install_omarchy(d)
+    t.set("OMARCHY")
+    for mono in [false, true] {
+        t.set_mono(mono)
+        oracle_styles(t, "$name $moved ${t.name()} $mono", mut o)
+    }
+}
+
+/// Choosing by name, and going round.
+pub fn oracle_choice(mut t: carrel.theme.Theme, mut o: std.bytes.Bytes) {
+    t.set_mono(false)
+    for n in ["dark", " Light ", "NORD", "nordic", "", "terminal", "Omarchy", "carrel-dark"] {
+        let found = t.set(n)
+        o.push_str("set [$n] $found ${t.name()}\n")
+    }
+    for _ in 0..40 { o.push_str("cycle ${t.cycle()}\n") }
+}

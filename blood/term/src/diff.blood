@@ -1,0 +1,67 @@
+/// Which cells a terminal showing one buffer must be sent to show another: a
+/// port of ratatui-core 0.1.2's `BufferDiff`.
+namespace term
+
+/// What still shows on a blank cell.
+const VISIBLE_ON_BLANK: u16 = 64 | 8 | 16 | 32 | 256
+
+/// The columns after a wide cell, to be looked at one by one.
+@derive(Copy)
+priv struct Trailing { next: u64, end: u64, force: bool }
+
+/// Call `sink` with the column, row and index of every cell of `next` to be
+/// written, in order. Heights may differ, and the lesser counts; widths may not.
+pub fn each_change(prev: Buffer, next: Buffer, sink: (u16, u16, view Cell) -> ()) {
+    assert prev.area.x == next.area.x && prev.area.y == next.area.y && prev.area.width == next.area.width
+    let len = std.num.min(prev.cells.len(), next.cells.len())
+    let width = next.area.width.to_u64()
+    let pos: u64 = 0
+    while pos < len {
+        let i = pos
+        pos += 1
+        let emit = false
+        let after: Option<Trailing> = .None
+        match next.cells[i].diff {
+            .Skip => {}
+            .ForcedWidth(w) => {
+                pos += less(w, 1).to_u64()
+                emit = next.cells[i] != prev.cells[i]
+            }
+            _ => {
+                let w = next.cells[i].width().to_u64()
+                if next.cells[i].diff == .Compare && next.cells[i] == prev.cells[i] {
+                    // Equal, and still as wide as it is.
+                    if w > 1 { pos += w - 1 }
+                    continue
+                }
+                emit = true
+                let was = prev.cells[i].width().to_u64()
+                if w > 1 && next.cells[i].symbol.contains("\u{FE0F}") {
+                    // Some terminals do not clear the second column of these.
+                    after = .Some(Trailing { next: i + 1, end: std.num.min(i + w, len), force: false })
+                } else if w > 1 {
+                    pos += w - 1
+                } else if was > w && (prev.cells[i].bg != .Reset
+                    || prev.cells[i].modifier.bits & VISIBLE_ON_BLANK != 0)
+                {
+                    // The old wide character's look may outlive it there.
+                    after = .Some(Trailing { next: i + 1, end: std.num.min(i + was, len), force: true })
+                }
+            }
+        }
+        if emit { sink(column(next, i, width), line(next, i, width), next.cells[i]) }
+        let .Some(t) = after else { continue }
+        while t.next < t.end {
+            let j = t.next
+            t.next += std.num.max(next.cells[j].width().to_u64(), 1)
+            t.end = std.num.min(std.num.max(t.end, t.next), len)
+            if next.cells[j].diff != .Skip && (t.force || prev.cells[j].symbol != next.cells[j].symbol) {
+                sink(column(next, j, width), line(next, j, width), next.cells[j])
+            }
+        }
+        pos = t.end
+    }
+}
+
+priv fn column(b: Buffer, i: u64, width: u64) -> u16 { (i % width + b.area.x.to_u64()).to_u16() }
+priv fn line(b: Buffer, i: u64, width: u64) -> u16 { (i / width + b.area.y.to_u64()).to_u16() }

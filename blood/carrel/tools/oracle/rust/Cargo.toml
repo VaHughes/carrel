@@ -1,0 +1,16 @@
+[package]
+name = "termdump"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+carrel = { path = "@REPO@/crates/carrel" }
+carrel-core = { path = "@REPO@/crates/carrel-core" }
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
+crossterm = "=0.29.0"
+[profile.release]
+debug-assertions = false
+overflow-checks = false
+[features]
+default = ["bracketed-paste"]
+bracketed-paste = []

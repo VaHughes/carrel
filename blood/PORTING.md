@@ -105,6 +105,25 @@ Blood is pre-alpha. This port is written against 0.0.25.
   sleep, to show that a save waits: those two warnings are the only ones allowed.
 - `blood pkg fetch` once per checkout, for `verify`, which only tests use.
 - A path dependency must be a member of a workspace at a common ancestor.
+- There is no `use`: write full names (`std.bytes.Bytes`).
+- A struct update goes last: `Style { fg: x, ..s }`.
+- `.None` and `[]` in one branch of an `if` do not take their type from the
+  other: annotate the `let`, and build the array as a `Vec`.
+- Wrapping arithmetic is `a.wrapping_mul(b)` or `@overflow(wrap)` on the
+  function; there is no `*%`.
+- `Bytes` has `push_str`, `push_byte` and `push_bytes`, but no `push`.
+- A test takes no `fails` clause, and `?` works in it anyway. There is no
+  `panic`: `assert`, then `??` with a stand-in.
+- Do not derive `Clone`; plain types have it. `Copy` over 64 bytes is a lint.
+- `"$k"` on an enum prints `Key.Esc`, type and all.
+- A `linear struct` must be consumed on every path out, `?` included; take it
+  apart with `let S { a, b, .. } = move s`.
+- `std.sys.Signal` has no `WINCH`: poll the size.
+- A trap skips `defer`. `std.os.ExitCleanup` is what puts the terminal back on
+  a trap, a crash or a signal. The library asks `needs { std.os.ExitCleanup }`,
+  and the **program's own package must say `ffi: Ffi {}`**.
+- `ExitCleanup` handles SIGQUIT by dying of it, which leaves a core file, so
+  `term` takes that signal through `std.sys.Signals`.
 
 ## Shared state (`state/`)
 
@@ -140,6 +159,72 @@ Blood is pre-alpha. This port is written against 0.0.25.
   with a bare argument the rest of its group. A run of them is quadratic, so
   past 128 MiB of text the formula is refused. The Rust builds it all.
 
+- `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
+  program, so a parent sees the signal. The Rust catches them and exits with
+  128 + n. A shell shows the same number for both.
+- `term`: leaving always ends a synchronized update (`?2026l`). The Rust sends
+  that on signals only; a terminal ignores it when none is open.
+- `term`: the size is asked for every 50 ms, for want of SIGWINCH.
+- `term`: 20 capitals new in Unicode 18.0 carry SHIFT when typed.
+- `term`: focus reports, lock states and the terminal's answers to queries are
+  dropped by the decoder. crossterm reports them, and carrel ignores them.
+- `term`: `NO_COLOR` does not change the bytes of a color. crossterm writes
+  `ESC [ ; m` then, which resets every attribute, but carrel's monochrome
+  styles have no color to send.
+- `term`: a wide character hanging over the end of the last row is skipped
+  where ratatui's diff panics.
+- `carrel.theme`: the palette in use is a value, `Theme`, and not three
+  globals. The event loop owns it and lends it to the painter.
+
+## The terminal layer
+
+`term` is our own, a port of the parts of ratatui 0.30.2 and crossterm 0.29.0
+that carrel uses. Nothing at hand had the behavior:
+
+| | Blood's `terminal` and `tui` | `batatui` 0.1.1 | `term` |
+|---|---|---|---|
+| Widths | `ui.tokens` and `std.text`: 1,222 characters differ | `std.text` | `core`'s |
+| Diff | its own encoder and scroll bands | ratatui's, without `Skip` and `ForcedWidth` | ratatui's |
+| Emoji width can be forced | no | no | yes |
+| Mode 2026, OSC 8 after the draw | its own scheme | no | as in the Rust |
+| Key modifiers | another model, kitty probe | none | crossterm's |
+| UTF-8 split between reads | yes | broken | yes |
+| Keys from `/dev/tty`, put back on signals | yes, handed the descriptor | no | yes |
+| Asks for | `.Env`, 27 C symbols | `ffi` | no capability, no `ffi` |
+| Stability | pre-alpha, changes often | a week old, for Blood 0.0.19 | ours |
+
+- `Screen` is the double buffer: `begin`, paint into `frame`, `finish`. It
+  only makes bytes, so tests read `screen.shown()` and need no terminal, as
+  with `TestBackend`.
+- `Decoder` turns bytes into events, whatever the reads were cut into.
+- `Session` holds the terminal. `wait` says `Events`, `Resumed` (clear the
+  `Screen` and paint again) or `Leave(status)`.
+- A resume after Ctrl-Z comes from `std.os.term_exit_take_resumed`, which
+  remembers it. `Poller.was_interrupted` missed it in 4 runs of 9 on a busy
+  machine, and the screen stayed blank.
+
+`carrel/tools/oracle/run.sh WORK` compares it, the math art and the themes with
+the Rust, and `golden.py WORK` rewrites the golden tests. `term/tools/smoke/run.sh
+WORK` runs a small program on a real pseudo-terminal and checks that every way
+out gives the terminal back.
+
+## The terminal app, waiting for `document`
+
+- `carrel.theme.Token` and `Alert` stand in for `carrel_core`'s `TokenKind` and
+  `AlertKind`, variant for variant. To rejoin: delete the enum and name the core
+  type in the signature of `Theme.token` (and `Theme.alert`). The `match`es name
+  only variants and stay as they are. The tests' lists in `oracle_tests.blood`
+  need the new type name too.
+- `Theme.inline` takes the bits of `carrel_core::Style`; the constants beside it
+  should become the core's.
+- `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
+  reads it with `carrel_state`'s `read_regular`.
+- `math_art`, `omarchy` and `trim` must not name `term`, which is rule 6 of
+  docs/ARCHITECTURE.md. Nothing checks that yet: `check-discipline.sh` reads
+  only the Rust.
+- `theme_switching.rs`: its three looks at a drawn frame need `App` and
+  `render`. The rest is ported. `tests/math.rs` needs `App` as well.
+
 ## Ledger
 
 | Rust | Blood | State |
@@ -161,7 +246,11 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
 | `carrel-state`: state, marginalia, wiki, scan, links | `state/` | done but for what takes a `Document`: `block_hash`, `Place::of/kept/resolve`, `found`, titles, fragments, backlinks |
 | `carrel-state`: grep, tags | | needs `document` |
-| `carrel` (terminal) | | to do |
+| `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
+| `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
+| `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |
+| `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
+| `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
 | `carrel-gtk` | | to do |
 | packaging, CI | | to do |

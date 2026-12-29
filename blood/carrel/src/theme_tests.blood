@@ -1,0 +1,150 @@
+namespace carrel.theme
+
+priv fn with(name: str) -> Theme {
+    let t = Theme.new()
+    assert t.set(name)
+    t
+}
+
+test "a theme is named whatever its letter case" {
+    let nord = palette_named("nord")
+    assert nord is .Some(_)
+    assert palette_named("Nord") == nord
+    assert palette_named("NORD") == nord
+    assert palette_named("nordic") is .None
+    for i in 0..NAMES.len {
+        assert palette_named(std.text.ascii_upper_str(NAMES[i])) == .Some(i)
+    }
+}
+
+test "every theme name is its own" {
+    for i in 0..NAMES.len {
+        for j in 0..i { assert NAMES[i] != NAMES[j] }
+    }
+}
+
+test "mixing moves toward the other color from either end" {
+    assert mix(0x000000, 0xffffff, 0) == 0x000000
+    assert mix(0x000000, 0xffffff, 100) == 0xffffff
+    assert mix(0x000000, 0xffffff, 50) == 0x7f7f7f
+    // Why every tint goes toward the page or the ink: one call, and a light
+    // theme comes out light and a dark one dark.
+    assert luma(mix(0xffffff, 0x222324, 10)) < luma(0xffffff)
+    assert luma(mix(0x101010, 0xeeeeee, 10)) > luma(0x101010)
+}
+
+test "a desktop palette never hides a link in its own page" {
+    let d = carrel.omarchy.parsed("background = \"#101010\"\nforeground = \"#eeeeee\"\naccent = \"#c08040\"\ncolor6 = \"#7fd0d0\"\ncolor4 = \"#131313\"\n")
+    // Its blue is all but its background, so the cyan slot is used.
+    assert from_desktop(d).link == c(0x7fd0d0)
+}
+
+test "a desktop palette takes its accent and its page" {
+    let d = carrel.omarchy.parsed("background = \"#0e091d\"\nforeground = \"#dc8f7c\"\naccent = \"#6e6080\"\nselection_background = \"#6e6080\"\ncolor2 = \"#a68e5a\"\ncolor1 = \"#c53253\"\n")
+    let p = from_desktop(d)
+    assert p.bg == .Some(c(0x0e091d))
+    assert p.fg == .Some(c(0xdc8f7c))
+    assert p.heading_hi == c(0x6e6080)
+    assert p.wordmark == c(0x6e6080)
+    assert p.ins == c(0xa68e5a)
+    assert p.del == c(0xc53253)
+}
+
+test "strong is bold, emphasis is italic, and both are both" {
+    let t = Theme.new()
+    assert t.inline(STRONG).add_modifier == term.BOLD
+    assert t.inline(EMPHASIS).add_modifier == term.ITALIC
+    assert t.inline(STRONG | EMPHASIS).add_modifier == term.BOLD.union(term.ITALIC)
+}
+
+test "body text imposes no color, so the terminal's theme wins" {
+    let t = Theme.new()
+    assert t.inline(0) == term.Style.new()
+    assert t.body() == term.Style.new()
+}
+
+test "the current match is told from an ordinary one" {
+    assert Theme.new().match_current() != Theme.new().match_normal()
+}
+
+test "choosing by name and alias" {
+    let t = with("dark")
+    assert t.name() == "carrel-dark"
+    assert t.set("light")
+    assert t.name() == "carrel-light"
+    assert !t.set("no-such-theme")
+    assert t.name() == "carrel-light"
+    assert t.set("dracula")
+    assert t.body().bg == .Some(term.rgb(0x28, 0x2A, 0x36))
+    assert t.heading(1).fg == .Some(term.rgb(0xBD, 0x93, 0xF9))
+    assert t.set("terminal")
+    assert t.body().bg is .None
+}
+
+test "a lap visits every theme once, and the desktop's last" {
+    let t = Theme.new()
+    let seen: Vec<str> = [t.name()]
+    for _ in 1..shipped() {
+        let next = t.cycle()
+        for s in seen { assert s != next }
+        seen.push(next)
+    }
+    assert t.cycle() == "terminal"
+
+    assert !t.set(OMARCHY)
+    assert !t.omarchy_available()
+    let aether = carrel.omarchy.parsed(carrel.omarchy.AETHER)
+    assert t.install_omarchy(aether)
+    // The poll finds the same file every second: no reason to paint again.
+    assert !t.install_omarchy(aether)
+    assert t.set(OMARCHY)
+    assert t.name() == "omarchy"
+    assert t.body().bg == .Some(term.rgb(0x0e, 0x09, 0x1d))
+    assert t.body().fg == .Some(term.rgb(0xdc, 0x8f, 0x7c))
+    assert t.heading(1).fg == .Some(term.rgb(0x6e, 0x60, 0x80))
+    assert t.set("terminal")
+    for _ in 1..shipped() { t.cycle() }
+    assert t.cycle() == OMARCHY
+    assert t.cycle() == "terminal"
+}
+
+test "without color, weight stays and a background is reversed" {
+    let t = with("dracula")
+    t.set_mono(true)
+    assert t.heading(1).fg is .None
+    assert t.heading(1).add_modifier == term.BOLD
+    assert t.match_current().bg is .None
+    assert t.match_current().add_modifier == term.REVERSED
+    t.set_mono(false)
+    assert t.match_current().bg is .Some(_)
+}
+
+/// FNV-1a.
+@overflow(wrap) priv fn hash(b: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..b.len { h = (h ^ b[i].to_u64()) * 0x100000001b3 }
+    h
+}
+
+test "golden: every style of every palette" {
+    let t = Theme.new()
+    for i in 0..shipped() {
+        for mono in [false, true] {
+            t.set(NAMES[i])
+            t.set_mono(mono)
+            let o = std.bytes.Bytes.new()
+            carrel.oracle_styles(t, "${t.name()} $mono", mut o)
+            assert hash(o.view_of()) == if mono { GOLDEN_STYLES[i][1] } else { GOLDEN_STYLES[i][0] }
+        }
+    }
+}
+
+test "golden: the styles made from desktop files" {
+    let t = Theme.new()
+    for i in 0..GOLDEN_DESKTOPS.len {
+        let (file, answer) = GOLDEN_DESKTOPS[i]
+        let o = std.bytes.Bytes.new()
+        carrel.oracle_desktop(mut t, "desktop", std.bytes.of_str(file).view_of(), mut o)
+        assert hash(o.view_of()) == answer
+    }
+}

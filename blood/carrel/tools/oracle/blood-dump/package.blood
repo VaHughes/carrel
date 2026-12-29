@@ -1,0 +1,9 @@
+Package {
+    name: "tdump"
+    entry: "tdump.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "term", source: .Path { path: "../term" }, caps: [] }
+        Dep { name: "carrel", source: .Path { path: "../carrel" }, caps: [] }
+    ]
+}
