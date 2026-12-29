@@ -1,0 +1,341 @@
+/// Where a word may be divided, and whether this document's words should be.
+///
+/// A narrow column of unhyphenated prose is ragged: every long word that
+/// misses the end of a row leaves a hole the width of itself. Dividing the
+/// word fills the hole. This package answers *where* a word may be divided and
+/// *whether* the words in front of it are ones the answer applies to. Fitting
+/// is the layout's.
+///
+/// **The hyphen is never in the text.** A division is a fact about a row, and
+/// the glyph is the frontend's decoration.
+///
+/// **Where** is Liang's algorithm over ten of TeX's hyph-utf8 pattern sets,
+/// embedded unmodified under their notices (`data.blood`). Swedish and Russian
+/// are absent because their patterns are LPPL-only.
+///
+/// **Whether** is narrow on purpose. A wrong hyphen is worse than a ragged
+/// edge, so everything fails toward *not dividing*: a language's patterns
+/// divide that language's words only, a declared language with no patterns here
+/// turns hyphenation off, and only a free-standing lowercase word spelled
+/// wholly in its language's alphabet divides (`Hyphenator.word_in`).
+namespace hyphen
+
+/// Whether, and in which language, a word too long for the rest of its row
+/// may be divided. A language, not a `bool`, because the patterns are per
+/// language and the honest answer for one with no patterns here is `Off`.
+@derive(Copy, Eq, Show, Default)
+pub enum Hyphenation {
+    @std.Default(default) Off,
+    /// American English patterns (`en`, and every `en-*`).
+    English,
+    /// Reformed orthography (`de`; not `de-1901`).
+    German,
+    French,
+    Spanish,
+    Italian,
+    Portuguese,
+    Dutch,
+    Danish,
+    /// Bokmål and Nynorsk alike (`no`, `nb`, `nn`).
+    Norwegian,
+    Polish,
+}
+
+/// Every language with patterns, in no particular order.
+pub const LANGUAGES: [Hyphenation; 10] = [
+    .English, .German, .French, .Spanish, .Italian, .Portuguese, .Dutch, .Danish, .Norwegian, .Polish,
+]
+
+/// Rows at least this wide are never hyphenated: at a full reading measure a
+/// missed word leaves a hole nobody notices. Tested against the space a row
+/// actually has, not the terminal's width.
+pub const NARROW_BELOW: u16 = 70
+
+/// Shortest word divided, in letters: under six the halves are too small to
+/// read as parts of a word (`to-day`).
+const MIN_WORD: u64 = 6
+/// Longest word considered, in letters: the division points are a `u64` mask.
+/// The buffers sized by it are written out: 63 letters, 66 gaps in `.word.`.
+pub const MAX_WORD: u64 = 63
+
+/// A byte range of some text.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64 }
+
+/// A place a word may be divided.
+@derive(Copy, Eq, Show)
+pub struct Division {
+    /// Letters before it.
+    pub letters: u64,
+    /// Byte offset into the word.
+    pub at: u64,
+}
+
+/// `value` without white space or, inside that, quotes at its ends.
+priv fn unquoted(value: str) -> view str {
+    let from: u64 = 0
+    let to = value.len()
+    // White space, quotes, white space.
+    for quotes in [false, true, false] {
+        while from < to {
+            let d = std.text.decode_char(value, from)
+            if !edge(d.c, quotes) { break }
+            from += d.len
+        }
+        while from < to {
+            let last = std.text.char_start_before(value, to)
+            if !edge(std.text.decode_char(value, last).c, quotes) { break }
+            to = last
+        }
+    }
+    value[from..to]
+}
+priv fn edge(c: std.text.Char, quotes: bool) -> bool {
+    if quotes { c == '"' || c == '\'' } else { std.text.is_whitespace(c) }
+}
+
+/// The hyphenation a language tag asks for.
+///
+/// A BCP 47 tag (`de`, `fr-CA`, `pt-BR`), an ISO 639-2 or -3 code (`deu`,
+/// `fre`), or the language's name in English or in itself, in any case. Only
+/// the primary subtag decides, except that German's `1901` variant is the
+/// traditional orthography, which the 1996 patterns divide wrongly.
+///
+/// `.None` when the value names nothing at all: an empty `lang:` is not a
+/// declaration. Anything else not recognized is `Off`, never another language.
+pub fn Hyphenation.from_tag(value: str) -> Option<Hyphenation> {
+    let tag = ""
+    for c in unquoted(value).chars() {
+        // `_` separates subtags too.
+        if c == '_' { tag.push("-") } else { std.text.push_scalar(mut tag, lowercase(c) ?? c) }
+    }
+    if tag.is_empty() { return .None }
+    let subtags = std.text.split_views(tag, "-")
+    let traditional = false
+    for i in 1..subtags.len() {
+        if subtags[i] == "1901" { traditional = true }
+    }
+    .Some(match subtags[0] {
+        "en" | "eng" | "english" => .English,
+        "de" | "deu" | "ger" | "german" | "deutsch" => if traditional { .Off } else { .German },
+        "fr" | "fra" | "fre" | "french" | "français" | "francais" => .French,
+        "es" | "spa" | "spanish" | "español" | "espanol" | "castellano" => .Spanish,
+        "it" | "ita" | "italian" | "italiano" => .Italian,
+        "pt" | "por" | "portuguese" | "português" | "portugues" => .Portuguese,
+        "nl" | "nld" | "dut" | "dutch" | "nederlands" => .Dutch,
+        "da" | "dan" | "danish" | "dansk" => .Danish,
+        "no" | "nor" | "nb" | "nob" | "nn" | "nno" | "norwegian" | "norsk" | "bokmål" | "bokmal" | "nynorsk" => .Norwegian,
+        "pl" | "pol" | "polish" | "polski" => .Polish,
+        _ => .Off,
+    })
+}
+
+/// The one lowercase letter `c` folds to, or `.None` where it folds to more:
+/// `İ` alone, to `i` and a combining dot.
+priv fn lowercase(c: std.text.Char) -> Option<std.text.Char> {
+    if c == 0x130 { .None } else { .Some(std.text.lower_char(c)) }
+}
+
+priv fn is_apostrophe(c: u32) -> bool { c == '\'' || c == 0x2019 }
+
+/// Punctuation that may open a word without making it something else. The
+/// no-break spaces are there because French sets its guillemets off with one.
+priv fn opens(c: u32) -> bool {
+    match c {
+        '(' | '[' | '"' | '\'' | 0x201C | 0x2018 | 0x201E | 0xAB | 0xBB | 0xBF | 0xA1 | 0xA0 | 0x202F => true,
+        _ => false,
+    }
+}
+/// Punctuation that may close one.
+priv fn closes(c: u32) -> bool {
+    match c {
+        '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'' => true,
+        0x201D | 0x2019 | 0x2026 | 0x201C | 0xBB | 0xAB | 0xA0 | 0x202F => true,
+        _ => false,
+    }
+}
+
+/// A language's embedded files, verbatim: `hyph-*.pat.txt`, and
+/// `hyph-*.hyp.txt` or `""` for a language with no exceptions.
+///
+/// Licenses, from each file's header:
+///   en-us: all-permissive notice (Kuiken) and Knuth's hyphen.tex notice;
+///   de-1996, fr, es, nl: MIT; it, da: LPPL or MIT, taken under MIT;
+///   pl: MIT or Knuth's, taken under MIT; pt: BSD 3-clause;
+///   nb (no, nn): all-permissive notice.
+priv fn sources(language: Hyphenation) -> (str, str) {
+    match language {
+        .Off => ("", ""),
+        .English => (HYPH_EN_US_PAT, HYPH_EN_US_HYP),
+        .German => (HYPH_DE_1996_PAT, ""),
+        .French => (HYPH_FR_PAT, ""),
+        .Spanish => (HYPH_ES_PAT, ""),
+        .Italian => (HYPH_IT_PAT, ""),
+        .Portuguese => (HYPH_PT_PAT, HYPH_PT_HYP),
+        .Dutch => (HYPH_NL_PAT, HYPH_NL_HYP),
+        .Danish => (HYPH_DA_PAT, ""),
+        .Norwegian => (HYPH_NB_PAT, HYPH_NB_HYP),
+        .Polish => (HYPH_PL_PAT, HYPH_PL_HYP),
+    }
+}
+
+/// One language's patterns, ready to ask. Building one parses its whole
+/// pattern file, so build it once and lend it: `Hyphenators` does.
+pub struct Hyphenator {
+    priv language: Hyphenation,
+    priv trie: Trie,
+}
+
+pub fn Hyphenator.new(language: Hyphenation) -> Hyphenator {
+    let (patterns, exceptions) = sources(language)
+    Hyphenator { language: language, trie: build_trie(patterns, exceptions) }
+}
+
+/// Every language's patterns, each built the first time it is asked for. The
+/// Rust kept these in lazy statics; Blood has none, so the program owns one.
+pub struct Hyphenators { priv built: Vec<Hyphenator> }
+
+pub fn Hyphenators.new() -> Hyphenators { Hyphenators { built: [] } }
+
+/// `language`'s patterns, building them if this is the first time.
+pub fn Hyphenators.get(mut h: Hyphenators, language: Hyphenation) -> view Hyphenator {
+    let i: u64 = 0
+    while i < h.built.len() && h.built[i].language != language { i += 1 }
+    if i == h.built.len() { h.built.push(Hyphenator.new(language)) }
+    h.built[i]
+}
+
+/// Letters that must stay before a division and follow one: the language's
+/// own `\lefthyphenmin` and `\righthyphenmin`, from the pattern file's header.
+priv fn margins(language: Hyphenation) -> (u64, u64) {
+    match language {
+        .English | .Portuguese => (2, 3),
+        _ => (2, 2),
+    }
+}
+
+/// Where `word` may be divided, as a mask: bit `p` set means a hyphen may go
+/// before letter `p`. `word` is lowercase letters of this language; one too
+/// short or too long to divide answers 0.
+priv fn points(h: Hyphenator, word: [u32]) -> u64 {
+    let n = word.len()
+    if n < MIN_WORD || n > MAX_WORD { return 0 }
+    let (left, right) = margins(h.language)
+    let mask: u64 = 0
+    for ex in h.trie.exceptions {
+        if ex.letters.view_of() == word {
+            for p in left..=n - right { mask |= ex.mask & (1u64 << p) }
+            return mask
+        }
+    }
+    let score: [u8; 66] = [0; 66]
+    score_word(h.trie, word, mut score)
+    // An odd level permits a division. Letter `p` is `p + 1` in `.word.`.
+    for p in left..=n - right {
+        if score[p + 1] % 2 == 1 { mask |= 1u64 << p }
+    }
+    mask
+}
+
+/// Whether `c` may stand at letter `i` of a word in this language.
+priv fn Hyphenator.letter(h: Hyphenator, i: u64, c: std.text.Char) -> bool {
+    // French and Italian patterns know elision (`l'organisation`); the others
+    // have no apostrophe, so it ends their words.
+    if is_apostrophe(c) { return i > 0 && in_alphabet(h.trie, c) }
+    if in_alphabet(h.trie, c) { return true }
+    // Only a German word may open with a capital: every German noun does, so
+    // the lowercase rule would exclude exactly the long compounds hyphenation
+    // exists for. Elsewhere a capital marks a name or a sentence's first word.
+    if i > 0 || h.language != .German { return false }
+    let low = lowercase(c) ?? c
+    low != c && in_alphabet(h.trie, low)
+}
+
+/// The divisible word inside one break unit's content, as a byte range of
+/// `content`, or `.None`: the answer for almost everything that is not an
+/// ordinary word of the language.
+///
+/// The shape is optional opening punctuation, a run of the language's
+/// **lowercase** letters, an optional English possessive, optional closing
+/// punctuation, and nothing else. So `(reflowing),` qualifies, and none of
+/// these do: `snake_case`, `main.rs`, `v2`, `a/b` (not a letter run);
+/// `README`, `Carrel` (a capital; in German, one after the first letter);
+/// `naïve` in English (the patterns cannot spell it); `doesn’t` (a
+/// contraction, though French and Italian elision is a word).
+pub fn Hyphenator.word_in(h: Hyphenator, content: str) -> Option<Span> {
+    if h.language == .Off { return .None }
+    let len = content.len()
+    let start: u64 = 0
+    while start < len {
+        let d = std.text.decode_char(content, start)
+        if !opens(d.c) { break }
+        start += d.len
+    }
+    let at = start
+    // Past the last letter that is no apostrophe: a closing apostrophe is
+    // punctuation, not elision.
+    let end = start
+    let i: u64 = 0
+    while at < len {
+        let d = std.text.decode_char(content, at)
+        if !h.letter(i, d.c) { break }
+        at += d.len
+        if !is_apostrophe(d.c) { end = at }
+        i += 1
+    }
+    if end == start { return .None }
+    let rest = end
+    if h.language == .English {
+        if content[end..].starts_with("'s") {
+            rest += 2
+        } else if content[end..].starts_with("’s") {
+            rest += 4
+        }
+    }
+    while rest < len {
+        let d = std.text.decode_char(content, rest)
+        if !closes(d.c) { return .None }
+        rest += d.len
+    }
+    .Some(Span { start: start, end: end })
+}
+
+/// Every place `word` may be divided, earliest first. `word` is what
+/// `word_in` found.
+pub fn Hyphenator.divisions(h: Hyphenator, word: str) -> Vec<Division> {
+    let out: Vec<Division> = []
+    let letters: [u32; 63] = [0; 63]
+    let n: u64 = 0
+    for c in word.chars() {
+        if n == MAX_WORD { return out }
+        let low: u32 = lowercase(c) ?? c
+        letters[n] = low
+        n += 1
+    }
+    let mask = points(h, letters[..n])
+    if mask == 0 { return out }
+    let i: u64 = 0
+    for (at, _) in word.char_indices() {
+        if mask & (1u64 << i) != 0 { out.push(Division { letters: i, at: at }) }
+        i += 1
+    }
+    out
+}
+
+/// Every byte offset at which `word` may be divided, earliest first. Empty for
+/// anything that is not a whole divisible word of the language, punctuation
+/// included, so pass the word alone.
+pub fn Hyphenator.division_points(h: Hyphenator, word: str) -> Vec<u64> {
+    if h.word_in(word) != .Some(Span { start: 0, end: word.len() }) { return [] }
+    h.divisions(word).map { d => d.at }
+}
+
+/// The latest division of `word` that leaves at most `max_head` letters
+/// before the hyphen, as a byte offset into `word`.
+pub fn Hyphenator.division(h: Hyphenator, word: str, max_head: u64) -> Option<u64> {
+    let last: Option<u64> = .None
+    for d in h.divisions(word) {
+        if d.letters <= max_head { last = .Some(d.at) }
+    }
+    last
+}

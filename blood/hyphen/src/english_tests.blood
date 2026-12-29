@@ -1,0 +1,116 @@
+namespace hyphen
+
+const PROSE: str = "Carrel reads only the folder you point it at. Anything wider is a root that you choose yourself, and the index it caches holds file paths and modification times. Links resolving inside your folder follow as they always have, and one resolving outside names the path."
+
+/// The counts over one paragraph whose code is in backticks, as the parser
+/// gives it: the backticks gone and the code as spans.
+priv fn paragraph(source: str) -> EnglishTally {
+    let text = ""
+    let code: Vec<Span> = []
+    let parts = source.split("`")
+    for i in 0..parts.len() {
+        let start = text.len()
+        text.push(parts[i])
+        if i % 2 == 1 { code.push(Span { start: start, end: text.len() }) }
+    }
+    let t = EnglishTally {}
+    t.add(text, code)
+    t
+}
+priv fn reads(source: str) -> bool { paragraph(source).reads_as_english() }
+
+test "english prose reads as english" { assert reads(PROSE) }
+
+test "other languages do not" {
+    for text in [
+        "Der schnelle braune Fuchs springt über den faulen Hund, und die Geschwindigkeit der Verarbeitung ist in diesem Dokument nicht wichtig. Was wir hier sehen, ist ein Text mit vielen Wörtern, der von einem Programm gelesen wird, das keine Ahnung von Deutsch hat.",
+        "De snelle bruine vos springt over de luie hond, en de snelheid van de verwerking is in dit document niet belangrijk. Wat we hier zien is een tekst met veel woorden, of een tekst die door een programma wordt gelezen dat geen verstand heeft van het Nederlands.",
+        "Le renard brun rapide saute par-dessus le chien paresseux, et la vitesse du traitement est sans importance dans ce document. Ce que nous voyons ici est un texte avec beaucoup de mots, lu par un programme qui ne comprend pas le français.",
+        "El rápido zorro marrón salta sobre el perro perezoso, y la velocidad del procesamiento no es importante en este documento. Lo que vemos aquí es un texto con muchas palabras, leído por un programa que no entiende el español.",
+        "Den hurtige brune ræv springer over den dovne hund, og hastigheden for behandlingen er ikke vigtig i dette dokument. Det vi ser her er en tekst med mange ord, som vi have læst for at forstå, og som et program ikke kan læse.",
+    ] {
+        assert !reads(text)
+    }
+}
+
+test "keywords in inline code are not english prose" {
+    // SQL and Python are written in English words. A German page about them is
+    // still German, and must not get English hyphenation.
+    let source = "Die Abfrage beginnt mit `SELECT` und `FROM`, danach folgen `WHERE`, `AND`, `NOT` und `WITH`. Das Schlüsselwort `WHEN` steht in einer Fallunterscheidung, und `this` verweist auf das aktuelle Objekt. Verschiedene Datenbanken funktionieren hier unterschiedlich, und die benannten Parameter sind nicht überall verfügbar. Mit `from` und `with` werden in Python Module und Kontexte geöffnet, `not` und `and` verknüpfen Bedingungen, und `that` ist kein Schlüsselwort."
+    assert !reads(source)
+    // The control: the same keywords as prose words do count.
+    assert paragraph(source.replace("`", "")).hits >= 10
+}
+
+test "a document that quotes some english is not english" {
+    // One English sentence is dense enough in function words to carry a short
+    // German note past the first test on its own.
+    let t = paragraph("Wir haben die Anleitung gelesen und verschiedene Möglichkeiten geprüft. Der wichtigste Satz lautet: \"This is the part that you will have read when the release notes are not with you.\" Danach wird erklärt, wie die Einstellungen geändert werden können und welche Folgen das für die übrigen Geräte hat.")
+    // The fixture must pass the first test.
+    assert t.hits >= 5 && t.hits * 16 >= t.words
+    assert !t.reads_as_english()
+}
+
+test "a borrowed word does not make english foreign" {
+    assert reads("$PROSE The café is closed and the résumé is late.")
+}
+
+test "a text too short to judge is not english" {
+    assert !reads("")
+    assert !EnglishTally {}.reads_as_english()
+    assert !reads("Release notes and the plan")
+}
+
+test "code does not count toward the language" {
+    // A fence is a block the wrapper never passes; what is code in a block
+    // that it does pass must count for nothing.
+    let t = paragraph("`the and that with this from are not you which have`")
+    assert t == EnglishTally {}
+    assert !t.reads_as_english()
+}
+
+test "the sample is bounded and spans blocks" {
+    let t = EnglishTally {}
+    let text = ""
+    for _ in 0..1500u64 { text.push("the ") }
+    assert t.add(text, [])
+    assert !t.add(text, [])
+    assert t == EnglishTally { hits: 2000, words: 2000, foreign: 0 }
+    // Full stays full.
+    assert !t.add("more", [])
+    assert t.words == 2000
+}
+
+test "a function word is ascii whatever its case" {
+    // U+017F folds to `s`, but it is not an ASCII letter.
+    assert paragraph("THE The thiſ") == EnglishTally { hits: 2, words: 3, foreign: 1 }
+}
+
+test "a declared language wins in both directions" {
+    let prose = paragraph(PROSE)
+    let short = paragraph("Short.")
+    assert hyphenation_of(declared_by("lang", "de"), prose) == .German
+    assert hyphenation_of(declared_by("lang", "sv"), prose) == .Off
+    // As the card divides them: a YAML key `lang=en` is not `lang`, and a TOML
+    // key `language: x` is not `language` either.
+    assert declared_by("lang=en", "x") == .None
+    assert declared_by("language: x", "\"de\"") == .None
+    assert declared_by("lang", "\"de\"") == .Some(.German)
+    assert declared_by("title", "Notes") == .None
+    assert hyphenation_of(declared_by("lang", "en-GB"), short) == .English
+    assert hyphenation_of(declared_by("language", "\"English\""), short) == .English
+    // Frontmatter without a language falls back to the prose.
+    assert hyphenation_of(.None, prose) == .English
+}
+
+test "a declared language with no patterns is never hyphenated as english" {
+    let prose = paragraph(PROSE)
+    for tag in ["xx", "sv", "ja", "de-1901"] {
+        assert hyphenation_of(declared_by("lang", tag), prose) == .Off
+    }
+    // An empty value declares nothing, so the prose decides.
+    assert hyphenation_of(declared_by("lang", ""), prose) == .English
+    // And a German page that does not say so is not guessed at.
+    let german = paragraph("Die Bundesrepublik Deutschland ist ein Bundesstaat in Mitteleuropa. Ihre Hauptstadt ist Berlin, und die Bevölkerung wächst seit der Wiedervereinigung nur langsam.")
+    assert hyphenation_of(.None, german) == .Off
+}

@@ -1,0 +1,203 @@
+/// Liang's patterns as a letter trie, and the words that override them.
+namespace hyphen
+
+/// A pattern-trie node: its children are `edges..next node's edges` in
+/// `Trie.letters` and `Trie.targets`, in letter order. `levels` is where its
+/// levels start in `Trie.levels`, one per gap of the pattern ending here; 0
+/// when none does.
+@derive(Copy)
+priv struct Node { edges: u32, levels: u32 }
+
+/// A word that divides only where marked: its letters and the points.
+priv struct Exception { letters: Vec<u32>, mask: u64 }
+
+/// Children are a sorted slice per node, not an array indexed by letter: the
+/// alphabets differ per language and run past 26, and German has 58,000 nodes.
+priv struct Trie {
+    nodes: Vec<Node>,
+    letters: Vec<u32>,
+    targets: Vec<u32>,
+    levels: Vec<u8>,
+    /// Every letter a pattern uses: the language's alphabet, ASCII as a
+    /// table, since every word asks per letter, and the rest as a list.
+    ascii: [bool; 128],
+    beyond: Vec<u32>,
+    /// The root's children for ASCII letters; 0 is "none", as the root is
+    /// never a child.
+    root: [u32; 128],
+    exceptions: Vec<Exception>,
+}
+
+/// Is `b` white space in a data file? They hold no other kind.
+priv fn blank(b: u8) -> bool { b == ' ' || (b >= '\t' && b <= '\r') }
+
+/// The next data line of an embedded hyph-utf8 file from `at`, trimmed, and
+/// `at` moved past it: everything but its notice (`%` lines) and blank lines.
+/// One pattern per line in a `.pat.txt`, words between spaces in a `.hyp.txt`.
+priv fn next_data(source: str, mut at: u64) -> Option<view str> {
+    let bytes: [u8] = source
+    while at < bytes.len() {
+        let from = at
+        while at < bytes.len() && bytes[at] != '\n' { at += 1 }
+        let to = at
+        at += 1
+        while from < to && blank(bytes[from]) { from += 1 }
+        while from < to && blank(bytes[to - 1]) { to -= 1 }
+        if from < to && bytes[from] != '%' { return .Some(source[from..to]) }
+    }
+    .None
+}
+
+priv fn read_exceptions(source: str) -> Vec<Exception> {
+    let out: Vec<Exception> = []
+    let at: u64 = 0
+    while next_data(source, mut at) is .Some(line) {
+        for word in std.text.words_views(line) {
+            let letters: Vec<u32> = []
+            let mask: u64 = 0
+            for scalar in word.chars() {
+                let c: u32 = scalar
+                if c != '-' {
+                    letters.push(c)
+                } else if letters.len() < 64 {
+                    mask |= 1u64 << letters.len()
+                }
+            }
+            out.push(Exception { letters: letters, mask: mask })
+        }
+    }
+    out
+}
+
+/// Builds from a `.pat.txt` and a `.hyp.txt`, either of which may be empty.
+priv fn build_trie(patterns: str, exceptions: str) -> Trie {
+    // First with each node's children as a chain in letter order (`first`,
+    // then `sibling`), where 0 ends it; then flattened.
+    let letter: Vec<u32> = [0]
+    let first: Vec<u32> = [0]
+    let sibling: Vec<u32> = [0]
+    let ends: Vec<u32> = [0]
+    // Index 0 is taken, so that 0 can mean "no pattern ends here".
+    let levels: Vec<u8> = [0]
+    let ascii: [bool; 128] = [false; 128]
+    let beyond: Vec<u32> = []
+
+    let line_at: u64 = 0
+    while next_data(patterns, mut line_at) is .Some(line) {
+        // `a1bc3d` is the letters `abcd` with level 1 before `b` and level 3
+        // before `d`: one level per gap, letters + 1 of them.
+        let at: u64 = 0
+        let start = levels.len()
+        let level: u8 = 0
+        for scalar in line.chars() {
+            let c: u32 = scalar
+            if c >= '0' && c <= '9' {
+                level = (c - '0').to_u8()
+                continue
+            }
+            levels.push(level)
+            level = 0
+            let before: u64 = 0
+            let k = first[at].to_u64()
+            while k != 0 && letter[k] < c {
+                before = k
+                k = sibling[k].to_u64()
+            }
+            if k == 0 || letter[k] != c {
+                let new = letter.len()
+                letter.push(c)
+                first.push(0)
+                sibling.push(k.to_u32())
+                ends.push(0)
+                if before == 0 { first[at] = new.to_u32() } else { sibling[before] = new.to_u32() }
+                k = new
+                // `.` is a word's edge. A `-` in a pattern is no letter either.
+                if c == '.' || c == '-' {
+                } else if c < 128 {
+                    ascii[c.to_u64()] = true
+                } else if !beyond.contains(c) {
+                    beyond.push(c)
+                }
+            }
+            at = k
+        }
+        levels.push(level)
+        ends[at] = start.to_u32()
+    }
+
+    let nodes = Vec.with_capacity<Node>(letter.len() + 1)
+    let letters = Vec.with_capacity<u32>(letter.len())
+    let targets = Vec.with_capacity<u32>(letter.len())
+    for n in 0..letter.len() {
+        nodes.push(Node { edges: letters.len().to_u32(), levels: ends[n] })
+        let k = first[n].to_u64()
+        while k != 0 {
+            letters.push(letter[k])
+            targets.push(k.to_u32())
+            k = sibling[k].to_u64()
+        }
+    }
+    // Closes the last node's slice.
+    nodes.push(Node { edges: letters.len().to_u32(), levels: 0 })
+    let root: [u32; 128] = [0; 128]
+    let k = first[0].to_u64()
+    while k != 0 {
+        if letter[k] < 128 { root[letter[k].to_u64()] = k.to_u32() }
+        k = sibling[k].to_u64()
+    }
+    Trie {
+        nodes: nodes,
+        letters: letters,
+        targets: targets,
+        levels: levels,
+        ascii: ascii,
+        beyond: beyond,
+        root: root,
+        exceptions: read_exceptions(exceptions),
+    }
+}
+
+/// The child of `at` for `c`, or 0.
+priv fn child(t: Trie, at: u64, c: u32) -> u64 {
+    // The root is asked once per letter of every word, so its ASCII children
+    // are a table; below it, most nodes have a handful.
+    if at == 0 && c < 128 { return t.root[c.to_u64()].to_u64() }
+    let lo = t.nodes[at].edges.to_u64()
+    let hi = t.nodes[at + 1].edges.to_u64()
+    while hi - lo > 8 {
+        let mid = lo + (hi - lo) / 2
+        if t.letters[mid] <= c { lo = mid } else { hi = mid }
+    }
+    while lo < hi {
+        if t.letters[lo] == c { return t.targets[lo].to_u64() }
+        lo += 1
+    }
+    0
+}
+
+/// Is `c` in the language's alphabet?
+priv fn in_alphabet(t: Trie, c: u32) -> bool {
+    if c < 128 { t.ascii[c.to_u64()] } else { t.beyond.contains(c) }
+}
+
+/// The highest level at every gap of `.word.`, the gap before letter `i` of
+/// that at `i`. `word` has at most `MAX_WORD` letters.
+priv fn score_word(t: Trie, word: [u32], mut score: [u8; 66]) {
+    // The dots are what let a pattern anchor to a word's edge.
+    let dotted: [u32; 66] = ['.'; 66]
+    for i in 0..word.len() { dotted[i + 1] = word[i] }
+    let len = word.len() + 2
+    for i in 0..len {
+        let at: u64 = 0
+        let j = i
+        while j < len {
+            at = child(t, at, dotted[j])
+            if at == 0 { break }
+            j += 1
+            let from = t.nodes[at].levels.to_u64()
+            if from == 0 { continue }
+            // A pattern of `j - i` letters has a level for the gap after it too.
+            for k in 0..=j - i { score[i + k] = std.num.max(score[i + k], t.levels[from + k]) }
+        }
+    }
+}
