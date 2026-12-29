@@ -1,0 +1,89 @@
+/// What rides on a frame but is not in its cells: hyperlinks (OSC 8), and the
+/// clipboard (OSC 52).
+namespace term
+
+/// A link on one row of the screen. Its text and look are read back off the
+/// finished cells by `settle_link`, never copied from the document: cells
+/// refuse control characters, and a copy would not.
+@derive(Eq, Show)
+pub struct Link {
+    pub x: u16,
+    pub y: u16,
+    /// Columns the span covers.
+    pub w: u16,
+    pub text: str,
+    /// Printable ASCII; the caller has seen to that.
+    pub url: str,
+    pub style: Style,
+}
+
+pub fn Link.new(x: u16, y: u16, w: u16, url: str) -> Link {
+    Link { x: x, y: y, w: w, text: "", url: url.clone(), style: Style.new() }
+}
+
+/// `link` as the finished frame shows it: one link for each run of cells of
+/// one look.
+pub fn settle_link(b: Buffer, link: Link, mut out: Vec<Link>) {
+    let end = plus(link.x, link.w)
+    let at = link.x
+    let open = false
+    while at < end {
+        let .Some(i) = cell_index(b, at, link.y) else { break }
+        // A glyph that runs past the span is left as the frame painted it:
+        // printed here it would cover the cell beyond.
+        let w = std.num.max(carrel_core.layout.display_width(b.cells[i].symbol), 1)
+        if w > end - at { break }
+        let style = b.cells[i].style()
+        if !open || out[out.len() - 1].style != style {
+            out.push(Link { x: at, y: link.y, w: 0, text: "", url: link.url.clone(), style: style })
+            open = true
+        }
+        let last = out.len() - 1
+        out[last].text.push(b.cells[i].symbol)
+        out[last].w += w
+        at += w
+    }
+}
+
+/// The sequence that gives an empty cell this look. Only what a link can wear:
+/// text, ground, and six attributes.
+priv fn push_sgr(mut o: std.bytes.Bytes, s: Style) {
+    o.push_str("\x1b[0m")
+    if s.fg is .Some(c) {
+        o.push_str("\x1b[")
+        push_short(mut o, c, 0)
+        o.push_byte('m')
+    }
+    if s.bg is .Some(c) {
+        o.push_str("\x1b[")
+        push_short(mut o, c, 10)
+        o.push_byte('m')
+    }
+    if s.add_modifier.contains(BOLD) { push_attr(mut o, 1) }
+    if s.add_modifier.contains(DIM) { push_attr(mut o, 2) }
+    if s.add_modifier.contains(ITALIC) { push_attr(mut o, 3) }
+    if s.add_modifier.contains(UNDERLINED) { push_attr(mut o, 4) }
+    if s.add_modifier.contains(REVERSED) { push_attr(mut o, 7) }
+    if s.add_modifier.contains(CROSSED_OUT) { push_attr(mut o, 9) }
+}
+
+/// Paint the links' cells again, inside the sequences that make them links.
+pub fn push_links(mut o: std.bytes.Bytes, links: [Link]) {
+    for l in links {
+        push_move(mut o, l.x, l.y)
+        o.push_str("\x1b]8;;")
+        o.push_str(l.url)
+        o.push_str("\x1b\\")
+        push_sgr(mut o, l.style)
+        o.push_str(l.text)
+        o.push_str("\x1b[0m\x1b]8;;\x1b\\")
+    }
+}
+
+/// Ask the terminal to put `text` on the system clipboard. There is no answer.
+/// The caller bounds the length: a terminal may cut a long one and print the rest.
+pub fn push_clipboard(mut o: std.bytes.Bytes, text: str) {
+    o.push_str("\x1b]52;c;")
+    o.push_str(std.enc.base64_str(std.bytes.of_str(text), .Standard))
+    o.push_byte(7)
+}

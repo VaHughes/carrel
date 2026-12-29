@@ -1,0 +1,42 @@
+namespace carrel_state.record
+
+test "a text path escapes as it always did, and any bytes come back" {
+    for s in ["/plain/é.md", "/a\tb\\c\nd.md", "/lit\\xff.md"] {
+        assert escape_path(s) == escape_field(s)
+        assert unescape_path(escape_path(s)) == std.bytes.of_str(s)
+        assert unescape_field(escape_field(s)) == s
+    }
+    let odd: Vec<Vec<u8>> = [
+        [0xFFu8], [0x61u8, 0x5C, 0x78, 0x7A, 0x7A, 0xFE, 0x5C], [0x5Cu8, 0x78, 0x34],
+        [0xE2u8, 0x82], [0xE2u8, 0x82, 0x28, 0xF0, 0x9F],
+    ]
+    for raw in odd { assert unescape_path(escape_path(raw)) == raw }
+    assert escape_path([0x2Fu8, 0xFF, 0x09]) == "/\\xff\\t"
+}
+
+test "an escape no version wrote is read as itself" {
+    assert unescape_field("a\\qb\\") == "a\\qb\\"
+    assert unescape_path("a\\qb\\") == std.bytes.of_str("a\\qb\\")
+    assert unescape_path("\\x4") == std.bytes.of_str("\\x4")
+    assert unescape_path("\\xzz\\xe9") == [0x5Cu8, 0x78, 0x7A, 0x7A, 0xE9].to_vec()
+}
+
+test "numbers are read as Rust reads them" {
+    assert parse_unsigned("+7", 65535) == Option.Some(7u64)
+    for bad in ["", "+", "-0", " 7", "7 ", "65536", "0x7", "٣"] { assert parse_unsigned(bad, 65535) is .None }
+    assert parse_unsigned("18446744073709551615", std.u64.MAX) == Option.Some(std.u64.MAX)
+    assert parse_unsigned("18446744073709551616", std.u64.MAX) is .None
+    assert parse_i32("-2147483648") == Option.Some(std.i32.MIN)
+    assert parse_i32("+2147483647") == Option.Some(std.i32.MAX)
+    for bad in ["-", "+-1", "2147483648", "-2147483649"] { assert parse_i32(bad) is .None }
+    assert parse_hex("FfffFFFFffffFFFF") == Option.Some(std.u64.MAX)
+}
+
+test "lines and white space are Rust's" {
+    let got = text_lines("a\r\n\nb\rc\r")
+    assert got.len() == 3 && got[0] == "a" && got[1] == "" && got[2] == "b\rc\r"
+    assert trim("\u{2003}\u{85} a b \u{A0}\u{B}") == "a b"
+    assert trim("\u{200B}x\u{FEFF}") == "\u{200B}x\u{FEFF}"
+    let b = byte_lines("a\r\n \t\r\n\u{C}\nb\n\u{B}\n")
+    assert b.len() == 3 && std.bytes.eq(b[0], "a") && std.bytes.eq(b[1], "b") && std.bytes.eq(b[2], "\u{B}")
+}

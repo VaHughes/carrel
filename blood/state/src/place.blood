@@ -1,0 +1,174 @@
+/// Where a saved place is in a document, in coordinates that outlive the
+/// version of carrel that saved it.
+///
+/// A display byte is derived by the flattening rules, which change between
+/// releases; the source bytes are the author's. So a place is a source byte,
+/// with the correction that finds the exact display byte inside a run whose
+/// text was rewritten, and, for a file edited since, the block it was in by
+/// content.
+///
+/// Waiting for the document model: `Place.of`, `kept`, `resolve`,
+/// `finds_its_block` and `edited_in_place`. `hash_text` and `pick`, which they
+/// are built on, are here.
+namespace carrel_state.place
+
+@derive(Copy, Eq, Show)
+pub enum Place {
+    /// A display byte, as releases up to 2026.10.21 wrote one: correct only
+    /// under the core that flattened it, and read as such.
+    Legacy(u32),
+    /// A source byte and a correction in display bytes.
+    Src { src: u32, delta: i32, block: Option<Kept> },
+}
+
+/// The block a place was in, by what it said.
+@derive(Copy, Eq, Show)
+pub struct Kept {
+    /// `hash_text` of the block's display text.
+    pub hash: u64,
+    /// Which of the blocks with that text it was: 0 for the first.
+    pub nth: u32,
+    /// The display byte, from the block's start. Negative for the blank row
+    /// above it, which a view names by the separator before it.
+    pub off: i32,
+    /// `hash_text` of the block before it, or `FIRST`. `None` in a place saved
+    /// before the field existed.
+    pub prev: Option<u64> = .None,
+    /// `hash_text` of the block after it, or `FIRST`; `None` as `prev`.
+    pub next: Option<u64> = .None,
+}
+
+/// The `prev` of a document's first block and the `next` of its last.
+pub const FIRST: u64 = 0
+
+/// A block's text, hashed the same way by every build, because it is saved.
+pub fn hash_text(text: [u8]) -> u64 { carrel_state.record.fnv1a(text) }
+
+/// Which of a document's blocks kept place `k` names, given every block's hash
+/// in order.
+///
+/// A text that appears once is that block. One that repeats is the copy whose
+/// neighbors are most like the saved ones, the block before it and the block
+/// after it each counting one; among equally like copies, the one whose count
+/// is nearest the one saved. Where no copy has either neighbor, the `nth` copy
+/// while it exists, else `None`: the caller's source place is nearer than any
+/// other copy. A place saved without neighbors goes by count, and to the last
+/// copy when there are fewer.
+pub fn pick(hashes: [u64], k: Kept) -> Option<u64> {
+    let nth = k.nth.to_u64()
+    let rank: u64 = 0
+    let by_count: Option<u64> = .None
+    let last: Option<u64> = .None
+    // The best copy by its neighbors: score, distance in count, block.
+    let best: Option<u64> = .None
+    let best_score: u8 = 0
+    let best_far: u64 = 0
+    for i in 0..hashes.len {
+        if hashes[i] != k.hash { continue }
+        if rank == nth { by_count = .Some(i) }
+        last = .Some(i)
+        let before = if i == 0 { FIRST } else { hashes[i - 1] }
+        let after = if i + 1 < hashes.len { hashes[i + 1] } else { FIRST }
+        let score: u8 = 0
+        if k.prev == Option.Some(before) { score += 1 }
+        if k.next == Option.Some(after) { score += 1 }
+        let far = if rank > nth { rank - nth } else { nth - rank }
+        if score > best_score || (score > 0 && score == best_score && far < best_far) {
+            best = .Some(i)
+            best_score = score
+            best_far = far
+        }
+        rank += 1
+    }
+    if k.prev is .None && k.next is .None {
+        return if by_count is .Some(_) { by_count } else { last }
+    }
+    if best is .Some(_) { best } else { by_count }
+}
+
+/// `{:+}`: a sign always.
+priv fn push_signed(mut out: str, n: i32) {
+    if n >= 0 { out.push("+") }
+    std.text.push_i64(mut out, n.to_i64())
+}
+
+/// The place as a field of a line: `s<src><±delta>`, then the block as
+/// `@<hash>.<nth><±off>^<prev>^<next>`. No comma: a bookmarks line is a
+/// comma-separated list of these.
+pub fn Place.encode(p: Place) -> str {
+    match p {
+        .Legacy(d) => "$d",
+        .Src { src, delta, block } => {
+            let out = "s$src"
+            push_signed(mut out, delta)
+            if block is .Some(k) {
+                out.push("@${carrel_state.record.hex16(k.hash)}.${k.nth}")
+                push_signed(mut out, k.off)
+                if k.prev is .Some(a) {
+                    out.push("^${carrel_state.record.hex16(a)}")
+                    if k.next is .Some(b) { out.push("^${carrel_state.record.hex16(b)}") }
+                }
+            }
+            out
+        },
+    }
+}
+
+/// Split `s` in front of its first sign.
+priv fn at_sign(s: str) -> Option<(view str, view str)> {
+    for i in 0..s.len() {
+        if s.byte(i) == '+' || s.byte(i) == '-' { return .Some((s[0..i], s[i..s.len()])) }
+    }
+    .None
+}
+
+priv fn hash_of(s: str) -> Option<u64> {
+    if s.len() == 16 { carrel_state.record.parse_hex(s) } else { .None }
+}
+
+/// `None` for anything this version did not write: a newer carrel's field is
+/// skipped, never misread as a place.
+pub fn decode(field: str) -> Option<Place> {
+    if !field.starts_with("s") {
+        return .Some(.Legacy(carrel_state.record.parse_unsigned(field, 4294967295)?.to_u32()))
+    }
+    let rest: view str = field[1..field.len()]
+    let block: Option<Kept> = .None
+    if carrel_state.record.cut(rest, '@') is .Some(halves) {
+        rest = halves.0
+        block = .Some(decode_kept(halves.1)?)
+    }
+    let place = at_sign(rest)?
+    .Some(.Src {
+        src: carrel_state.record.parse_unsigned(place.0, 4294967295)?.to_u32(),
+        delta: carrel_state.record.parse_i32(place.1)?,
+        block,
+    })
+}
+
+priv fn decode_kept(s: str) -> Option<Kept> {
+    let halves = carrel_state.record.cut(s, '.')?
+    let count = halves.1
+    let prev: Option<u64> = .None
+    let next: Option<u64> = .None
+    if carrel_state.record.cut(halves.1, '^') is .Some(around) {
+        count = around.0
+        // The comma is how builds between 2026-11-14 and the fix spelled the
+        // second separator; files still hold some.
+        let near = around.1
+        let at = std.num.min(
+            std.text.find_byte_in(near, 0, near.len(), '^'),
+            std.text.find_byte_in(near, 0, near.len(), ','),
+        )
+        prev = .Some(hash_of(near[0..at])?)
+        if at < near.len() { next = .Some(hash_of(near[at + 1..near.len()])?) }
+    }
+    let nth = at_sign(count)?
+    .Some(Kept {
+        hash: hash_of(halves.0)?,
+        nth: carrel_state.record.parse_unsigned(nth.0, 4294967295)?.to_u32(),
+        off: carrel_state.record.parse_i32(nth.1)?,
+        prev,
+        next,
+    })
+}

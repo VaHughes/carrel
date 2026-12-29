@@ -1,0 +1,135 @@
+/// Which files the Rust walk (the `ignore` crate) leaves out for each
+/// `.gitignore`, over one tree. Regenerate from Rust; never edit an answer by
+/// hand.
+namespace carrel_state.scan
+
+priv fn tree() -> Vec<str> {
+    ["!b.md", "#h.md", ".hid.md", ".hid/a.md", "A.MD", "[x].md", "a.md", "a/a.md", "a/b/a.md", "a/b/c.md", "ab.md", "b.md", "sp .md", "sub/a.md", "sub/a/b/a.md", "sub/deep/b.md", "target/a.md", "x y/c.md", "é.md"].to_vec()
+}
+
+/// The ignore file, how many errors the walk counts, and the files left out.
+priv fn rules() -> Vec<(str, u64, str)> {
+    let all: [(str, u64, str); 96] = [
+        ("a.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        ("/a.md", 0, ".hid.md | .hid/a.md | A.MD | a.md"),
+        ("*.md\n!a.md", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a/b/c.md | ab.md | b.md | sp .md | sub/deep/b.md | x y/c.md | é.md"),
+        ("*.md\n!/a.md", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a/a.md | a/b/a.md | a/b/c.md | ab.md | b.md | sp .md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md | x y/c.md | é.md"),
+        ("a", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | a/b/a.md | a/b/c.md | sub/a/b/a.md"),
+        ("/a", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | a/b/a.md | a/b/c.md"),
+        ("a/", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | a/b/a.md | a/b/c.md | sub/a/b/a.md"),
+        ("/a/", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | a/b/a.md | a/b/c.md"),
+        ("a/b", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | a/b/c.md"),
+        ("a/b/", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | a/b/c.md"),
+        ("/a/b", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | a/b/c.md"),
+        ("b/", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | a/b/c.md | sub/a/b/a.md"),
+        ("**/b", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | a/b/c.md | sub/a/b/a.md"),
+        ("**/b/", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | a/b/c.md | sub/a/b/a.md"),
+        ("a/**", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | a/b/a.md | a/b/c.md"),
+        ("a/**/", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | a/b/c.md"),
+        ("a/**/a.md", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | a/b/a.md"),
+        ("**/a.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        ("/**/a.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        ("sub/*", 0, ".hid.md | .hid/a.md | A.MD | sub/a.md | sub/a/b/a.md | sub/deep/b.md"),
+        ("sub/**\n!sub/a.md", 0, ".hid.md | .hid/a.md | A.MD | sub/a/b/a.md | sub/deep/b.md"),
+        ("sub/*\n!sub/a.md", 0, ".hid.md | .hid/a.md | A.MD | sub/a/b/a.md | sub/deep/b.md"),
+        ("sub/\n!sub/a.md", 0, ".hid.md | .hid/a.md | A.MD | sub/a.md | sub/a/b/a.md | sub/deep/b.md"),
+        ("*/a.md", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | sub/a.md | target/a.md"),
+        ("*/*/a.md", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md"),
+        ("?.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | a/b/c.md | b.md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md | x y/c.md"),
+        ("??.md", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | ab.md | é.md"),
+        ("[ab].md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | b.md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md"),
+        ("[!a].md", 0, ".hid.md | .hid/a.md | A.MD | a/b/c.md | b.md | sub/deep/b.md | x y/c.md"),
+        ("[^a]*.md", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a/b/c.md | b.md | sp .md | sub/deep/b.md | x y/c.md | é.md"),
+        ("[a-b]*", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | a/b/c.md | ab.md | b.md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md"),
+        ("[b-a].md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("[a", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("[]a].md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        ("\\[x\\].md", 0, ".hid.md | .hid/a.md | A.MD | [x].md"),
+        ("[[]x].md", 0, ".hid.md | .hid/a.md | A.MD | [x].md"),
+        ("\\!b.md", 0, "!b.md | .hid.md | .hid/a.md | A.MD"),
+        ("!b.md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("!!b.md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("\\#h.md", 0, "#h.md | .hid.md | .hid/a.md | A.MD"),
+        ("#h.md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("é.md", 0, ".hid.md | .hid/a.md | A.MD | é.md"),
+        ("[é].md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("[à-ü].md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("?h.md", 0, "#h.md | .hid.md | .hid/a.md | A.MD"),
+        ("sp .md", 0, ".hid.md | .hid/a.md | A.MD | sp .md"),
+        ("sp\\ .md", 0, ".hid.md | .hid/a.md | A.MD | sp .md"),
+        ("a.md ", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        ("a.md\\ ", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("a.md\t", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        ("a.md\r\nb.md\r\n", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | b.md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md"),
+        ("{a,b}.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | b.md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md"),
+        ("{a,ab}.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | ab.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        ("{a/b,sub}/a.md", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | sub/a.md"),
+        ("{a", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("a}", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("{,a}b.md", 0, ".hid.md | .hid/a.md | A.MD | ab.md"),
+        ("{*b,é}.md", 0, "!b.md | .hid.md | .hid/a.md | A.MD | ab.md | b.md | sub/deep/b.md | é.md"),
+        (".hid", 0, ".hid.md | .hid/a.md | A.MD"),
+        (".hid*", 0, ".hid.md | .hid/a.md | A.MD"),
+        (".*", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("*", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a.md | a/a.md | a/b/a.md | a/b/c.md | ab.md | b.md | sp .md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md | x y/c.md | é.md"),
+        ("*\n!*/", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a.md | a/a.md | a/b/a.md | a/b/c.md | ab.md | b.md | sp .md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md | x y/c.md | é.md"),
+        ("**", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a.md | a/a.md | a/b/a.md | a/b/c.md | ab.md | b.md | sp .md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md | x y/c.md | é.md"),
+        ("/*\n!/sub/", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a.md | a/a.md | a/b/a.md | a/b/c.md | ab.md | b.md | sp .md | target/a.md | x y/c.md | é.md"),
+        ("***", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a.md | a/a.md | a/b/a.md | a/b/c.md | ab.md | b.md | sp .md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md | x y/c.md | é.md"),
+        ("a**b.md", 0, ".hid.md | .hid/a.md | A.MD | ab.md"),
+        ("a/**b/", 0, ".hid.md | .hid/a.md | A.MD | a/b/a.md | a/b/c.md"),
+        ("**a.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        (".md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("*.", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("*.MD", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("*.{md,MD}", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a.md | a/a.md | a/b/a.md | a/b/c.md | ab.md | b.md | sp .md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md | x y/c.md | é.md"),
+        ("x y/", 0, ".hid.md | .hid/a.md | A.MD | x y/c.md"),
+        ("x?y", 0, ".hid.md | .hid/a.md | A.MD | x y/c.md"),
+        ("x\\ y/", 0, ".hid.md | .hid/a.md | A.MD | x y/c.md"),
+        ("target", 0, ".hid.md | .hid/a.md | A.MD | target/a.md"),
+        ("sub/deep", 0, ".hid.md | .hid/a.md | A.MD | sub/deep/b.md"),
+        ("deep/", 0, ".hid.md | .hid/a.md | A.MD | sub/deep/b.md"),
+        ("sub/**/b.md", 0, ".hid.md | .hid/a.md | A.MD | sub/deep/b.md"),
+        ("sub/**/**/a.md", 0, ".hid.md | .hid/a.md | A.MD | sub/a.md | sub/a/b/a.md"),
+        ("!a\na", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | a/b/a.md | a/b/c.md | sub/a/b/a.md"),
+        ("a\n!a", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("\\", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("a\\", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("a\\\\", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("//a.md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("a//b", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("./a.md", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("\n\n", 0, ".hid.md | .hid/a.md | A.MD"),
+        ("\u{feff}a.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | sub/a.md | sub/a/b/a.md | target/a.md"),
+        ("a.md\n[b\nb.md", 0, ".hid.md | .hid/a.md | A.MD | a.md | a/a.md | a/b/a.md | b.md | sub/a.md | sub/a/b/a.md | sub/deep/b.md | target/a.md"),
+        ("[!/]*.md", 0, "!b.md | #h.md | .hid.md | .hid/a.md | A.MD | [x].md | a.md | ab.md | b.md | sp .md | é.md"),
+        ("*[/]a.md", 0, ".hid.md | .hid/a.md | A.MD | a/a.md | sub/a.md | target/a.md"),
+        ("a/b/../b", 0, ".hid.md | .hid/a.md | A.MD"),
+    ]
+    all.to_vec()
+}
+
+@timeout(ms: 30000)
+test "each rule leaves out the files the Rust walk leaves out" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            for p in tree() {
+                let file = at(d, p)
+                carrel_state.make_dirs(carrel_state.path.parent(file) ?? Vec.new())?
+                carrel_state.put(file, "x")?
+            }
+            for r in rules() {
+                carrel_state.put(at(d, ".gitignore"), r.0)?
+                let f = found(d)
+                let out: Vec<str> = []
+                for p in tree() {
+                    let file = at(d, p)
+                    if !f.entries.any({ e => e.path == file }) { out.push(p.clone()) }
+                }
+                let left = std.text.join(out, " | ")
+                assert "${r.0}: ${f.unreadable} $left" == "${r.0}: ${r.1} ${r.2}"
+            }
+        }?
+    }
+}

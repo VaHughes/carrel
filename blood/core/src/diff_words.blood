@@ -3,25 +3,6 @@
 /// tokens; text is never rewritten.
 namespace carrel_core.diff
 
-/// What a run of code is. This is `highlight`'s, and belongs there once that
-/// module is ported.
-@derive(Copy, Eq, Show)
-pub enum TokenKind {
-    Keyword, String, Comment, Number, Function, Type, Punctuation,
-    /// A diff line that adds, and one that removes.
-    Inserted, Deleted,
-    /// A diff's `@@` hunk header.
-    Meta,
-    /// A changed word within a replacement run, on either side.
-    InsertedWord, DeletedWord,
-    /// Unclassified. Never stored: a gap between tokens is `Plain`.
-    Plain,
-}
-
-/// A classified run of the display text.
-@derive(Copy, Eq, Show)
-pub struct Token { pub doc: carrel_core.Span, pub kind: TokenKind }
-
 @derive(Copy, Eq, Show)
 priv enum Side { Old, New, Neither }
 
@@ -30,7 +11,7 @@ priv enum Side { Old, New, Neither }
 priv struct SidedLine { at: Run, side: Side }
 
 /// The block's lines, and a whole-line token for each the grammar misreads.
-priv struct Sides { lines: Vec<SidedLine> = [], misread: Vec<Token> = [] }
+priv struct Sides { lines: Vec<SidedLine> = [], misread: Vec<carrel_core.highlight.Token> = [] }
 
 /// In a hunk a line is what its sigil says, whatever follows the sigil: a
 /// removed `-- note` is written `--- note`. So the hunk's lines are counted
@@ -65,7 +46,7 @@ priv fn sides(text: str, base: u32) -> Sides {
             if side == .New || both { hunk.new = drop_to_zero(hunk.new, 1) }
             if line.starts_with("---") || line.starts_with("+++") {
                 let doc = carrel_core.Span { start: base + at.to_u32(), end: base + next.to_u32() }
-                out.misread.push(Token { doc: doc, kind: if side == .Old { .Deleted } else { .Inserted } })
+                out.misread.push(carrel_core.highlight.Token { doc: doc, kind: if side == .Old { .Deleted } else { .Inserted } })
             }
         } else if hunk_lines(trimmed_end(line)) is .Some(counts) {
             hunk = counts
@@ -161,19 +142,19 @@ priv fn changed_words(text: str, lines: [SidedLine]) -> Vec<Run> {
 
 /// `tokens` with each of `lines` (whole lines, in order) in place of whatever
 /// the grammar made of that line.
-priv fn reclassified(tokens: [Token], lines: [Token]) -> Vec<Token> {
-    let out: Vec<Token> = Vec.with_capacity(tokens.len() + lines.len())
+priv fn reclassified(tokens: [carrel_core.highlight.Token], lines: [carrel_core.highlight.Token]) -> Vec<carrel_core.highlight.Token> {
+    let out: Vec<carrel_core.highlight.Token> = Vec.with_capacity(tokens.len() + lines.len())
     for token in tokens {
         let at = token.doc.start
         let next = partition(lines.len(), { i => lines[i].doc.end <= at })
         while at < token.doc.end {
             if next >= lines.len() || lines[next].doc.start >= token.doc.end {
-                out.push(Token { doc: carrel_core.Span { start: at, end: token.doc.end }, kind: token.kind })
+                out.push(carrel_core.highlight.Token { doc: carrel_core.Span { start: at, end: token.doc.end }, kind: token.kind })
                 break
             }
             let line = lines[next].doc
             if line.start > at {
-                out.push(Token { doc: carrel_core.Span { start: at, end: line.start }, kind: token.kind })
+                out.push(carrel_core.highlight.Token { doc: carrel_core.Span { start: at, end: line.start }, kind: token.kind })
             }
             at = line.end
             next += 1
@@ -187,15 +168,15 @@ priv fn reclassified(tokens: [Token], lines: [Token]) -> Vec<Token> {
 /// The tokens a highlighter made of a diff block, with the words that changed
 /// between a removed run and the added run under it picked out. `text` is the
 /// block, starting at `base` in the display text; `tokens` are sorted.
-pub fn emphasize(text: str, base: u32, tokens: [Token]) -> Vec<Token> {
+pub fn emphasize(text: str, base: u32, tokens: [carrel_core.highlight.Token]) -> Vec<carrel_core.highlight.Token> {
     let sided = sides(text, base)
     let changed = changed_words(text, sided.lines)
-    let out: Vec<Token> = []
+    let out: Vec<carrel_core.highlight.Token> = []
     let first: u64 = 0
     for token in reclassified(tokens, sided.misread) {
         let at = token.doc.start
         while first < changed.len() && base + changed[first].end.to_u32() <= at { first += 1 }
-        let kind: TokenKind = match token.kind {
+        let kind: carrel_core.highlight.TokenKind = match token.kind {
             .Inserted => .InsertedWord,
             .Deleted => .DeletedWord,
             _ => token.kind,
@@ -205,12 +186,12 @@ pub fn emphasize(text: str, base: u32, tokens: [Token]) -> Vec<Token> {
             if from >= token.doc.end { break }
             let start = std.num.max(from, at)
             let end = std.num.min(base + changed[j].end.to_u32(), token.doc.end)
-            if start > at { out.push(Token { doc: carrel_core.Span { start: at, end: start }, kind: token.kind }) }
-            if start < end { out.push(Token { doc: carrel_core.Span { start: start, end: end }, kind: kind }) }
+            if start > at { out.push(carrel_core.highlight.Token { doc: carrel_core.Span { start: at, end: start }, kind: token.kind }) }
+            if start < end { out.push(carrel_core.highlight.Token { doc: carrel_core.Span { start: start, end: end }, kind: kind }) }
             at = end
         }
         if at < token.doc.end {
-            out.push(Token { doc: carrel_core.Span { start: at, end: token.doc.end }, kind: token.kind })
+            out.push(carrel_core.highlight.Token { doc: carrel_core.Span { start: at, end: token.doc.end }, kind: token.kind })
         }
     }
     out

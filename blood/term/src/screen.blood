@@ -1,0 +1,78 @@
+/// A frame at a time: paint cells, get bytes. Nothing here reads or writes a
+/// terminal, so a test paints and looks at `Screen.shown`.
+namespace term
+
+/// What a terminal shows and what it is to show next.
+pub struct Screen {
+    /// The frame being painted: empty after `begin`.
+    pub frame: Buffer,
+    priv last: Buffer,
+    /// The links the terminal holds. `None` once it was cleared.
+    priv held: Option<Vec<Link>>,
+}
+
+pub fn Screen.new(cols: u16, rows: u16) -> Screen {
+    let area = Rect.new(0, 0, cols, rows)
+    Screen { frame: Buffer.empty(area), last: Buffer.empty(area), held: .None }
+}
+
+/// The cells of the last finished frame.
+pub fn Screen.shown(s: view Screen) -> view Buffer from { s } { s.last }
+
+/// Clear the terminal, so that the next frame sends every cell.
+pub fn Screen.clear(mut s: Screen, mut o: std.bytes.Bytes) {
+    o.push_str(CLEAR)
+    s.last.reset()
+    s.held = .None
+}
+
+/// Start a frame for a terminal of this size. All until the end of `finish`
+/// is one synchronized update.
+///
+/// Bracketed paste is asked for with every frame, so pasted text is told from
+/// typed even after another program has turned it off.
+pub fn Screen.begin(mut s: Screen, cols: u16, rows: u16, mut o: std.bytes.Bytes) {
+    o.push_str(SYNC_ON)
+    o.push_str(PASTE_ON)
+    s.fit(cols, rows, mut o)
+}
+
+/// Take on a new size, clearing the terminal; nothing if it is the old one.
+pub fn Screen.fit(mut s: Screen, cols: u16, rows: u16, mut o: std.bytes.Bytes) {
+    let was = s.last.area
+    if was.width == cols && was.height == rows { return }
+    // Twice when it got narrower, as ratatui does.
+    if cols < was.width { o.push_str(CLEAR) }
+    o.push_str(CLEAR)
+    let area = Rect.new(0, 0, cols, rows)
+    s.frame = Buffer.empty(area)
+    s.last = Buffer.empty(area)
+    s.held = .None
+}
+
+/// End the frame: the bytes that show it. `links` are settled already, and
+/// sent only when they are not the ones the terminal holds: a link's record
+/// has its cells' text and look, so an equal list means untouched cells.
+pub fn Screen.finish(mut s: Screen, links: [Link], mut o: std.bytes.Bytes) {
+    declare_wide_cells(mut s.frame)
+    push_diff(mut o, s.last, s.frame)
+    o.push_str(CURSOR_OFF)
+    let same = if s.held is .Some(h) { same_links(h, links) } else { false }
+    if !same {
+        push_links(mut o, links)
+        let now: Vec<Link> = []
+        for l in links { now.push(l.clone()) }
+        s.held = .Some(now)
+    }
+    o.push_str(SYNC_OFF)
+    std.mem.swap(mut s.last, mut s.frame)
+    s.frame.reset()
+}
+
+priv fn same_links(a: [Link], b: [Link]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}

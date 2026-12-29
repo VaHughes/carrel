@@ -1,0 +1,243 @@
+// What a terminal shows after the bytes, against what the cells say it should:
+// a small terminal with the widths real ones have, an emoji with U+FE0F two
+// columns wide. ratatui's own test backend cannot see a row that drifts,
+// because it is handed cells and not bytes.
+namespace term
+
+priv struct Shown { symbol: str, style: Style }
+
+priv struct Vt { cols: u64, rows: u64, cells: Vec<Shown>, x: u64, y: u64, pen: Style, cursor: bool, url: str, linked: u64 }
+
+priv fn vt(cols: u16, rows: u16) -> Vt {
+    let cells: Vec<Shown> = []
+    for _ in 0..cols.to_u64() * rows.to_u64() { cells.push(Shown { symbol: " ", style: bare() }) }
+    Vt { cols: cols.to_u64(), rows: rows.to_u64(), cells: cells, x: 0, y: 0, pen: bare(), cursor: true, url: "", linked: 0 }
+}
+
+priv fn bare() -> Style { Style { fg: .Some(.Reset), bg: .Some(.Reset), underline_color: .Some(.Reset) } }
+
+priv fn vt_print(mut t: Vt, symbol: view str) {
+    let w = std.num.max(carrel_core.layout.display_width(symbol).to_u64(), 1)
+    // A row does not wrap: the last column is written over.
+    t.x = std.num.min(t.x, t.cols - w)
+    let at = t.y * t.cols + t.x
+    t.cells[at] = Shown { symbol: symbol.to_owned(), style: t.pen }
+    // Printed over half of a wide character, the other half goes.
+    for i in 1..w { t.cells[at + i] = Shown { symbol: "", style: t.pen } }
+    if at + w < t.cells.len() && t.cells[at + w].symbol == "" { t.cells[at + w] = Shown { symbol: " ", style: bare() } }
+    t.x += w
+    if t.url != "" { t.linked += w }
+}
+
+priv fn vt_color(p: [u64], mut i: u64) -> Color {
+    if p[i + 1] == 5 {
+        i += 2
+        return .Indexed(p[i].to_u8())
+    }
+    i += 4
+    rgb(p[i - 2].to_u8(), p[i - 1].to_u8(), p[i].to_u8())
+}
+
+priv fn vt_sgr(mut t: Vt, p: [u64]) {
+    let i: u64 = 0
+    let keep = t.pen.add_modifier
+    while i < p.len {
+        let n = p[i]
+        if n == 0 {
+            t.pen = bare()
+            keep = PLAIN
+        } else if n == 38 { t.pen.fg = .Some(vt_color(p, mut i)) }
+        else if n == 48 { t.pen.bg = .Some(vt_color(p, mut i)) }
+        else if n == 58 { t.pen.underline_color = .Some(vt_color(p, mut i)) }
+        else if n == 39 { t.pen.fg = .Some(.Reset) }
+        else if n == 49 { t.pen.bg = .Some(.Reset) }
+        else if n == 59 { t.pen.underline_color = .Some(.Reset) }
+        else {
+            let on = [PLAIN, BOLD, DIM, ITALIC, UNDERLINED, SLOW_BLINK, RAPID_BLINK, REVERSED, HIDDEN, CROSSED_OUT]
+            if n < 10 { keep = keep.union(on[n]) }
+            else if n >= 90 || (n >= 30 && n < 48) {
+                let c: Color = .Indexed((n % 10 + if n >= 90 { 8 } else { 0 }).to_u8())
+                if n / 10 % 2 == 1 { t.pen.fg = .Some(c) } else { t.pen.bg = .Some(c) }
+            }
+            else if n == 22 { keep = keep.without(BOLD.union(DIM)) }
+            else { keep = keep.without(on[n - 20]) }
+        }
+        i += 1
+    }
+    t.pen.add_modifier = keep
+}
+
+priv fn vt_feed(mut t: Vt, bytes: str) {
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes.byte(i) != 0x1B {
+            let end = carrel_core.grapheme.next(bytes, i)
+            vt_print(mut t, bytes[i..end])
+            i = end
+            continue
+        }
+        let from = i + 2
+        i = from
+        if bytes.byte(from - 1) == ']' {
+            while bytes.byte(i) != 0x1B { i += 1 }
+            t.url = bytes[from + 3..i].clone()
+            i += 2
+            continue
+        }
+        let p: Vec<u64> = [0]
+        while bytes.byte(i) < 0x40 {
+            let c = bytes.byte(i)
+            let last = p.len() - 1
+            if c == ';' { p.push(0) } else if c != '?' { p[last] = p[last] * 10 + (c - '0').to_u64() }
+            i += 1
+        }
+        match bytes.byte(i) {
+            'H' => {
+                t.y = p[0] - 1
+                t.x = p[1] - 1
+                assert t.x < t.cols && t.y < t.rows
+            }
+            'm' => vt_sgr(mut t, p.view_of())
+            'J' => {
+                for c in 0..t.cells.len() { t.cells[c] = Shown { symbol: " ", style: bare() } }
+            }
+            'l' => { if p[0] == 25 { t.cursor = false } }
+            _ => {}
+        }
+        i += 1
+    }
+}
+
+/// Named colors come back as indexed ones.
+priv fn as_sent(c: Color) -> Color {
+    if c == .Reset || c is .Rgb { .. } || c is .Indexed(_) { c } else { .Indexed(named(c)) }
+}
+
+/// How many cells the terminal shows otherwise than the buffer says.
+priv fn wrong_cells(t: Vt, b: Buffer) -> u64 {
+    let wrong: u64 = 0
+    for y in 0..b.area.height {
+        let x: u16 = 0
+        while x < b.area.width {
+            let .Some(i) = cell_index(b, x, y) else { return std.u64.MAX }
+            let want = Style {
+                fg: .Some(as_sent(b.cells[i].fg)), bg: .Some(as_sent(b.cells[i].bg)),
+                underline_color: .Some(as_sent(b.cells[i].underline_color)), add_modifier: b.cells[i].modifier,
+            }
+            if t.cells[i].symbol != b.cells[i].symbol || t.cells[i].style != want { wrong += 1 }
+            x += std.num.max(carrel_core.layout.display_width(b.cells[i].symbol), 1)
+        }
+    }
+    wrong
+}
+
+priv fn roll(mut seed: u64, n: u64) -> u64 {
+    seed = seed ^ seed << 13
+    seed = seed ^ seed >> 7
+    seed = seed ^ seed << 17
+    seed % n
+}
+
+/// No blinking: ratatui turns off both kinds to turn off one.
+priv fn random_style(mut seed: u64) -> Style {
+    let s = Style.new()
+    let colors = [Color.Red, .White, .Reset, .Indexed(200), rgb(1, 2, 3), rgb(255, 254, 0)]
+    if roll(mut seed, 2) == 0 { s = s.fg(colors[roll(mut seed, 6)]) }
+    if roll(mut seed, 3) == 0 { s = s.bg(colors[roll(mut seed, 6)]) }
+    if roll(mut seed, 2) == 0 { s = s.add(Modifier { bits: roll(mut seed, 512).to_u16() }.without(SLOW_BLINK.union(RAPID_BLINK))) }
+    s
+}
+
+/// A row of words from edge to edge.
+priv fn paint_row(mut b: Buffer, y: u16, mut seed: u64) {
+    let words = [
+        "word", "automated", " ", "日本語", "⚠\u{FE0F}", "❤\u{FE0F} ", "e\u{301}", "👍🏽", "👨\u{200D}👩\u{200D}👧", "🇯🇵 ", "1\u{FE0F}\u{20E3}", "│", "    ",
+    ]
+    let x: u16 = 0
+    while x < b.area.width {
+        let next = b.set_string(x, y, words[roll(mut seed, words.len)], 200, random_style(mut seed)).x
+        // What does not fit leaves a hole at the edge.
+        if next == x { break }
+        x = next
+    }
+}
+
+test "a terminal fed the bytes shows the cells, frame after frame" {
+    let seed: u64 = 88172645463325252
+    let screen = Screen.new(40, 8)
+    let t = vt(40, 8)
+    let frames: u64 = 0
+    let rows: Vec<u64> = []
+    for _ in 0..8 { rows.push(roll(mut seed, 1 << 40) + 1) }
+    let size = Size { cols: 40, rows: 8 }
+    for n in 0..400u64 {
+        let out = std.bytes.Bytes.new()
+        if n % 40 == 39 {
+            size = Size { cols: (20 + roll(mut seed, 60)).to_u16(), rows: 8 }
+            t = vt(size.cols, size.rows)
+        }
+        screen.begin(size.cols, size.rows, mut out)
+        // A scroll, a few new rows, or the same again.
+        let k = roll(mut seed, 4)
+        if k < 2 {
+            for i in 1..8u64 { rows[i - 1] = rows[i] }
+            rows[7] = roll(mut seed, 1 << 40) + 1
+        } else if k == 2 { rows[roll(mut seed, 8)] = roll(mut seed, 1 << 40) + 1 }
+        for y in 0..8u16 {
+            let row = rows[y.to_u64()]
+            paint_row(mut screen.frame, y, mut row)
+        }
+        screen.finish([], mut out)
+        vt_feed(mut t, out.to_str()?)
+        assert wrong_cells(t, screen.shown()) == 0
+        frames += 1
+    }
+    assert frames == 400
+}
+
+/// Cells shown wrong when an emoji goes over a full row.
+priv fn drifted(declared: bool) -> u64 {
+    let row = Rect.new(0, 0, 40, 1)
+    let before = Buffer.empty(row)
+    let _ = before.set_string(0, 0, std.text.repeat("x", 40), 40, Style.new())
+    let after = Buffer.empty(row)
+    let _ = after.set_string(0, 0, "⚠\u{FE0F} automated fetch", 40, Style.new())
+    if declared { declare_wide_cells(mut after) }
+    let t = vt(40, 1)
+    let o = std.bytes.Bytes.new()
+    push_diff(mut o, Buffer.empty(row), before)
+    push_diff(mut o, before, after)
+    vt_feed(mut t, o.to_str() ?? "")
+    wrong_cells(t, after)
+}
+
+test "an emoji whose width is declared shifts nothing, and undeclared it does" {
+    assert drifted(true) == 0
+    assert drifted(false) > 0
+}
+
+test "a link is painted again as the cells it covers" {
+    let screen = Screen.new(20, 3)
+    let t = vt(20, 3)
+    let o = std.bytes.Bytes.new()
+    screen.begin(20, 3, mut o)
+    screen.frame.set_string(2, 1, "see 日本 ⚠\u{FE0F} here", 20, Style.new().fg(.LightBlue))
+    screen.frame.set_style(Rect.new(6, 1, 2, 1), Style.new().add(BOLD.union(UNDERLINED)))
+    let links: Vec<Link> = []
+    settle_link(screen.frame, Link.new(6, 1, 7, "https://example.org/"), mut links)
+    // The bold half and the plain one.
+    assert links.len() == 2
+    assert links[0].text == "日"
+    assert links[1].text == "本 ⚠\u{FE0F}"
+    screen.finish(links.view_of(), mut o)
+    vt_feed(mut t, o.to_str()?)
+    assert t.linked == 7
+    assert t.url == ""
+    assert !t.cursor
+    let wrong: u64 = 0
+    for x in 0..20u64 {
+        if x == 6 || x == 8 || x == 11 { continue }
+        if t.cells[20 + x].symbol != screen.shown().symbol(x.to_u16(), 1) && t.cells[20 + x].symbol != "" { wrong += 1 }
+    }
+    assert wrong == 0
+}

@@ -89,6 +89,77 @@ Blood is pre-alpha. This port is written against 0.0.25.
   changes to the state do not meet.
 - `Map` is not seeded, so an author can pick keys that collide. Use
   `std.BTreeMap` for keys that come from a document.
+- `try f() is .Ok(_)` does not parse: write `let .Ok(x) = try f() else {..}`, a
+  `match`, or `(try f()).is_ok()`. `try` holds one failure type only.
+- Only `main`, a test, or a package with an `ffi:` entry can `provide` a C
+  service. A library names what it needs in a `pub bundle` and offers a
+  `pub layer`; a program using that layer needs `ffi: Ffi { symbols: [] }` and
+  `allow_ffi: true` on the dependency.
+- `std.sys.Env` cannot be read on another thread: read it before spawning.
+  `std.sys.Thread` is linear and cannot be detached: every one is joined.
+- `Vec.pop`, `insert` and `remove` fail with `NotFound`; they give no `Option`.
+- A `const` array of `str` pairs is refused: use a function returning a `Vec`.
+  A tuple literal of numbers needs its type written out.
+- A local named like a namespace (`path`) hides it.
+- `std.sys.Env.arg(0)` is the first argument, not the program.
+- Lint `sleep_in_test` cannot be silenced. Two lock tests in `state` really
+  sleep, to show that a save waits: those two warnings are the only ones allowed.
+- `blood pkg fetch` once per checkout, for `verify`, which only tests use.
+- A path dependency must be a member of a workspace at a common ancestor.
+- There is no `use`: write full names (`std.bytes.Bytes`).
+- A struct update goes last: `Style { fg: x, ..s }`.
+- `.None` and `[]` in one branch of an `if` do not take their type from the
+  other: annotate the `let`, and build the array as a `Vec`.
+- Wrapping arithmetic is `a.wrapping_mul(b)` or `@overflow(wrap)` on the
+  function; there is no `*%`.
+- `Bytes` has `push_str`, `push_byte` and `push_bytes`, but no `push`.
+- A test takes no `fails` clause, and `?` works in it anyway. There is no
+  `panic`: `assert`, then `??` with a stand-in.
+- Do not derive `Clone`; plain types have it. `Copy` over 64 bytes is a lint.
+- `"$k"` on an enum prints `Key.Esc`, type and all.
+- A `linear struct` must be consumed on every path out, `?` included; take it
+  apart with `let S { a, b, .. } = move s`.
+- `std.sys.Signal` has no `WINCH`: poll the size.
+- A trap skips `defer`. `std.os.ExitCleanup` is what puts the terminal back on
+  a trap, a crash or a signal. The library asks `needs { std.os.ExitCleanup }`,
+  and the **program's own package must say `ffi: Ffi {}`**.
+- `ExitCleanup` handles SIGQUIT by dying of it, which leaves a core file, so
+  `term` takes that signal through `std.sys.Signals`.
+- `priv fn T.f` cannot be called from another file of the namespace, though a
+  free `priv fn` can.
+- Returning a `const` byte array from the arms of a `match` is refused as
+  `view_escapes`. Pass each to a function that returns something owned.
+- A helper that returns a slice of its parameter's field is refused too: slice
+  where it is used.
+- `.Some(x)` in one branch of an `if` has no type to go by: `Option.Some(x)`.
+- A search loop is `let x = for .. { if .. { break true } } else { false }`.
+- Regexes over text a document supplies: `regex`'s `pcre` and a port of
+  fancy-regex do not agree on nested classes, `&&`, or where to give up.
+- `blood test NAME` runs what matches; with no name it runs the workspace. A
+  case stops at 30 s of wall time, which a busy machine can use up.
+
+## Shared state (`state/`)
+
+- Both builds share a user's files. After changing `state/`, regenerate nothing
+  by hand: `files_golden`, `ignore_golden` and `literal_golden` tests hold what
+  Rust answered.
+- Paths are bytes. Files go through `std.os.Libc` and three C calls of our own
+  (`realpath`, `readlink`, `getpid`), because `std.sys.Fs` takes some paths as
+  text and has neither the lock's flags nor a non-blocking open.
+- The `walk` package was not used: `ignore.blood` ports the rules of the Rust
+  crates `ignore` and `globset`.
+- Left out on purpose: the loaders of single config keys (`load_all_in` has
+  them all), and `save_theme(name)` and `save_cache(root)`, which write to the
+  real folders without the caller naming one.
+- A walk on another thread (`scan.Walking`) must be ended, and ending waits for
+  the folder being read. Rust drops the receiver and does not wait.
+- The user's global git ignore file applies, as it does in the Rust, whose
+  comment in `scan.rs` says otherwise. Taking it out means `gitglobal.blood`.
+- A FIFO named `.gitignore` hangs the Rust walk; here it is passed over.
+- One known difference: a bad rule in an ignore file above the root counts as
+  one unreadable entry in Rust and as none here. The files found are the same.
+- Letter case follows Unicode 17.0, as Rust 1.97 has it, not Blood's 18.0. When
+  the Rust side moves on, change `cased.blood` with it.
 
 - A method that returns part of its argument says so: `-> [T] from { doc }`.
 - `partition_point` is on slices: `v[..].partition_point({ x => .. })`.
@@ -119,6 +190,97 @@ Blood is pre-alpha. This port is written against 0.0.25.
   The Rust finds nothing for a needle whose pattern compiles past 10 MiB.
 - `document`: a character new in Unicode 18.0 is a letter in a tag, in an
   anchor and beside a bare URL. These are the 12,833 named above.
+- `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
+  program, so a parent sees the signal. The Rust catches them and exits with
+  128 + n. A shell shows the same number for both.
+- `term`: leaving always ends a synchronized update (`?2026l`). The Rust sends
+  that on signals only; a terminal ignores it when none is open.
+- `term`: the size is asked for every 50 ms, for want of SIGWINCH.
+- `term`: 20 capitals new in Unicode 18.0 carry SHIFT when typed.
+- `term`: focus reports, lock states and the terminal's answers to queries are
+  dropped by the decoder. crossterm reports them, and carrel ignores them.
+- `term`: `NO_COLOR` does not change the bytes of a color. crossterm writes
+  `ESC [ ; m` then, which resets every attribute, but carrel's monochrome
+  styles have no color to send.
+- `term`: a wide character hanging over the end of the last row is skipped
+  where ratatui's diff panics.
+- `carrel.theme`: the palette in use is a value, `Theme`, and not three
+  globals. The event loop owns it and lends it to the painter.
+- `grammar_engine`: an expression that will not compile never matches, and a
+  grammar error leaves the line plain. syntect panics on the first. Neither came up
+  with the bundled grammars in some 880,000 lines of comparison.
+- `grammar_engine`: refuses named groups, conditionals, `\K`, `\G`, `\Z`,
+  subroutine calls and case-insensitive back-references. No bundled grammar has
+  them; a new one might.
+
+## The terminal layer
+
+`term` is our own, a port of the parts of ratatui 0.30.2 and crossterm 0.29.0
+that carrel uses. Nothing at hand had the behavior:
+
+| | Blood's `terminal` and `tui` | `batatui` 0.1.1 | `term` |
+|---|---|---|---|
+| Widths | `ui.tokens` and `std.text`: 1,222 characters differ | `std.text` | `core`'s |
+| Diff | its own encoder and scroll bands | ratatui's, without `Skip` and `ForcedWidth` | ratatui's |
+| Emoji width can be forced | no | no | yes |
+| Mode 2026, OSC 8 after the draw | its own scheme | no | as in the Rust |
+| Key modifiers | another model, kitty probe | none | crossterm's |
+| UTF-8 split between reads | yes | broken | yes |
+| Keys from `/dev/tty`, put back on signals | yes, handed the descriptor | no | yes |
+| Asks for | `.Env`, 27 C symbols | `ffi` | no capability, no `ffi` |
+| Stability | pre-alpha, changes often | a week old, for Blood 0.0.19 | ours |
+
+- `Screen` is the double buffer: `begin`, paint into `frame`, `finish`. It
+  only makes bytes, so tests read `screen.shown()` and need no terminal, as
+  with `TestBackend`.
+- `Decoder` turns bytes into events, whatever the reads were cut into.
+- `Session` holds the terminal. `wait` says `Events`, `Resumed` (clear the
+  `Screen` and paint again) or `Leave(status)`.
+- A resume after Ctrl-Z comes from `std.os.term_exit_take_resumed`, which
+  remembers it. `Poller.was_interrupted` missed it in 4 runs of 9 on a busy
+  machine, and the screen stayed blank.
+
+`carrel/tools/oracle/run.sh WORK` compares it, the math art and the themes with
+the Rust, and `golden.py WORK` rewrites the golden tests. `term/tools/smoke/run.sh
+WORK` runs a small program on a real pseudo-terminal and checks that every way
+out gives the terminal back.
+
+## The terminal app, waiting for `document`
+
+- `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
+  reads it with `carrel_state`'s `read_regular`.
+- `math_art`, `omarchy` and `trim` must not name `term`, which is rule 6 of
+  docs/ARCHITECTURE.md. Nothing checks that yet: `check-discipline.sh` reads
+  only the Rust.
+- `theme_switching.rs`: its three looks at a drawn frame need `App` and
+  `render`. The rest is ported. `tests/math.rs` needs `App` as well.
+
+## The grammar engine (`grammars/`)
+
+- The program owns one `Highlighter` and lends it. `Highlighter.new()` unpacks
+  only names and extensions. A language is unpacked when a block first asks for
+  it, and an expression is compiled when it is first tried. Keep the value for
+  the life of the program: a new one starts cold.
+- `regex`, the Blood package, was tried on every expression in the grammars
+  (3,639, over 76,419 searches). Its `pcre` refuses 18 that syntect uses and
+  answers some searches differently for 41 more, with `\h`, `\H`, `\<` and `\>`
+  respelled. Its `pike` has no look-around and refuses 1,150. So `regex_*.blood`
+  port fancy-regex, with a matcher of their own under it.
+- The backtrack limit is fancy-regex's 1,000,000, counted as it counts. The
+  quick path skips places that cannot match and charges them at their worst; a
+  search whose estimate passes the limit runs again, counting exactly. A change
+  to the matcher must keep that estimate no lower than the true count.
+- Parts without look-around or back-references run on the easy matcher, which
+  remembers its failed states after 4,096 steps and so stays linear.
+- syntect's oddities are kept, not Sublime's documented behavior. Read
+  `state.blood` before "fixing" one.
+- `src/data.blood` comes from `tools/convert.py`, which reads syntect's packdump
+  and regex-syntax's tables; `--check` says whether it is current. Licenses are
+  in `NOTICES`, which has to ship with the binary.
+- The golden tests hold a small text and a random walk of the grammar for each
+  language, with syntect's answers. They were recorded with a dumper that is not
+  in the repo: it prints `ParseState::parse_line`'s operations, `highlight`'s
+  tokens and fancy-regex's groups.
 
 ## Ledger
 
@@ -133,31 +295,36 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `core/layout/mod.rs` | `core/src/layout_{width,wrap,blocks}.blood` | done, all tests |
 | `document.rs`: `meta_split` | `core/src/meta.blood` | done, its test too |
 | `core/hyphen` | `hyphen/`, `core/src/document_language.blood` | done, all tests |
-| `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | done, all tests; the word tests wait for `highlight` to give the tokens |
+| `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | done, all tests |
 | `core/math.rs`, `pulldown-latex` | `latex/src/*.blood` | done, all tests |
-| `core/document.rs` | `core/src/document*.blood`, `text.blood` | done, all tests but two that need tokens |
+| `core/document.rs` | `core/src/document*.blood`, `text.blood` | done, all tests |
 | `core/search.rs`, `regex` | `core/src/search.blood`, package `regex` | done, all tests |
 | `core/html.rs`, `source_filter.rs` | | to do; needs only what is here |
-| `core/highlight.rs` (syntect) | | to do; `syntax` covers ten languages |
-| `carrel-state` | | to do |
-| `carrel` (terminal) | | to do |
+| `core/highlight.rs` | `core/src/highlight.blood` | done, all tests |
+| `syntect` 5.3.0 (parsing), `fancy-regex` 0.16.2 | `grammars/` | done for the 75 bundled languages; see "The grammar engine" |
+| `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
+| `carrel-state`: state, marginalia, wiki, scan, links | `state/` | done but for what takes a `Document`: `block_hash`, `Place::of/kept/resolve`, `found`, titles, fragments, backlinks |
+| `carrel-state`: grep, tags | | needs `document` |
+| `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
+| `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
+| `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |
+| `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
+| `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
 | `carrel-gtk` | | to do |
 | packaging, CI | | to do |
 
-## The document, and what waits for `highlight`
+## The document (`core/src/document*.blood`)
 
-`Document` holds no tokens, where the Rust caches them inside it. The seam is a
-cache the program owns and lends, as `hyphen.Hyphenators` is: `Tokens.new()`,
-and `get(mut tokens, doc, block)`, which highlights a block at its first paint.
-Drop it with the document it was filled from. `Token` and `TokenKind` in
-`diff_words.blood` are `highlight.rs`'s; that port should take them over.
-
-Waiting for it: `a_tagged_code_block_carries_semantic_tokens` and
-`an_untagged_code_block_stays_plain` in `document.rs`, and the `diff_words`
-tests, which run on syntect's recorded tokens (`diff_tokens_tests.blood`).
-
-`tag_pass_cost`, a measurement the Rust ignores by default, is not ported.
+- `Document.parse(src)` gives a value of plain fields with nothing cached in it.
+  What the Rust keeps inside for speed, the program owns and lends:
+  `Highlighter` and `Hyphenators` for its life, and a `Tokens` for each document
+  open, which highlights a block at its first paint. A new document takes a new
+  `Tokens`.
+- `document_events` goes over the parser's events with no catch-all arm, there
+  or in `opening` and `closing` of `diff_settle.blood`: a new kind must be placed.
+- `cmark` and `latex` own what they parse; only `document_events` asks them.
+- `tag_pass_cost`, a measurement the Rust ignores by default, is not ported.
 
 `core/tools/layout-oracle/run.sh WORK` compares the text layer with the Rust,
 and `golden.py WORK` rewrites its golden tests.

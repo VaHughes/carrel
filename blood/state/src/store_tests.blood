@@ -1,0 +1,259 @@
+namespace carrel_state.store
+
+priv fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
+
+test "abandoned temporary files are preserved" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let old = at(dir, ".positions.${carrel_state.Native.getpid()}.0.tmp")
+            carrel_state.put(old, "saved elsewhere")?
+            let made = create_sibling(at(dir, "positions"), .Some(0o600), 0)?
+            let Sibling { path, fd } = move made
+            carrel_state.close(move fd)
+            assert path != old
+            assert carrel_state.text(old)? == "saved elsewhere"
+            assert carrel_state.mode_of(path)? & 0o077 == 0
+        }?
+    }
+}
+
+test "a rewrite through a link keeps the link and the mode" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let target = at(dir, "dots/config")
+            carrel_state.make_dirs(at(dir, "dots"))?
+            carrel_state.put(target, "theme = paper\n")?
+            carrel_state.chmod(target, 0o600)?
+            let link = at(dir, "config")
+            carrel_state.link(target, link)?
+            write_atomic(link, "theme = dusk\n")?
+            assert carrel_state.kind_of(link)? is .Symlink
+            assert carrel_state.text(target)? == "theme = dusk\n"
+            assert carrel_state.mode_of(target)? == 0o600
+        }?
+    }
+}
+
+test "a new config follows the umask and a new state file does not" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let plain = carrel_state.open(at(dir, "plain"), std.os.O_WRONLY | std.os.O_CREAT, 0o666)?
+            carrel_state.close(move plain)
+            write_atomic(at(dir, "config"), "x\n")?
+            write_private(at(dir, "positions"), "x\n")?
+            assert carrel_state.mode_of(at(dir, "config"))? == carrel_state.mode_of(at(dir, "plain"))?
+            assert carrel_state.mode_of(at(dir, "positions"))? == 0o600
+        }?
+    }
+}
+
+@timeout(ms: 5000)
+test "a fifo target is refused without blocking" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let fifo = at(dir, "config")
+            carrel_state.make_fifo(fifo)?
+            assert carrel_state.failed(try write_atomic(fifo, "theme = dusk\n")) == Option.Some(carrel_state.Kind.InvalidInput)
+            assert carrel_state.kind_of(fifo)? is .Other
+        }?
+    }
+}
+
+test "only a regular file is opened for reading" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "plain")
+            carrel_state.put(file, "text")?
+            assert read_regular(file)? == carrel_state.bytes("text")
+            let r = open_regular(file)?
+            let len = r.len
+            r.close()
+            assert len == 4
+            assert carrel_state.failed(try read_regular(dir)) == Option.Some(carrel_state.Kind.IsADirectory)
+            assert carrel_state.failed(try read_regular("/dev/zero")) == Option.Some(carrel_state.Kind.InvalidInput)
+            assert carrel_state.failed(try read_regular(at(dir, "absent"))) == Option.Some(carrel_state.Kind.NotFound)
+        }?
+    }
+}
+
+/// Give the file at `path` a length without writing it.
+priv fn stretch(path: [u8], len: u64) needs { carrel_state.Disk } fails { carrel_state.Fault, std.os.Errno } {
+    let fd = carrel_state.open(path, std.os.O_WRONLY | std.os.O_CREAT, 0o644)?
+    defer carrel_state.close(move fd)
+    std.os.ftruncate(mut fd, len)?
+}
+
+test "a file claiming an absurd length is refused, not allocated" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let huge = at(dir, "positions")
+            stretch(huge, 1 << 42)?
+            assert carrel_state.failed(try read_regular(huge)) == Option.Some(carrel_state.Kind.InvalidData)
+            stretch(huge, MAX_STATE_BYTES + 1)?
+            assert carrel_state.failed(try read_regular(huge)) == Option.Some(carrel_state.Kind.InvalidData)
+            stretch(huge, 1 << 42)?
+            assert (try carrel_state.state.save_position_in(dir, "/tmp/a.md", .None, 0, 0)).is_err()
+            assert carrel_state.stat(huge)?.len == 1 << 42
+        }?
+    }
+}
+
+@timeout(ms: 60000)
+test "a file at the limit is read whole" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            stretch(at(dir, "positions"), MAX_STATE_BYTES)?
+            assert read_regular(at(dir, "positions"))?.len() == MAX_STATE_BYTES
+        }?
+    }
+}
+
+@timeout(ms: 5000)
+test "a file carrel will not read is reported and a missing one is not" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            assert unreadable(at(dir, "absent")) is .None
+            let fine = at(dir, "config")
+            carrel_state.put(fine, "theme = nord\n")?
+            assert unreadable(fine) is .None
+            stretch(at(dir, "huge"), MAX_STATE_BYTES + 1)?
+            let why = unreadable(at(dir, "huge"))
+            assert why == (try read_regular(at(dir, "huge"))).err()
+            assert why is .Some(e) && e.text.contains("too large")
+            assert unreadable(dir) is .Some(_)
+            carrel_state.make_fifo(at(dir, "fifo"))?
+            assert unreadable(at(dir, "fifo")) is .Some(_)
+            // And a setting is not saved over a config that was not read.
+            carrel_state.rename(at(dir, "huge"), fine)?
+            assert (try carrel_state.config.save_theme_in(dir, "dusk")).is_err()
+            assert carrel_state.stat(fine)?.len == MAX_STATE_BYTES + 1
+        }?
+    }
+}
+
+test "a read-only file is refused and left as it was" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "config")
+            carrel_state.put(file, "theme = paper\n")?
+            carrel_state.chmod(file, 0o444)?
+            match try carrel_state.open(file, std.os.O_WRONLY, 0) {
+                // Running as root: permissions cannot stop a write.
+                .Ok(fd) => {
+                    carrel_state.close(move fd)
+                    return
+                },
+                .Err(_) => (),
+            }
+            assert carrel_state.failed(try write_atomic(file, "x")) == Option.Some(carrel_state.Kind.PermissionDenied)
+            let link = at(dir, "linked")
+            carrel_state.link(file, link)?
+            assert (try write_atomic(link, "x")).is_err()
+            assert carrel_state.kind_of(link)? is .Symlink
+            assert carrel_state.text(file)? == "theme = paper\n"
+            assert carrel_state.mode_of(file)? == 0o444
+            let positions = at(dir, "positions")
+            carrel_state.put(positions, "")?
+            carrel_state.chmod(positions, 0o444)?
+            assert (try carrel_state.state.save_position_in(dir, at(dir, "a.md"), .Some(.Legacy(1)), 0, 0)).is_err()
+            assert carrel_state.text(positions)? == ""
+            // Nothing left behind but the lock file, which is meant to stay.
+            assert std.text.join(carrel_state.names(dir)?, " ") == ".lock config linked positions"
+        }?
+    }
+}
+
+test "a relative or empty base directory is ignored" {
+    let home = Option.Some(carrel_state.bytes("/home/u/.local/state"))
+    assert base_dir_from("/x/state", "/home/u", ".local/state") == Option.Some(carrel_state.bytes("/x/state"))
+    for bad in ["state", "./state", "../state", ""] {
+        assert base_dir_from(bad, "/home/u", ".local/state") == home
+    }
+    for bad in ["", "u", "."] { assert base_dir_from("state", bad, ".local/state") is .None }
+}
+
+test "merge3 keeps both sides' additions and both sides' deletions" {
+    let base = ["kept", "mine-", "theirs-", "both-"]
+    let mine = ["kept", "theirs-", "mine+", "both+"]
+    let disk = ["kept", "mine-", "theirs+", "both+"]
+    let got = merge3(base, mine, disk)
+    assert std.text.join(got, " ") == "kept mine+ both+ theirs+"
+    let none: Vec<i32> = []
+    assert merge3(none, [1i32, 2], [2i32, 3]) == [1i32, 2, 3].to_vec()
+    assert merge3([1i32, 2], [1i32, 2], [2i32, 3]) == [2i32, 3].to_vec()
+    assert merge3([1i32, 2], none, none) == none
+}
+
+test "a busy lock refuses the save after waiting" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let held = hold(dir)?
+            defer held.release()
+            let started = std.sys.Clock.now()
+            match try hold_within(dir, 60_000_000) {
+                .Ok(h) => {
+                    h.release()
+                    assert false
+                },
+                .Err(e) => {
+                    assert e.kind is .WouldBlock
+                    assert e.text == "another reader is saving; try again"
+                },
+            }
+            assert std.sys.Clock.now() - started >= 60_000_000
+        }?
+    }
+}
+
+test "a lock that is let go is waited for, not passed" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { dir =>
+            let held = hold(dir)?
+            errdefer held.release()
+            let t = carrel_state.in_thread(dir.clone()) { move d =>
+                match try hold(d) {
+                    .Ok(h) => {
+                        let got = std.sys.Clock.now()
+                        h.release()
+                        got
+                    },
+                    .Err(_) => 0,
+                }
+            }?
+            std.sys.Clock.sleep(std.time.nanos(60_000_000))
+            let let_go = std.sys.Clock.now()
+            held.release()
+            assert std.sys.Thread.join(move t) >= let_go
+        }?
+    }
+}
+
+@timeout(ms: 5000)
+test "a fifo where the lock file should be does not block a save" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            carrel_state.make_fifo(at(dir, ".lock"))?
+            let mark: carrel_state.place.Place = .Legacy(3)
+            assert (try carrel_state.state.save_marks_in(dir, "/tmp/x.md", [mark])).is_err()
+            assert carrel_state.kind_of(at(dir, ".lock"))? is .Other
+        }?
+    }
+}
+
+test "a linked lock file is refused" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            carrel_state.link(at(dir, "elsewhere"), at(dir, ".lock"))?
+            match try hold(dir) {
+                .Ok(h) => {
+                    h.release()
+                    assert false
+                },
+                .Err(e) => {
+                    assert e.text == "could not open the save lock (.lock): Too many levels of symbolic links (os error 40)"
+                },
+            }
+            assert !carrel_state.exists(at(dir, "elsewhere"))
+        }?
+    }
+}

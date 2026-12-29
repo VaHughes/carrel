@@ -1,38 +1,18 @@
-/// The tests of the Rust `highlight::diff_words`, over the tokens its syntect
-/// gives the same text, and of the word boundaries under it.
+/// The tests of the Rust `highlight::diff_words`, and of the word boundaries
+/// under it.
 namespace carrel_core.diff
 
 const BASE: u32 = 137
 
-/// `12-34`, as a range.
-priv fn range_in(s: str) -> Run {
-    let dash = s.find("-") ?? 0
-    Run { start: (try s[..dash].parse_u64()).ok() ?? 0, end: (try s[dash + 1..].parse_u64()).ok() ?? 0 }
-}
-
-/// `emphasize` over what the highlighter gives `text`, the block at `BASE`.
-priv fn emphasized(text: str, recorded: str) -> Vec<Token> {
-    let tokens: Vec<Token> = []
-    for word in recorded.split(" ") {
-        let colon = word.find(":") ?? 0
-        let kind: TokenKind = match word[..colon] {
-            "Punctuation" => .Punctuation,
-            "Inserted" => .Inserted,
-            "Deleted" => .Deleted,
-            "Meta" => .Meta,
-            _ => .Plain,
-        }
-        // Every kind the grammar gives is one of these.
-        assert kind != .Plain
-        let at = range_in(word[colon + 1..].clone())
-        tokens.push(Token { doc: carrel_core.Span { start: BASE + at.start.to_u32(), end: BASE + at.end.to_u32() }, kind: kind })
-    }
-    let out = emphasize(text, BASE, tokens)
+/// What the highlighter gives `text`, a diff block at `BASE`.
+priv fn emphasized(text: str) -> Vec<carrel_core.highlight.Token> {
+    let h = carrel_core.highlight.Highlighter.new()
+    let out = h.highlight("diff", text, BASE)
     for i in 1..out.len() { assert out[i - 1].doc.end <= out[i].doc.start }
     out
 }
 
-priv fn changes_in(text: str, tokens: [Token]) -> Vec<str> {
+priv fn changes_in(text: str, tokens: [carrel_core.highlight.Token]) -> Vec<str> {
     let out: Vec<str> = []
     for t in tokens {
         let word = text[(t.doc.start - BASE).to_u64()..(t.doc.end - BASE).to_u64()]
@@ -43,11 +23,7 @@ priv fn changes_in(text: str, tokens: [Token]) -> Vec<str> {
 }
 
 /// The changed words of `text`: `-` a deleted one, `+` an inserted one.
-priv fn changes(text: str) -> Vec<str> {
-    let recorded = recorded_tokens(text)
-    assert recorded.is_some()
-    changes_in(text, emphasized(text, recorded ?? ""))
-}
+priv fn changes(text: str) -> Vec<str> { changes_in(text, emphasized(text)) }
 
 test "emphasizes changed words and punctuation not shared prose" {
     assert changes("@@ -1 +1 @@\n-The quiet reader works.\n+The quick reader works!\n") == ["-quiet", "-.", "+quick", "+!"]
@@ -74,7 +50,7 @@ test "a hunk line that looks like a header is still compared" {
     // And it is painted as the removal it is, not as a file header.
     let line = BASE + (text.find("--- old") ?? 0).to_u32()
     let painted: u64 = 0
-    for t in emphasized(text, recorded_tokens(text) ?? "") {
+    for t in emphasized(text) {
         if t.doc.start < line + 12 && t.doc.end > line {
             painted += 1
             assert t.kind is .Deleted | .DeletedWord
@@ -88,7 +64,7 @@ test "a hunk line that looks like a header is still compared" {
 
 test "comparison budget falls back to line colors" {
     let text = "-${"old ".repeat(1100)}\n+${"new ".repeat(1100)}\n"
-    let tokens = emphasized(text, BUDGET_TOKENS)
+    let tokens = emphasized(text)
     let none: Vec<str> = []
     assert changes_in(text, tokens) == none
     let inserted = false
@@ -97,14 +73,15 @@ test "comparison budget falls back to line colors" {
 }
 
 /// From the Rust `diff` module: the grammar classifies the line, not just its
-/// sigil. (That a parsed fence reaches the highlighter waits for it.)
+/// sigil.
 test "a diff fence classifies whole lines not just the sigils" {
-    let text = "@@ -1,2 +1,2 @@\n ctx\n-gone\n+added\n"
+    let doc = carrel_core.Document.parse("```diff\n@@ -1,2 +1,2 @@\n ctx\n-gone\n+added\n```\n")
+    let h = carrel_core.highlight.Highlighter.new()
     let deleted = false
     let inserted = false
     let range = false
-    for t in emphasized(text, recorded_tokens(text) ?? "") {
-        let says = text[(t.doc.start - BASE).to_u64()..(t.doc.end - BASE).to_u64()]
+    for t in doc.tokens(mut h, carrel_core.BlockIdx { raw: 0 }) {
+        let says = carrel_core.text.cut(doc.text, t.doc)
         if (t.kind is .Deleted | .DeletedWord) && says.contains("gone") { deleted = true }
         if (t.kind is .Inserted | .InsertedWord) && says.contains("added") { inserted = true }
         if t.kind == .Meta && says.contains("1,2") { range = true }

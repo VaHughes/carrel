@@ -1,0 +1,149 @@
+NOTICES FOR grammar_engine
+==========================
+
+This package holds code ported from other projects and data taken from them.
+Every program that links it contains both.
+
+  Part                                            From                                         License
+  ----------------------------------------------  -------------------------------------------  -------
+  src/state.blood, scopes.blood, load.blood       syntect 5.3.0                                MIT
+  src/regex_parse.blood, regex_compile.blood,     fancy-regex 0.16.2                           MIT
+    regex_match.blood
+  src/classes.blood                               regex-syntax 0.8.11                          MIT
+  the Unicode tables in src/data.blood            regex-syntax 0.8.11, from Unicode 16.0.0     MIT; Unicode
+  the grammars in src/data.blood                  sublimehq/Packages at                        see below
+                                                  fa6b8629c95041bf262d4c1dab95c456a0530122,
+                                                  as compiled into syntect 5.3.0
+
+The grammars are the contexts, scopes and regular expressions of Sublime
+Text's default packages. syntect bundles them in its
+assets/default_newlines.packdump; tools/convert.py re-encodes that file, and
+changes no expression and no scope. An include that names a context which does
+not exist is dropped, as syntect skips it.
+
+syntect thanks Robin Stocker, Keith Hall and Martin Nordholts for its largest
+contributions, and TextMate 2 and defuz's sublimate for the code it began from.
+
+
+sublimehq/Packages
+------------------
+
+Its LICENSE, verbatim, which covers every grammar but the three after it:
+
+    If not otherwise specified (see below), files in this repository fall under the following license:
+    
+        Permission to copy, use, modify, sell and distribute this
+        software is granted. This software is provided "as is" without
+        express or implied warranty, and with no claim as to its
+        suitability for any purpose.
+    
+    An exception is made for files in readable text which contain their own license information, or files where an accompanying file exists (in the same directory) with a “-license” suffix added to the base-name name of the original file, and an extension of txt, html, or similar. For example “tidy” is accompanied by “tidy-license.txt”.
+
+
+C# (C#/C#.sublime-syntax) is under the MIT license below, with this notice:
+
+    Copyright (c) 2016 Sublime Text HQ Pty, @gwenzek,
+        Matthew Winter @wintermi, Adam Lickel @lickel
+    MIT license: https://opensource.org/licenses/mit-license.php
+
+YAML (YAML/YAML.sublime-syntax) is under the MIT license below, with this
+notice:
+
+    The MIT License (MIT)
+    Copyright (c) 2015 FichteFoll <fichtefoll2@googlemail.com>
+
+Rust is under the MIT license below; its Rust/LICENSE.txt has the text and
+names no copyright holder.
+
+
+MIT license
+-----------
+
+With these copyright notices, and those of C#, YAML and Rust above:
+
+    syntect:       Copyright (c) 2017 Tristan Hume, Keith Hall, Google Inc
+                   and other contributors
+    fancy-regex:   Copyright 2015 The Fancy Regex Authors.
+    regex-syntax:  Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Unicode license
+---------------
+
+regex-syntax ships this text with its tables:
+
+UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
+
+Unicode Data Files include all data files under the directories
+http://www.unicode.org/Public/, http://www.unicode.org/reports/,
+http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
+http://www.unicode.org/utility/trac/browser/.
+
+Unicode Data Files do not include PDF online code charts under the
+directory http://www.unicode.org/Public/.
+
+Software includes any source code published in the Unicode Standard
+or under the directories
+http://www.unicode.org/Public/, http://www.unicode.org/reports/,
+http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
+http://www.unicode.org/utility/trac/browser/.
+
+NOTICE TO USER: Carefully read the following legal agreement.
+BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
+DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
+YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT.
+IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
+THE DATA FILES OR SOFTWARE.
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2018 Unicode, Inc. All rights reserved.
+Distributed under the Terms of Use in http://www.unicode.org/copyright.html.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Unicode data files and any associated documentation
+(the "Data Files") or Unicode software and any associated documentation
+(the "Software") to deal in the Data Files or Software
+without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, and/or sell copies of
+the Data Files or Software, and to permit persons to whom the Data Files
+or Software are furnished to do so, provided that either
+(a) this copyright and permission notice appear with all copies
+of the Data Files or Software, or
+(b) this copyright and permission notice appear in associated
+Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
+NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
+DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder
+shall not be used in advertising or otherwise to promote the sale,
+use or other dealings in these Data Files or Software without prior
+written authorization of the copyright holder.

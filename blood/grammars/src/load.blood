@@ -1,0 +1,284 @@
+/// The embedded data: LEB128 numbers and counted strings, deflated. The
+/// format is described in `tools/convert.py`, which writes it.
+namespace grammar_engine
+
+priv struct Reader { data: Vec<u8>, at: u64 }
+
+/// `tools/convert.py --check` holds the constants to their source, so none is
+/// damaged; if one were, the first read past the end would trap.
+priv fn inflated(z: [u8]) -> Vec<u8> {
+    std.compress.deflate.inflate_zlib(z, std.compress.deflate.Options {}) ?? []
+}
+
+@inline
+priv fn read_num(mut r: Reader) -> u64 {
+    let out: u64 = 0
+    let shift: u64 = 0
+    while true {
+        let b = r.data[r.at]
+        r.at += 1
+        out |= (b & 127).to_u64() << shift
+        if b < 128 { break }
+        shift += 7
+    }
+    out
+}
+
+priv fn read_text(mut r: Reader) -> str {
+    let n = read_num(mut r)
+    let out = (try std.bytes.to_str(r.data[r.at..r.at + n])).ok() ?? ""
+    r.at += n
+    out
+}
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let b: [u8] = s
+    b.to_vec()
+}
+
+/// `numbers[at..at + len]`: scopes, or the contexts a rule goes to.
+@derive(Copy)
+priv struct List { at: u32, len: u32 }
+
+@derive(Copy, Eq)
+priv enum Move { None, Push, Set, Pop }
+
+/// One `match` of a context.
+@derive(Copy)
+priv struct Rule {
+    regex: u32,
+    /// The expression names groups of the match that entered the context.
+    refers: bool,
+    move_by: Move,
+    scopes: List,
+    /// `captures[at..at + len]`
+    captures: List,
+    to: List,
+    /// `with_prototype`: a context, or `NONE`.
+    along: u32,
+}
+
+@derive(Copy)
+priv struct Context {
+    meta: List,
+    content: List,
+    /// A context tried before this one, or `NONE`.
+    prototype: u32,
+    /// `clear_scopes`: how many, 0 for all, or `NONE`.
+    clear: u32,
+    refers: bool,
+    /// `items[at..at + len]`, each a rule, or an included context with
+    /// `INCLUDE` set.
+    items: List,
+}
+
+priv const INCLUDE: u32 = 0x80000000
+
+priv struct Language {
+    name: str,
+    extensions: Vec<str>,
+    start: u32,
+    loaded: bool,
+}
+
+priv enum Compiled { Waiting, Ready { re: Regex }, Bad }
+
+/// Every bundled grammar, each unpacked the first time it is needed and each
+/// expression compiled the first time it is tried. syntect keeps its set in a
+/// lazy static; Blood has none, so the program owns this and lends it.
+pub struct Grammars {
+    priv languages: Vec<Language>,
+    /// Which language each context is of.
+    priv owner: Vec<u32>,
+    /// Each language's first context.
+    priv first: Vec<u32>,
+    priv contexts: Vec<Context>,
+    /// Each context's rules with its includes followed, once `flat` says so.
+    priv rules_of: Vec<Vec<u32>>,
+    priv flat: Vec<bool>,
+    priv rules: Vec<Rule>,
+    priv items: Vec<u32>,
+    priv numbers: Vec<u32>,
+    priv captures: Vec<(u32, List)>,
+    priv scopes: Vec<str>,
+    priv scope_ids: Map<str, u32>,
+    priv sources: Vec<str>,
+    priv compiled: Vec<Compiled>,
+    /// Expressions with the text of earlier groups put in, newest last.
+    priv filled: Vec<(str, Compiled)>,
+    priv classes: Classes,
+    priv work: Work,
+    // What each rule last matched on the line being parsed: the line, and
+    // where in `regions` the groups are, or `NONE`.
+    priv line: u32,
+    priv tried: Vec<u32>,
+    priv found: Vec<u32>,
+    priv regions: Vec<u64>,
+}
+
+pub fn Grammars.new() -> Grammars {
+    let r = Reader { data: inflated(INDEX), at: 0 }
+    let languages: Vec<Language> = []
+    let owner: Vec<u32> = []
+    let first: Vec<u32> = []
+    for i in 0..read_num(mut r) {
+        let name = read_text(mut r)
+        let extensions: Vec<str> = []
+        for _ in 0..read_num(mut r) { extensions.push(read_text(mut r)) }
+        first.push(owner.len().to_u32())
+        for _ in 0..read_num(mut r) { owner.push(i.to_u32()) }
+        let start = read_num(mut r).to_u32()
+        languages.push(Language { name: move name, extensions: move extensions, start: start, loaded: false })
+    }
+    let none = List { at: 0, len: 0 }
+    let n = owner.len()
+    let empty = Context { meta: none, content: none, prototype: NONE, clear: NONE, refers: false, items: none }
+    let rules_of: Vec<Vec<u32>> = []
+    for _ in 0..n { rules_of.push([]) }
+    Grammars {
+        languages: move languages,
+        owner: move owner,
+        first: move first,
+        contexts: Vec.filled<Context>(n, empty),
+        rules_of: move rules_of,
+        flat: Vec.filled<bool>(n, false),
+        rules: [], items: [], numbers: [], captures: [],
+        scopes: [], scope_ids: Map.new<str, u32>(),
+        sources: [], compiled: [], filled: [],
+        classes: Classes { sets: [], named: [], folds: [] },
+        work: new_work(),
+        line: 0, tried: [], found: [], regions: [],
+    }
+}
+
+/// How many languages there are.
+pub fn Grammars.len(g: Grammars) -> u64 { g.languages.len() }
+
+/// Language `i`'s name.
+pub fn Grammars.name(g: Grammars, i: u32) -> view str { g.languages[i.to_u64()].name }
+
+/// The language a token names, by file extension and then by name, in any
+/// case. The last one wins, as in syntect.
+pub fn Grammars.by_token(g: Grammars, token: str) -> Option<u32> {
+    let i = g.languages.len()
+    while i > 0 {
+        i -= 1
+        for e in g.languages[i].extensions { if same_ascii(e, token) { return .Some(i.to_u32()) } }
+    }
+    i = g.languages.len()
+    while i > 0 {
+        i -= 1
+        if same_ascii(g.languages[i].name, token) { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+priv fn same_ascii(a: str, b: str) -> bool {
+    let x: [u8] = a
+    let y: [u8] = b
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if lower(x[i]) != lower(y[i]) { return false } }
+    true
+}
+
+priv fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b | 32 } else { b } }
+
+/// Scope `id`'s name, such as `string.quoted.double.rust`.
+pub fn Grammars.scope(g: Grammars, id: u32) -> view str { g.scopes[id.to_u64()] }
+
+/// How many scopes have been met so far. Their numbers never change.
+pub fn Grammars.scope_count(g: Grammars) -> u64 { g.scopes.len() }
+
+priv fn read_list(mut r: Reader, mut numbers: Vec<u32>, names: [u32]) -> List {
+    let at = numbers.len().to_u32()
+    let len = read_num(mut r).to_u32()
+    for _ in 0..len {
+        let n = read_num(mut r)
+        numbers.push(if names.len() > 0 { names[n] } else { n.to_u32() })
+    }
+    List { at: at, len: len }
+}
+
+/// Makes sure the language of context `c` is unpacked.
+@inline
+priv fn need(mut g: Grammars, c: u32) {
+    let i = g.owner[c.to_u64()]
+    if !g.languages[i.to_u64()].loaded { load(mut g, i) }
+}
+
+@inline(never)
+priv fn load(mut g: Grammars, language: u32) {
+    g.languages[language.to_u64()].loaded = true
+    if g.classes.sets.len() == 0 { g.classes = new_classes() }
+    let r = Reader { data: syntax_data(language.to_u64()), at: 0 }
+    let names: Vec<u32> = []
+    for _ in 0..read_num(mut r) {
+        let name = read_text(mut r)
+        let known = g.scope_ids.lookup_str(name)
+        let id = known ?? g.scopes.len().to_u32()
+        if known.is_none() {
+            g.scopes.push(name.clone())
+            g.scope_ids.insert(move name, id)
+        }
+        names.push(id)
+    }
+    let first_regex = g.sources.len().to_u32()
+    for _ in 0..read_num(mut r) {
+        g.sources.push(read_text(mut r))
+        g.compiled.push(.Waiting)
+    }
+    let c = g.first[language.to_u64()].to_u64()
+    while c < g.owner.len() && g.owner[c] == language {
+        let flags = read_num(mut r)
+        let meta = read_list(mut r, mut g.numbers, names)
+        let content = read_list(mut r, mut g.numbers, names)
+        let prototype = if flags & 2 != 0 { read_num(mut r).to_u32() } else { NONE }
+        let clear = if flags & 4 != 0 { read_num(mut r).to_u32() } else { NONE }
+        let items = List { at: g.items.len().to_u32(), len: read_num(mut r).to_u32() }
+        for _ in 0..items.len {
+            let kind = read_num(mut r)
+            if kind == 4 {
+                g.items.push(INCLUDE | read_num(mut r).to_u32())
+                continue
+            }
+            let regex = first_regex + read_num(mut r).to_u32()
+            let scopes = read_list(mut r, mut g.numbers, names)
+            let captures = List { at: g.captures.len().to_u32(), len: if kind & 16 != 0 { read_num(mut r).to_u32() } else { 0 } }
+            for _ in 0..captures.len {
+                let group = read_num(mut r).to_u32()
+                g.captures.push((group, read_list(mut r, mut g.numbers, names)))
+            }
+            let move_by: Move = match kind & 7 { 0 => .Push, 1 => .Set, 2 => .Pop, _ => .None }
+            let to = if kind & 7 < 2 { read_list(mut r, mut g.numbers, []) } else { List { at: 0, len: 0 } }
+            let along = if kind & 32 != 0 { read_num(mut r).to_u32() } else { NONE }
+            g.items.push(g.rules.len().to_u32())
+            g.rules.push(Rule { regex: regex, refers: kind & 8 != 0, move_by: move_by, scopes: scopes, captures: captures, to: to, along: along })
+            g.tried.push(0)
+            g.found.push(NONE)
+        }
+        g.contexts[c] = Context { meta: meta, content: content, prototype: prototype, clear: clear, refers: flags & 1 != 0, items: items }
+        c += 1
+    }
+}
+
+/// Follows context `c`'s includes, in order, into `rules_of[c]`.
+priv fn flatten(mut g: Grammars, c: u32) {
+    let out: Vec<u32> = []
+    let open: Vec<List> = []
+    need(mut g, c)
+    open.push(g.contexts[c.to_u64()].items)
+    while open.len() > 0 {
+        let top = open.len() - 1
+        let l = open[top]
+        if l.len == 0 { open.truncate(top); continue }
+        open[top] = List { at: l.at + 1, len: l.len - 1 }
+        let item = g.items[l.at.to_u64()]
+        if item & INCLUDE == 0 { out.push(item) } else {
+            let to = item ^ INCLUDE
+            need(mut g, to)
+            open.push(g.contexts[to.to_u64()].items)
+        }
+    }
+    g.rules_of[c.to_u64()] = out
+    g.flat[c.to_u64()] = true
+}

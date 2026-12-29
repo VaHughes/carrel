@@ -1,0 +1,490 @@
+/// Regular expressions to trees: fancy-regex 0.16.2's `parse.rs` in its
+/// Oniguruma mode, which is how syntect reads a grammar. What no bundled
+/// grammar writes is refused: named groups, conditionals, `\K`, `\G`, `\Z`,
+/// and subroutine calls.
+namespace grammar_engine
+
+@derive(Copy, Eq, Show)
+priv enum Assertion { StartText, EndText, StartLine, EndLine, Boundary, NotBoundary }
+
+@derive(Copy, Eq, Show)
+priv enum Look { Ahead, NotAhead, Behind, NotBehind }
+
+/// One node. Children stand before their parent in `Tree.nodes`; those of a
+/// `Concat` or `Alt` are `kids[at..at + len]`.
+@derive(Copy, Eq, Show)
+priv enum Node {
+    Empty,
+    Char { c: u32 },
+    /// One character of a class: `.`, `[..]`, `\w`, or a letter of any case.
+    Set { set: u32 },
+    Assert { what: Assertion },
+    Concat { at: u32, len: u32 },
+    Alt { at: u32, len: u32 },
+    Group { kid: u32, group: u32 },
+    Look { kid: u32, look: Look },
+    Atomic { kid: u32 },
+    Repeat { kid: u32, lo: u32, hi: u32, greedy: bool },
+    Backref { group: u32, fold: bool },
+}
+
+priv const NO_LIMIT: u32 = 0xFFFFFFFF
+
+priv struct Tree {
+    nodes: Vec<Node>,
+    kids: Vec<u32>,
+    root: u32,
+    /// Capture groups, not counting group 0.
+    groups: u32,
+    backrefs: Vec<u32>,
+    /// Group 0 stands in the tree, before a look-ahead that ended the
+    /// expression.
+    group_zero: bool,
+}
+
+priv struct Parser {
+    re: Vec<u8>,
+    tree: Tree,
+    fold: bool,
+    multi: bool,
+    dot_all: bool,
+    lazy: bool,
+    spaced: bool,
+    depth: u64,
+}
+
+/// fancy-regex's own bound on nesting.
+priv const MAX_DEPTH: u64 = 64
+
+priv fn parse_regex(mut classes: Classes, re: str) -> Tree fails { Refused } {
+    let p = Parser {
+        re: bytes_of(re),
+        tree: Tree { nodes: [], kids: [], root: 0, groups: 0, backrefs: [], group_zero: false },
+        fold: false, multi: false, dot_all: false, lazy: false, spaced: false, depth: 0,
+    }
+    let (at, root) = parse_alt(mut classes, mut p, 0)?
+    if at < p.re.len() { fail .Syntax }
+    p.tree.root = root
+    split_look_ahead(mut p.tree)
+    for g in p.tree.backrefs { if g == 0 || g > p.tree.groups { fail .Syntax } }
+    std.mem.replace(mut p.tree, Tree { nodes: [], kids: [], root: 0, groups: 0, backrefs: [], group_zero: false })
+}
+
+priv fn Tree.add(mut t: Tree, n: Node) -> u32 {
+    t.nodes.push(n)
+    (t.nodes.len() - 1).to_u32()
+}
+
+priv fn Tree.concat(mut t: Tree, kids: [u32]) -> u32 {
+    let at = t.kids.len().to_u32()
+    for k in kids { t.kids.push(k) }
+    t.add(.Concat { at: at, len: kids.len().to_u32() })
+}
+
+/// `a(?=b)` becomes `(a)b` with the group as group 0, so that nothing about
+/// it needs backtracking: fancy-regex's one optimization, kept because it
+/// decides what counts against the limit.
+priv fn split_look_ahead(mut t: Tree) {
+    let root = t.nodes[t.root.to_u64()]
+    match root {
+        .Concat { at, len } => {
+            let last = t.kids[(at + len - 1).to_u64()]
+            if t.nodes[last.to_u64()] is .Look { kid, look } {
+                if look != .Ahead { return }
+                let before = t.add(.Concat { at: at, len: len - 1 })
+                let zero = t.add(.Group { kid: before, group: 0 })
+                t.root = t.concat([zero, kid])
+                t.group_zero = true
+            }
+        }
+        .Look { kid, look } => {
+            if look != .Ahead { return }
+            let before = t.add(.Empty)
+            let zero = t.add(.Group { kid: before, group: 0 })
+            t.root = t.concat([zero, kid])
+            t.group_zero = true
+        }
+        _ => {}
+    }
+}
+
+/// The byte at `at`, or 0 past the end.
+@inline
+priv fn Parser.peek(p: Parser, at: u64) -> u8 { if at < p.re.len() { p.re[at] } else { 0 } }
+
+priv fn Parser.starts(p: Parser, at: u64, s: str) -> bool {
+    let want: [u8] = s
+    at + want.len() <= p.re.len() && p.re.view_of()[at..at + want.len()] == want
+}
+
+priv fn parse_alt(mut c: Classes, mut p: Parser, from: u64) -> (u64, u32) fails { Refused } {
+    let (next, first) = parse_concat(mut c, mut p, from)?
+    let at = p.space(next)?
+    if p.peek(at) != '|' { return (at, first) }
+    let kids: Vec<u32> = [first]
+    while p.peek(at) == '|' {
+        let (end, kid) = parse_concat(mut c, mut p, at + 1)?
+        kids.push(kid)
+        at = p.space(end)?
+    }
+    let start = p.tree.kids.len().to_u32()
+    p.tree.kids.append_copy(kids)
+    (at, p.tree.add(.Alt { at: start, len: kids.len().to_u32() }))
+}
+
+priv fn parse_concat(mut c: Classes, mut p: Parser, from: u64) -> (u64, u32) fails { Refused } {
+    let kids: Vec<u32> = []
+    let at = from
+    while at < p.re.len() {
+        let (next, kid) = parse_piece(mut c, mut p, at)?
+        if next == at { break }
+        if p.tree.nodes[kid.to_u64()] != Node.Empty { kids.push(kid) }
+        at = next
+    }
+    let node = match kids.len() {
+        0 => p.tree.add(.Empty),
+        1 => kids[0],
+        _ => p.tree.concat(kids),
+    }
+    (at, node)
+}
+
+priv fn parse_piece(mut c: Classes, mut p: Parser, from: u64) -> (u64, u32) fails { Refused } {
+    let (next, kid) = parse_atom(mut c, mut p, from)?
+    let at = p.space(next)?
+    let lo: u32 = 0
+    let hi = NO_LIMIT
+    match p.peek(at) {
+        '?' => { hi = 1 }
+        '*' => {}
+        '+' => { lo = 1 }
+        '{' => {
+            // A `{` that counts nothing is itself.
+            let .Some((end, a, b)) = p.count(at)? else { return (at, kid) }
+            at = end - 1
+            lo = a
+            hi = b
+        }
+        _ => return (at, kid),
+    }
+    match p.tree.nodes[kid.to_u64()] {
+        .Empty | .Look { .. } | .Assert { .. } => fail .Syntax,
+        _ => {}
+    }
+    at = p.space(at + 1)?
+    let greedy = true
+    if p.peek(at) == '?' {
+        greedy = false
+        at += 1
+    }
+    let node = p.tree.add(.Repeat { kid: kid, lo: lo, hi: hi, greedy: greedy != p.lazy })
+    if p.peek(at) == '+' {
+        node = p.tree.add(.Atomic { kid: node })
+        at += 1
+    }
+    (at, node)
+}
+
+/// `{2}`, `{2,}`, `{,2}` or `{1,2}` at `from`: what follows it, and the counts.
+priv fn Parser.count(p: Parser, from: u64) -> Option<(u64, u32, u32)> fails { Refused } {
+    let at = p.space(from + 1)?
+    let lo: u32 = 0
+    if p.peek(at) != ',' {
+        let .Some((end, n)) = p.decimal(at) else { return .None }
+        at = end
+        lo = n
+    }
+    at = p.space(at)?
+    let hi = lo
+    if p.peek(at) == ',' {
+        at = p.space(at + 1)?
+        hi = NO_LIMIT
+        if p.decimal(at) is .Some((end, n)) {
+            at = end
+            hi = n
+        }
+    } else if p.peek(at) != '}' { return .None }
+    at = p.space(at)?
+    if p.peek(at) != '}' { return .None }
+    .Some((at + 1, lo, hi))
+}
+
+priv fn Parser.decimal(p: Parser, from: u64) -> Option<(u64, u32)> {
+    let at = from
+    let n: u32 = 0
+    while std.text.is_ascii_digit(p.peek(at)) {
+        // Past any count a compiled expression could hold.
+        n = std.num.min(n * 10 + (p.peek(at) - '0').to_u32(), 100_000_000)
+        at += 1
+    }
+    if at == from { .None } else { .Some((at, n)) }
+}
+
+priv fn parse_atom(mut c: Classes, mut p: Parser, from: u64) -> (u64, u32) fails { Refused } {
+    let at = p.space(from)?
+    if at == p.re.len() { return (at, p.tree.add(.Empty)) }
+    match p.re[at] {
+        '.' => (at + 1, p.tree.add(.Set { set: if p.dot_all { ANY_CHAR } else { NOT_NL } })),
+        '^' => (at + 1, p.tree.add(.Assert { what: if p.multi { .StartLine } else { .StartText } })),
+        '$' => (at + 1, p.tree.add(.Assert { what: if p.multi { .EndLine } else { .EndText } })),
+        '(' => parse_group(mut c, mut p, at)?,
+        '\\' => parse_escape(mut c, mut p, at)?,
+        '+' | '*' | '?' | '|' | ')' => (at, p.tree.add(.Empty)),
+        '[' => parse_class(mut c, mut p, at)?,
+        _ => {
+            let (ch, n) = char_at(p.re, at)
+            (at + n, literal(mut c, mut p, ch))
+        }
+    }
+}
+
+priv fn literal(mut c: Classes, mut p: Parser, ch: u32) -> u32 {
+    if p.fold {
+        let all = folded(c, [Range { from: ch, to: ch }])
+        if all.len() > 1 || all[0].to > all[0].from { return p.tree.add(.Set { set: intern(mut c, all) }) }
+    }
+    p.tree.add(.Char { c: ch })
+}
+
+priv fn set_of(mut c: Classes, mut p: Parser, text: [u8], fold: bool) -> u32 fails { Refused } {
+    let ranges = class_ranges(c, text, fold)?
+    p.tree.add(.Set { set: intern(mut c, ranges) })
+}
+
+/// A character an escape names, or a class in regex-syntax's spelling.
+priv enum Escape { Char { c: u32 }, Class { text: str } }
+
+/// The escapes that mean the same inside a class and out of one.
+priv fn Parser.escape(p: Parser, at: u64) -> (u64, Escape) fails { Refused } {
+    if at + 1 >= p.re.len() { fail .Syntax }
+    let (e, n) = char_at(p.re, at + 1)
+    let end = at + 1 + n
+    let char: u32 = match e {
+        'd' | 'D' | 's' | 'S' | 'w' | 'W' => return (end, .Class { text: ascii(p.re, at, end) }),
+        'h' => return (end, .Class { text: "[0-9A-Fa-f]" }),
+        'H' => return (end, .Class { text: "[^0-9A-Fa-f]" }),
+        'x' => return p.hex(end, 2)?,
+        'u' => return p.hex(end, 4)?,
+        'U' => return p.hex(end, 8)?,
+        'p' | 'P' => {
+            if end == p.re.len() { fail .Syntax }
+            let last = end + char_len(p.re[end])
+            if p.re[end] == '{' {
+                while p.peek(last) != '}' {
+                    if last >= p.re.len() { fail .Syntax }
+                    last += 1
+                }
+                last += 1
+            }
+            return (last, .Class { text: ascii(p.re, at, last) })
+        }
+        'a' => 7,
+        'b' => 8,
+        'f' => 12,
+        'n' => 10,
+        'r' => 13,
+        't' => 9,
+        'v' => 11,
+        'e' => 27,
+        _ => {
+            if e < 128 && (std.text.is_ascii_alpha(e.to_u8()) || std.text.is_ascii_digit(e.to_u8())) { fail .Syntax }
+            e
+        }
+    }
+    (end, .Char { c: char })
+}
+
+/// Exactly `digits` hex digits, or any number up to eight in braces.
+priv fn Parser.hex(p: Parser, from: u64, digits: u64) -> (u64, Escape) fails { Refused } {
+    let c: u32 = 0
+    let n: u64 = 0
+    while n < digits && hex_digit(p.peek(from + n)) is .Some(d) {
+        c = c << 4 | d
+        n += 1
+    }
+    let end = from + digits
+    if n < digits {
+        if p.peek(from) != '{' { fail .Syntax }
+        c = 0
+        n = 0
+        while hex_digit(p.peek(from + 1 + n)) is .Some(d) {
+            if n == 8 { fail .Syntax }
+            c = c << 4 | d
+            n += 1
+        }
+        if n == 0 || p.peek(from + 1 + n) != '}' { fail .Syntax }
+        end = from + n + 2
+    }
+    if c > LAST_CHAR || (c >= 0xD800 && c < 0xE000) { fail .Syntax }
+    (end, .Char { c: c })
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    let low = b | 32
+    if low >= 'a' && low <= 'f' { return .Some((low - 'a').to_u32() + 10) }
+    .None
+}
+
+priv fn parse_escape(mut c: Classes, mut p: Parser, at: u64) -> (u64, u32) fails { Refused } {
+    let e = p.peek(at + 1)
+    if std.text.is_ascii_digit(e) {
+        let .Some((end, group)) = p.decimal(at + 1) else { fail .Syntax }
+        if group.to_u64() >= p.re.len() / 2 { fail .Syntax }
+        p.tree.backrefs.push(group)
+        return (end, p.tree.add(.Backref { group: group, fold: p.fold }))
+    }
+    let what: Assertion = match e {
+        'A' => .StartText,
+        'z' => .EndText,
+        'b' | 'B' => {
+            if p.peek(at + 2) == '{' { fail .Syntax }
+            if e == 'b' { .Boundary } else { .NotBoundary }
+        }
+        'O' => return (at + 2, p.tree.add(.Set { set: ANY_CHAR })),
+        'Z' | 'K' | 'G' | 'g' | 'k' => fail .Unsupported,
+        _ => {
+            let (end, escape) = p.escape(at)?
+            return match escape {
+                // `\<` and the like never fold; a hex escape does.
+                .Char { c: ch } => if e == 'x' || e == 'u' || e == 'U' { (end, literal(mut c, mut p, ch)) } else { (end, p.tree.add(.Char { c: ch })) },
+                .Class { text } => (end, set_of(mut c, mut p, text, p.fold && e != 'h' && e != 'H')?),
+            }
+        }
+    }
+    (at + 2, p.tree.add(.Assert { what: what }))
+}
+
+/// A class, respelled for regex-syntax as fancy-regex does: its escapes are
+/// resolved here and the rest is copied.
+priv fn parse_class(mut c: Classes, mut p: Parser, from: u64) -> (u64, u32) fails { Refused } {
+    let out: Vec<u8> = ['[']
+    let at = from + 1
+    if p.peek(at) == '^' { out.push('^'); at += 1 }
+    if p.peek(at) == ']' { out.push(']'); at += 1 }
+    let nest: u64 = 1
+    while nest > 0 {
+        if at >= p.re.len() { fail .Syntax }
+        let b = p.re[at]
+        if b == '\\' {
+            let (end, escape) = p.escape(at)?
+            match escape {
+                .Char { c: ch } => {
+                    if is_special(ch) { out.push('\\') }
+                    out.push_scalar(ch)
+                }
+                .Class { text } => for x in bytes_of(text) { out.push(x) },
+            }
+            at = end
+            continue
+        }
+        if b == '[' { nest += 1 }
+        if b == ']' { nest -= 1 }
+        out.push(b)
+        at += 1
+    }
+    (at, set_of(mut c, mut p, out, p.fold)?)
+}
+
+/// What an expression must escape to mean itself.
+priv fn is_special(c: u32) -> bool {
+    match c {
+        '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' | '#' | '&' | '-' | '~' => true,
+        _ => false,
+    }
+}
+
+priv fn parse_group(mut c: Classes, mut p: Parser, from: u64) -> (u64, u32) fails { Refused } {
+    p.depth += 1
+    if p.depth >= MAX_DEPTH { fail .TooBig }
+    let at = p.space(from + 1)?
+    let look: Option<Look> = .None
+    let atomic = false
+    let group: u32 = 0
+    if p.starts(at, "?=") { look = .Some(.Ahead); at += 2 }
+    else if p.starts(at, "?!") { look = .Some(.NotAhead); at += 2 }
+    else if p.starts(at, "?<=") { look = .Some(.Behind); at += 3 }
+    else if p.starts(at, "?<!") { look = .Some(.NotBehind); at += 3 }
+    else if p.starts(at, "?>") { atomic = true; at += 2 }
+    else if p.peek(at) == '?' {
+        let out = parse_flags(mut c, mut p, at)?
+        p.depth -= 1
+        return out
+    } else {
+        p.tree.groups += 1
+        group = p.tree.groups
+    }
+    let (next, kid) = parse_alt(mut c, mut p, at)?
+    at = p.space(next)?
+    if p.peek(at) != ')' { fail .Syntax }
+    p.depth -= 1
+    let node = if look is .Some(l) { p.tree.add(.Look { kid: kid, look: l }) }
+        else if atomic { p.tree.add(.Atomic { kid: kid }) }
+        else { p.tree.add(.Group { kid: kid, group: group }) }
+    (at + 1, node)
+}
+
+/// `(?i)` or `(?i:..)`, from its `?`. The first form is never undone: not at
+/// the end of its group either.
+priv fn parse_flags(mut c: Classes, mut p: Parser, from: u64) -> (u64, u32) fails { Refused } {
+    let (fold, multi, dot_all, lazy, spaced) = (p.fold, p.multi, p.dot_all, p.lazy, p.spaced)
+    let at = from + 1
+    let on = true
+    let seen: u64 = 0
+    while true {
+        at = p.space(at)?
+        match p.peek(at) {
+            'i' => { p.fold = on }
+            'm' => { p.multi = on }
+            's' => { p.dot_all = on }
+            'U' => { p.lazy = on }
+            'x' => { p.spaced = on }
+            'u' => { if !on { fail .Unsupported } }
+            '-' => {
+                if !on { fail .Syntax }
+                on = false
+            }
+            ')' => {
+                if seen == 0 || (!on && seen == 1) { fail .Syntax }
+                return (at + 1, p.tree.add(.Empty))
+            }
+            ':' => {
+                if !on && seen == 1 { fail .Syntax }
+                let (end, kid) = parse_alt(mut c, mut p, at + 1)?
+                if p.peek(end) != ')' { fail .Syntax }
+                p.fold = fold
+                p.multi = multi
+                p.dot_all = dot_all
+                p.lazy = lazy
+                p.spaced = spaced
+                return (end + 1, kid)
+            }
+            _ => fail .Syntax,
+        }
+        at += 1
+        seen += 1
+    }
+    fail .Syntax
+}
+
+/// Past comments, and past white space where `(?x)` is on.
+priv fn Parser.space(p: Parser, from: u64) -> u64 fails { Refused } {
+    let at = from
+    while at < p.re.len() {
+        let b = p.re[at]
+        if p.spaced && b == '#' {
+            while at < p.re.len() && p.re[at] != '\n' { at += 1 }
+            if at < p.re.len() { at += 1 }
+        } else if p.spaced && (b == ' ' || b == '\n' || b == '\r' || b == '\t') {
+            at += 1
+        } else if b == '(' && p.starts(at, "(?#") {
+            at += 3
+            while p.peek(at) != ')' {
+                at += if p.peek(at) == '\\' { 2 } else { 1 }
+                if at >= p.re.len() { fail .Syntax }
+            }
+            at += 1
+        } else { break }
+    }
+    at
+}

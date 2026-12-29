@@ -1,0 +1,7 @@
+Package {
+    name: "smoke"
+    entry: "smoke.main"
+    caps: [.Fs, .Clock, .Env, .Stdio, .Tty, .Process]
+    deps: [Dep { name: "term", source: .Path { path: "../term" }, caps: [] }]
+    ffi: Ffi {}
+}

@@ -171,6 +171,8 @@ priv fn shapes() -> Vec<str> {
     out
 }
 
+/// About 25 s of work, so the default 30 s fails on a busy machine.
+@timeout(ms: 180000)
 test "hostile math never overflows the stack and is answered as in the Rust" {
     let all = shapes()
     let i: u64 = 0

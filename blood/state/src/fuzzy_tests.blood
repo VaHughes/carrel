@@ -1,0 +1,39 @@
+namespace carrel_state.fuzzy
+
+priv fn must(hay: str, needle: str) -> i32 { score(hay, needle) ?? -1000000 }
+
+test "a subsequence matches case insensitively" {
+    assert score("README.md", "rmd").is_some()
+    assert score("abc", "") == Option.Some(0i32) // an empty needle matches all
+}
+
+test "out of order or missing letters reject" {
+    assert score("abc", "ca") is .None
+    assert score("short", "longer than it") is .None
+}
+
+test "consecutive runs beat scattered ones" {
+    assert must("abcd", "ab") > must("axbycd", "ab")
+}
+
+test "tighter gaps beat longer ones at equal boundaries" {
+    assert must("abxd", "abd") > must("abxxxd", "abd")
+}
+
+test "boundaries beat word interiors" {
+    assert must("notes/readme.md", "rea") > must("xarea.md", "rea")
+}
+
+test "a camel hump is a quieter boundary" {
+    assert must("myDoc.md", "d") > must("mydoc.md", "d")
+}
+
+test "the best alignment wins not the first" {
+    // Eight for the adjacency is the whole of an interior run.
+    assert score("xaabbx", "ab") == Option.Some(8i32)
+}
+
+test "a whole word beats the same letters each at a boundary" {
+    assert must("exact.md", "exact") > must("e_x_a_c_t.md", "exact")
+    assert must("notes/exact.md", "exact") > must("e/x/a/c/t.md", "exact")
+}

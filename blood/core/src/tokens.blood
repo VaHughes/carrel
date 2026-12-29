@@ -1,0 +1,31 @@
+/// The tokens of a document's code blocks.
+namespace carrel_core
+
+/// What a block's code is made of. None for prose, for code with no language
+/// or one unknown, and for a block past `highlight.MAX_HIGHLIGHT_BYTES`.
+///
+/// Slow: some milliseconds for an ordinary block. `Tokens` remembers.
+pub fn Document.tokens(doc: Document, mut h: highlight.Highlighter, block: BlockIdx) -> Vec<highlight.Token> {
+    let .CodeBlock(.Some(lang)) = doc.node_for_block(block).kind else { return [] }
+    h.highlight(lang, doc.block_text(block), doc.node_for_block(block).doc.start)
+}
+
+/// The tokens of one document, each block's made when it is first asked for,
+/// so that opening a file full of code costs nothing. The program owns it
+/// beside the document, and starts a new one with every new parse.
+pub struct Tokens { priv blocks: Vec<Vec<highlight.Token>>, priv made: Vec<bool> }
+
+pub fn Tokens.new() -> Tokens { Tokens { blocks: [], made: [] } }
+
+pub fn Tokens.get(mut t: Tokens, doc: Document, mut h: highlight.Highlighter, block: BlockIdx) -> [highlight.Token] from { t } {
+    let i = block.raw.to_u64()
+    while t.made.len() <= i {
+        t.blocks.push([])
+        t.made.push(false)
+    }
+    if !t.made[i] {
+        t.blocks[i] = doc.tokens(mut h, block)
+        t.made[i] = true
+    }
+    t.blocks[i][..]
+}
