@@ -1,0 +1,480 @@
+/// What the home page and the tree know about a folder of documents, with no
+/// widget in sight: the tree and its rows, the filter, the overview, and the
+/// wording of times and places.
+namespace carrel_gtk
+
+/// One document in the folder.
+@derive(Eq, Show)
+pub struct Doc {
+    pub path: Vec<u8>,
+    /// The path below the folder, for the filter and for messages.
+    pub rel: str,
+    pub name: str,
+    pub modified: carrel_state.scan.Time,
+    pub bytes: u64,
+}
+
+/// One folder holding documents, itself or below. Number 0 is the root.
+@derive(Eq, Show)
+pub struct Folder {
+    pub path: Vec<u8>,
+    pub name: str,
+    pub depth: u64,
+    pub parent: Option<u64>,
+    pub folders: Vec<u64>,
+    pub docs: Vec<u64>,
+    /// Documents in it and everywhere below it.
+    pub total: u64,
+}
+
+/// A folder of documents as it was at one walk.
+@derive(Eq, Show)
+pub struct Library { pub root: Vec<u8>, pub docs: Vec<Doc>, pub folders: Vec<Folder> }
+
+/// One line of the tree.
+@derive(Copy, Eq, Show)
+pub enum Row { Folder { folder: u64, depth: u64 }, Doc { doc: u64, depth: u64 } }
+
+/// What a walk found: a document, when it changed and how long it is.
+pub struct Found { pub path: Vec<u8>, pub modified: carrel_state.scan.Time, pub bytes: u64 }
+
+/// Build the tree from a walk, whose finds may be in any order. What is not
+/// below `root` is dropped.
+pub fn Library.new(root: [u8], move found: Vec<Found>, home: Option<Vec<u8>>) -> Library {
+    // By path, part for part, so that what is in one folder comes together.
+    found.sort_by({ a, b => carrel_state.path.cmp(a.path, b.path) })
+    let lib = Library { root: root.to_vec(), docs: Vec.with_capacity(found.len()), folders: [] }
+    lib.folders.push(Folder { path: root.to_vec(), name: place_name(root, home), depth: 0, parent: .None, folders: [], docs: [], total: 0 })
+    // The folder the last find was in and those above it, below the root.
+    let within: Vec<Vec<u8>> = []
+    let chain: Vec<u64> = [0]
+    for f in move found {
+        let .Some(rel) = carrel_state.path.strip_prefix(f.path, root) else { continue }
+        let .Some(own) = carrel_state.path.file_name(f.path) else { continue }
+        let parts = names_in(rel)
+        if parts.is_empty() { continue }
+        let above = parts.len() - 1
+        let same: u64 = 0
+        while same < above && same < within.len() && within[same] == parts[same] { same += 1 }
+        within.truncate(same)
+        chain.truncate(same + 1)
+        for k in same..above {
+            let up = chain[k]
+            let i = lib.folders.len()
+            lib.folders.push(Folder {
+                path: carrel_state.path.join(lib.folders[up].path, parts[k]),
+                name: line_of(parts[k]),
+                depth: k + 1,
+                parent: .Some(up),
+                folders: [],
+                docs: [],
+                total: 0,
+            })
+            lib.folders[up].folders.push(i)
+            within.push(parts[k].clone())
+            chain.push(i)
+        }
+        lib.folders[chain[above]].docs.push(lib.docs.len())
+        for i in chain { lib.folders[i].total += 1 }
+        lib.docs.push(Doc { rel: line_of(rel), name: line_of(own), modified: f.modified, bytes: f.bytes, path: f.path })
+    }
+    for i in 0..lib.folders.len() {
+        let folders = lib.folders[i].folders.clone()
+        folders.sort_by({ a, b => natural(lib.folders[a].name, lib.folders[b].name) })
+        let docs = lib.folders[i].docs.clone()
+        docs.sort_by({ a, b => natural(lib.docs[a].name, lib.docs[b].name) })
+        lib.folders[i].folders = folders
+        lib.folders[i].docs = docs
+    }
+    lib
+}
+
+priv fn line_of(name: [u8]) -> str { carrel_state.clip.line(std.text.from_utf8_lossy(name)) }
+priv fn names_in(rel: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for p in carrel_state.path.parts(rel) { if p is .Name { from: a, to: b } { out.push(rel[a..b].to_vec()) } }
+    out
+}
+
+pub fn Library.is_empty(l: Library) -> bool { l.docs.is_empty() }
+
+/// The rows under `folder`: its folders first, each followed by its own rows
+/// when `open` holds it, then its documents. Depth counts from the root, so a
+/// row looks the same however it was reached.
+pub fn Library.rows_under(l: Library, folder: u64, open: std.Set<Vec<u8>>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    // A list of work, not recursion: how deep folders nest is not ours to
+    // choose.
+    let todo: Vec<Row> = []
+    put_under(mut todo, l, folder)
+    while !todo.is_empty() {
+        let row = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        out.push(row)
+        if row is .Folder { folder: i, .. } && open.contains(l.folders[i].path) { put_under(mut todo, l, i) }
+    }
+    out
+}
+
+/// Put what is right under folder `i` on `todo`, the first of it last.
+priv fn put_under(mut todo: Vec<Row>, l: Library, i: u64) {
+    let depth = l.folders[i].depth
+    let n = l.folders[i].docs.len()
+    for k in 0..n { todo.push(.Doc { doc: l.folders[i].docs[n - 1 - k], depth }) }
+    let m = l.folders[i].folders.len()
+    for k in 0..m { todo.push(.Folder { folder: l.folders[i].folders[m - 1 - k], depth }) }
+}
+
+/// Which folders to show open at first: all of them when that still reads as
+/// a list, else none. The root has no row, and is never named.
+pub fn Library.first_open(l: Library) -> std.Set<Vec<u8>> {
+    if l.docs.len() + l.folders.len() <= 80 { l.every_folder() } else { std.Set.new() }
+}
+/// Every folder that has a row.
+pub fn Library.every_folder(l: Library) -> std.Set<Vec<u8>> {
+    let out: std.Set<Vec<u8>> = std.Set.new()
+    for i in 1..l.folders.len() { let _ = out.insert(l.folders[i].path.clone()) }
+    out
+}
+/// The folders `folder` is inside, which must be open for it to show.
+pub fn Library.above(l: Library, folder: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if folder >= l.folders.len() { return out }
+    loop (up = l.folders[folder].parent) {
+        let .Some(i) = up else { break }
+        if i == 0 { break }
+        out.push(l.folders[i].path.clone())
+        continue(l.folders[i].parent)
+    }
+    out
+}
+/// The folder at `path`, if any document is in or below it.
+pub fn Library.folder_at(l: Library, path: [u8]) -> Option<u64> {
+    for i in 0..l.folders.len() { if carrel_state.path.eq(l.folders[i].path, path) { return .Some(i) } }
+    .None
+}
+
+/// The parts of `s` between white space of any kind.
+fn words_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = carrel_core.text.skip_space(s, 0)
+    while at < s.len() {
+        let end = at
+        while end < s.len() {
+            let c = std.text.decode_char(s, end)
+            if carrel_core.text.is_space(c.c) { break }
+            end += c.len
+        }
+        out.push(s[at..end].clone())
+        at = carrel_core.text.skip_space(s, end)
+    }
+    out
+}
+fn chars_in(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) & 0xC0 != 0x80 { n += 1 } }
+    n
+}
+
+@derive(Copy)
+priv struct Hit { score: i32, doc: u64, chars: u64 }
+
+/// The documents matching every word of `query`, best first, at most `cap`:
+/// the terminal reader's fuzzy score over the path below the folder, summed
+/// over the words, which may come in any order.
+pub fn Library.matching(l: Library, query: str, cap: u64) -> Vec<u64> {
+    let words = words_of(query)
+    let hits: Vec<Hit> = []
+    for i in 0..l.docs.len() {
+        let sum: i64 = 0
+        let all = true
+        for w in words {
+            match carrel_state.fuzzy.score(l.docs[i].rel, w) {
+                .Some(s) => { sum = std.num.min(std.num.max(sum + s.to_i64(), -2147483648), 2147483647) }
+                .None => {
+                    all = false
+                    break
+                }
+            }
+        }
+        if all { hits.push(Hit { score: sum.to_i32(), doc: i, chars: chars_in(l.docs[i].rel) }) }
+    }
+    hits.sort_by({ a, b =>
+        if a.score != b.score { return b.score.cmp(a.score) }
+        if a.chars != b.chars { return a.chars.cmp(b.chars) }
+        natural(l.docs[a.doc].rel, l.docs[b.doc].rel)
+    })
+    hits.truncate(cap)
+    let out: Vec<u64> = []
+    for h in hits { out.push(h.doc) }
+    out
+}
+
+/// The documents changed most recently, newest first.
+pub fn Library.newest(l: Library, n: u64) -> Vec<u64> {
+    let all: Vec<u64> = Vec.with_capacity(l.docs.len())
+    for i in 0..l.docs.len() { all.push(i) }
+    // The sort is stable: of two of one time the first stays first.
+    all.sort_by({ a, b => carrel_state.scan.Time.cmp(l.docs[b].modified, l.docs[a].modified) })
+    all.truncate(n)
+    all
+}
+
+/// The document to offer someone new here: the folder's own README or index,
+/// else whatever changed last.
+pub fn Library.start(l: Library) -> Option<u64> {
+    for name in ["readme.md", "index.md"] {
+        for i in l.folders[0].docs { if std.text.ascii_lower_str(l.docs[i].name) == name { return .Some(i) } }
+    }
+    let one = l.newest(1)
+    if one.is_empty() { .None } else { .Some(one[0]) }
+}
+
+/// The most spines the shelf holds.
+pub const MAX_SPINES: u64 = 16
+
+/// One book on the shelf: a folder at the top of the library, or the documents
+/// beside them (`folder` 0).
+@derive(Eq, Show)
+pub struct Spine { pub folder: u64, pub name: str, pub count: u64 }
+
+/// The folder at a glance.
+@derive(Eq, Show)
+pub struct Overview {
+    pub docs: u64,
+    pub folders: u64,
+    /// Changed in the last seven days.
+    pub changed: u64,
+    /// About how long all of it takes to read.
+    pub minutes: u64,
+    pub spines: Vec<Spine>,
+    /// Top-level folders that did not fit on the shelf.
+    pub hidden: u64,
+}
+
+/// Whether `t` is less than `secs` before `now`, or after it.
+priv fn within(t: carrel_state.scan.Time, now: carrel_state.scan.Time, secs: i64) -> bool {
+    if carrel_state.scan.Time.cmp(t, now) is .Greater { return true }
+    let gone = now.secs - t.secs - if now.nanos < t.nanos { 1 } else { 0 }
+    gone < secs
+}
+
+pub fn Library.overview(l: Library, now: carrel_state.scan.Time) -> Overview {
+    let bytes: u64 = 0
+    let changed: u64 = 0
+    for d in l.docs {
+        bytes += d.bytes
+        if within(d.modified, now, 7 * 24 * 3600) { changed += 1 }
+    }
+    let spines: Vec<Spine> = []
+    for i in l.folders[0].folders { spines.push(Spine { folder: i, name: l.folders[i].name.clone(), count: l.folders[i].total }) }
+    // The fullest folders are the ones worth a place; the shelf itself then
+    // reads in name order, like any shelf.
+    spines.sort_by({ a, b => if a.count != b.count { b.count.cmp(a.count) } else { natural(a.name, b.name) } })
+    // The documents in no subfolder always have theirs, at the end.
+    let loose = l.folders[0].docs.len()
+    let room = if loose > 0 { MAX_SPINES - 1 } else { MAX_SPINES }
+    let hidden = if spines.len() > room { spines.len() - room } else { 0 }
+    spines.truncate(room)
+    spines.sort_by({ a, b => natural(a.name, b.name) })
+    if loose > 0 { spines.push(Spine { folder: 0, name: "No subfolder", count: loose }) }
+    // Six bytes to a word, as English prose and Markdown run.
+    Overview { docs: l.docs.len(), folders: l.folders.len() - 1, changed, minutes: bytes / 6 / carrel_state.text.READING_WPM.to_u64(), spines, hidden }
+}
+
+/// A document opened before.
+@derive(Eq, Show)
+pub struct Visit {
+    pub path: Vec<u8>,
+    /// Seconds since the epoch.
+    pub at: u64,
+    /// How far it was read, when that is known: a document opened and left at
+    /// its top has no saved place, and one that fits the window never has
+    /// another.
+    pub permille: Option<u16>,
+    pub words: Option<u32>,
+}
+
+/// The documents opened, most recent first: those with a saved place, and
+/// those opened without reading past the start. Files that are gone are left
+/// out, so each is looked for here, on a worker.
+pub fn visits(state_dir: [u8], n: u64) -> Vec<Visit> needs { carrel_state.Disk } {
+    let all: Vec<Visit> = []
+    let known: std.Map<Vec<u8>, u64> = Map.new()
+    for e in carrel_state.state.recent_in(state_dir) {
+        if known.contains(e.path) { continue }
+        known.insert(e.path.clone(), all.len())
+        let permille: Option<u16> = match e.permille { .Some(p) => .Some(if p > 1000 { 1000 } else { p }), .None => .None }
+        all.push(Visit { path: e.path.clone(), at: e.saved_at, permille, words: e.words })
+    }
+    for v in carrel_state.state.viewed_in(state_dir) {
+        match known.lookup(v.path) {
+            .Some(i) => { if v.at > all[i].at { all[i].at = v.at } }
+            .None => {
+                known.insert(v.path.clone(), all.len())
+                all.push(Visit { path: v.path.clone(), at: v.at, permille: .None, words: .None })
+            }
+        }
+    }
+    all.sort_by({ a, b => if a.at != b.at { b.at.cmp(a.at) } else { carrel_state.path.cmp(a.path, b.path) } })
+    let out: Vec<Visit> = []
+    for v in move all {
+        if out.len() >= n { break }
+        if carrel_state.is_file(v.path) { out.push(v) }
+    }
+    out
+}
+
+/// What a card says about a document without opening it.
+@derive(Eq, Show)
+pub struct Glance {
+    pub title: str,
+    /// The opening words, after the title.
+    pub excerpt: str,
+}
+
+/// Read the head of `path` for its title and first words.
+pub fn glance(path: [u8]) -> Glance needs { carrel_state.Disk } {
+    let title = match carrel_state.scan.title_of(path) { .Some(t) => carrel_state.clip.line(t), .None => "" }
+    if carrel_core.text.is_blank(title) { title = line_of(carrel_state.path.file_name(path) ?? []) }
+    let excerpt = ""
+    if carrel_state.scan.head_of(path) is .Some(head) {
+        let doc = carrel_core.Document.parse(head)
+        for b in 0..doc.block_count() {
+            let b = carrel_core.BlockIdx { raw: b.to_u32() }
+            // Prose only: a heading repeats the title, and code, tables and
+            // front matter read as noise in three lines.
+            let prose = match doc.node_for_block(b).kind { .Paragraph => true, .Item => true, _ => false }
+            if !prose { continue }
+            let words = words_of(carrel_state.clip.line(doc.block_text(b)))
+            let text = std.text.join(words, " ")
+            // A word or two on its own at the start is a logo's name or a
+            // badge, not the first sentence.
+            if text.is_empty() || text == title || excerpt.is_empty() && words.len() < 3 { continue }
+            if !excerpt.is_empty() { excerpt.push(" ") }
+            excerpt.push(text)
+            if chars_in(excerpt) > MOST_EXCERPT { break }
+        }
+    }
+    Glance { title, excerpt: first_chars(excerpt, MOST_EXCERPT) }
+}
+priv const MOST_EXCERPT: u64 = 320
+priv fn first_chars(s: str, n: u64) -> str {
+    let seen: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) & 0xC0 == 0x80 { continue }
+        if seen == n { return s[..i].clone() }
+        seen += 1
+    }
+    s.clone()
+}
+
+/// How long ago `at`, in seconds since the epoch, was, in words.
+pub fn ago(at: u64, now: u64) -> str {
+    let s = if now > at { now - at } else { 0 }
+    let day: u64 = 86_400
+    if s < 60 { return "just now" }
+    if s < 3600 { return gone(s / 60, "minute") }
+    if s < day { return gone(s / 3600, "hour") }
+    if s < 2 * day { return "yesterday" }
+    if s < 14 * day { return gone(s / day, "day") }
+    if s < 60 * day { return gone(s / (7 * day), "week") }
+    if s < 730 * day { return gone(s / (30 * day), "month") }
+    gone(s / (365 * day), "year")
+}
+priv fn gone(n: u64, unit: str) -> str { if n == 1 { "1 $unit ago" } else { "$n ${unit}s ago" } }
+
+/// The whole seconds of `t` since the epoch.
+pub fn epoch(t: carrel_state.scan.Time) -> u64 { if t.secs < 0 { 0 } else { t.secs.to_u64() } }
+
+/// `n` of something, with its plural: `12,345 documents`.
+pub fn count(n: u64, one: str, many: str) -> str { "${figure(n)} ${if n == 1 { one } else { many }}" }
+
+/// A number with its thousands marked.
+pub fn figure(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// A long stretch of reading, roundly: a figure and its unit.
+pub fn reading_time(minutes: u64) -> (str, str) {
+    if minutes == 0 { return ("<1", "minute of reading") }
+    if minutes == 1 { return ("1", "minute of reading") }
+    if minutes <= 90 { return ("$minutes", "minutes of reading") }
+    (figure((minutes + 59) / 60), "hours of reading")
+}
+
+/// What to replace to turn `old` into `new`: how many at the start stay, how
+/// many after them go, and how many of `new` take their place.
+pub fn changed<T: std.Eq>(old: [T], new: [T]) -> (u64, u64, u64) {
+    let head: u64 = 0
+    while head < old.len && head < new.len && old[head] == new[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < old.len - head && tail < new.len - head && old[old.len - 1 - tail] == new[new.len - 1 - tail] { tail += 1 }
+    (head, old.len - tail - head, new.len - tail - head)
+}
+
+/// A folder's own name; the home folder and `/` have theirs.
+pub fn place_name(path: [u8], home: Option<Vec<u8>>) -> str {
+    if absolute_home(home) is .Some(h) && carrel_state.path.eq(h, path) { return "Home" }
+    line_of(carrel_state.path.file_name(path) ?? path.to_vec())
+}
+/// A path as people write it: `~` for the home folder.
+pub fn place_path(path: [u8], home: Option<Vec<u8>>) -> str {
+    if absolute_home(home) is .Some(h) && carrel_state.path.strip_prefix(path, h) is .Some(rest) {
+        return if rest.is_empty() { "~" } else { carrel_state.clip.line("~/${std.text.from_utf8_lossy(rest)}") }
+    }
+    line_of(path)
+}
+priv fn absolute_home(home: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    match home { .Some(h) => if carrel_state.path.is_absolute(h) { .Some(h.clone()) } else { .None }, .None => .None }
+}
+
+pub fn greeting(hour: i32) -> str {
+    if hour >= 5 && hour < 12 { return "Good morning." }
+    if hour >= 12 && hour < 17 { return "Good afternoon." }
+    if hour >= 17 && hour < 23 { return "Good evening." }
+    "Burning the late lamp."
+}
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+/// Name order as people expect it: letter case aside, and `2` before `10`.
+pub fn natural(a: str, b: str) -> std.Ordering {
+    let x: u64 = 0
+    let y: u64 = 0
+    loop {
+        if x >= a.len() && y >= b.len() { return std.text.cmp(a, b) }
+        if x >= a.len() { return .Less }
+        if y >= b.len() { return .Greater }
+        let p = std.text.decode_char(a, x)
+        let q = std.text.decode_char(b, y)
+        let pc: u32 = p.c
+        let qc: u32 = q.c
+        if is_digit(pc) && is_digit(qc) {
+            // The figures without their leading zeros: the longer is more.
+            while x < a.len() && a.byte(x) == '0' { x += 1 }
+            while y < b.len() && b.byte(y) == '0' { y += 1 }
+            let m = x
+            let n = y
+            while x < a.len() && is_digit(a.byte(x).to_u32()) { x += 1 }
+            while y < b.len() && is_digit(b.byte(y).to_u32()) { y += 1 }
+            if x - m != y - n { return (x - m).cmp(y - n) }
+            for i in 0..x - m { if a.byte(m + i) != b.byte(n + i) { return a.byte(m + i).cmp(b.byte(n + i)) } }
+            continue
+        }
+        let pl = carrel_state.cased.lower_first(pc)
+        let ql = carrel_state.cased.lower_first(qc)
+        if pl != ql { return pl.cmp(ql) }
+        // The one letter whose small form is two characters.
+        let pt = pc == 0x130
+        let qt = qc == 0x130
+        if pt != qt { return if pt { .Greater } else { .Less } }
+        x += p.len
+        y += q.len
+    }
+}
