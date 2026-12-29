@@ -22,23 +22,37 @@ pub linear struct Post<A, M> {
     left: std.sync.Shared<std.sync.Atomic<bool>>,
 }
 
-fn Post.release<A, M: std.Portable>(move p: Post<A, M>) {
-    let Post { found, left, .. } = move p
+fn Post.release<A: std.Portable, M: std.Portable>(move p: Post<A, M>) { let _ = p.take() }
+
+/// Let go of all but what was asked, which is given back.
+fn Post.take<A: ?Discard + std.Portable, M: std.Portable>(move p: Post<A, M>) -> A {
+    let Post { ask, found, left } = move p
     found.release()
     left.release()
+    ask
 }
 
 /// Send `m`; whether anyone still listens.
-fn Post.send<A, M: std.Portable>(p: Post<A, M>, move m: M) -> bool {
+fn Post.send<A: ?Discard, M: std.Portable>(p: Post<A, M>, move m: M) -> bool {
     !p.is_left() && p.found.send(move m).is_ok()
 }
 
 /// Has the job been let go?
-fn Post.is_left<A, M>(p: Post<A, M>) -> bool { p.left.with({ l => l.load(.Relaxed) }) }
+fn Post.is_left<A: ?Discard, M>(p: Post<A, M>) -> bool { p.left.with({ l => l.load(.Relaxed) }) }
 
 /// Start `run` on a thread. It must release what it is handed.
 fn start_job<A: std.Portable, M: std.Portable>(move ask: A, run: (move Post<A, M>) -> ()) -> Job<M>
     needs { std.sys.Threads } fails { Fault } {
+    start_job_with(move ask, run, { move _ask => () })?
+}
+
+/// `start_job` for an `ask` that must be let go of, which `drop_ask` does if no
+/// thread starts.
+fn start_job_with<A: ?Discard + std.Portable, M: std.Portable>(
+    move ask: A,
+    run: (move Post<A, M>) -> (),
+    drop_ask: (move A) -> (),
+) -> Job<M> needs { std.sys.Threads } fails { Fault } {
     let found = std.sync.Channel.unbounded<M>()
     let left = std.sync.Shared.new(std.sync.Atomic.new(false))
     let post = Post { ask: move ask, found: found.sink(), left: left.share() }
@@ -46,7 +60,7 @@ fn start_job<A: std.Portable, M: std.Portable>(move ask: A, run: (move Post<A, M
         .Ok(worker) => Job { found: move found, left: move left, worker: move worker },
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, error } = move e
-            arg.release()
+            drop_ask(arg.take())
             left.release()
             found.release()
             fail fault(.Other, "could not start a search: $error")

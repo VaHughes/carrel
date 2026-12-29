@@ -91,6 +91,18 @@ fn place(o: &mut String, src: &str, after: &str) {
     }
 }
 
+/// The tags in `src`, and in all of it read as frontmatter.
+fn tags(o: &mut String, src: &str) {
+    use carrel_state::tags;
+    writeln!(o, "{:?} {}", tags::may_hold_inline_tag(src.as_bytes()), tags::tags_in(src).join(";")).unwrap();
+    for format in [carrel_core::MetaFormat::Yaml, carrel_core::MetaFormat::Toml] {
+        writeln!(o, "{}", tags::parse_tags(src, format).join(";")).unwrap();
+        for (r, t) in tags::spans(src, format) {
+            writeln!(o, "{} {} {t} {}", r.start, r.end, tags::key(&t)).unwrap();
+        }
+    }
+}
+
 fn paths(list: &str) -> Vec<std::path::PathBuf> {
     use std::os::unix::ffi::OsStrExt as _;
     let data = std::fs::read(list).unwrap();
@@ -126,12 +138,65 @@ fn files(a: &[String]) -> bool {
             }
         }
         "links" => {
-            for target in paths(&a[2]) {
+            for target in paths(a.get(4).unwrap_or(&a[2])) {
                 println!("== {}", target.display());
                 links(&carrel_state::links::spawn(entries(&a[2]), target.clone(), 0));
                 let near = target.parent().unwrap().to_path_buf();
                 links(&carrel_state::links::spawn_under(near, a[3].clone().into(), target, 0).rx);
             }
+        }
+        "grep" => {
+            for needle in &a[4..] {
+                for generation in 0..2 {
+                    let (mut hits, mut end) = (Vec::new(), None);
+                    let rx = carrel_state::grep::spawn(entries(&a[2]), needle.clone(), generation);
+                    while let Ok(m) = rx.recv() {
+                        match m {
+                            carrel_state::grep::Msg::Hit(h, _) => hits.push(h),
+                            carrel_state::grep::Msg::Done(_, capped) => end = Some(capped),
+                        }
+                    }
+                    for h in &hits {
+                        println!("{} {} {}", h.path.display(), h.count, h.first_line);
+                    }
+                    println!("{}", carrel_state::grep::render_results(a[3].as_ref(), needle, &hits, end.unwrap()));
+                }
+            }
+        }
+        // Without the walk's order, which is the disk's.
+        "tagged" => {
+            use carrel_state::tags::{self, Msg, Source};
+            for source in [Source::Entries(entries(&a[2])), Source::Walk(a[3].clone().into())] {
+                let walked = matches!(source, Source::Walk(_));
+                let mut index = tags::Index::default();
+                let rx = tags::spawn(source, true, 0);
+                while let Ok(m) = rx.recv() {
+                    match m {
+                        Msg::Found(t, _) => {
+                            if !walked {
+                                println!("{} {}", t.path.display(), t.tags.join(";"));
+                            }
+                            index.tagged.push(t);
+                        }
+                        Msg::Done { read, capped, .. } => (index.read, index.capped) = (read, capped),
+                    }
+                }
+                println!("{}", tags::render(a[3].as_ref(), &index));
+            }
+        }
+        // How long a search takes, the views kept and not.
+        "time" => {
+            for needle in &a[3..] {
+                let all = entries(&a[2]);
+                for _ in 0..3 {
+                    let begun = std::time::Instant::now();
+                    let n = carrel_state::grep::spawn(all.clone(), needle.clone(), 0).iter().count();
+                    println!("{needle:?}: {} hits, {:?}", n - 1, begun.elapsed());
+                }
+            }
+            let begun = std::time::Instant::now();
+            let n = carrel_state::tags::spawn(carrel_state::tags::Source::Entries(entries(&a[2])), false, 0).iter().count();
+            println!("tags: {} documents, {:?}", n - 1, begun.elapsed());
         }
         _ => return false,
     }
@@ -149,6 +214,7 @@ fn one(mode: &str, v: &[&str], i: usize) -> Option<String> {
             "html" => html(&mut o, v[i]),
             "filter" => filter(&mut o, v[i], if i == 0 { "" } else { v[i - 1] }, 1),
             "filters" => filter(&mut o, v[i], if i == 0 { "" } else { v[i - 1] }, 12),
+            "tags" => tags(&mut o, v[i]),
             "kept" => {
                 let doc = Document::parse(v[i]);
                 for (at, _) in doc.text.char_indices().step_by(3) {

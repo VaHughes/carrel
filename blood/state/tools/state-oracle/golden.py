@@ -84,5 +84,33 @@ def places():
     (BLOOD / "state/src/place_golden_tests.blood").write_text("".join(out))
 
 
+FRONTS = [
+    "---\ntags: [rust, \"web  dev\", 'a, b', dev] # why\ntitle: rust\n---\n\nOn #Rust and #notes/daily, **#bold**\n",
+    "tags:\n  - rustlang\n\n  - rust # x\n  - \"#in box\"\n-\n- null\nx: y\n- stray\n",
+    "'tags' = [\"a\",\n  'b/c', # d\n  \"\u00c9t\u00e9\"]\r\nTAG = c# \u0130 \u03a3\u03a3\n",
+    "tag: valentine's day, rock'n'roll\ntags: a//B /\u00a0c\n",
+    "+++\ntags=[a,A , ~, ]\n+++\n`#no` C#x page#y \\#z #42 #4x\n",
+]
+
+
+def tags():
+    out = [NOTE, "namespace carrel_state.tags\n\n", """/// The tags in `src`, then what all of it holds read as YAML and as TOML, and
+/// where, each with its key.
+priv fn agree(src: str, want: str) {
+    let got = "${if may_hold_inline_tag(src) { "true" } else { "false" }} ${std.text.join(tags_in(src), ";")}\\n"
+    for format in [carrel_core.MetaFormat.Yaml, .Toml] {
+        got.push("${std.text.join(parse_tags(src, format), ";")}\\n")
+        for p in spans(src, format) { got.push("${p.at.start} ${p.at.end} ${p.tag} ${key(p.tag)}\\n") }
+    }
+    assert got == want
+}
+
+test "tags are read where the Rust reads them" {
+"""]
+    out += [f"    agree({literal(c)}, {literal(ask('tags', c))})\n" for c in FRONTS] + ["}\n"]
+    (BLOOD / "state/src/tags_golden_tests.blood").write_text("".join(out))
+
+
 html()
 places()
+tags()

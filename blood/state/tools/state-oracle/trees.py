@@ -1,7 +1,7 @@
 """Writes what the Markdown corpus does not cover: trees.py WORK SEED PLACES FILES.
 
 `WORK/places.arc`: PLACES pairs, a document and an edit of it, one after the
-other. `WORK/tree`: FILES documents in nested folders that link to each other,
+other. `WORK/front.arc`: twice as many pieces of frontmatter. `WORK/tree`: FILES documents in nested folders that link to each other,
 carry tags and frontmatter, and are damaged now and then, with `WORK/tree.list`
 naming them. Uses the archives that document-oracle/corpus.py leaves in WORK.
 """
@@ -65,6 +65,17 @@ with open(WORK / "places.arc", "wb") as f:
         for case in (before, edited(before)):
             b = case.encode("utf8", "replace")
             f.write(struct.pack("<II", len(b), 0) + b)
+
+# Frontmatter, mostly broken.
+BITS = ["tags", "tag", "Tags", "'tags'", '"tag"', "title", ":", ": ", "=", " = ", "[", "]", ",", ", ", "- ", "-", "\n", "\n", "\n  ", "\r\n", "#", " #", " # ",
+        '"', "'", " ", "\t", "\u00a0", "rust", "Rust", "rustlang", "web dev", "web  dev", "dev", "valentine's", "c#", "null", "~", "a/b", "/", "\u00e9", "\u0130x",
+        "\u03a3", "_", "x" * 70, "\u0007", "---\n", "+++\n"]
+with open(WORK / "front.arc", "wb") as f:
+    for _ in range(PLACES * 2):
+        case = rng.choice(["", "---\n", "---\n", "+++\n"]) + "".join(rng.choice(["tags: ", "tags = ", ""]) if rng.random() < 0.1 else rng.choice(BITS) for _ in range(rng.randint(1, 24)))
+        case += rng.choice(["", "\n---\n", "\n+++\n#z"])
+        b = case.encode()
+        f.write(struct.pack("<II", len(b), 0) + b)
 
 TREE = WORK / "tree"
 shutil.rmtree(TREE, ignore_errors=True)

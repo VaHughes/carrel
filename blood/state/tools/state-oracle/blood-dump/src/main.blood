@@ -4,6 +4,7 @@
 ///   and the segments.
 /// - `place`: twelve places in the case, written, read back, and resolved in it
 ///   and in the next case, which is an edit of it. `kept` is for golden.py.
+/// - `tags`: the tags in the case, and in all of it read as frontmatter.
 /// - `filter`, `filters`: whether the source filter passes needles cut from
 ///   the case's own text and from the case before, and whether the reader finds
 ///   them. They are printed as they are, and
@@ -80,6 +81,16 @@ fn place(mut o: str, src: str, after: str) {
     }
 }
 
+fn tags(mut o: str, src: str) {
+    o.push("${flag(carrel_state.tags.may_hold_inline_tag(src))} ${std.text.join(carrel_state.tags.tags_in(src), ";")}\n")
+    for format in [carrel_core.MetaFormat.Yaml, .Toml] {
+        o.push("${std.text.join(carrel_state.tags.parse_tags(src, format), ";")}\n")
+        for p in carrel_state.tags.spans(src, format) {
+            o.push("${p.at.start} ${p.at.end} ${p.tag} ${carrel_state.tags.key(p.tag)}\n")
+        }
+    }
+}
+
 fn tell(mut o: str, p: carrel_state.place.Place, doc: carrel_core.Document) {
     o.push(" ${p.resolve(doc).raw} ${flag(p.finds_its_block(doc))} ${flag(p.edited_in_place(doc))}")
 }
@@ -117,9 +128,13 @@ fn links(move j: carrel_state.Job<carrel_state.links.Msg>, mut o: str) {
 /// The modes that read files: `dump MODE LIST ..`, a path to a line.
 ///
 /// - `titles`: every file's title and opening frontmatter.
-/// - `links LIST ROOT`: who links to each file, among the list and under ROOT.
+/// - `links LIST ROOT [TARGETS]`: who links to each file of LIST or TARGETS,
+///   among LIST and under ROOT.
+/// - `grep LIST ROOT NEEDLE..`: every search twice, its hits and its page.
+/// - `tagged LIST ROOT`: the tags of the list and of ROOT walked, and the page.
+/// - `time LIST NEEDLE..`: how long each search takes, three times, and the tags.
 fn files(a: Vec<str>) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Threads, carrel_state.Disk }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Threads, carrel_state.Disk }
     fails { std.sys.IoError, carrel_state.Fault } {
     let o = ""
     match a[0] {
@@ -130,10 +145,66 @@ fn files(a: Vec<str>) -> bool
                 .None => o.push("-\n"),
             }
         },
-        "links" => for target in paths(a[1])? {
+        "links" => for target in paths(if a.len() > 3 { a[3].clone() } else { a[1].clone() })? {
             o.push("== ${shown(target)}\n")
             links(carrel_state.links.spawn(entries(a[1])?, target, 0)?, mut o)
             links(carrel_state.links.spawn_under(carrel_state.path.parent_or_dot(target), a[2], target, 0)?, mut o)
+        },
+        "grep" => {
+            let views = carrel_state.grep.Views.new()
+            defer views.release()
+            for needle in a[3..a.len()] {
+                for generation in 0..2 {
+                    let hits: Vec<carrel_state.grep.Hit> = []
+                    let stopped = false
+                    let j = carrel_state.grep.spawn(entries(a[1])?, needle, generation, views)?
+                    while j.next() is .Some(m) {
+                        match move m { .Found { hit, .. } => hits.push(hit), .Done { capped, .. } => stopped = capped }
+                    }
+                    j.end()
+                    for h in hits { o.push("${shown(h.path)} ${h.count} ${h.first_line}\n") }
+                    o.push("${carrel_state.grep.render_results(a[2], needle, hits, stopped)}\n")
+                }
+            }
+        },
+        "tagged" => for source in [carrel_state.tags.Source.Entries { entries: entries(a[1])? }, .Walk { root: std.bytes.of_str(a[2]) }] {
+            let index = carrel_state.tags.Index {}
+            let j = carrel_state.tags.spawn(source, true, 0)?
+            while j.next() is .Some(m) {
+                match move m {
+                    .Found { doc, .. } => {
+                        if source is .Entries { .. } { o.push("${shown(doc.path)} ${std.text.join(doc.tags, ";")}\n") }
+                        index.tagged.push(doc)
+                    },
+                    .Done { read, capped, .. } => {
+                        index.read = read
+                        index.capped = capped
+                    },
+                }
+            }
+            j.end()
+            o.push("${carrel_state.tags.render(a[2], index)}\n")
+        },
+        "time" => {
+            let views = carrel_state.grep.Views.new()
+            defer views.release()
+            let all = entries(a[1])?
+            for needle in a[2..a.len()] {
+                for _ in 0..3 {
+                    let begun = std.sys.Clock.now()
+                    let j = carrel_state.grep.spawn(all, needle, 0, views)?
+                    let n: u64 = 0
+                    while j.next() is .Some(_) { n += 1 }
+                    j.end()
+                    o.push("$needle: ${n - 1} hits, ${(std.sys.Clock.now() - begun) / 1000} us\n")
+                }
+            }
+            let begun = std.sys.Clock.now()
+            let j = carrel_state.tags.spawn(.Entries { entries: all }, false, 0)?
+            let n: u64 = 0
+            while j.next() is .Some(_) { n += 1 }
+            j.end()
+            o.push("tags: ${n - 1} documents, ${(std.sys.Clock.now() - begun) / 1000} us\n")
         },
         _ => return false,
     }
@@ -159,6 +230,7 @@ fn one(mode: str, src: str, before: str, after: str, mut h: carrel_core.highligh
         "html" => html(mut o, src, mut h),
         "filter" => filter(mut o, src, before, 1)?,
         "filters" => filter(mut o, src, before, 12)?,
+        "tags" => tags(mut o, src),
         "place" => place(mut o, src, after),
         _ => o.push("no such mode"),
     }

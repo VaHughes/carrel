@@ -153,19 +153,49 @@ Blood is pre-alpha. This port is written against 0.0.25.
   real folders without the caller naming one.
 - A walk on another thread (`scan.Walking`) must be ended, and ending waits for
   the folder being read. Rust drops the receiver and does not wait.
+- `Job` is a search on a thread: backlinks, grep, tags. Blood joins every
+  thread, so a search nobody wants is let go in two steps: `leave` sets a flag
+  and returns at once, and `end` waits for the thread. Call `end` when `is_over`
+  says that it will not wait. Every worker looks at the flag before each file,
+  so it ends within the file it is in, at most 4 MiB. A walk looks at each entry.
+  A read stalled on a dead mount holds `end`, never `leave`.
+- `in_order` (`crew.blood`) shares files among threads and hands on what they
+  find in the files' order. It reads at most 256 files past one that stalls.
 - The user's global git ignore file applies, as it does in the Rust, whose
   comment in `scan.rs` says otherwise. Taking it out means `gitglobal.blood`.
 - A FIFO named `.gitignore` hangs the Rust walk; here it is passed over.
 - One known difference: a bad rule in an ignore file above the root counts as
   one unreadable entry in Rust and as none here. The files found are the same.
 - Letter case follows Unicode 17.0, as Rust 1.97 has it, not Blood's 18.0. When
-  the Rust side moves on, change `cased.blood` with it.
+  the Rust side moves on, change `cased.blood` and `quoted_data.blood` with it.
+- `tools/state-oracle/run.sh WORK 20` compares the page of HTML, the filter,
+  places, titles, backlinks, grep and tags with the Rust, on the documents of
+  `core/tools/document-oracle` and on random trees. `golden.py WORK` rewrites the
+  golden tests.
+- `dump time LIST NEEDLE..` and `blood-dump time LIST NEEDLE..` time a search.
+  Over 6,500 files (70 MB) one that finds nothing or fills the cap takes 1 to 3
+  times what the Rust takes, and one whose loose pattern starts with a common
+  letter 3 to 7 times.
 
 - A method that returns part of its argument says so: `-> [T] from { doc }`.
 - `partition_point` is on slices: `v[..].partition_point({ x => .. })`.
 - `if c { Option.None } else { .Some(x) }` has no type. Annotate the `let`; and
   for a value lent by reference, pass `.None` or `.Some(x)` at each call.
 - `for i in 0..n` counts in `u64` unless a bound says otherwise: `0u16..n`.
+- There is no `std.bytes.contains`: `std.bytes.find` gives the length when there
+  is nothing to find.
+- A `match` has no range patterns.
+- A thread's entry may not capture, not even a callback parameter: pass the
+  parameter itself as the entry, `Thread.spawn(move arg, work)`.
+- `Channel` cannot go into a `Shared`. For many receivers, give each worker its
+  own `ch.with_receiver({ r => r.share() })`. The refusal names `T0`, not it.
+- A closed channel still hands out what is in it: to stop workers, a flag too.
+- What a callback returns through a closure counts as a view of all that the
+  closure captured: assign to a local declared outside it.
+- `regex.Matcher` can be cloned and may cross threads.
+- `RealDisk` brings a clock and more, so `provide` it beside single layers
+  (`SystemFs`, `SystemStdio`), not beside `Host`.
+- `std.sys.Threads.Denied` refuses every thread, for testing that path.
 - A `let` may name a constant of a type: `pub const Style.CODE: Style = ..`.
 - `regex.ucd.general_ranges` and its like give `hi` as the first character past
   the range, not the last one in it.
@@ -190,11 +220,15 @@ Blood is pre-alpha. This port is written against 0.0.25.
   The Rust finds nothing for a needle whose pattern compiles past 10 MiB.
 - `document`: a character new in Unicode 18.0 is a letter in a tag, in an
   anchor and beside a bare URL. These are the 12,833 named above.
-- `source_filter`: five kinds of file that the Rust passes over although the
-  reader finds the needle in them are passed here: a tag that wraps inside a
-  quote, a needle holding a character no screen draws, a wikilink target with a
-  `]` in it, a comment holding the closer of a script left open, and a line that
-  starts with a bare `\r` after indented code, which both parsers lose.
+- `source_filter`: some files that the Rust passes over although the reader
+  finds the needle in them are passed here: a tag that wraps inside a quote, a
+  needle holding a character no screen draws, a wikilink's target with a `]` in
+  it, a definition's label with a wikilink in it, a comment holding the closer
+  of a script left open, a table row that ends in a bare `\r`, and a line that
+  starts with one after indented code, which both parsers lose.
+- `grep`: a search that found its 500th file with others unread says that it
+  stopped. The Rust sometimes says so and sometimes not, when none of the
+  others matches, by how far its workers have come.
 - `links.spawn_under`: a file under the near folder is not counted as unread
   when the rest of the root is walked, so a search that read everything and
   found exactly the cap does not say that it stopped. The Rust says so.
@@ -214,6 +248,9 @@ Blood is pre-alpha. This port is written against 0.0.25.
   where ratatui's diff panics.
 - `carrel.theme`: the palette in use is a value, `Theme`, and not three
   globals. The event loop owns it and lends it to the painter.
+- `grep.Views`, the math views kept from one search to the next, are the
+  program's to make, lend to each search and release. The Rust has a global.
+- `tags.Group.docs` holds places in `Index.tagged`, not references.
 - `grammar_engine`: an expression that will not compile never matches, and a
   grammar error leaves the line plain. syntect panics on the first. Neither came up
   with the bundled grammars in some 880,000 lines of comparison.
@@ -313,7 +350,7 @@ out gives the terminal back.
 | `syntect` 5.3.0 (parsing), `fancy-regex` 0.16.2 | `grammars/` | done for the 75 bundled languages; see "The grammar engine" |
 | `carrel-state`: intent, text, fuzzy, clip, config | `state/` | done, all tests |
 | `carrel-state`: state, marginalia, wiki, scan, links | `state/` | done, all tests, `tests/kept_copies.rs` too |
-| `carrel-state`: grep, tags | | to do; `document` and `search` are here now |
+| `carrel-state`: grep, tags | `state/src/{grep,tags,tag_page,crew,job}.blood` | done, all tests; that dropping a search cancels it is tested as `leave` |
 | `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
 | `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |
