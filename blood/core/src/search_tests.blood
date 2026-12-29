@@ -1,0 +1,264 @@
+/// The tests of the Rust `search`, the halves of the document tests that
+/// search, and the two bugs carrel exists in order not to have.
+namespace carrel_core
+
+priv fn hits(doc: Document, needle: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in doc.search(needle, true).ranges { out.push(span_text(doc, r).to_owned()) }
+    out
+}
+priv fn hits_in(src: str, needle: str) -> u64 { hits(Document.parse(src), needle).len() }
+
+test "a phrase is found across the author's line break and across markup" {
+    assert hits_in("the quick\nbrown fox", "quick brown") == 1
+    assert hits_in("**bold**text here", "boldtext") == 1
+    // And across the padding between two cells.
+    let table = "| alpha | beta |\n|---|---|\n| one | two |\n"
+    assert hits_in(table, "alpha beta") == 1
+    assert hits_in(table, "one two") == 1
+}
+
+test "an address nobody sees is not found" {
+    assert hits_in("read [the docs](https://example.com/secret)", "secret") == 0
+    assert hits_in("read [the docs](https://example.com/secret)", "the docs") == 1
+    assert hits_in("read [[secret-file|the docs]] now", "the docs") == 1
+    assert hits_in("read [[secret-file|the docs]] now", "secret-file") == 0
+    assert hits_in("![a chart](chart.png)\n", "chart") == 1
+    assert hits_in("![a chart](chart.png)\n", "chart.png") == 0
+}
+
+test "what the display text keeps is found as typed" {
+    assert hits_in("---\na=b: c\nlonger: d\nurl = x\n---\n", "a=b") == 1
+    assert !Document.parse("Notes on #rust and #web/dev.\n").search("#rust", false).is_empty()
+    for src in ["q [[x|]] abc and https://x.example/a--b ok\n", "q [[x|]] abc and https://x.example/a--b?c&amp;d ok\n"] {
+        let doc = Document.parse(src)
+        for needle in ["[[x|]] abc", "a–b", "a--b"] { assert doc.search(needle, false).len() == 1 }
+    }
+}
+
+test "matches come in order and apart, and a blank needle has none" {
+    let m = Document.parse("aa aa aa aa").search("aa", true)
+    assert m.len() == 4
+    for i in 1..m.len() { assert m.ranges[i - 1].end <= m.ranges[i].start }
+    for needle in ["", "   ", "\u{3000}\u{a0}"] {
+        assert Document.parse("some text").search(needle, true).is_empty()
+        assert content_pattern(needle, true) is .None
+    }
+}
+
+test "a step goes around either end" {
+    let m = Document.parse("x x x").search("x", true)
+    assert m.position() is .None
+    assert m.step(true) == .Some(Span { start: 0, end: 1 })
+    assert m.position() == .Some((1, 3))
+    let _ = m.step(true)
+    assert m.step(true) == .Some(Span { start: 4, end: 5 })
+    let _ = m.step(true)
+    assert m.position() == .Some((1, 3))
+    let _ = m.step(false)
+    assert m.position() == .Some((3, 3))
+    // From nowhere, back is the last; and with none there is no step.
+    let m = Document.parse("x x x").search("x", true)
+    assert m.step(false) == .Some(Span { start: 4, end: 5 })
+    let none = Document.parse("x").search("y", true)
+    assert none.step(true) is .None
+}
+
+priv fn with_ranges(ranges: [Span]) -> Matches { Matches { pattern: "", flexible_ws: false, ranges: ranges.to_vec(), current: .None } }
+
+test "a match belongs to every row it is on and to no row it only touches" {
+    let m = with_ranges([Span { start: 0, end: 3 }, Span { start: 3, end: 6 }, Span { start: 6, end: 9 }])
+    assert m.intersecting(Span { start: 3, end: 6 }) == (1, 2)
+    assert m.intersecting(Span { start: 9, end: 12 }) == (3, 3)
+    let m = with_ranges([Span { start: 2, end: 8 }])
+    assert m.intersecting(Span { start: 0, end: 5 }) == (0, 1)
+    assert m.intersecting(Span { start: 5, end: 10 }) == (0, 1)
+}
+
+test "a lowercase needle takes any case and a capital makes it exact" {
+    let doc = Document.parse("Hello HELLO hello\n")
+    assert hits(doc, "hello").len() == 3
+    assert hits(doc, "Hello") == ["Hello"]
+    assert hits(doc, "HELLO") == ["HELLO"]
+    // A capital is one in any script, a numeral or a symbol included.
+    let doc = Document.parse("Éa éa ÉA Ⅳa ⅳa Ⓑa ⓑa\n")
+    assert hits(doc, "éa") == ["Éa", "éa", "ÉA"]
+    assert hits(doc, "Éa") == ["Éa"]
+    assert hits(doc, "Ⅳa") == ["Ⅳa"]
+    assert hits(doc, "ⅳa") == ["Ⅳa", "ⅳa"]
+    assert hits(doc, "Ⓑa") == ["Ⓑa"]
+    // ß and ā come straight after a capital.
+    assert hits_in("ẞ Āx āX\n", "ß") == 1
+    assert hits_in("ẞ Āx āX\n", "āx") == 2
+    assert hits(doc, "ⓑa") == ["Ⓑa", "ⓑa"]
+}
+
+test "typed ASCII punctuation finds its smart form" {
+    let doc = Document.parse("don't say \"hello\" or 'hi'. Wait... pages 10--20 --- an aside.\n")
+    assert doc.text.contains("don’t")
+    assert hits(doc, "don't") == ["don’t"]
+    assert hits(doc, "\"hello\"") == ["“hello”"]
+    assert hits(doc, "'hi'") == ["‘hi’"]
+    assert hits(doc, "wait...") == ["Wait…"]
+    assert hits(doc, "10--20") == ["10–20"]
+    assert hits(doc, "20 --- an") == ["20 — an"]
+    // A run is read longest first: `---` is never a dash and a hyphen.
+    assert hits(doc, "10---20").is_empty()
+}
+
+test "a typed smart form finds both spellings" {
+    let doc = Document.parse("don't\n\n```\ndon't -- ... \"x\"\n```\n")
+    assert hits(doc, "don’t") == ["don’t", "don't"]
+    assert hits(doc, "don‘t") == ["don’t", "don't"]
+    assert hits(doc, "–") == ["--"]
+    assert hits(doc, "…") == ["..."]
+    assert hits(doc, "“x”") == ["\"x\""]
+}
+
+test "ASCII punctuation in code still matches itself" {
+    let doc = Document.parse("```\nlet s = 'a'; x--; y...z\n```\n")
+    for needle in ["'a'", "x--", "y...z"] { assert hits(doc, needle) == [needle.clone()] }
+}
+
+test "a single hyphen is not a dash" {
+    let doc = Document.parse("pages 10--20 and well-known\n")
+    assert hits(doc, "10-20").is_empty()
+    assert hits(doc, "well-known") == ["well-known"]
+}
+
+/// So that an ordinary search keeps the literal the matcher skims for.
+test "a needle with nothing to fold is plainly escaped" {
+    for c in [["the", "the"], ["a.b*c", "a\\.b\\*c"], ["(x)|[y]", "\\(x\\)\\|\\[y\\]"], ["well-known", "well\\-known"], ["x.y..z", "x\\.y\\.\\.z"], ["über ß", "über ß"], ["-", "\\-"]] {
+        let out = ""
+        fold_punctuation(c[0], false, mut out)
+        assert out == c[1]
+    }
+}
+
+test "folding keeps escapes, flexible white space and smart case" {
+    let doc = Document.parse("It's (a.b) [c]* here...\n\nit's\n")
+    assert hits(doc, "(a.b) [c]*") == ["(a.b) [c]*"]
+    assert hits(doc, "(a?b)").is_empty()
+    assert hits(doc, "it's") == ["It’s", "it’s"]
+    assert hits(doc, "It's") == ["It’s"]
+    assert hits(doc, "[c]*   here...") == ["[c]* here…"]
+}
+
+test "a soft hyphen never stops a match" {
+    let doc = Document.parse("super\u{AD}cali\u{AD}fragi\u{AD}listic and supercalifragilistic\n")
+    assert hits(doc, "supercalifragilistic") == ["super\u{AD}cali\u{AD}fragi\u{AD}listic", "supercalifragilistic"]
+    assert hits(doc, "cali\u{AD}fragi").len() == 2
+    // It is never a hit of its own.
+    assert hits(doc, "i").len() == 8
+    // A text with none keeps the plain pattern.
+    assert pattern_source("supercali", true, false) == .Some("(?i)supercali")
+}
+
+test "every ASCII character is found as itself and nothing else" {
+    let all = ""
+    for c in 0x20u8..0x7F { all.push_byte(c) }
+    for c in 0x21u8..0x7F {
+        let needle = all[(c - 0x20).to_u64()..(c - 0x1F).to_u64()].clone()
+        let .Some(p) = content_pattern(needle, false) else { return std.test.fail_msg("no pattern for $needle") }
+        let found = p.find_in(all)
+        // Of a letter in lower case, the capital too.
+        assert found.len() == (if c >= 'a' && c <= 'z' { 2u64 } else { 1 })
+        assert found[found.len() - 1].start == (c - 0x20).to_u32()
+        assert p.is_in(all)
+        assert !p.is_in("\u{1}")
+    }
+}
+
+test "a very long needle is still a needle" {
+    let long = std.text.repeat("some pasted words, ", 3000)
+    assert hits_in("x ${long}y", long) == 1
+}
+
+// --- tests/regressions.rs ---
+
+/// What is painted of `m` at `width`, row by row.
+priv fn painted(doc: Document, m: Matches, width: u16) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for b in 0..doc.block_count() {
+        let _ = layout.wrap(doc, BlockIdx { raw: b.to_u32() }, width, { g => layout.cluster_width(g) }, { row =>
+            let (from, to) = m.intersecting(row.doc)
+            for i in from..to {
+                let r = m.ranges[i]
+                out.push(Span { start: std.num.max(r.start, row.doc.start), end: std.num.min(r.end, row.doc.end) })
+            }
+        })
+    }
+    out
+}
+
+/// Where each painted character that is not white space is. A space at the end
+/// of a row is not painted, and where rows end is what a width does change.
+priv fn painted_places(doc: Document, m: Matches, width: u16) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for r in painted(doc, m, width) {
+        let at = r.start.to_u64()
+        while at < r.end.to_u64() {
+            let d = std.text.decode_char(doc.text, at)
+            if !carrel_core.text.is_space(d.c) { out.push(at.to_u32()) }
+            at += d.len
+        }
+    }
+    out
+}
+
+/// mdfried #53: the matcher ran over rows already wrapped.
+test "a phrase over the end of a row is still found" {
+    let doc = Document.parse("the quick brown fox jumps over the lazy dog")
+    let m = doc.search("brown fox", true)
+    assert m.len() == 1
+    let spans = painted(doc, m, 16)
+    assert spans.len() == 2
+    assert spans[0].end <= spans[1].start
+}
+
+/// mdfried #52: matches were kept as columns, which a resize destroyed.
+test "the same characters are painted at every width" {
+    let doc = Document.parse("The quick brown fox jumps over the lazy dog. The quick brown fox does it again, and again.")
+    let m = doc.search("quick brown", true)
+    assert m.len() == 2
+    let wide = painted_places(doc, m, 80)
+    assert wide.len() == 20
+    assert painted_places(doc, m, 13) == wide
+    assert painted_places(doc, m, 7) == wide
+}
+
+test "the current match needs nothing restored after a resize" {
+    let m = Document.parse("alpha beta alpha beta alpha").search("alpha", true)
+    m.current = .Some(1)
+    assert m.position() == .Some((2, 3))
+}
+
+test "a match in a list row is painted past the marker" {
+    let doc = Document.parse("- alpha\n")
+    let r = doc.search("alpha", true).ranges[0]
+    let rows: u64 = 0
+    let _ = layout.wrap(doc, BlockIdx { raw: 0 }, 40, { g => layout.cluster_width(g) }, { row =>
+        rows += 1
+        let cols = layout.cols_for_doc_range(span_text(doc, row.doc), row.doc.start, row.indent, r)
+        assert cols.start == 2 && cols.end == 7
+    })
+    assert rows == 1
+}
+
+const REFLOW_PIECES: [str; 21] = [
+    "a", "the", "quick", "brown", "antidisestablishmentarianism", "documentation", "international", "(readable),",
+    " ", "  ", "\n", "日", "本語", "e\u{301}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "🇯🇵", "—",
+    "\n    ", "\n        ", "\u{AD}", "Donau\u{AD}dampf\u{AD}schiff",
+]
+
+/// What the whole design is for.
+test "search results survive reflow" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..32 {
+        let doc = Document.parse(mix(mut d, REFLOW_PIECES, 40))
+        let needle = ["a", "the", "日", "e\u{301}", "quick"][roll(mut d, 5)]
+        let m = doc.search(needle, false)
+        let a = painted_places(doc, m, (roll(mut d, 200) + 1).to_u16())
+        assert painted_places(doc, m, (roll(mut d, 200) + 1).to_u16()) == a
+    }
+}

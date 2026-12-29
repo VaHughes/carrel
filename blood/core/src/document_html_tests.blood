@@ -112,7 +112,7 @@ test "hidden characters never enter the text" {
     for c in doc.text.chars() { if hidden.is_hidden(c) { stray += 1 } }
     assert stray == 6
     for word in ["Title here", "pay the bill, abcd", "comp", "link", "fenced code", "item one"] {
-        assert doc.text.contains(word)
+        assert doc.search(word, true).len() == 1
     }
     assert doc.text.contains("a   b\nc   d\n")
 }

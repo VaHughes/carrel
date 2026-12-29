@@ -314,6 +314,7 @@ test "text after a nested block in a tight item is its own block" {
         // No stray column left by what interrupted the run.
         assert !std.text.is_whitespace(std.text.decode_char(doc.text, node.doc.start.to_u64()).c)
         let from = doc.to_src(DocByte { raw: at }).raw.to_u64()
+        assert doc.search("TRAILER", true).ranges[0].start == at
         assert src[from..].starts_with("TRAILER") || src[from..].starts_with("`TRAILER")
     }
 }

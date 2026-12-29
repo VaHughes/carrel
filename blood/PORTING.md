@@ -114,6 +114,9 @@ Blood is pre-alpha. This port is written against 0.0.25.
   past 128 MiB of text the formula is refused. The Rust builds it all.
 - `document`: 65,535 cells is the deepest indent. The Rust adds with `+=`, so
   quotes nested past it wrap to nothing in a release build and panic in debug.
+- `search` runs on Blood's `regex` with `(?i)` for the case. Every character as
+  a needle finds what the Rust finds among all the others, and `\s` is the same.
+  The Rust finds nothing for a needle whose pattern compiles past 10 MiB.
 - `document`: a character new in Unicode 18.0 is a letter in a tag, in an
   anchor and beside a bare URL. These are the 12,833 named above.
 
@@ -133,6 +136,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | done, all tests; the word tests wait for `highlight` to give the tokens |
 | `core/math.rs`, `pulldown-latex` | `latex/src/*.blood` | done, all tests |
 | `core/document.rs` | `core/src/document*.blood`, `text.blood` | done, all tests but two that need tokens |
+| `core/search.rs`, `regex` | `core/src/search.blood`, package `regex` | done, all tests |
 | `core/html.rs`, `source_filter.rs` | | to do; needs only what is here |
 | `core/highlight.rs` (syntect) | | to do; `syntax` covers ten languages |
 | `carrel-state` | | to do |
