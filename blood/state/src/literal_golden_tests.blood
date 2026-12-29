@@ -1,0 +1,27 @@
+/// What `marginalia::literal` of the Rust crate answers for the notes its own
+/// round-trip test types. Regenerate from Rust; never edit an answer by hand.
+namespace carrel_state.marginalia
+
+priv fn golden_literal() -> Vec<(str, str)> {
+    [
+        ("keep the <details> tag and <br> here", "keep the \\<details\\> tag and \\<br\\> here"),
+        ("first line\nsecond line\nthird", "first line\\\nsecond line\\\nthird"),
+        ("*not emphasis* and _not_ either, `not code`", "\\*not emphasis\\* and \\_not\\_ either, \\`not code\\`"),
+        ("# not a heading", "\\# not a heading"),
+        ("- not a list\n+ nor this\n1. nor this\n2) nor this", "\\- not a list\\\n\\+ nor this\\\n1\\. nor this\\\n2\\) nor this"),
+        ("> not a quote", "\\> not a quote"),
+        (": not a definition", "\\: not a definition"),
+        ("[[not a wiki link]] and [not](a link) and ![not](an image)", "\\[\\[not a wiki link\\]\\] and \\[not\\](a link) and \\!\\[not\\](an image)"),
+        ("a & b &amp; c, ~~not struck~~, x^2^, $$not math$$, a | b", "a \\& b \\&amp; c, \\~\\~not struck\\~\\~, x\\^2\\^, \\$$not math\\$$, a \\| b"),
+        ("        not code, just indented", "&#32;&#32;&#32;&#32;&#32;&#32;&#32;&#32;not code, just indented"),
+        ("a backslash \\ and one at the end\\", "a backslash \\\\ and one at the end\\\\"),
+        ("one paragraph\n\nand another", "one paragraph\n\nand another"),
+        ("3.14 is a number, and so is 10", "3\\.14 is a number, and so is 10"),
+        ("e.g. this, i.e. that", "e.g. this, i.e. that"),
+        ("don't \"quote\" -- dash... end", "don\\'t \\\"quote\\\" -\\- dash.\\.\\. end"),
+        ("<!-- c -->", "\\<\\!-\\- c -\\-\\>"),
+        ("Setext\n---", "Setext\\\n\\-\\-\\-"),
+        ("a --- b ---- c .... d", "a -\\-\\- b -\\-\\-\\- c .\\.\\.\\. d"),
+        ("\tindented", "&#9;indented"),
+    ].to_vec()
+}

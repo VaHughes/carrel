@@ -136,4 +136,4 @@ pub fn read_link(path: [u8]) -> Vec<u8> needs { Disk } fails { Fault } {
 }
 
 /// A failed close loses nothing here: what matters was synced first.
-pub fn close(move fd: std.os.Fd) needs { Disk } { let _ = try std.os.close(move fd) }
+pub fn close(move fd: std.os.Fd) needs { Disk } { std.os.close_quiet(move fd) }
