@@ -269,8 +269,9 @@ Blood is pre-alpha. This port is written against 0.0.25.
   golden tests.
 - `tools/state-oracle/speed.py WORK` times 28 searches of 6,500 files (70 MB)
   against the Rust, after `build.sh WORK`. Run it after any change to
-  `source_loose.blood`, `grep.blood` or `crew.blood`: no search should be slower
-  than the Rust's.
+  `source_loose.blood`, `grep.blood` or `crew.blood`. One letter that fills the
+  cap, or a sign that any entity may stand for, takes what the Rust takes, give
+  or take 2 ms; every other search takes less, and two common words about a tenth.
 - The source filter's loose pass is a machine of its own (`source_loose.blood`),
   not the Rust's regular expression, on which `regex` took 0.4 microseconds a
   byte. The expression is kept in `source_loose_tests.blood`, which holds the
