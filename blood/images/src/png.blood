@@ -398,41 +398,64 @@ priv fn Window.open(mut w: Window, most: u64) {
     w.bytes.resize_u8(w.filled + std.num.min(GROWTH, w.owed), 0)
 }
 
-@inline
-priv fn paeth_of(a: u8, b: u8, c: u8) -> u8 {
-    let (x, y, z) = (a.to_i32(), b.to_i32(), c.to_i32())
-    let pa = (y - z).abs()
-    let pb = (x - z).abs()
-    let pc = (x + y - z - z).abs()
-    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+/// Undo a row's filter where it is. `at` is its first byte after the filter's
+/// number, and `above` the row before; `spare` is as long as a row.
+priv fn unfilter(kind: u8, bpp: u64, mut d: Vec<u8>, at: u64, n: u64, above: Option<u64>, mut spare: Vec<u8>) {
+    let kind = kind
+    if above is .Some(up) {
+        if kind > 1 { spare.copy_from_slice(0, d[..], up, n) }
+    } else {
+        // Nothing above is a row of zeros.
+        kind = match kind { 2 => 0u8, 4 => 1u8, 3 => 5u8, _ => kind }
+    }
+    let up = spare[..n]
+    match kind {
+        1 => by_left(mut d[at..at + n], bpp),
+        2 => by_above(mut d[at..at + n], up),
+        3 => by_both(mut d[at..at + n], up, bpp),
+        4 => if bpp == 3 { by_nearest(mut d[at..at + n], up, 3) } else if bpp == 4 { by_nearest(mut d[at..at + n], up, 4) } else {
+            by_nearest(mut d[at..at + n], up, bpp)
+        },
+        5 => by_half_left(mut d[at..at + n], bpp),
+        _ => {},
+    }
 }
 
-/// Undo a row's filter where it is. `at` is its first byte after the filter's
-/// number, and `above` the row before.
-priv fn unfilter(kind: u8, bpp: u64, mut d: Vec<u8>, at: u64, n: u64, above: Option<u64>) {
-    let up = above ?? 0
-    let kind = if above.is_none() {
-        // Nothing above is a row of zeros.
-        match kind { 2 => 0u8, 4 => 1u8, 3 => 5u8, _ => kind }
-    } else { kind }
-    let first = std.num.min(bpp, n)
-    match kind {
-        1 => for i in at + first..at + n { d[i] = d[i].wrapping_add(d[i - bpp]) },
-        2 => for i in 0..n { d[at + i] = d[at + i].wrapping_add(d[up + i]) },
-        3 => {
-            for i in 0..first { d[at + i] = d[at + i].wrapping_add(d[up + i] / 2) }
-            for i in first..n {
-                d[at + i] = d[at + i].wrapping_add(((d[at + i - bpp].to_u32() + d[up + i].to_u32()) / 2).to_u8())
-            }
-        },
-        4 => {
-            for i in 0..first { d[at + i] = d[at + i].wrapping_add(d[up + i]) }
-            for i in first..n {
-                d[at + i] = d[at + i].wrapping_add(paeth_of(d[at + i - bpp], d[up + i], d[up + i - bpp]))
-            }
-        },
-        5 => for i in at + first..at + n { d[i] = d[i].wrapping_add(d[i - bpp] / 2) },
-        _ => {},
+@overflow(wrap)
+priv fn by_left(mut d: [u8], bpp: u64) { for i in std.num.min(bpp, d.len())..d.len() { d[i] = d[i] + d[i - bpp] } }
+
+@overflow(wrap)
+priv fn by_half_left(mut d: [u8], bpp: u64) { for i in std.num.min(bpp, d.len())..d.len() { d[i] = d[i] + (d[i - bpp] >> 1) } }
+
+@overflow(wrap)
+priv fn by_above(mut d: [u8], up: [u8]) { for i in 0..std.num.min(d.len(), up.len()) { d[i] = d[i] + up[i] } }
+
+@overflow(wrap)
+priv fn by_both(mut d: [u8], up: [u8], bpp: u64) {
+    let first = std.num.min(bpp, d.len())
+    for i in 0..first { d[i] = d[i] + (up[i] >> 1) }
+    for i in first..d.len() { d[i] = d[i] + ((d[i - bpp].to_u32() + up[i].to_u32()) >> 1).to_u8() }
+}
+
+@inline
+@overflow(wrap)
+priv fn by_nearest(mut d: [u8], up: [u8], bpp: u64) {
+    // Each of a pixel's bytes on its own, for what it needs of the one before
+    // stays at hand.
+    for c in 0..std.num.min(bpp, d.len()) {
+        let (a, b, i) = (0i32, 0i32, c)
+        while i < d.len() {
+            let u = up[i].to_i32()
+            let (pa, pb) = (u - b, a - b)
+            let pc = (pa + pb).abs()
+            pa = pa.abs()
+            pb = pb.abs()
+            let near = if pa <= pb && pa <= pc { a } else if pb <= pc { u } else { b }
+            a = (d[i].to_i32() + near) & 255
+            d[i] = a.to_u8()
+            b = u
+            i += bpp
+        }
     }
 }
 
@@ -537,6 +560,7 @@ fn decode_png(f: [u8], left: () -> bool) -> Picture fails { Refused } {
 
     let out = Picture.blank(color, h.width, h.height)
     let z = Inflate.new(false)
+    let spare = Vec.filled((width * bits + 7) / 8, 0u8)
     let colors: Vec<u8> = []
     let more = true
     let started = false
@@ -565,7 +589,7 @@ fn decode_png(f: [u8], left: () -> bool) -> Picture fails { Refused } {
             }
             let kind = w.bytes[w.row]
             if kind > 4 { fail wrong("Unknown filter method $kind.") }
-            unfilter(kind, bpp, mut w.bytes, w.row + 1, length - 1, w.before)
+            unfilter(kind, bpp, mut w.bytes, w.row + 1, length - 1, w.before, mut spare)
             if !started {
                 started = true
                 if h.kind == 3 {

@@ -189,3 +189,34 @@ pub fn oracle_choice(line: str) -> str {
     let name = match p.protocol { .HalfBlocks => "Halfblocks", .ITerm2 => "Iterm2", .Kitty => "Kitty", .Sixel => "Sixel" }
     "$name ${p.tmux && p.protocol == .ITerm2}\n"
 }
+
+/// How long a file takes to decode, to be made no wider than the reader keeps
+/// it, and to be painted in 200 by 60 cells: the best of `reps`, in ns.
+pub fn oracle_time(file: [u8], reps: u64, protocol: str) -> str needs { std.sys.Clock } {
+    let best: [u64; 3] = [0xffffffffffffffff; 3]
+    let picker = Picker {
+        protocol: match protocol { "half" => Protocol.HalfBlocks, "sixel" => Protocol.Sixel, "iterm" => Protocol.ITerm2, _ => Protocol.Kitty },
+        tmux: false, font: Font { width: 10, height: 20 },
+    }
+    let what = ""
+    for _ in 0..reps {
+        let t0 = std.sys.Clock.now()
+        let p = match try decode(file, { => false }) {
+            .Ok(p) => p,
+            .Err(.Because(why)) => return "$why\n",
+            .Err(.Left) => return "left\n",
+        }
+        let t1 = std.sys.Clock.now()
+        what = "${color_name(p.color)} ${p.width}x${p.height}"
+        let small = fit_width(p, 2560) ?? p
+        let t2 = std.sys.Clock.now()
+        let slot = Slot.new(move small, picker, 7)
+        let b = term.Buffer.empty(term.Rect.new(0, 0, 200, 60))
+        let t3 = std.sys.Clock.now()
+        slot.paint(term.Rect.new(0, 0, 200, 60), mut b)
+        best[0] = std.num.min(best[0], t1 - t0)
+        best[1] = std.num.min(best[1], t2 - t1)
+        best[2] = std.num.min(best[2], std.sys.Clock.now() - t3)
+    }
+    "$what decode ${best[0]} shrink ${best[1]} paint ${best[2]}\n"
+}

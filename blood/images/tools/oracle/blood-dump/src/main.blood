@@ -1,7 +1,7 @@
 /// The Blood side of the images oracle: what is asked for, then its files.
 namespace idump
 
-pub fn main() fails { std.sys.IoError, std.Malformed } {
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.Host } {
         let a = std.os.args()
         if a[0] == "decode" {
@@ -15,6 +15,12 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             let pack: Vec<u8> = if a.len() > 2 { std.sys.Fs.read(a[2])? } else { [] }
             images.oracle_ops(std.sys.Fs.read_text(a[1])?, pack, mut o)
             std.sys.Stdio.write_out(o.view_of())?
+        }
+        if a[0] == "time" {
+            let pack = std.sys.Fs.read(a[1])?
+            for (from, to) in images.oracle_records(pack) {
+                std.sys.Stdio.write_out(images.oracle_time(pack[from..to], std.text.parse_u64(a[2])?, a[3]))?
+            }
         }
         if a[0] == "choice" {
             let lines = std.sys.Fs.read_text(a[1])?.split("\n")

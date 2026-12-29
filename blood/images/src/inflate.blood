@@ -386,7 +386,68 @@ priv fn repeat(mut out: Vec<u8>, at: u64, back: u64, count: u64) {
     }
 }
 
+/// The most of a block that is out of the way of any end, a match being at most
+/// 258 bytes: codes that one look at the tables settles. The rest, and whatever
+/// is wrong, is left for `compressed`, which would come to the same.
+@overflow(wrap)
+priv fn hurry(
+    t: Tables, input: [u8], mut pos: u64, mut out: [u8], from: u64, mut at: u64, mut bits_left: u64, mut count_left: u64
+) {
+    let (literals, distances) = (t.literals[..4096], t.distances[..512])
+    let (p, o, bits, count) = (pos, at, bits_left, count_left)
+    while p + 8 <= input.len() && o + 274 <= out.len() {
+        bits |= std.bytes.load_u64_le(input, p) << count
+        p += (63 - count) >> 3
+        count |= 56
+        let entry = literals[bits & 0xfff]
+        let more: u64 = 4
+        while entry & LITERAL != 0 && more > 0 {
+            let used = (entry & 255).to_u64()
+            bits >>= used
+            count -= used
+            std.bytes.store_u16_le_slice(mut out, o, (entry >> 16).to_u16())
+            o += ((entry >> 8) & 15).to_u64()
+            entry = literals[bits & 0xfff]
+            more -= 1
+        }
+        // The next go takes a match with all its bits at hand.
+        if more < 4 { continue }
+        if entry & EXCEPTIONAL != 0 { break }
+        let used = (entry & 255).to_u64()
+        let extra = ((entry >> 8) & 255).to_u64()
+        let b = bits >> used
+        let length = (entry >> 16).to_u64() + (b & ((1u64 << extra) - 1))
+        b >>= extra
+        let d = distances[b & 0x1ff]
+        if d & LITERAL == 0 { break }
+        let code = (d & 255).to_u64()
+        let far = ((d >> 8) & 15).to_u64()
+        let back = (d >> 16).to_u64() + ((b >> code) & ((1u64 << far) - 1))
+        if back > o - from { break }
+        bits = b >> code >> far
+        count -= used + extra + code + far
+        let to = o + length
+        if back >= 8 {
+            while o < to {
+                std.bytes.store_u64_le_slice(mut out, o, std.bytes.load_u64_le(out, o - back))
+                o += 8
+            }
+        } else {
+            while o < to {
+                out[o] = out[o - back]
+                o += 1
+            }
+        }
+        o = to
+    }
+    pos = p
+    at = o
+    bits_left = bits
+    count_left = count
+}
+
 priv fn Inflate.compressed(mut z: Inflate, input: [u8], mut pos: u64, mut out: Vec<u8>, from: u64, mut at: u64, to: u64) fails { Corrupt } {
+    hurry(z.tables, input, mut pos, mut out[..to], from, mut at, mut z.bits, mut z.count)
     loop {
         z.fill(input, mut pos)
         if at == to { break }

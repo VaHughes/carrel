@@ -1,5 +1,5 @@
 """Makes picture files of every kind the reader takes: gen_files.py OUT SEED
-COUNT KINDS. Writes a pack; KINDS is a list like png,jpeg,gif,webp. PNG and GIF
+COUNT KINDS. Writes a pack; KINDS is a list like png,jpeg,gif,webp,riff. PNG and GIF
 files are put together here, so that every color type, depth, filter, palette,
 interlacing and frame place comes up. JPEG files come from cjpeg and Pillow,
 WebP files from cwebp and Pillow, with their settings drawn at random."""
@@ -204,11 +204,80 @@ def webp():
     return run(args + ['-o', '-', '--', '-'], o.getvalue())
 
 
+def part(kind, body):
+    return kind + struct.pack('<I', len(body)) + body + b'\0' * (len(body) & 1)
+
+
+def noise(w, h):
+    """A lossy or lossless picture that is nothing but chance after its header."""
+    if rnd.random() < .5:
+        body = rnd.randbytes(rnd.choice([40, 400, 4000]))
+        if rnd.random() < .8:  # skewed, so that numbers stay small and there are many blocks
+            body = bytes(b & rnd.choice([255, 255, 15, 1]) for b in body)
+        first = rnd.randrange(8, len(body) // 2)
+        head = bytes([rnd.randrange(2) << 6 | rnd.randrange(64) & 0x3f]) + body[1:]
+        tag = first << 5 | 1 << 4
+        return b'VP8 ', struct.pack('<I', tag)[:3] + b'\x9d\x01\x2a' + struct.pack('<HH', w, h) + bytes([head[0] & 0x7f]) + body[1:]
+    v = (w - 1) | (h - 1) << 14 | rnd.randrange(2) << 28
+    return b'VP8L', b'\x2f' + struct.pack('<I', v) + rnd.randbytes(rnd.choice([20, 200, 2000]))
+
+
+def still(w, h):
+    """A picture without its container."""
+    if rnd.random() < .3:
+        return noise(w, h)
+    o = io.BytesIO()
+    picture(w, h, 'RGB').save(o, 'WEBP', lossless=rnd.random() < .4, quality=rnd.randrange(101), method=rnd.randrange(4))
+    b = o.getvalue()
+    return b[12:16], b[20:20 + struct.unpack('<I', b[16:20])[0]]
+
+
+def riff():
+    """WebP put together by hand: frames off the corner, blended or not, with
+    alpha whose picture has another size, and pieces that are odd or missing."""
+    w, h = rnd.randrange(1, 60), rnd.randrange(1, 60)
+    if rnd.random() < .3:
+        body = part(*noise(w, h))
+        return b'RIFF' + struct.pack('<I', len(body) + 4) + b'WEBP' + body
+    kind, data = still(w, h)
+    fw, fh = (w, h) if rnd.random() < .5 else (max(1, w + rnd.randrange(-20, 21)), max(1, h + rnd.randrange(-20, 21)))
+    pieces = b''
+    if kind == b'VP8 ' and rnd.random() < .7:
+        info = rnd.randrange(4) << 2 | (rnd.randrange(2) << 4)
+        alpha = bytes([info]) + bytes(rnd.choice([0, 255, rnd.randrange(256)]) for _ in range(fw * fh))
+        if rnd.random() < .4:
+            k, d = still(fw, fh)
+            if k == b'VP8L':
+                alpha = bytes([info | 1]) + d[5:]
+        pieces += part(b'ALPH', alpha)
+    pieces += part(kind, data)
+    moves = rnd.random() < .7
+    x, y = rnd.choice([0, rnd.randrange(8)]), rnd.choice([0, rnd.randrange(8)])
+    cw, ch = fw + x * 2 + rnd.choice([0, rnd.randrange(9)]), fh + y * 2 + rnd.choice([0, rnd.randrange(9)])
+    flags = rnd.choice([0, 0x10]) | (2 if moves else 0)
+    body = b''
+    more = []
+    if rnd.random() < .2:
+        flags |= rnd.choice([8, 4, 0x20])
+        more = [part(k, rnd.randbytes(rnd.randrange(9))) for k in (b'EXIF', b'XMP ', b'ICCP', b'what') if rnd.random() < .7]
+    n = lambda v: struct.pack('<I', v)[:3]
+    if moves:
+        frame = n(x) + n(y) + n(fw - 1) + n(fh - 1) + n(100) + bytes([rnd.randrange(4)]) + pieces
+        more += [part(b'ANIM', bytes(6)), part(b'ANMF', frame)]
+    else:
+        more.append(pieces)
+        cw, ch = (w, h) if rnd.random() < .9 else (cw, ch)
+    if rnd.random() < .2:
+        rnd.shuffle(more)
+    body = part(b'VP8X', bytes([flags, 0, 0, 0]) + n(cw - 1) + n(ch - 1)) + b''.join(more)
+    return b'RIFF' + struct.pack('<I', len(body) + 4) + b'WEBP' + body
+
+
 made = {k: 0 for k in kinds}
 with open(out, 'wb') as f:
     while sum(made.values()) < count:
         k = rnd.choice(kinds)
-        b = {'png': png, 'jpeg': jpeg, 'gif': gif, 'webp': webp}[k]()
+        b = {'png': png, 'jpeg': jpeg, 'gif': gif, 'webp': webp, 'riff': riff}[k]()
         if b:
             f.write(struct.pack('<I', len(b)) + b)
             made[k] += 1
