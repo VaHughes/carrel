@@ -6,10 +6,10 @@ Every program that links it contains both.
 
   Part                                            From                                         License
   ----------------------------------------------  -------------------------------------------  -------
-  src/state.blood, scopes.blood, grammars.blood,  syntect 5.3.0                                MIT
-    load.blood
-  src/regex_parse.blood, regex_analyze.blood,     fancy-regex 0.16.2                           MIT
-    regex_compile.blood, regex_match.blood
+  src/state.blood, scopes.blood, load.blood       syntect 5.3.0                                MIT
+  src/regex_parse.blood, regex_compile.blood,     fancy-regex 0.16.2                           MIT
+    regex_match.blood
+  src/classes.blood                               regex-syntax 0.8.11                          MIT
   the Unicode tables in src/data.blood            regex-syntax 0.8.11, from Unicode 16.0.0     MIT; Unicode
   the grammars in src/data.blood                  sublimehq/Packages at                        see below
                                                   fa6b8629c95041bf262d4c1dab95c456a0530122,

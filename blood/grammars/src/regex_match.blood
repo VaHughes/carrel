@@ -358,8 +358,7 @@ priv fn cut(mut w: Work, count: u64) {
     let kept = end
     for i in end..w.old.len() {
         let o = w.old[i]
-        let known = false
-        for k in start..kept { if w.old[k].slot == o.slot { known = true; break } }
+        let known = for k in start..kept { if w.old[k].slot == o.slot { break true } } else { false }
         if !known {
             w.old[kept] = o
             kept += 1

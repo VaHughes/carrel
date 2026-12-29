@@ -31,7 +31,8 @@ test "expressions match what fancy-regex matches" {
 }
 
 /// The last length fancy-regex still answers, and the next, where it gives up.
-/// The first count passes the estimate and is made again exactly.
+/// The first count passes the estimate and is made again exactly. The anchored
+/// ones step back once a character, so they show the limit to the step.
 test "the backtrack limit is fancy-regex's to the step" {
     let e = new_engine()
     let a = "a"
@@ -40,6 +41,10 @@ test "the backtrack limit is fancy-regex's to the step" {
     let space = " "
     assert answer(mut e, "\\s*(;)(?![;&])", "${space.repeat(1411)}x;", 0) == "1412-1413 1412-1413"
     assert answer(mut e, "\\s*(;)(?![;&])", "${space.repeat(1412)}x;", 0) == "limit"
+    assert answer(mut e, "\\Aa*(?!a)c", "${a.repeat(999998)} c", 0) == "none"
+    assert answer(mut e, "\\Aa*(?!a)c", "${a.repeat(999999)} c", 0) == "limit"
+    assert answer(mut e, "\\Aa*?(?!a)c", "${a.repeat(999998)} c", 0) == "none"
+    assert answer(mut e, "\\Aa*?(?!a)c", "${a.repeat(999999)} c", 0) == "limit"
     let word = "ab"
     let words = "\\b(?:if|of|in|on|ab|cd)\\b|(?:a|b|c|d|é)*(?!a)z"
     assert answer(mut e, words, "${word.repeat(300)} z", 0) == "601-602"

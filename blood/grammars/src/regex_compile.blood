@@ -476,8 +476,7 @@ priv fn look_part(mut b: Builder, t: Tree, kid: u32, behind: bool, negative: boo
 priv fn delegate(mut b: Builder, t: Tree, kids: [u32]) fails { Refused } {
     if kids.len() == 0 { return }
     let text: Vec<u32> = []
-    let literal = true
-    for k in kids { if !push_text(t, k, mut text) { literal = false; break } }
+    let literal = for k in kids { if !push_text(t, k, mut text) { break false } } else { true }
     if literal { return literal_text(mut b, text)? }
     let all = b.info[kids[0].to_u64()]
     for k in kids[1..] { all = joined(all, b.info[k.to_u64()]) }

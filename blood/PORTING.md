@@ -57,6 +57,18 @@ Blood is pre-alpha. This port is written against 0.0.25.
   `str` where an owned one is wanted takes `.clone()`.
 - Two closures of one call may not both change the same local.
 - A workspace member may not be a symlink.
+- `priv fn T.f` cannot be called from another file of the namespace, though a
+  free `priv fn` can.
+- Returning a `const` byte array from the arms of a `match` is refused as
+  `view_escapes`. Pass each to a function that returns something owned.
+- A helper that returns a slice of its parameter's field is refused too: slice
+  where it is used.
+- `.Some(x)` in one branch of an `if` has no type to go by: `Option.Some(x)`.
+- A search loop is `let x = for .. { if .. { break true } } else { false }`.
+- Regexes over text a document supplies: `regex`'s `pcre` and a port of
+  fancy-regex do not agree on nested classes, `&&`, or where to give up.
+- `blood test NAME` runs what matches; with no name it runs the workspace. A
+  case stops at 30 s of wall time, which a busy machine can use up.
 
 ## Where the port differs on purpose
 
@@ -69,6 +81,40 @@ Blood is pre-alpha. This port is written against 0.0.25.
   with a bare argument the rest of its group. A run of them is quadratic, so
   past 128 MiB of text the formula is refused. The Rust builds it all.
 
+- `grammar_engine`: an expression that will not compile never matches, and a
+  grammar error leaves the line plain. syntect panics on the first. Neither came up
+  with the bundled grammars in some 880,000 lines of comparison.
+- `grammar_engine`: refuses named groups, conditionals, `\K`, `\G`, `\Z`,
+  subroutine calls and case-insensitive back-references. No bundled grammar has
+  them; a new one might.
+
+## The grammar engine (`grammars/`)
+
+- The program owns one `Highlighter` and lends it. `Highlighter.new()` unpacks
+  only names and extensions. A language is unpacked when a block first asks for
+  it, and an expression is compiled when it is first tried. Keep the value for
+  the life of the program: a new one starts cold.
+- `regex`, the Blood package, was tried on every expression in the grammars
+  (3,639, over 76,419 searches). Its `pcre` refuses 18 that syntect uses and
+  answers some searches differently for 41 more, with `\h`, `\H`, `\<` and `\>`
+  respelled. Its `pike` has no look-around and refuses 1,150. So `regex_*.blood`
+  port fancy-regex, with a matcher of their own under it.
+- The backtrack limit is fancy-regex's 1,000,000, counted as it counts. The
+  quick path skips places that cannot match and charges them at their worst; a
+  search whose estimate passes the limit runs again, counting exactly. A change
+  to the matcher must keep that estimate no lower than the true count.
+- Parts without look-around or back-references run on the easy matcher, which
+  remembers its failed states after 4,096 steps and so stays linear.
+- syntect's oddities are kept, not Sublime's documented behavior. Read
+  `state.blood` before "fixing" one.
+- `src/data.blood` comes from `tools/convert.py`, which reads syntect's packdump
+  and regex-syntax's tables; `--check` says whether it is current. Licenses are
+  in `NOTICES`, which has to ship with the binary.
+- The golden tests hold a small text and a random walk of the grammar for each
+  language, with syntect's answers. They were recorded with a dumper that is not
+  in the repo: it prints `ParseState::parse_line`'s operations, `highlight`'s
+  tokens and fancy-regex's groups.
+
 ## Ledger
 
 | Rust | Blood | State |
@@ -79,11 +125,12 @@ Blood is pre-alpha. This port is written against 0.0.25.
 | `pulldown-cmark` | `cmark/` | to do: `md` gives no inline offsets |
 | `core/layout/units.rs`, `mod.rs`, UAX #14 | `core/src/layout_*.blood` | to do |
 | `core/hyphen` | `hyphen/` | done but for the `hyphenation_for(doc)` wrapper, which needs `document`; see `english.blood` |
-| `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | done but for the parser behind it: see below |
+| `core/diff.rs`, `highlight/diff_words.rs` | `core/src/diff*.blood` | done but for the Markdown parser behind it: see below |
 | `core/math.rs`, `pulldown-latex` | `latex/src/*.blood` | done, all tests but the `Document` halves of `math_spaces.rs` and `math_stack.rs` |
 | `core/document.rs`, `html.rs` | | needs `cmark`, `latex` |
 | `core/search.rs`, `source_filter.rs` | | needs `document` |
-| `core/highlight.rs` (syntect) | | to do; `syntax` covers ten languages |
+| `core/highlight.rs` | `core/src/highlight.blood` | done, all tests |
+| `syntect` 5.3.0 (parsing), `fancy-regex` 0.16.2 | `grammars/` | done for the 75 bundled languages; see "The grammar engine" |
 | `carrel-state` | | to do |
 | `carrel` (terminal) | | to do |
 | Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
@@ -105,15 +152,12 @@ the parsed `Document`. Until then:
   `a_bare_url_shows_as_typed_and_drops_a_closing_quote`,
   `every_other_wikilink_reads_as_before`. The last three test `document` alone.
 - Half ported: `a_diffstat_under_any_message_is_fenced_and_changes_nothing_else`
-  runs over a stand-in parser and does not check the parsed structure;
-  `a_diff_fence_classifies_whole_lines_not_just_the_sigils` and the `diff_words`
-  tests run over syntect's recorded tokens.
+  runs over a stand-in parser and does not check the parsed structure.
 - Every other test that parses the result is held to the Rust build's markdown,
   byte for byte (`diff_goldens_tests.blood`), and not to its `Document`.
 
 `extended_autolinks`, `typed_urls` and `unsmartened` in `diff_links.blood` are
-`document.rs`'s; `Token` and `TokenKind` in `diff_words.blood` are
-`highlight.rs`'s. Those ports should take them over, not write them again.
+`document.rs`'s. That port should take them over, not write them again.
 
 Known difference: a character new in Unicode 18.0 right before `http` or right
 after `://` counts as a letter here and not in the Rust build.

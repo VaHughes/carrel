@@ -52,6 +52,14 @@ test "every grammar walked at random parses as syntect parses it" {
     }
 }
 
+test "scopes a context hid come back when it is set aside" {
+    let g = Grammars.new()
+    let id = g.by_token("cs") ?? 0
+    let got = listing(mut g, id, "@$$\"\"\"{\n{\n")
+    assert got.contains("5c2 ")
+    assert got.ends_with("\n0r 0+punctuation.section.block.begin.cs 1-1 1-2 \n")
+}
+
 test "a language is found by extension then name in any case" {
     let g = Grammars.new()
     let name_of = "${g.name(g.by_token("RS") ?? 0)} ${g.name(g.by_token("rust") ?? 0)} ${g.name(g.by_token("python") ?? 0)}"
