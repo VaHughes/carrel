@@ -1,0 +1,308 @@
+/// A sequence diagram's words: merman-core's `sequence/lexer.rs`. Copyright (c)
+/// 2026 merman contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.sequence
+
+@derive(Copy, Eq, Show)
+priv enum Word {
+    Diagram, Participant, Actor, Create, Destroy, As, Box, End, Loop, Rect, Opt, Alt, Else, Par, ParOver, And,
+    Critical, Option, Break, Note, LeftOf, RightOf, Over, Links, Link, Properties, Details, Autonumber, Off,
+    Activate, Deactivate,
+}
+
+@derive(Eq, Show)
+priv enum Tok {
+    Newline, Word(Word), Comma, Plus, Minus,
+    /// The `()` of a connection to the middle of a lifeline.
+    Central,
+    Num(str), Name(str), Text(str), Rest(str), Arrow(Arrow), Config(str), Title(str),
+    /// A description for a screen reader.
+    Quiet,
+}
+
+/// The six arrows that are drawn, and all the others.
+@derive(Copy, Eq, Show)
+priv enum Arrow { Filled, DottedFilled, Cross, DottedCross, Open, DottedOpen, Other }
+
+priv struct Lexer {
+    at: u64 = 0,
+    /// The rest of the line is text.
+    rest: bool = false,
+    name_next: bool = false,
+    after_arrow: bool = false,
+    toks: Vec<Tok> = [],
+}
+
+priv struct Keyword { text: str, word: Word, rest: bool = false }
+
+priv fn keywords() -> Vec<Keyword> {
+    [
+        Keyword { text: "sequenceDiagram", word: .Diagram }, Keyword { text: "participant", word: .Participant },
+        Keyword { text: "actor", word: .Actor }, Keyword { text: "box", word: .Box, rest: true },
+        Keyword { text: "end", word: .End }, Keyword { text: "loop", word: .Loop, rest: true },
+        Keyword { text: "rect", word: .Rect, rest: true }, Keyword { text: "opt", word: .Opt, rest: true },
+        Keyword { text: "alt", word: .Alt, rest: true }, Keyword { text: "else", word: .Else, rest: true },
+        Keyword { text: "par_over", word: .ParOver, rest: true }, Keyword { text: "par", word: .Par, rest: true },
+        Keyword { text: "and", word: .And, rest: true }, Keyword { text: "critical", word: .Critical, rest: true },
+        Keyword { text: "option", word: .Option, rest: true }, Keyword { text: "break", word: .Break, rest: true },
+        Keyword { text: "create", word: .Create }, Keyword { text: "destroy", word: .Destroy },
+        Keyword { text: "as", word: .As, rest: true }, Keyword { text: "note", word: .Note },
+        Keyword { text: "links", word: .Links }, Keyword { text: "link", word: .Link },
+        Keyword { text: "properties", word: .Properties }, Keyword { text: "details", word: .Details },
+        Keyword { text: "left of", word: .LeftOf }, Keyword { text: "right of", word: .RightOf },
+        Keyword { text: "over", word: .Over }, Keyword { text: "autonumber", word: .Autonumber },
+        Keyword { text: "off", word: .Off }, Keyword { text: "activate", word: .Activate },
+        Keyword { text: "deactivate", word: .Deactivate },
+    ]
+}
+
+priv fn Lexer.emit(mut l: Lexer, move t: Tok) {
+    l.after_arrow = t is .Arrow(_)
+    l.name_next = match t {
+        .Plus | .Minus | .Comma | .Central => true
+        .Word(w) => w is .Participant | .Actor | .Destroy | .Links | .Link | .Properties | .Details | .Activate | .Deactivate | .LeftOf | .RightOf | .Over
+        _ => false
+    }
+    l.toks.push(move t)
+}
+
+priv fn spaces_end(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\r') { i += 1 }
+    i
+}
+
+priv fn starts(s: view str, at: u64, word: str) -> bool {
+    at + word.len() <= s.len() && s.is_char_boundary(at + word.len()) && std.text.eq_ignore_ascii_case(s[at..at + word.len()], word)
+}
+
+/// `word` in any case, and no more letters after it.
+priv fn starts_word(s: view str, at: u64, word: str) -> bool {
+    let end = at + word.len()
+    starts(s, at, word) && (end >= s.len() || !(std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '_'))
+}
+
+/// The text up to the end of the statement or a comment.
+priv fn rest_of(s: view str, mut l: Lexer) -> str {
+    let from = l.at
+    while l.at < s.len() {
+        let b = s.byte(l.at)
+        if b == '\n' || b == ';' || b == '#' || s.matches_at(l.at, "%%") { break }
+        l.at += 1
+    }
+    diagram_art.trimmed(s[from..l.at]).to_owned()
+}
+
+priv fn read_words(s: view str) -> Vec<Tok> fails { diagram_art.Refused } {
+    let l = Lexer {}
+    let known = keywords()
+    loop {
+        l.at = spaces_end(s, l.at)
+        if l.at >= s.len() { break }
+        let b = s.byte(l.at)
+        if b == '#' || s.matches_at(l.at, "%%") {
+            while l.at < s.len() && s.byte(l.at) != '\n' { l.at += 1 }
+            continue
+        }
+        if l.rest {
+            l.rest = false
+            l.emit(.Rest(rest_of(s, mut l)))
+            continue
+        }
+        if b == '\n' || b == ';' {
+            l.at += 1
+            l.emit(.Newline)
+            continue
+        }
+        if titles(s, mut l) { continue }
+        if l.at >= s.len() { break }
+        if l.name_next && number_or_name(s, mut l) { continue }
+        if l.after_arrow {
+            if mark(s, mut l) || number_or_name(s, mut l) { continue }
+        }
+        if s.matches_at(l.at, "()") {
+            l.at += 2
+            l.emit(.Central)
+            continue
+        }
+        if name_before_arrow(s, mut l) || keyword(s, known, mut l) { continue }
+        if arrow_at(s, l.at) is .Some(a) {
+            l.at += a.0
+            l.emit(.Arrow(a.1))
+            continue
+        }
+        if s.matches_at(l.at, "@{") {
+            if l.at > 0 && std.text.is_ascii_space(s.byte(l.at - 1)) { fail .NotDrawable }
+            let .Some(end) = s.find_sub_in(l.at + 2, s.len(), "}") else { fail .NotDrawable }
+            let inner = diagram_art.trimmed(s[l.at + 2..end]).to_owned()
+            l.at = end + 1
+            l.emit(.Config(move inner))
+            continue
+        }
+        if b == ':' {
+            l.at += 1
+            l.emit(.Text(rest_of(s, mut l)))
+            continue
+        }
+        if number(s, mut l) || mark(s, mut l) || name(s, mut l) { continue }
+        fail .NotDrawable
+    }
+    std.mem.take(mut l.toks)
+}
+
+/// `,` `+` `()` and `-`.
+priv fn mark(s: view str, mut l: Lexer) -> bool {
+    if s.matches_at(l.at, "()") {
+        l.at += 2
+        l.emit(.Central)
+        return true
+    }
+    let t: Tok = match s.byte(l.at) { ',' => .Comma, '+' => .Plus, '-' => .Minus, _ => return false }
+    l.at += 1
+    l.emit(move t)
+    true
+}
+
+/// The title and the lines for a screen reader.
+priv fn titles(s: view str, mut l: Lexer) -> bool {
+    let from = l.at
+    let colon = starts_word(s, from, "title:")
+    if colon || (starts_word(s, from, "title") && from + 5 < s.len() && std.text.is_ascii_space(s.byte(from + 5))) {
+        l.at = spaces_end(s, from + if colon { 6 } else { 5 })
+        l.emit(.Title(rest_of(s, mut l)))
+        return true
+    }
+    if starts_word(s, from, "accTitle") {
+        let .Some(at) = s.find_sub_in(from + 8, s.len(), ":") else { return false }
+        for i in from + 8..at { if s.byte(i) == '\n' || s.byte(i) == ';' { return false } }
+        l.at = spaces_end(s, at + 1)
+        let _ = rest_of(s, mut l)
+        l.emit(.Quiet)
+        return true
+    }
+    if starts_word(s, from, "accDescr") {
+        let at = s.len() - diagram_art.trim_front(s[from + 8..s.len()]).len()
+        if at >= s.len() { return false }
+        if s.byte(at) == ':' {
+            l.at = spaces_end(s, at + 1)
+            let _ = rest_of(s, mut l)
+            l.emit(.Quiet)
+            return true
+        }
+        if s.byte(at) == '{' {
+            let .Some(end) = s.find_sub_in(at + 1, s.len(), "}") else {
+                l.at = s.len()
+                return false
+            }
+            l.at = end + 1
+            l.emit(.Quiet)
+            if needs_boundary(s, l.at) { l.emit(.Newline) }
+            return true
+        }
+    }
+    false
+}
+
+/// A description in braces ends its statement, unless something does already.
+priv fn needs_boundary(s: view str, from: u64) -> bool {
+    let i = from
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    if i >= s.len() { return true }
+    let b = s.byte(i)
+    if b == '\n' || b == ';' { return false }
+    if b == '\r' && (i + 1 >= s.len() || s.byte(i + 1) == '\n') { return false }
+    if b == '#' || s.matches_at(i, "%%") { return s.find_sub_in(i, s.len(), "\n") is .None }
+    true
+}
+
+priv fn arrow_at(s: view str, at: u64) -> Option<(u64, Arrow)> {
+    for a in ["--|\\", "--|/", "--\\\\", "--//", "/|--", "\\|--", "//--", "\\\\--", "-|\\", "-|/", "-\\\\", "-//", "/|-", "\\|-", "//-", "\\\\-", "<<-->>", "<<->>"] {
+        if s.matches_at(at, a) { return .Some((a.len(), .Other)) }
+    }
+    if s.matches_at(at, "-->>") { return .Some((4, .DottedFilled)) }
+    if s.matches_at(at, "->>") { return .Some((3, .Filled)) }
+    if s.matches_at(at, "-->") { return .Some((3, .DottedOpen)) }
+    if s.matches_at(at, "->") { return .Some((2, .Open)) }
+    if s.matches_at(at, "--x") { return .Some((3, .DottedCross)) }
+    if s.matches_at(at, "-x") { return .Some((2, .Cross)) }
+    if s.matches_at(at, "--)") { return .Some((3, .Other)) }
+    if s.matches_at(at, "-)") { return .Some((2, .Other)) }
+    .None
+}
+
+priv fn keyword(s: view str, known: Vec<Keyword>, mut l: Lexer) -> bool {
+    for k in known {
+        let spaced = k.word is .LeftOf | .RightOf
+        if spaced {
+            let end = l.at + k.text.len()
+            if !starts(s, l.at, k.text) || (end < s.len() && !std.text.is_ascii_space(s.byte(end))) { continue }
+        } else if !starts_word(s, l.at, k.text) {
+            continue
+        }
+        l.at += k.text.len()
+        l.rest = k.rest
+        l.emit(.Word(k.word))
+        return true
+    }
+    false
+}
+
+priv fn number_or_name(s: view str, mut l: Lexer) -> bool { number(s, mut l) || name(s, mut l) }
+
+priv fn number(s: view str, mut l: Lexer) -> bool {
+    let end = l.at
+    while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+    if end < s.len() && s.byte(end) == '.' {
+        let from = end + 1
+        end = from
+        while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+        if end == from || end > from + 2 { return false }
+    } else if end == l.at {
+        return false
+    }
+    let digits = s[l.at..end]
+    let value = std.num.parse_f64(if digits.starts_with(".") { "0$digits" } else { digits.clone() }) catch { std.Malformed { .. } => return false }
+    if !std.f64.is_finite(value) { return false }
+    l.at = end
+    l.emit(.Num(diagram_art.plain_number(value)))
+    true
+}
+
+priv fn name_end(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        if std.text.is_ascii_space(b) || b == ';' || b == ',' || b == ':' || b == '+' || b == '<' { break }
+        if (b == '@' && next == '{') || (b == '-' && (next == '-' || next == '>' || next == 'x' || next == ')')) { break }
+        i += 1
+    }
+    i
+}
+
+priv fn name(s: view str, mut l: Lexer) -> bool {
+    let end = name_end(s, l.at)
+    if end == l.at { return false }
+    let id = diagram_art.trimmed(s[l.at..end]).to_owned()
+    l.at = end
+    l.emit(.Name(move id))
+    true
+}
+
+/// A name with an arrow after it is a name whatever it spells.
+priv fn name_before_arrow(s: view str, mut l: Lexer) -> bool {
+    let end = name_end(s, l.at)
+    if end == l.at { return false }
+    let id = diagram_art.trimmed(s[l.at..end]).to_owned()
+    if id.ends_with("()") && arrow_at(s, spaces_end(s, end)) is .Some(_) {
+        l.emit(.Name(id[0..id.len() - 2].clone()))
+        l.emit(.Central)
+        l.at = end
+        return true
+    }
+    let next = spaces_end(s, end)
+    if s.matches_at(next, "()") { next = spaces_end(s, next + 2) }
+    if arrow_at(s, next) is .None { return false }
+    l.at = end
+    l.emit(.Name(move id))
+    true
+}

@@ -1,0 +1,591 @@
+/// The markup a label may keep: what is left of DOMPurify's rules in
+/// merman-core's `sanitize.rs` and `entities.rs`, and how lol_html reads tags.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0, and (c) 2019
+/// Cloudflare, Inc., BSD-3-Clause; see diagrams/LICENSE-merman.
+///
+/// Nothing here is shown as a page. It matters because the text of a label is
+/// drawn as written, and these rules decide which tags are still in it.
+namespace diagram_art
+
+priv fn index_in(names: [str], name: view str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = names.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match std.text.cmp(names[mid], name) {
+            .Equal => { return .Some(mid) }
+            .Less => { lo = mid + 1 }
+            .Greater => { hi = mid }
+        }
+    }
+    .None
+}
+
+/// Windows' characters for the numbers 0x80 to 0x9F, 0 where it has none.
+const WINDOWS: [u32; 32] = [
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+]
+
+/// `s` with its HTML entities read. In an attribute, one without its
+/// semicolon stands if a letter, a digit or `=` follows.
+pub fn unescaped(s: view str, attribute: bool) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '&' {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        let text: Option<str> = .None
+        if end < s.len() && s.byte(end) == '#' {
+            end += 1
+            let hex = end < s.len() && s.byte(end) | 32 == 'x'
+            if hex { end += 1 }
+            let digits = end
+            let n: u32 = 0
+            while end < s.len() && (std.text.is_ascii_digit(s.byte(end)) || (hex && std.text.is_ascii_hexdigit(s.byte(end)))) {
+                let b = s.byte(end).to_u32()
+                let d = if b <= '9' { b - 48 } else { (b | 32) - 87 }
+                if n < 0x110000 { n = n * (if hex { 16u32 } else { 10u32 }) + d }
+                end += 1
+            }
+            if end > digits {
+                if n >= 0x80 && n < 0xA0 && WINDOWS[n.to_u64() - 0x80] != 0 { n = WINDOWS[n.to_u64() - 0x80] }
+                if n == 0 || n > 0x10FFFF || (n >= 0xD800 && n < 0xE000) { n = 0xFFFD }
+                text = .Some(std.text.from_scalar(n))
+                if end < s.len() && s.byte(end) == ';' { end += 1 }
+            }
+        } else {
+            while end < s.len() && std.text.is_ascii_alnum(s.byte(end)) { end += 1 }
+            let closed = end < s.len() && s.byte(end) == ';'
+            if closed && index_in(ENTITY_NAMES, s[i + 1..end]) is .Some(at) {
+                text = .Some(ENTITY_TEXTS[at].clone())
+                end += 1
+            } else {
+                for len in 2..7 {
+                    if i + 1 + len > end { break }
+                    if index_in(BARE_ENTITIES, s[i + 1..i + 1 + len]) is .Some(_) {
+                        let stop = i + 1 + len
+                        let next: u8 = if stop < s.len() { s.byte(stop) } else { 0 }
+                        if !(attribute && (next == '=' || std.text.is_ascii_alnum(next))) {
+                            if index_in(ENTITY_NAMES, s[i + 1..stop]) is .Some(at) { text = .Some(ENTITY_TEXTS[at].clone()) }
+                            end = stop
+                        }
+                        break
+                    }
+                }
+            }
+        }
+        if text is .Some(t) {
+            out.push(s[from..i])
+            out.push(t)
+            from = end
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// The entities a diagram wrote as `#name;`, which `source.blood` hid, read.
+pub fn decoded(raw: view str) -> str {
+    let s = raw.to_owned()
+    if s.contains("ﬂ") || s.contains("¶") {
+        s = s.replace("ﬂ°°", "&#").replace("ﬂ°", "&").replace("¶ß", ";")
+    }
+    if s.contains("#") { s = hashes_opened(s) }
+    if !s.contains("&") { return s }
+    unescaped(s, false)
+}
+
+priv fn hashes_opened(s: view str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if d.c != '#' || (i > 0 && s.byte(i - 1) == '&') {
+            std.text.push_scalar(mut out, d.c)
+            i += d.len
+            continue
+        }
+        let end = i + 1
+        let digits = false
+        let whole = true
+        while end < s.len() && end - i <= 64 {
+            let b = s.byte(end)
+            if !(std.text.is_ascii_alnum(b) || b == '_' || b == '+') { break }
+            if std.text.is_ascii_digit(b) { digits = true } else if b != '+' { whole = false }
+            end += 1
+        }
+        if end < s.len() && end - i <= 64 && s.byte(end) == ';' {
+            out.push(if digits && whole { "&#" } else { "&" })
+            out.push(s[i + 1..end + 1])
+            i = end + 1
+        } else {
+            out.push(s[i..end])
+            i = end
+        }
+    }
+    out
+}
+
+pub fn Config.html_labels(c: Config) -> bool { c.flag("htmlLabels") ?? c.flag("flowchart.htmlLabels") ?? true }
+
+/// A label with only the markup it may keep.
+pub fn sanitized(s: view str, config: Config) -> str {
+    if !s.contains("<") { return s.to_owned() }
+    let t = if config.html_labels() { purified(s, false) } else { s.to_owned() }
+    if t.contains("<") { purified(t, false) } else { t }
+}
+
+/// The same for text that is put in a page as it stands.
+pub fn sanitized_fragment(s: view str, config: Config) -> str {
+    if s.is_empty() { return "" }
+    let t = if config.html_labels() && s.contains("<") { purified(s, false) } else { s.to_owned() }
+    purified(t, true)
+}
+
+/// An element that is still open.
+priv struct Opened {
+    name: str,
+    /// Its end tag goes, because its start tag went.
+    drop_end: bool,
+    /// So does all that is in it.
+    drop_content: bool,
+}
+
+/// What lol_html, the rewriter the Rust uses, makes of `raw` under DOMPurify's
+/// rules. Text it refuses to read is dropped whole, as there.
+priv fn purified(raw: view str, escape_greater: bool) -> str {
+    let s = stray_opened(raw)
+    let out = ""
+    let open: Vec<Opened> = []
+    let hidden: u64 = 0
+    let guard = Guard { at: .Page }
+    let spaces: Vec<Space> = [.Html]
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '<' {
+            let from = i
+            while i < s.len() && s.byte(i) != '<' { i += 1 }
+            if hidden == 0 { push_text(mut out, s[from..i], escape_greater) }
+            continue
+        }
+        if spaces[spaces.len() - 1] != .Html && s.matches_at(i, "<![CDATA[") {
+            let from = i + 9
+            i = s.find_sub_in(from, s.len(), "]]>") ?? s.len()
+            if hidden == 0 {
+                out.push("<![CDATA[")
+                push_text(mut out, s[from..i], escape_greater)
+            }
+            if i == s.len() { break }
+            if hidden == 0 { out.push("]]>") }
+            i += 3
+            continue
+        }
+        let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        let closing = next == '/'
+        let name_at = if closing { i + 2 } else { i + 1 }
+        let named = name_at < s.len() && std.text.is_ascii_alpha(s.byte(name_at))
+        if !named {
+            let end = comment_end(s, i)
+            let kept = next == '/' && name_at < s.len() && s.byte(name_at) == '>'
+            let doctype = i + 9 <= s.len() && s.is_char_boundary(i + 9) && s.matches_at(i, "<!") && std.text.eq_ignore_ascii_case(s[i..i + 9], "<!doctype")
+            if (kept || doctype || (closing && name_at >= s.len())) && hidden == 0 { out.push(s[i..end]) }
+            i = end
+            continue
+        }
+        let .Some(end) = tag_end(s, name_at) else {
+            // A tag that never closes is left as it is.
+            if hidden == 0 { out.push(s[i..s.len()]) }
+            break
+        }
+        let name_end = name_at
+        while !is_tag_gap(s.byte(name_end)) && s.byte(name_end) != '/' && s.byte(name_end) != '>' { name_end += 1 }
+        let name = std.text.lower(s[name_at..name_end])
+        if closing {
+            let at: Option<u64> = .None
+            for k in 0..open.len() {
+                if open[k].name == name { at = .Some(k) }
+            }
+            let dropped = false
+            if at is .Some(k) {
+                for j in k..open.len() {
+                    if open[j].drop_end { dropped = true }
+                    if open[j].drop_content { hidden -= 1 }
+                }
+                open.truncate(k)
+            }
+            guard.leave(name)
+            leave_space(mut spaces, name)
+            if hidden == 0 && !dropped { out.push(s[i..end]) }
+            i = end
+            continue
+        }
+        if !guard.enter(name) { return "" }
+        let raw_text = spaces[spaces.len() - 1] == .Html && holds_text(name)
+        let had = attributes_of(s[i..end], name_end - i)
+        enter_space(mut spaces, name, had)
+        let foreign = spaces[spaces.len() - 1] != .Html
+        let gone = name == "script" || name == "iframe" || name == "style"
+        let allowed = !gone && index_in(ALLOWED_TAGS, name) is .Some(_)
+        if hidden == 0 && allowed { push_tag(mut out, s[i..end], name_end - i, name, had) }
+        if if foreign { !had.closes } else { !is_void(name) } {
+            open.push(Opened { name: name.clone(), drop_end: !allowed, drop_content: gone })
+            if gone { hidden += 1 }
+        }
+        i = end
+        if raw_text {
+            let from = i
+            while i < s.len() && !(s.byte(i) == '<' && ends_raw(s, i, name)) { i += 1 }
+            if hidden == 0 { push_text(mut out, s[from..i], escape_greater) }
+        }
+    }
+    out
+}
+
+priv fn push_text(mut out: str, s: view str, escape_greater: bool) {
+    let t = s.to_owned()
+    if escape_greater { t = t.replace(">", "&gt;") }
+    out.push(t)
+}
+
+/// A `<` that opens nothing is text.
+priv fn stray_opened(s: view str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) != '<' { continue }
+        let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { ' ' }
+        if std.text.is_ascii_alpha(next) || next == '/' || next == '!' || next == '?' { continue }
+        out.push(s[from..i])
+        out.push("&lt;")
+        from = i + 1
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn is_tag_gap(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == 12 }
+
+/// Past the comment, or what counts as one, that starts at `at`.
+priv fn comment_end(s: view str, at: u64) -> u64 {
+    if s.matches_at(at, "<!--") {
+        if s.matches_at(at + 4, ">") { return at + 5 }
+        if s.matches_at(at + 4, "->") { return at + 6 }
+        let i = at + 4
+        while i < s.len() {
+            if s.matches_at(i, "-->") { return i + 3 }
+            if s.matches_at(i, "--!>") { return i + 4 }
+            i += 1
+        }
+        return s.len()
+    }
+    match s.find_sub_in(at, s.len(), ">") {
+        .Some(end) => end + 1
+        .None => s.len()
+    }
+}
+
+/// Past the `>` of a tag, which a quoted value may hold.
+priv fn tag_end(s: view str, name_at: u64) -> Option<u64> {
+    let i = name_at
+    while i < s.len() && !is_tag_gap(s.byte(i)) && s.byte(i) != '/' && s.byte(i) != '>' { i += 1 }
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '>' { return .Some(i + 1) }
+        i += 1
+        if is_tag_gap(b) || b == '/' { continue }
+        // A name, which may begin with a `=`.
+        while i < s.len() && !is_tag_gap(s.byte(i)) && s.byte(i) != '/' && s.byte(i) != '=' && s.byte(i) != '>' { i += 1 }
+        while i < s.len() && is_tag_gap(s.byte(i)) { i += 1 }
+        if i >= s.len() || s.byte(i) != '=' { continue }
+        i += 1
+        while i < s.len() && is_tag_gap(s.byte(i)) { i += 1 }
+        if i < s.len() && (s.byte(i) == '"' || s.byte(i) == '\'') {
+            let quote = s.byte(i)
+            i += 1
+            while i < s.len() && s.byte(i) != quote { i += 1 }
+            i += 1
+        } else {
+            while i < s.len() && !is_tag_gap(s.byte(i)) && s.byte(i) != '>' { i += 1 }
+        }
+    }
+    .None
+}
+
+priv fn holds_text(name: str) -> bool {
+    match name {
+        "textarea" | "title" | "plaintext" | "script" | "style" | "iframe" | "xmp" | "noembed" | "noframes" | "noscript" => true
+        _ => false
+    }
+}
+
+priv fn ends_raw(s: view str, at: u64, name: str) -> bool {
+    let end = at + 2 + name.len()
+    if name == "plaintext" || end >= s.len() || s.byte(at + 1) != '/' { return false }
+    if !s.is_char_boundary(at + 2) || !s.is_char_boundary(end) { return false }
+    let b = s.byte(end)
+    std.text.eq_ignore_ascii_case(s[at + 2..end], name) && (is_tag_gap(b) || b == '/' || b == '>')
+}
+
+priv fn is_void(name: str) -> bool {
+    match name {
+        "area" | "base" | "basefont" | "bgsound" | "br" | "col" | "embed" | "hr" | "img" | "input" | "keygen" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true
+        _ => false
+    }
+}
+
+/// Where the HTML parser is: in a page, or in an `<svg>` or `<math>`, where
+/// `<style>` and its like hold markup.
+@derive(Copy, Eq)
+priv enum Space { Html, Svg, Math }
+
+/// Tags that a page may hold and an `<svg>` may not, so they end it.
+priv fn leaves_drawing(name: str, had: Attributes) -> bool {
+    match name {
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em" | "embed" => true
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" | "menu" | "meta" => true
+        "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small" | "span" | "strong" | "strike" | "sub" | "sup" | "table" => true
+        "tt" | "u" | "ul" | "var" => true
+        "font" => had.place("color") is .Some(_) || had.place("size") is .Some(_) || had.place("face") is .Some(_)
+        _ => false
+    }
+}
+
+/// Tags of an `<svg>` or a `<math>` that hold a page again.
+priv fn holds_page(at: Space, name: str) -> bool {
+    match at {
+        .Svg => name == "desc" || name == "title" || name == "foreignobject"
+        .Math => name == "mi" || name == "mo" || name == "mn" || name == "ms" || name == "mtext"
+        .Html => false
+    }
+}
+
+priv fn enter_space(mut spaces: Vec<Space>, name: str, had: Attributes) {
+    let at = spaces[spaces.len() - 1]
+    if name == "svg" { spaces.push(.Svg) } else if name == "math" { spaces.push(.Math) } else if at == .Html { return }
+    else if leaves_drawing(name, had) { spaces.truncate(spaces.len() - 1) }
+    else if !had.closes && (holds_page(at, name) || (at == .Math && name == "annotation-xml" && had.is_page())) { spaces.push(.Html) }
+}
+
+priv fn leave_space(mut spaces: Vec<Space>, name: str) {
+    let n = spaces.len()
+    let left = match spaces[n - 1] {
+        .Svg => name == "svg" || name == "p" || name == "br"
+        .Math => name == "math" || name == "p" || name == "br"
+        .Html => n > 1 && (holds_page(spaces[n - 2], name) || (spaces[n - 2] == .Math && name == "annotation-xml"))
+    }
+    if left { spaces.truncate(n - 1) }
+}
+
+/// Where a tag that holds text may be one to ignore. The rewriter gives up on
+/// such markup, and all of it goes.
+@derive(Copy)
+priv enum Place { Page, Select, Template(u64), Frames }
+
+@derive(Copy)
+priv struct Guard { at: Place }
+
+/// False where it cannot be told what the tag is.
+priv fn Guard.enter(mut g: Guard, name: str) -> bool {
+    match g.at {
+        .Page => { g.at = if name == "select" { .Select } else if name == "frameset" { .Frames } else { .Page } }
+        .Select => match name {
+            "select" | "textarea" | "input" | "keygen" => { g.at = .Page }
+            "template" => { g.at = .Template(1) }
+            "script" => {}
+            _ => { return !holds_text(name) }
+        }
+        .Template(deep) => {
+            if name != "template" { return !holds_text(name) }
+            g.at = .Template(deep + 1)
+        }
+        .Frames => { return name == "noframes" || !holds_text(name) }
+    }
+    true
+}
+
+priv fn Guard.leave(mut g: Guard, name: str) {
+    match g.at {
+        .Select => { if name == "select" { g.at = .Page } }
+        .Template(deep) => { if name == "template" { g.at = if deep == 1 { .Select } else { .Template(deep - 1) } } }
+        _ => {}
+    }
+}
+
+/// `raw` is what was written, until the value is set anew.
+priv struct Attribute { raw: Option<str>, name: str, value: str }
+
+priv struct Attributes {
+    all: Vec<Attribute>,
+    /// Does the tag end with `/>`?
+    closes: bool,
+    changed: bool = false,
+}
+
+/// The attributes of a start tag.
+priv fn attributes_of(tag: view str, name_end: u64) -> Attributes {
+    let all: Vec<Attribute> = []
+    let i = name_end
+    let stop = tag.len() - 1
+    let slash = false
+    while i < stop {
+        let b = tag.byte(i)
+        if is_tag_gap(b) || b == '/' {
+            slash = b == '/'
+            i += 1
+            continue
+        }
+        slash = false
+        let from = i
+        i += 1
+        while i < stop && !is_tag_gap(tag.byte(i)) && tag.byte(i) != '/' && tag.byte(i) != '=' { i += 1 }
+        let name = tag[from..i].clone()
+        let end = i
+        while i < stop && is_tag_gap(tag.byte(i)) { i += 1 }
+        let value = ""
+        if i < stop && tag.byte(i) == '=' {
+            i += 1
+            while i < stop && is_tag_gap(tag.byte(i)) { i += 1 }
+            if i < stop && (tag.byte(i) == '"' || tag.byte(i) == '\'') {
+                let quote = tag.byte(i)
+                let start = i + 1
+                i = start
+                while i < stop && tag.byte(i) != quote { i += 1 }
+                value = tag[start..i].clone()
+                i = std.num.min(i + 1, stop)
+            } else {
+                let start = i
+                while i < stop && !is_tag_gap(tag.byte(i)) { i += 1 }
+                value = tag[start..i].clone()
+            }
+            end = i
+        }
+        all.push(Attribute { raw: .Some(tag[from..end].clone()), name: move name, value: move value })
+    }
+    Attributes { all: move all, closes: slash }
+}
+
+priv fn Attributes.place(a: Attributes, name: str) -> Option<u64> {
+    // A name with an `=` in it cannot be asked for.
+    if name.contains("=") { return .None }
+    for i in 0..a.all.len() {
+        if std.text.eq_ignore_ascii_case(a.all[i].name, name) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Attributes.is_page(a: Attributes) -> bool {
+    for x in a.all {
+        if !std.text.eq_ignore_ascii_case(x.name, "encoding") { continue }
+        if std.text.eq_ignore_ascii_case(x.value, "text/html") || std.text.eq_ignore_ascii_case(x.value, "application/xhtml+xml") { return true }
+    }
+    false
+}
+
+/// Sets the first of that name, or adds one.
+priv fn Attributes.set(mut a: Attributes, name: str, value: str) {
+    if name.contains("=") { return }
+    a.changed = true
+    if a.place(name) is .Some(i) {
+        a.all[i].raw = .None
+        a.all[i].value = value.clone()
+    } else {
+        a.all.push(Attribute { raw: .None, name: name.clone(), value: value.clone() })
+    }
+}
+
+/// Drops all of that name.
+priv fn Attributes.drop_named(mut a: Attributes, name: str) {
+    if a.place(name) is .None { return }
+    a.all.retain { x => !std.text.eq_ignore_ascii_case(x.name, name) }
+    a.changed = true
+}
+
+/// The rewriter reads a name or a value without a byte order mark before it.
+priv fn unmarked(s: view str) -> str { if s.starts_with("\u{FEFF}") { s[3..s.len()].clone() } else { s.to_owned() } }
+
+/// JavaScript's `trim`, which knows the byte order mark as a space and U+0085
+/// as none.
+priv fn script_trimmed(s: str) -> str {
+    let from: Option<u64> = .None
+    let to: u64 = 0
+    for p in s.char_indices() {
+        let n: u32 = p.1
+        if n == 0xFEFF || (n != 0x85 && is_space(p.1)) { continue }
+        if from is .None { from = .Some(p.0) }
+        to = p.0 + (if n < 0x80 { 1u64 } else if n < 0x800 { 2 } else if n < 0x10000 { 3 } else { 4 })
+    }
+    match from {
+        .Some(at) => s[at..to].clone()
+        .None => ""
+    }
+}
+
+/// A start tag, without the attributes it may not keep. One that keeps them
+/// all is copied as it is.
+priv fn push_tag(mut out: str, tag: view str, name_end: u64, name: str, given: Attributes) {
+    let a = given.clone()
+    // Mermaid carries the target of a link past DOMPurify, which drops it.
+    if name == "a" && a.place("target") is .Some(i) { a.set(KEPT_TARGET, unmarked(a.all[i].value)) }
+    let had: Vec<(str, str)> = []
+    for x in a.all { had.push((std.text.ascii_lower_str(unmarked(x.name)), unmarked(x.value))) }
+    for h in had {
+        let read = unescaped(h.1, true)
+        let plain = if h.0 == "value" { move read } else { script_trimmed(read) }
+        if !attribute_allowed(name, h.0, plain) { a.drop_named(h.0) } else if plain != h.1 { a.set(h.0, plain) }
+    }
+    if name == "a" && a.place(KEPT_TARGET) is .Some(i) {
+        let target = unmarked(a.all[i].value)
+        a.set("target", target)
+        a.drop_named(KEPT_TARGET)
+        if target == "_blank" { a.set("rel", "noopener") }
+    }
+    if !a.changed {
+        out.push(tag)
+        return
+    }
+    out.push(tag[0..name_end])
+    for x in a.all {
+        out.push(" ")
+        if x.raw is .Some(raw) { out.push(raw) } else { out.push("${x.name}=\"${x.value.replace("\"", "&quot;")}\"") }
+    }
+    if a.closes { out.push(if a.all.is_empty() { "/" } else { " /" }) }
+    out.push(">")
+}
+
+priv const KEPT_TARGET: str = "data-temp-href-target"
+
+priv fn attribute_allowed(tag: str, key: str, value: str) -> bool {
+    if (key.starts_with("data-") || key.starts_with("aria-")) && key.len() > 5 {
+        let ok = true
+        for i in 5..key.len() {
+            let b = key.byte(i)
+            if !(std.text.is_ascii_alnum(b) || b == '_' || b == '-' || (b >= 0x80 && key.starts_with("data-"))) { ok = false }
+        }
+        if ok { return true }
+    }
+    if !(index_in(ALLOWED_ATTRIBUTES, key) is .Some(_)) { return false }
+    if index_in(PLAIN_ATTRIBUTES, key) is .Some(_) { return true }
+    let v = ""
+    for c in value.chars() {
+        let n: u32 = c
+        if n > 0x20 && !is_space(c) && n != 0x180E && !(n >= 0x2000 && n < 0x202A) { std.text.push_scalar(mut v, c) }
+    }
+    if v.is_empty() { return true }
+    let low = std.text.ascii_lower_str(v)
+    for scheme in ["http:", "https:", "ftp:", "ftps:", "mailto:", "tel:", "callto:", "sms:", "cid:", "xmpp:", "matrix:"] {
+        if low.starts_with(scheme) { return true }
+    }
+    if !std.text.is_ascii_alpha(low.byte(0)) { return true }
+    let i: u64 = 0
+    while i < low.len() && (std.text.is_ascii_alpha(low.byte(i)) || low.byte(i) == '+' || low.byte(i) == '.' || low.byte(i) == '-') { i += 1 }
+    if i == low.len() || low.byte(i) != ':' { return true }
+    (key == "src" || key == "href" || key == "xlink:href") && value.starts_with("data:") && index_in(DATA_TAGS, tag) is .Some(_)
+}

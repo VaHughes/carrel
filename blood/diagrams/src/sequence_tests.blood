@@ -1,0 +1,64 @@
+/// The estimate of a sequence diagram's grid, from Rust's `diagrams.rs`.
+namespace diagram_art.sequence
+
+/// The estimate, and the cells of the drawing.
+priv fn grids(body: str) -> (u64, u64) fails { diagram_art.Refused } {
+    let scene = scene_of(diagram_art.Source.read("sequenceDiagram\n$body")?)?
+    let lines = diagram_art.lines_of(drawn(scene)?)
+    let wide: u64 = 0
+    for l in lines { wide = std.num.max(wide, l.char_count()) }
+    (sequence_cells(scene), lines.len() * wide)
+}
+
+priv fn rep(s: str, n: u64) -> str { std.text.repeat(s, n) }
+
+priv fn each(n: u64, line: u64 -> str) -> str {
+    let s = ""
+    for i in 0..n { s.push(line(i)) }
+    s
+}
+
+/// Everything found that makes a grid grow, each alone.
+priv fn shapes() -> Vec<str> {
+    [
+        each(40, { i => "P$i->>P${i + 1}: m\n" }),
+        rep("A->>B: m\n", 300),
+        "${each(120, { i => "participant P$i\n" })}P0->>P1: m\n",
+        "A->>B: ${rep("x", 3000)}\n",
+        "participant A as ${rep("n", 2000)}\nA->>B: m\n",
+        "title ${rep("T", 2000)}\nA->>B: m\n",
+        "A->>A: ${rep("s", 200)}\n${rep("A->>A: again\n", 100)}",
+        "A->>B: m\n${each(60, { i => "create participant C$i\nA->>C$i: hi\n" })}",
+        "A->>B: wrap: ${rep("word ", 400)}\n",
+        "A->>B: m\nNote over A,B: ${rep("y<br/>", 200)}\n",
+        "A->>B: m\n${rep("Note right of B: ${rep("z", 60)}\n", 100)}",
+        "A->>B: m\n${rep("Note left of A: ${rep("z", 300)}\n", 20)}",
+        "${rep("A->>+B: go\n", 100)}${rep("B-->>-A: back\n", 100)}",
+        each(50, { i => "par p$i\nA->>B: m\nand q\nB->>A: n\nend\n" }),
+        "${rep("alt a\n", 40)}A->>B: m\n${rep("else b\nB->>A: n\nend\n", 40)}",
+        "${rep("loop l\n", 60)}A->>B: m\n${rep("end\n", 60)}",
+        "${rep("rect rgb(0,0,0)\n", 50)}A->>B: m\n${rep("end\n", 50)}",
+        "loop ${rep("L", 2000)}\nA->>B: m\nend\n",
+        "${each(50, { i => "box G$i\nparticipant P$i\nend\n" })}P0->>P49: m\n",
+        "autonumber\n${rep("A->>B: m\n", 200)}",
+        each(40, { i => "P$i->>P${i + 1}: ${rep("w", 80)}\n" }),
+        "${each(40, { i => "participant P$i\n" })}Note over P0,P39: ${rep("k", 2000)}\n",
+    ]
+}
+
+test "the estimate is never under the real grid" {
+    for body in shapes() {
+        let g = grids(body)?
+        assert g.1 <= g.0
+    }
+}
+
+priv fn labeled(label: u64) -> str { "${each(10, { i => "participant P$i\n" })}${rep("P0->>P1: ${rep("m", label)}\n", 380)}" }
+
+test "a grid at the limit is drawn and just past it is not" {
+    let at = grids(labeled(70))?
+    assert at.0 <= diagram_art.MAX_SEQUENCE_CELLS && at.1 <= at.0
+    assert grids(labeled(71))?.0 > diagram_art.MAX_SEQUENCE_CELLS
+    assert diagram_art.art_of("sequenceDiagram\n${labeled(71)}") == "too large"
+    assert diagram_art.art_of("sequenceDiagram\n${labeled(70)}") != "too large"
+}

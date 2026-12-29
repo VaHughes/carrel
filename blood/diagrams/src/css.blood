@@ -1,0 +1,110 @@
+/// Colors, as far as a drawing without color needs them: merman-ascii's
+/// `style_color.rs` and the list in merman-core's `sequence/db.rs`. Copyright
+/// (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+namespace diagram_art
+
+@derive(Copy, Eq, Show)
+pub enum Paint { Color, Clear, Not }
+
+/// Does `raw` name a color that merman-ascii knows?
+pub fn paint_of(raw: view str) -> Paint {
+    let s = trimmed(raw).to_owned()
+    while s.ends_with(";") {
+        let short = s[0..s.len() - 1].clone()
+        s = move short
+    }
+    let v = std.text.ascii_lower_str(trimmed(s).to_owned())
+    if v == "transparent" || v == "none" { return .Clear }
+    if v.starts_with("#") {
+        if v.len() != 4 && v.len() != 7 { return .Not }
+        // Rust reads six digits with a parser that takes a leading `+`.
+        for i in 1..v.len() { if !std.text.is_ascii_hexdigit(v.byte(i)) && !(i == 1 && v.len() == 7 && v.byte(i) == '+') { return .Not } }
+        return .Color
+    }
+    for name in ["rgb", "rgba", "hsl", "hsla"] {
+        let open = "$name("
+        if v.starts_with(open) { return if v.ends_with(")") { function_paint(name, v[open.len()..v.len() - 1]) } else { .Not } }
+    }
+    match v {
+        "black" | "white" | "red" | "green" | "blue" | "yellow" | "cyan" | "aqua" | "magenta" | "fuchsia" | "gray" |
+            "grey" | "orange" | "purple" | "lime" => .Color
+        _ => .Not
+    }
+}
+
+priv fn function_paint(name: str, inner: view str) -> Paint {
+    let parts: Vec<str> = []
+    for a in split_byte(inner, ',') {
+        for b in split_byte(a, ' ') {
+            let part = trimmed(b).to_owned()
+            if !part.is_empty() && part != "/" { parts.push(move part) }
+        }
+    }
+    if parts.len() < name.len() { return .Not }
+    for i in 0..3u64 {
+        let good = if name.starts_with("rgb") { is_byte(parts[i]) } else if i == 0 { is_hue(parts[i]) } else { is_percent(parts[i]) }
+        if !good { return .Not }
+    }
+    if parts.len() < 4 { return .Color }
+    let alpha = parts[3].clone()
+    let top: f64 = 1.0
+    if alpha.ends_with("%") {
+        top = 100.0
+        let short = alpha[0..alpha.len() - 1].clone()
+        alpha = move short
+    }
+    let n = std.num.parse_f64(alpha) ?? -1.0
+    if !(n >= 0.0 && n <= top) { return .Not }
+    let level = n / top * 255.0
+    if level < 0.5 { .Clear } else if level >= 254.5 { .Color } else { .Not }
+}
+
+priv fn is_byte(s: str) -> bool { (std.num.parse_u64(s.strip_prefix("+") ?? s) ?? 256) < 256 }
+
+priv fn is_percent(s: str) -> bool {
+    if !s.ends_with("%") { return false }
+    let n = std.num.parse_f64(trimmed(s[0..s.len() - 1])) ?? -1.0
+    n >= 0.0 && n <= 100.0
+}
+
+priv fn is_hue(s: str) -> bool {
+    let n = s.clone()
+    for unit in ["deg", "turn", "rad"] {
+        if s.ends_with(unit) {
+            n = trimmed(s[0..s.len() - unit.len()]).to_owned()
+            break
+        }
+    }
+    let v = std.num.parse_f64(n) catch { std.Malformed { .. } => return false }
+    std.f64.is_finite(v)
+}
+
+const CSS_COLORS: [str; 148] = [
+    "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black", "blanchedalmond",
+    "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse", "chocolate", "coral",
+    "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod", "darkgray",
+    "darkgreen", "darkgrey", "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange", "darkorchid",
+    "darkred", "darksalmon", "darkseagreen", "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise",
+    "darkviolet", "deeppink", "deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite",
+    "forestgreen", "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod", "gray", "green", "greenyellow",
+    "grey", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki", "lavender", "lavenderblush",
+    "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan", "lightgoldenrodyellow", "lightgray",
+    "lightgreen", "lightgrey", "lightpink", "lightsalmon", "lightseagreen", "lightskyblue", "lightslategray",
+    "lightslategrey", "lightsteelblue", "lightyellow", "lime", "limegreen", "linen", "magenta", "maroon",
+    "mediumaquamarine", "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue",
+    "mediumspringgreen", "mediumturquoise", "mediumvioletred", "midnightblue", "mintcream", "mistyrose",
+    "moccasin", "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange", "orangered", "orchid",
+    "palegoldenrod", "palegreen", "paleturquoise", "palevioletred", "papayawhip", "peachpuff", "peru", "pink",
+    "plum", "powderblue", "purple", "rebeccapurple", "red", "rosybrown", "royalblue", "saddlebrown", "salmon",
+    "sandybrown", "seagreen", "seashell", "sienna", "silver", "skyblue", "slateblue", "slategray", "slategrey",
+    "snow", "springgreen", "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet", "wheat",
+    "white", "whitesmoke", "yellow", "yellowgreen",
+]
+
+/// Is it one of the names of CSS?
+pub fn is_css_name(s: str) -> bool {
+    let name = std.text.ascii_lower_str(s)
+    for c in CSS_COLORS { if c == name { return true } }
+    false
+}

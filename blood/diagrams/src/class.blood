@@ -1,0 +1,477 @@
+/// Class diagrams: merman-core's `class_grammar.lalrpop` and `class/db.rs`,
+/// and merman-ascii's `class/render.rs`. Copyright (c) 2026 merman
+/// contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.class
+
+priv struct Member {
+    shown: str,
+    /// What it counts for beside what it shows.
+    weight: u64,
+}
+
+priv struct Class {
+    id: str,
+    label: str,
+    text: str,
+    generic: str = "",
+    members: Vec<Member> = [],
+    methods: Vec<Member> = [],
+    annotations: Vec<str> = [],
+    parent: Option<str> = .None,
+    css: str = "default",
+    /// Of its styles, its link and its tooltip.
+    weight: u64 = 0,
+}
+
+priv struct Remark { target: Option<str>, text: str, parent: Option<str> }
+
+priv struct Interface { label: str, of: str }
+
+priv struct Space { id: str, label: str, parent: Option<str>, plain: bool }
+
+priv struct Relation {
+    a: str,
+    b: str,
+    ends: (End, End),
+    dotted: bool,
+    /// At the ends, and in the middle.
+    first: Option<str> = .None,
+    second: Option<str> = .None,
+    title: str = "",
+}
+
+priv struct Db {
+    config: diagram_art.Config,
+    classes: Vec<Class> = [],
+    index: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    relations: Vec<Relation> = [],
+    remarks: Vec<Remark> = [],
+    interfaces: Vec<Interface> = [],
+    spaces: Vec<Space> = [],
+    space_index: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    /// The namespaces that are open.
+    open: Vec<str> = [],
+}
+
+/// `Name~Type~`, taken apart.
+priv fn Db.parts(d: Db, raw: str) -> (str, str) {
+    let id = diagram_art.sanitized(raw, d.config)
+    let .Some(at) = id.find_sub_in(0, id.len(), "~") else { return (diagram_art.sanitized(id, d.config), "") }
+    let end = id.find_sub_in(at + 1, id.len(), "~") ?? id.len()
+    (diagram_art.sanitized(id[0..at], d.config), diagram_art.sanitized(id[at + 1..end], d.config))
+}
+
+/// Which class `raw` names, added if there is none.
+priv fn Db.class(mut d: Db, raw: str) -> u64 {
+    let (id, generic) = d.parts(raw)
+    if d.index.get_cloned(id) is .Some(i) { return i }
+    let n = d.classes.len()
+    d.index.insert(id.clone(), n)
+    let text = if generic.is_empty() { id.clone() } else { "${id}&lt;${generic}&gt;" }
+    d.classes.push(Class { id: id.clone(), label: id.clone(), text: move text, generic: move generic })
+    n
+}
+
+priv fn Db.known(d: Db, raw: str) -> Option<u64> { d.index.get_cloned(d.parts(raw).0) }
+
+priv fn Db.label(mut d: Db, raw: str, label: str) {
+    let (id, generic) = d.parts(raw)
+    let i = d.class(id)
+    let text = diagram_art.sanitized(label, d.config)
+    d.classes[i].text = if generic.is_empty() { text.clone() } else { "${text}<${generic}>" }
+    d.classes[i].label = move text
+}
+
+priv fn Db.member(mut d: Db, raw: str, line: str) {
+    let i = d.class(raw)
+    let s = diagram_art.trimmed(line).to_owned()
+    if s.is_empty() { return }
+    if s.starts_with("<<") && s.ends_with(">>") {
+        let from: u64 = 0
+        let to = s.len()
+        while s.matches_at(from, "<<") { from += 2 }
+        while to >= from + 2 && s.matches_at(to - 2, ">>") { to -= 2 }
+        d.classes[i].annotations.push(diagram_art.sanitized(s[from..to], d.config))
+    } else if s.contains(")") {
+        d.classes[i].methods.push(method(diagram_art.sanitized(s, d.config)))
+    } else {
+        d.classes[i].members.push(attribute(diagram_art.sanitized(s, d.config)))
+    }
+}
+
+priv fn is_sight(b: u8) -> bool { b == '#' || b == '+' || b == '~' || b == '-' }
+
+/// A name keeps one blank before it, if it had any.
+priv fn tidy(id: str) -> str {
+    let t = diagram_art.trimmed(id)
+    if id.starts_with(" ") { " ${t}" } else { t.to_owned() }
+}
+
+priv fn attribute(raw: str) -> Member {
+    let s = diagram_art.trimmed(raw).to_owned()
+    if s.is_empty() { return Member { shown: "", weight: 0 } }
+    let from: u64 = if is_sight(s.byte(0)) { 1 } else { 0 }
+    let last = s.byte(s.len() - 1)
+    let to = if last == '$' || last == '*' { s.len() - 1 } else { s.len() }
+    let id = tidy(s[from..to])
+    let shown = s[0..from].clone()
+    shown.push(generics(id))
+    Member { shown: diagram_art.trimmed(shown).to_owned(), weight: id.len() }
+}
+
+priv fn method(raw: str) -> Member {
+    let s = diagram_art.trimmed(raw).to_owned()
+    let shown = ""
+    let id = ""
+    let given = ""
+    let back = ""
+    let close: Option<u64> = .None
+    let open: Option<u64> = .None
+    for i in 0..s.len() { if s.byte(i) == ')' { close = .Some(i) } }
+    if close is .Some(c) {
+        for i in 0..c { if s.byte(i) == '(' { open = .Some(i) } }
+        let sight: u64 = if is_sight(s.byte(0)) { 1 } else { 0 }
+        // A sign with nothing between it and the parenthesis is the name.
+        if open is .Some(o) && o == sight { sight = 0 }
+        if open is .Some(o) && o > sight {
+            shown = s[0..sight].clone()
+            id = tidy(s[sight..o])
+            given = diagram_art.trimmed(s[o + 1..c]).to_owned()
+            let after = s[c + 1..s.len()].clone()
+            let marked = after.starts_with("$") || after.starts_with("*")
+            if marked { after = after[1..after.len()].clone() } else if after.starts_with("\u{feff}") { after = after[3..after.len()].clone() }
+            back = diagram_art.trimmed(after).to_owned()
+            if !marked && (back.ends_with("$") || back.ends_with("*")) { back = diagram_art.trimmed(back[0..back.len() - 1]).to_owned() }
+        }
+    }
+    shown.push(generics(id))
+    shown.push("(")
+    shown.push(generics(given))
+    shown.push(")")
+    if !back.is_empty() {
+        shown.push(" : ")
+        shown.push(generics(back))
+    }
+    Member { shown: diagram_art.trimmed(shown).to_owned(), weight: id.len() + given.len() + back.len() }
+}
+
+priv fn tildes(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == '~' { n += 1 } }
+    n
+}
+
+/// `List~Map~K, V~~` as `List<Map<K, V>>`.
+priv fn generics(s: str) -> str {
+    if !s.contains("~") { return s.clone() }
+    let sets: Vec<str> = []
+    let first = true
+    for p in diagram_art.split_byte(s, ',') {
+        if !first { sets.push(",") }
+        first = false
+        sets.push(p.clone())
+    }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < sets.len() {
+        let t = sets[i].clone()
+        if t == "," && i > 0 && i + 1 < sets.len() && tildes(sets[i - 1]) == 1 && tildes(sets[i + 1]) == 1 {
+            t = "${sets[i - 1]},${sets[i + 1]}"
+            i += 1
+            out.truncate(diagram_art.less(out.len().to_i64(), 1).to_u64())
+        }
+        out.push(angled(t))
+        i += 1
+    }
+    diagram_art.joined(out, "")
+}
+
+/// The first `~` and the last make a pair, and so on inward.
+priv fn angled(s: str) -> str {
+    let n = tildes(s)
+    if n <= 1 { return s.clone() }
+    let from: u64 = if n % 2 == 1 && s.starts_with("~") { 1 } else { 0 }
+    n -= from
+    let out = s[0..from].clone()
+    let at: u64 = 0
+    let start = from
+    for i in from..s.len() {
+        if s.byte(i) != '~' { continue }
+        out.push(s[start..i])
+        out.push(if at < n / 2 { "<" } else if at >= n - n / 2 { ">" } else { "~" })
+        at += 1
+        start = i + 1
+    }
+    out.push(s[start..s.len()])
+    out
+}
+
+priv fn Db.styled(mut d: Db, raw: str, css: str) {
+    if d.known(raw) is .Some(i) {
+        d.classes[i].css.push(" ")
+        d.classes[i].css.push(css)
+    }
+}
+
+priv fn styles_weight(raw: str) -> u64 {
+    let n: u64 = 0
+    for p in diagram_art.split_byte(raw, ',') { n += diagram_art.trimmed(p).len() }
+    n
+}
+
+priv fn Db.namespace_named(mut d: Db, raw: str, label: Option<str>) {
+    let id = diagram_art.trimmed(raw).to_owned()
+    if !d.open.is_empty() { id = "${d.open[d.open.len() - 1]}.${id}" }
+    d.open.push(id.clone())
+    let parts = diagram_art.split_byte(id, '.')
+    let whole = ""
+    let above: Option<str> = .None
+    for k in 0..parts.len() {
+        if !whole.is_empty() { whole.push(".") }
+        whole.push(parts[k])
+        let last = k + 1 == parts.len()
+        let named = parts[k].clone()
+        if last && label is .Some(l) { named = diagram_art.sanitized(l, d.config) }
+        if d.space_index.get_cloned(whole) is .Some(i) {
+            if last {
+                // An id that was there whole keeps the label it had.
+                if whole != id || label is .Some(_) { d.spaces[i].label = named.clone() }
+                d.spaces[i].plain = false
+            }
+            if d.spaces[i].parent is .None { d.spaces[i].parent = above.clone() }
+        } else {
+            d.space_index.insert(whole.clone(), d.spaces.len())
+            d.spaces.push(Space { id: whole.clone(), label: move named, parent: above.clone(), plain: !last })
+        }
+        above = .Some(whole.clone())
+    }
+}
+
+priv struct Reader { toks: Vec<Tok>, at: u64 = 0 }
+
+priv fn Reader.peek(r: Reader) -> Tok { if r.at < r.toks.len() { r.toks[r.at].clone() } else { .Finish } }
+
+priv fn Reader.next(mut r: Reader) -> Tok {
+    let t = r.peek()
+    r.at += 1
+    move t
+}
+
+priv fn Reader.take(mut r: Reader, t: Tok) -> bool {
+    if r.peek() != t { return false }
+    r.at += 1
+    true
+}
+
+priv fn Reader.need(mut r: Reader, t: Tok) fails { diagram_art.Refused } { if !r.take(t) { fail .NotDrawable } }
+
+priv fn Reader.name(mut r: Reader) -> str fails { diagram_art.Refused } {
+    let .Name(n) = r.next() else { fail .NotDrawable }
+    n.clone()
+}
+
+priv fn Reader.quoted(mut r: Reader) -> Option<str> {
+    if r.peek() is .Quoted(q) {
+        r.at += 1
+        .Some(q.clone())
+    } else {
+        .None
+    }
+}
+
+priv fn Reader.need_quoted(mut r: Reader) -> str fails { diagram_art.Refused } {
+    let .Some(q) = r.quoted() else { fail .NotDrawable }
+    q
+}
+
+priv fn read_script(s: diagram_art.Source) -> Db fails { diagram_art.Refused } {
+    let r = Reader { toks: read_words(s.code)? }
+    let d = Db { config: s.config.clone() }
+    while r.take(.Newline) {}
+    r.need(.Diagram)?
+    r.need(.Newline)?
+    while r.take(.Newline) {}
+    while !(r.peek() is .Finish) {
+        statement(mut r, mut d)?
+        if !(r.peek() is .Finish) { r.need(.Newline)? }
+        while r.take(.Newline) {}
+    }
+    d
+}
+
+priv fn statement(mut r: Reader, mut d: Db) fails { diagram_art.Refused } {
+    match r.next() {
+        .Nothing => {}
+        .Class => {
+            let _id = class_of(mut r, mut d)?
+        }
+        .Name(a) => about(mut r, mut d, a)?
+        .AngleOpen => {
+            let word = r.name()?
+            r.need(.AngleClose)?
+            let i = d.class(r.name()?)
+            d.classes[i].annotations.push(diagram_art.sanitized(word, d.config))
+        }
+        .Note => remark(mut r, mut d, false)?
+        .NoteFor => remark(mut r, mut d, true)?
+        .CssClass => {
+            let ids = r.need_quoted()?
+            let css = r.name()?
+            for id in diagram_art.split_byte(ids, ',') {
+                let t = diagram_art.trimmed(id).to_owned()
+                if !t.is_empty() { d.styled(t, css) }
+            }
+        }
+        .Style => {
+            let id = r.name()?
+            let .Rest(raw) = r.next() else { fail .NotDrawable }
+            if d.index.get_cloned(id) is .Some(i) { d.classes[i].weight += styles_weight(raw) }
+        }
+        .ClassDef => {
+            let id = r.name()?
+            let .Rest(raw) = r.next() else { fail .NotDrawable }
+            let w = styles_weight(raw)
+            for i in 0..d.classes.len() { if d.classes[i].css.contains(id) { d.classes[i].weight += w } }
+        }
+        .Link => {
+            let id = r.name()?
+            linked(mut r, mut d, id)?
+        }
+        .Callback => {
+            let id = r.name()?
+            let _f = r.need_quoted()?
+            let tip = r.quoted() ?? ""
+            clickable(mut d, id, tip.len())
+        }
+        .Click => {
+            let id = r.name()?
+            if r.take(.Href) { return linked(mut r, mut d, id)? }
+            if !(r.next() is .Function(_)) { fail .NotDrawable }
+            if r.peek() is .Args(_) { r.at += 1 }
+            let tip = r.quoted() ?? ""
+            clickable(mut d, id, tip.len())
+        }
+        .Namespace => space(mut r, mut d)?
+        _ => fail .NotDrawable
+    }
+}
+
+priv fn linked(mut r: Reader, mut d: Db, id: str) fails { diagram_art.Refused } {
+    let url = r.need_quoted()?
+    let tip = r.quoted() ?? ""
+    let _to = r.take(.Target)
+    clickable(mut d, id, url.len() + tip.len())
+}
+
+priv fn clickable(mut d: Db, id: str, weight: u64) {
+    if d.known(id) is .Some(i) { d.classes[i].weight += weight }
+    d.styled(d.parts(id).0, "clickable")
+}
+
+/// What follows `class`, whose name is the answer.
+priv fn class_of(mut r: Reader, mut d: Db) -> str fails { diagram_art.Refused } {
+    let id = r.name()?
+    let i = d.class(id)
+    if label_of(mut r)? is .Some(l) { d.label(id, l) }
+    if r.take(.AngleOpen) {
+        d.classes[i].annotations.push(diagram_art.sanitized(r.name()?, d.config))
+        r.need(.AngleClose)?
+    }
+    if r.take(.Styled) { d.styled(id, r.name()?) }
+    if r.take(.Open) {
+        while r.peek() is .Member(m) {
+            r.at += 1
+            d.member(id, m)
+        }
+        r.need(.Close)?
+    }
+    id
+}
+
+/// `["label"]`, if it is there.
+priv fn label_of(mut r: Reader) -> Option<str> fails { diagram_art.Refused } {
+    if !r.take(.SquareOpen) { return .None }
+    let l = r.need_quoted()?
+    r.need(.SquareClose)?
+    .Some(move l)
+}
+
+priv fn remark(mut r: Reader, mut d: Db, aimed: bool) fails { diagram_art.Refused } {
+    let target: Option<str> = if aimed { .Some(r.name()?) } else { .None }
+    let text = r.need_quoted()?
+    let parent: Option<str> = if d.open.is_empty() { .None } else { .Some(d.open[d.open.len() - 1].clone()) }
+    d.remarks.push(Remark { target: move target, text: diagram_art.trimmed(text).to_owned(), parent: move parent })
+}
+
+priv fn space(mut r: Reader, mut d: Db) fails { diagram_art.Refused } {
+    let id = r.name()?
+    let label = label_of(mut r)?
+    r.need(.Open)?
+    d.namespace_named(id, label)
+    while r.take(.Newline) {}
+    let ids: Vec<str> = []
+    while !(r.peek() is .Close) {
+        match r.next() {
+            .Class => ids.push(class_of(mut r, mut d)?)
+            .Note => remark(mut r, mut d, false)?
+            .NoteFor => remark(mut r, mut d, true)?
+            .Namespace => space(mut r, mut d)?
+            _ => fail .NotDrawable
+        }
+        if !(r.peek() is .Close) { r.need(.Newline)? }
+        while r.take(.Newline) {}
+    }
+    r.at += 1
+    let here = d.open[d.open.len() - 1].clone()
+    for c in ids {
+        let i = d.class(c)
+        d.classes[i].parent = .Some(here.clone())
+    }
+    d.open.truncate(d.open.len() - 1)
+}
+
+/// A member, or a relation: `A "1" <|-- "2" B : label`.
+priv fn about(mut r: Reader, mut d: Db, a: str) fails { diagram_art.Refused } {
+    if r.peek() is .Label(l) {
+        r.at += 1
+        d.member(a, diagram_art.sanitized(diagram_art.trimmed(l), d.config))
+        return
+    }
+    let first = r.quoted()
+    let left: End = .None
+    if r.peek() is .Mark(m) {
+        r.at += 1
+        left = m
+    }
+    let dotted = r.take(.Dotted)
+    if !dotted { r.need(.Line)? }
+    let right: End = .None
+    if r.peek() is .Mark(m) {
+        r.at += 1
+        right = m
+    }
+    let second = r.quoted()
+    let b = r.name()?
+    let title = ""
+    if r.peek() is .Label(l) {
+        r.at += 1
+        title = diagram_art.sanitized(diagram_art.trimmed(l), d.config)
+    }
+    if first is .Some(t) { first = .Some(diagram_art.sanitized(diagram_art.trimmed(t), d.config)) }
+    if second is .Some(t) { second = .Some(diagram_art.sanitized(diagram_art.trimmed(t), d.config)) }
+    let from = a.clone()
+    let to = b.clone()
+    if left == .Lollipop && right == .None {
+        to = d.classes[d.class(b)].id.clone()
+        from = "interface${d.interfaces.len()}"
+        d.interfaces.push(Interface { label: a.clone(), of: to.clone() })
+    } else if right == .Lollipop && left == .None {
+        from = d.classes[d.class(a)].id.clone()
+        to = "interface${d.interfaces.len()}"
+        d.interfaces.push(Interface { label: move b, of: from.clone() })
+    } else {
+        from = d.classes[d.class(a)].id.clone()
+        to = d.classes[d.class(b)].id.clone()
+    }
+    d.relations.push(Relation { a: move from, b: move to, ends: (left, right), dotted: dotted, first: move first, second: move second, title: move title })
+}

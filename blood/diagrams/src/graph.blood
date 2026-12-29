@@ -1,0 +1,183 @@
+/// Boxes and the lines between them, for flowcharts and state diagrams:
+/// merman-ascii's `graph/{model,label,shape,topology}.rs`. Copyright (c) 2026
+/// merman contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+///
+///  The Rust compares names; here each name is a number once (`Graph.id`).
+namespace diagram_art.graph
+
+@derive(Copy, Eq, Show)
+pub enum Dir { Right, Left, Down, Up }
+
+/// Is it laid out in columns? The two mirrored directions are laid out as
+/// their opposites and turned over at the end.
+pub fn Dir.across(d: Dir) -> bool { d == .Right || d == .Left }
+
+@derive(Copy, Eq, Show)
+pub enum Shape {
+    Rect, Rounded, Circle, Stadium, DoubleCircle, Diamond, Subroutine, Cylinder,
+    LeanRight, LeanLeft, Datastore, Document, Hexagon, Asymmetric, Trapezoid,
+    TrapezoidAlt, StateStart, StateEnd, ForkJoinAcross, ForkJoinDown, Choice,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Stroke { Normal, Dotted, Thick }
+
+pub struct Node { pub id: u32, pub label: str, pub shape: Shape }
+
+pub struct Edge {
+    pub from: u32,
+    pub to: u32,
+    pub label: Option<str> = .None,
+    pub stroke: Stroke = .Normal,
+    pub arrow: bool = true,
+    pub length: i64 = 1,
+}
+
+pub struct Group {
+    pub id: u32,
+    pub title: str,
+    /// A section of a concurrent state, set off by a dotted line and no box.
+    pub divider: bool = false,
+    pub dir: Option<Dir> = .None,
+    pub members: Vec<u32>,
+}
+
+pub struct Graph {
+    pub dir: Dir,
+    /// The first node is a root whatever points at it, unless this is set.
+    pub roots_by_edges: bool = false,
+    pub nodes: Vec<Node> = [],
+    pub edges: Vec<Edge> = [],
+    pub groups: Vec<Group> = [],
+    priv ids: std.BTreeMap<str, u32> = std.BTreeMap.new(),
+}
+
+pub fn Graph.new(dir: Dir) -> Graph { Graph { dir: dir } }
+
+/// The number of a name, the same each time.
+pub fn Graph.id(mut g: Graph, name: str) -> u32 {
+    if g.ids.get_cloned(name) is .Some(n) { return n }
+    let n = g.ids.len().to_u32()
+    g.ids.insert(name.clone(), n)
+    n
+}
+
+pub fn Graph.id_count(g: Graph) -> u64 { g.ids.len() }
+
+/// A label's lines, one blank row between them.
+pub struct Label { pub lines: Vec<str>, pub width: i64 }
+
+pub fn Label.of(move lines: Vec<str>) -> Label {
+    let width = diagram_art.widest(lines)
+    if lines.is_empty() { lines.push("") }
+    Label { lines: move lines, width: width }
+}
+
+pub fn Label.new(raw: view str) -> Label { Label.of(diagram_art.label_lines(raw)) }
+
+pub fn Label.height(l: Label) -> i64 { l.lines.len().to_i64() * 2 - 1 }
+
+pub fn wrapped_height(raw: view str, width: i64) -> i64 {
+    std.num.max(diagram_art.wrapped_label_lines(raw, width).len().to_i64() * 2 - 1, 1)
+}
+
+/// The size of the box a label needs: its width, then its height.
+pub fn box_size(shape: Shape, label: Label) -> (i64, i64) {
+    let w = label.width + 4
+    let h = label.height() + 4
+    match shape {
+        .StateStart | .StateEnd | .Choice => (5, 3),
+        .ForkJoinAcross => (7, 3),
+        .ForkJoinDown => (3, 7),
+        .Subroutine | .Cylinder | .Stadium => (w + 2, h),
+        .LeanRight | .LeanLeft => (w + h - 1, h),
+        _ => (w, h),
+    }
+}
+
+/// Is it one of the small signs a line drops from before it turns?
+pub fn Shape.is_sign(s: Shape) -> bool {
+    s == .StateStart || s == .StateEnd || s == .ForkJoinAcross || s == .ForkJoinDown || s == .Choice
+}
+
+/// What contains what, by name number. `NONE` where nothing does.
+pub struct Topology {
+    pub node_of: Vec<u32>,
+    pub group_of: Vec<u32>,
+    /// The first group that lists a node.
+    pub home: Vec<u32>,
+    /// By group, the last group that lists it.
+    pub parent: Vec<u32>,
+}
+
+pub const NONE: u32 = 0xFFFF_FFFF
+
+pub fn Topology.of(g: Graph) -> Topology {
+    let n = g.id_count()
+    let t = Topology { node_of: Vec.filled(n, NONE), group_of: Vec.filled(n, NONE), home: Vec.filled(n, NONE), parent: Vec.filled(g.groups.len(), NONE) }
+    for i in 0..g.nodes.len() { t.node_of[g.nodes[i].id.to_u64()] = i.to_u32() }
+    for i in 0..g.groups.len() { t.group_of[g.groups[i].id.to_u64()] = i.to_u32() }
+    for i in 0..g.groups.len() {
+        for m in g.groups[i].members {
+            let child = t.group_of[m.to_u64()]
+            if child != NONE { t.parent[child.to_u64()] = i.to_u32() }
+            if t.node_of[m.to_u64()] != NONE && t.home[m.to_u64()] == NONE { t.home[m.to_u64()] = i.to_u32() }
+        }
+    }
+    t
+}
+
+/// The nodes in a group and in the groups inside it, in the graph's order.
+pub fn Topology.nodes_in(t: Topology, g: Graph, group: u64) -> Vec<u32> {
+    let seen: Vec<bool> = Vec.filled(g.groups.len(), false)
+    let found: Vec<bool> = Vec.filled(g.nodes.len(), false)
+    let stack: Vec<u32> = [group.to_u32()]
+    while !stack.is_empty() {
+        let i = stack[stack.len() - 1].to_u64()
+        stack.truncate(stack.len() - 1)
+        if seen[i] { continue }
+        seen[i] = true
+        for m in g.groups[i].members {
+            let node = t.node_of[m.to_u64()]
+            let child = t.group_of[m.to_u64()]
+            if node != NONE { found[node.to_u64()] = true } else if child != NONE { stack.push(child) }
+        }
+    }
+    let out: Vec<u32> = []
+    for i in 0..found.len() { if found[i] { out.push(i.to_u32()) } }
+    out
+}
+
+/// By name number: is it this group, or anywhere inside it?
+pub fn Topology.names_in(t: Topology, g: Graph, group: u64) -> Vec<bool> {
+    let seen: Vec<bool> = Vec.filled(g.groups.len(), false)
+    let found: Vec<bool> = Vec.filled(g.id_count(), false)
+    let stack: Vec<u32> = [group.to_u32()]
+    while !stack.is_empty() {
+        let i = stack[stack.len() - 1].to_u64()
+        stack.truncate(stack.len() - 1)
+        if seen[i] { continue }
+        seen[i] = true
+        found[g.groups[i].id.to_u64()] = true
+        for m in g.groups[i].members {
+            found[m.to_u64()] = true
+            let child = t.group_of[m.to_u64()]
+            if child != NONE { stack.push(child) }
+        }
+    }
+    found
+}
+
+pub fn Topology.depth(t: Topology, group: u64) -> u64 {
+    let seen: Vec<bool> = Vec.filled(t.parent.len(), false)
+    let depth: u64 = 0
+    let at = group
+    while !seen[at] {
+        seen[at] = true
+        let up = t.parent[at]
+        if up == NONE { break }
+        depth += 1
+        at = up.to_u64()
+    }
+    depth
+}

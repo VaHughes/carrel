@@ -1,0 +1,138 @@
+/// The settings a diagram carries, as merman-core's `config` merges them.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+///
+///  The Rust lays them over a table of defaults. Here a setting that is absent,
+/// or not of the kind it should be, is `None`, and whoever asks has the default.
+namespace diagram_art
+
+pub enum Value { Null, Flag(bool), Number(str), Text(str), List(Vec<Value>), Table(Vec<Field>) }
+
+pub struct Field { pub key: str, pub value: Value }
+
+pub struct Config { priv tree: Value = .Table([]) }
+
+pub fn Value.is_nested(v: Value) -> bool { v is .List(_) || v is .Table(_) }
+
+/// What a script would take for true.
+pub fn Value.truthy(v: Value) -> bool {
+    match v {
+        .Null => false
+        .Flag(b) => b
+        .Number(n) => (std.num.parse_f64(n) ?? 0.0) != 0.0
+        .Text(s) => !s.is_empty()
+        .List(_) | .Table(_) => true
+    }
+}
+
+pub fn Value.shown(v: Value) -> str {
+    match v {
+        .Null => "null"
+        .Flag(b) => if b { "true" } else { "false" }
+        .Number(n) => n.clone()
+        .Text(s) => s.clone()
+        .List(items) => {
+            let inside = std.text.join(shown_all(items), ",")
+            "[$inside]"
+        }
+        .Table(_) => "{}"
+    }
+}
+
+priv fn shown_all(items: Vec<Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in items { out.push(v.shown()) }
+    out
+}
+
+/// The value under `key`, if this is a table that has one.
+pub fn Value.at(v: Value, key: str) -> Option<Value> {
+    if v is .Table(fields) {
+        for f in fields {
+            if f.key == key { return .Some(f.value.clone()) }
+        }
+    }
+    .None
+}
+
+/// The table with `key` set to `value`.
+pub fn Value.with(move v: Value, key: str, move value: Value) -> Value {
+    let fields: Vec<Field> = []
+    let found = false
+    if v is .Table(old) {
+        for f in old {
+            if f.key == key {
+                found = true
+                fields.push(Field { key: key.clone(), value: value.clone() })
+            } else {
+                fields.push(f.clone())
+            }
+        }
+    }
+    if !found { fields.push(Field { key: key.clone(), value: move value }) }
+    .Table(move fields)
+}
+
+/// `over` laid over `base`: two tables deep they are joined, below that the
+/// newer one wins, and a table never gives way to a plain value.
+pub fn merged(move base: Value, over: Value, depth: u64) -> Value {
+    if !(over is .Table(_)) || !(base is .Table(_)) { return move base }
+    let out = move base
+    if over is .Table(fields) {
+        for f in fields {
+            let old = out.at(f.key)
+            if depth == 0 {
+                out = out.with(f.key, f.value.clone())
+            } else if f.value.is_nested() {
+                let below = match old {
+                    .Some(o) => if o.is_nested() { merged(o, f.value, depth - 1) } else { o }
+                    .None => f.value.clone()
+                }
+                out = out.with(f.key, move below)
+            } else if !(f.value is .Null) {
+                let blocked = match old {
+                    .Some(o) => o.is_nested() || o is .Null
+                    .None => false
+                }
+                if !blocked { out = out.with(f.key, f.value.clone()) }
+            }
+        }
+    }
+    move out
+}
+
+pub fn Config.new(tree: Value) -> Config { Config { tree: tree.clone() } }
+
+/// The setting at a dotted path.
+pub fn Config.get(c: Config, path: str) -> Option<Value> {
+    let cur = c.tree.clone()
+    for key in split_byte(path, '.') {
+        let .Some(next) = cur.at(key) else { return .None }
+        cur = move next
+    }
+    .Some(move cur)
+}
+
+pub fn Config.text(c: Config, path: str) -> Option<str> {
+    match c.get(path) {
+        .Some(.Text(s)) => .Some(s)
+        _ => .None
+    }
+}
+
+pub fn Config.flag(c: Config, path: str) -> Option<bool> {
+    match c.get(path) {
+        .Some(.Flag(b)) => .Some(b)
+        _ => .None
+    }
+}
+
+pub fn Config.number(c: Config, path: str) -> Option<f64> {
+    match c.get(path) {
+        .Some(.Number(n)) => match try std.num.parse_f64(n) {
+            .Ok(x) => .Some(x)
+            .Err(_) => .None
+        }
+        _ => .None
+    }
+}

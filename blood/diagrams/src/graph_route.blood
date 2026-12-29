@@ -1,0 +1,578 @@
+/// The lines between boxes: merman-ascii's `graph/routing.rs` and
+/// `graph/routing/{cell,label,plan}.rs`. Copyright (c) 2026 merman contributors,
+/// MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.graph
+
+/// One cell of a line. A `fixed` one replaces what is there; any other joins
+/// the line it crosses.
+@derive(Copy)
+pub struct Step { pub x: i64, pub y: i64, pub c: u32, pub fixed: bool }
+
+pub struct Note { pub lines: Vec<str>, pub width: i64, pub x: i64, pub y: i64 }
+
+pub struct Route {
+    pub steps: Vec<Step> = [],
+    pub note: Option<Note> = .None,
+    priv wide: i64 = 0,
+    priv high: i64 = 0,
+}
+
+priv fn across_of(s: Stroke) -> u32 { match s { .Normal => '─', .Dotted => '┄', .Thick => '━' } }
+priv fn down_of(s: Stroke) -> u32 { match s { .Normal => '│', .Dotted => '┆', .Thick => '┃' } }
+
+priv fn Route.fix(mut r: Route, x: i64, y: i64, c: u32) { r.steps.push(Step { x: x, y: y, c: c, fixed: true }) }
+priv fn Route.step(mut r: Route, x: i64, y: i64, c: u32) { r.steps.push(Step { x: x, y: y, c: c, fixed: false }) }
+priv fn Route.across(mut r: Route, from: i64, to: i64, y: i64, e: Edge) { for x in from..to { r.step(x, y, across_of(e.stroke)) } }
+/// The same run from its right end. Which end comes first shows where a line
+/// goes over a wide character.
+priv fn Route.back(mut r: Route, from: i64, to: i64, y: i64, e: Edge) {
+    let x = to
+    while x > from {
+        x -= 1
+        r.step(x, y, across_of(e.stroke))
+    }
+}
+priv fn Route.down(mut r: Route, x: i64, from: i64, to: i64, e: Edge) { for y in from..to { r.step(x, y, down_of(e.stroke)) } }
+
+/// The last cell: an arrow head, or one more cell of an edge without one.
+priv fn Route.tip(mut r: Route, x: i64, y: i64, e: Edge, line: u32, head: u32) {
+    if e.arrow { r.fix(x, y, head) } else { r.step(x, y, line) }
+}
+
+/// The cells it needs: columns, then rows.
+pub fn Route.extent(r: Route) -> (i64, i64) {
+    let w = r.wide
+    let h = r.high
+    for s in r.steps {
+        w = std.num.max(w, s.x + 1)
+        h = std.num.max(h, s.y + 1)
+    }
+    if r.note is .Some(n) {
+        w = std.num.max(w, n.x + n.width)
+        h = std.num.max(h, n.y + n.lines.len().to_i64())
+    }
+    (w, h)
+}
+
+/// An edge's label with its place still to come; none if it shows nothing.
+priv fn note_of(e: Edge) -> Option<Note> {
+    let .Some(l) = e.label else { return .None }
+    if diagram_art.is_blank(l) { return .None }
+    let lines = diagram_art.label_lines(l)
+    let w = diagram_art.widest(lines)
+    if w == 0 { return .None }
+    .Some(Note { lines: move lines, width: w, x: 0, y: 0 })
+}
+
+priv fn note_top(center: i64, n: Note) -> i64 { diagram_art.less(center, (n.lines.len().to_i64() - 1) / 2) }
+
+/// The label in the middle of a straight piece of line.
+priv fn note_on(e: Edge, a: Spot, b: Spot) -> Option<Note> {
+    let .Some(n) = note_of(e) else { return .None }
+    let left = std.num.min(a.x, b.x)
+    let top = std.num.min(a.y, b.y)
+    let x = if a.y == b.y { left + (std.num.max(a.x, b.x) - left) / 2 } else { a.x }
+    n.x = diagram_art.less(x, n.width / 2)
+    n.y = note_top(if a.y == b.y { a.y } else { top + (std.num.max(a.y, b.y) - top) / 2 }, n)
+    .Some(move n)
+}
+
+/// The label to the right of an upright piece of line.
+priv fn note_beside(e: Edge, x: i64, a: i64, b: i64) -> Option<Note> {
+    let .Some(n) = note_of(e) else { return .None }
+    let top = std.num.min(a, b)
+    n.x = x + 1
+    n.y = note_top(top + (std.num.max(a, b) - top) / 2, n)
+    .Some(move n)
+}
+
+/// Why an edge ended somewhere, seen from the deepest group with a direction
+/// of its own that holds one of its ends.
+@derive(Copy, Eq)
+priv enum Border { Outside, Inside, Entering, Leaving }
+
+/// A group with a direction, and the names inside it.
+priv struct Region { id: u32, dir: Dir, depth: u64, names: Vec<bool> }
+
+/// What routing needs to know about the whole graph.
+pub struct Scene {
+    priv regions: Vec<Region>,
+    priv paths: Paths,
+    /// By name number, the first box or frame of that name.
+    priv ends: Vec<Option<Box>>,
+    priv is_node: Vec<bool>,
+    priv looped: Vec<bool>,
+    priv pairs: Set<u64>,
+}
+
+/// Every edge's route. Nothing is drawn if one of them has no way to go.
+pub fn routes(g: Graph, t: Topology, l: Layout) -> Vec<Route> fails { diagram_art.Refused } {
+    let s = Scene { regions: [], paths: Paths.new(l.boxes)?, ends: Vec.filled(g.id_count(), .None), is_node: Vec.filled(g.id_count(), false), looped: Vec.filled(g.id_count(), false), pairs: Set.new() }
+    for i in 0..g.groups.len() {
+        if g.groups[i].dir is .Some(d) {
+            s.regions.push(Region { id: g.groups[i].id, dir: d, depth: t.depth(i), names: t.names_in(g, i) })
+        }
+    }
+    for b in l.boxes {
+        if s.ends[b.id.to_u64()].is_none() { s.ends[b.id.to_u64()] = .Some(b) }
+        s.is_node[b.id.to_u64()] = true
+    }
+    for f in l.frames {
+        if s.ends[f.id.to_u64()].is_none() {
+            s.ends[f.id.to_u64()] = .Some(Box { id: f.id, shape: .Rect, grid: Spot { x: 0, y: 0 }, x: f.x, y: f.y, w: f.w, h: f.h })
+        }
+    }
+    for e in g.edges { if e.from == e.to { s.looped[e.from.to_u64()] = true } }
+    let out: Vec<Route> = []
+    for e in g.edges {
+        let .Some(from) = s.ends[e.from.to_u64()] else { fail .NotDrawable }
+        let .Some(to) = s.ends[e.to.to_u64()] else { fail .NotDrawable }
+        let pair = std.num.min(e.from, e.to).to_u64() << 32 | std.num.max(e.from, e.to).to_u64()
+        let again = !s.pairs.insert(pair)
+        let found = route(g, l, mut s, e, from, to, again)
+        if s.paths.looks > diagram_art.MAX_ROUTING_WORK { fail .TooLarge }
+        let .Some(r) = found else { fail .NotDrawable }
+        out.push(move r)
+    }
+    out
+}
+
+priv fn route(g: Graph, l: Layout, mut s: Scene, e: Edge, from: Box, to: Box, again: bool) -> Option<Route> {
+    let border = Border.Outside
+    let depth: u64 = 0
+    let zone: u64 = 0
+    for i in 0..s.regions.len() {
+        let a = s.regions[i].names[e.from.to_u64()]
+        let b = s.regions[i].names[e.to.to_u64()]
+        if (!a && !b) || (border != .Outside && s.regions[i].depth <= depth) { continue }
+        border = if a && b { Border.Inside } else if b { Border.Entering } else { Border.Leaving }
+        depth = s.regions[i].depth
+        zone = i
+    }
+    let across = g.dir.across()
+    if border != .Outside {
+        across = s.regions[zone].dir.across()
+        // Only a drawing that runs down turns at a border. One that runs up
+        // is laid out the same way and still does not.
+        if border != .Inside && g.dir == .Down {
+            let entering = border == .Entering
+            if across {
+                let sides = if entering { Ports { start: .Right, end: .Left } } else { Ports { start: .Right, end: .Right } }
+                let r = path_route(l, mut s.paths, from, to, e, .Some(sides), if entering { .First } else { .Last })
+                if r.is_some() { return r }
+            } else if entering && e.to == s.regions[zone].id {
+                let r = side_entry(from, to, e)
+                if r.is_some() { return r }
+            }
+        }
+    }
+    if across { route_across(g, l, mut s, e, from, to, again) } else { route_down(l, e, from, to) }
+}
+
+priv fn route_across(g: Graph, l: Layout, mut s: Scene, e: Edge, from: Box, to: Box, again: bool) -> Option<Route> {
+    if from.id == to.id { return self_loop(g, l, s, e, from) }
+    let level = from.mid_y() == to.mid_y()
+    if level && from.x < to.x && again { return under(from, to, e) }
+    if level && from.x > to.x {
+        return if s.looped[to.id.to_u64()] { over_loop(l, from, to, e) } else { under(from, to, e) }
+    }
+    if level && from.x < to.x {
+        let r = straight(l, from, to, e)
+        if r.is_some() { return r }
+    }
+    let r = path_route(l, mut s.paths, from, to, e, .None, .Longest)
+    if r.is_some() { return r }
+    if from.mid_y() < to.mid_y() && to.x > from.x { return down_then_right(g, s, from, to, e) }
+    if from.mid_y() < to.mid_y() && to.x == from.x { return drop_down(from, to, e, false) }
+    if from.mid_y() > to.mid_y() && to.x > from.x { return right_then_up(g, s, from, to, e) }
+    .None
+}
+
+priv fn route_down(l: Layout, e: Edge, from: Box, to: Box) -> Option<Route> {
+    if from.mid_y() > to.mid_y() { return back_up(from, to, e) }
+    if from.mid_y() == to.mid_y() {
+        let r = straight(l, from, to, e)
+        if r.is_some() { return r }
+        return under(from, to, e)
+    }
+    if from.mid_x() == to.mid_x() { return drop_down(from, to, e, true) }
+    if from.shape.is_sign() || to.shape.is_sign() { return drop_then_turn(from, to, e) }
+    turn_then_drop(from, to, e)
+}
+
+/// Which piece of a path carries the label.
+@derive(Copy, Eq)
+priv enum Carrier { Longest, First, Last }
+
+@derive(Copy)
+priv struct Piece { first: Spot, last: Spot, len: i64, way: Side }
+
+priv fn turn(a: Side, b: Side) -> u32 {
+    if (a == .Right && b == .Down) || (a == .Up && b == .Left) { return '┐' }
+    if (a == .Right && b == .Up) || (a == .Down && b == .Left) { return '┘' }
+    if (a == .Left && b == .Down) || (a == .Up && b == .Right) { return '┌' }
+    if (a == .Left && b == .Up) || (a == .Down && b == .Right) { return '└' }
+    '+'
+}
+
+/// A route along the grid's free lines.
+priv fn path_route(l: Layout, mut paths: Paths, from: Box, to: Box, e: Edge, sides: Option<Ports>, carrier: Carrier) -> Option<Route> {
+    let found = paths.between(from.grid, to.grid, sides)
+    if found.0.len() < 2 { return .None }
+    let r = Route {}
+    let pieces: Vec<Piece> = []
+    let at: Vec<Spot> = []
+    for s in found.0 { at.push(l.cell(s)) }
+    for i in 1..at.len() {
+        let a = at[i - 1]
+        let b = at[i]
+        let way = heading(found.0[i - 1], found.0[i])
+        let first = a
+        let last = a
+        let len: i64 = 0
+        match way {
+            .Right => {
+                r.across(a.x + 1, b.x, a.y, e)
+                len = b.x - a.x - 1
+                first.x = a.x + 1
+                last.x = b.x - 1
+            }
+            .Left => {
+                r.across(b.x + 1, a.x, a.y, e)
+                len = a.x - b.x - 1
+                first.x = a.x - 1
+                last.x = b.x + 1
+            }
+            .Up => {
+                r.down(a.x, b.y + 1, a.y, e)
+                len = a.y - b.y - 1
+                first.y = a.y - 1
+                last.y = b.y + 1
+            }
+            _ => {
+                r.down(a.x, a.y + 1, b.y, e)
+                len = b.y - a.y - 1
+                first.y = a.y + 1
+                last.y = b.y - 1
+            }
+        }
+        if len > 0 { pieces.push(Piece { first: first, last: last, len: len, way: way }) }
+    }
+    if pieces.is_empty() { return .None }
+    for i in 1..at.len() - 1 {
+        r.step(at[i].x, at[i].y, turn(heading(found.0[i - 1], found.0[i]), heading(found.0[i], found.0[i + 1])))
+    }
+    let first = pieces[0].first
+    match found.1.start {
+        .Up => r.fix(first.x, first.y + 1, '┴')
+        .Down => r.fix(first.x, diagram_art.less(first.y, 1), '┬')
+        .Left => r.fix(first.x + 1, first.y, '┤')
+        _ => r.fix(diagram_art.less(first.x, 1), first.y, '├')
+    }
+    if e.arrow {
+        let end = pieces[pieces.len() - 1]
+        let c: u32 = match end.way { .Up => '▲', .Down => '▼', .Left => '◄', _ => '►' }
+        r.fix(end.last.x, end.last.y, c)
+    }
+    let chosen: Option<Piece> = .None
+    for p in pieces {
+        let upright = p.way == .Up || p.way == .Down
+        let better = match carrier {
+            .Longest => match chosen { .Some(c) => p.len >= c.len, .None => true }
+            .First => upright && chosen.is_none()
+            .Last => upright
+        }
+        if better { chosen = .Some(p) }
+    }
+    if chosen is .Some(p) {
+        r.note = if carrier == .Longest { note_on(e, p.first, p.last) } else { note_beside(e, p.first.x, p.first.y, p.last.y) }
+    }
+    .Some(move r)
+}
+
+/// Straight down, from a box to one right under it.
+priv fn drop_down(from: Box, to: Box, e: Edge, labeled: bool) -> Option<Route> {
+    if to.y <= from.bottom() + 1 { return .None }
+    let x = from.mid_x()
+    let start = from.bottom() + 1
+    let end = to.y - 1
+    let r = Route {}
+    r.fix(x, from.bottom(), '┬')
+    r.down(x, start, end, e)
+    r.tip(x, end, e, down_of(e.stroke), '▼')
+    if labeled { r.note = note_on(e, Spot { x: x, y: start }, Spot { x: x, y: end }) }
+    .Some(move r)
+}
+
+priv fn down_then_right(g: Graph, s: Scene, from: Box, to: Box, e: Edge) -> Option<Route> {
+    let r = Route {}
+    let x = from.mid_x()
+    let y = to.mid_y()
+    let end = to.x - 1
+    let lane = x
+    if crossed(g, s, from, to, true) {
+        lane = (from.right() + to.x) / 2
+        let turn = (from.bottom() + to.y) / 2
+        if turn <= from.bottom() || to.x <= lane + 1 { return .None }
+        r.fix(x, from.bottom(), '┬')
+        r.down(x, from.bottom() + 1, turn, e)
+        r.step(x, turn, '└')
+        r.across(x + 1, lane, turn, e)
+        r.step(lane, turn, '┐')
+        r.down(lane, turn + 1, y, e)
+    } else {
+        if y <= from.bottom() || to.x <= x + 1 { return .None }
+        r.fix(x, from.bottom(), '┬')
+        r.down(x, from.bottom() + 1, y, e)
+    }
+    r.step(lane, y, '└')
+    r.across(lane + 1, end, y, e)
+    r.tip(end, y, e, across_of(e.stroke), '►')
+    .Some(move r)
+}
+
+priv fn right_then_up(g: Graph, s: Scene, from: Box, to: Box, e: Edge) -> Option<Route> {
+    let r = Route {}
+    if crossed(g, s, from, to, false) {
+        let x = from.mid_x()
+        let lane = (from.right() + to.x) / 2
+        let turn = (to.bottom() + from.y) / 2
+        if lane <= x || from.y <= turn || turn <= to.bottom() { return .None }
+        r.fix(x, from.y, '┴')
+        r.down(x, turn + 1, from.y, e)
+        r.step(x, turn, '┌')
+        r.across(x + 1, lane, turn, e)
+        r.step(lane, turn, '┘')
+        r.down(lane, to.mid_y() + 1, turn, e)
+        r.step(lane, to.mid_y(), '┌')
+        r.across(lane + 1, to.x - 1, to.mid_y(), e)
+        r.tip(to.x - 1, to.mid_y(), e, across_of(e.stroke), '►')
+        return .Some(move r)
+    }
+    let y = from.mid_y()
+    let corner = to.mid_x()
+    if corner <= from.right() || y <= to.bottom() + 1 { return .None }
+    r.fix(from.right(), y, '├')
+    r.across(from.right() + 1, corner, y, e)
+    r.step(corner, y, '┘')
+    r.down(corner, to.bottom() + 2, y, e)
+    r.tip(corner, to.bottom() + 1, e, down_of(e.stroke), '▲')
+    .Some(move r)
+}
+
+/// Does another edge between the same two columns cross this one?
+priv fn crossed(g: Graph, s: Scene, from: Box, to: Box, falling: bool) -> bool {
+    for e in g.edges {
+        if !s.is_node[e.from.to_u64()] || !s.is_node[e.to.to_u64()] { continue }
+        let a = s.ends[e.from.to_u64()] ?? from
+        let b = s.ends[e.to.to_u64()] ?? to
+        if a.x != from.x || b.x != to.x { continue }
+        if falling && a.mid_y() > from.mid_y() && b.mid_y() < to.mid_y() { return true }
+        if !falling && a.mid_y() < from.mid_y() && b.mid_y() > to.mid_y() { return true }
+    }
+    false
+}
+
+/// The nearest box on the right in the same row, if any.
+priv fn right_neighbor(l: Layout, b: Box) -> Option<i64> {
+    let x: Option<i64> = .None
+    for o in l.boxes {
+        if o.id != b.id && o.mid_y() == b.mid_y() && o.x > b.x { x = .Some(std.num.min(x ?? o.x, o.x)) }
+    }
+    x
+}
+
+priv fn loop_x(l: Layout, b: Box) -> i64 {
+    match right_neighbor(l, b) {
+        .Some(x) => (b.right() + x) / 2
+        .None => b.right() + 2
+    }
+}
+
+/// An edge from a box to itself, around its lower right corner.
+priv fn self_loop(g: Graph, l: Layout, s: Scene, e: Edge, from: Box) -> Option<Route> {
+    let y = from.mid_y()
+    let right = loop_x(l, from)
+    let under = from.bottom() + 2
+    for o in g.edges {
+        if o.to != from.id || o.from == from.id || !s.is_node[o.from.to_u64()] { continue }
+        if s.ends[o.from.to_u64()] is .Some(b) { if b.mid_y() == y && b.x > from.x { under = from.bottom() + 3 } }
+    }
+    if right <= from.right() || under <= y + 1 { return .None }
+    let r = Route {}
+    let x = from.mid_x()
+    if from.shape != .Diamond && from.shape != .Choice { r.fix(from.right(), y, '├') }
+    r.across(from.right() + 1, right, y, e)
+    r.step(right, y, if right_neighbor(l, from).is_some() { '┬' } else { '┐' })
+    r.down(right, y + 1, under, e)
+    r.step(right, under, '┘')
+    r.across(x + 1, right, under, e)
+    r.step(x, under, '└')
+    r.down(x, from.bottom() + 2, under, e)
+    r.fix(x, from.bottom() + 1, if e.arrow { '▲' } else { down_of(e.stroke) })
+    .Some(move r)
+}
+
+/// Back along a row, over the loop of the box it goes to.
+priv fn over_loop(l: Layout, from: Box, to: Box, e: Edge) -> Option<Route> {
+    let lane = loop_x(l, to)
+    if lane <= to.right() || from.x <= lane { return .None }
+    let y = to.mid_y()
+    let start = to.right() + 1
+    let r = Route { wide: std.num.max(from.mid_x(), to.mid_x()) + 3 }
+    r.fix(from.x, y, '┤')
+    r.step(lane, y, '┬')
+    r.across(lane + 1, from.x, y, e)
+    r.tip(start, y, e, across_of(e.stroke), '◄')
+    r.across(start + 1, lane, y, e)
+    r.note = note_on(e, Spot { x: start, y: y }, Spot { x: diagram_art.less(from.x, 1), y: y })
+    .Some(move r)
+}
+
+/// Straight along a row, if nothing stands between and the label fits.
+priv fn straight(l: Layout, from: Box, to: Box, e: Edge) -> Option<Route> {
+    if from.mid_y() != to.mid_y() { return .None }
+    let rightward = to.x > from.right() + 1
+    if !rightward && from.x <= to.right() + 1 { return .None }
+    let start = if rightward { from.right() + 1 } else { to.right() + 1 }
+    let end = if rightward { to.x - 1 } else { from.x - 1 }
+    let y = from.mid_y()
+    for b in l.boxes {
+        if b.id != from.id && b.id != to.id && y >= b.y && y <= b.bottom() && end >= b.x && start <= b.right() { return .None }
+    }
+    let r = Route {}
+    if rightward {
+        r.fix(from.right(), y, '├')
+        r.across(start, end, y, e)
+        r.tip(end, y, e, across_of(e.stroke), '►')
+    } else {
+        r.fix(from.x, y, '┤')
+        r.tip(start, y, e, across_of(e.stroke), '◄')
+        r.across(start + 1, end + 1, y, e)
+    }
+    let .Some(n) = note_on(e, Spot { x: start, y: y }, Spot { x: end, y: y }) else { return .Some(move r) }
+    if e.arrow {
+        let first = if rightward { start } else { start + 1 }
+        let last = if rightward { end - 1 } else { end }
+        if last < first || n.width > last - first + 1 { return .None }
+        n.x = std.num.clamp(n.x, first, last + 1 - n.width)
+    }
+    r.note = .Some(move n)
+    .Some(move r)
+}
+
+/// Out of the bottom, along a line under both boxes, and up again.
+priv fn under(from: Box, to: Box, e: Edge) -> Option<Route> {
+    let a = from.mid_x()
+    let b = to.mid_x()
+    if from.mid_y() != to.mid_y() || a == b { return .None }
+    let y = from.bottom() + 2
+    let left = std.num.min(a, b)
+    let right = std.num.max(a, b)
+    let r = Route { wide: right + 3, high: y + 1 }
+    r.fix(a, from.bottom(), '┬')
+    r.down(a, from.bottom() + 1, y, e)
+    r.step(a, y, if a < b { '└' } else { '┘' })
+    r.across(left + 1, right, y, e)
+    r.step(b, y, if a < b { '┘' } else { '└' })
+    r.fix(b, y - 1, if e.arrow { '▲' } else { down_of(e.stroke) })
+    r.note = note_on(e, Spot { x: left, y: y }, Spot { x: right, y: y })
+    .Some(move r)
+}
+
+/// Out of the side, then down into the top.
+priv fn turn_then_drop(from: Box, to: Box, e: Edge) -> Option<Route> {
+    let y = from.mid_y()
+    let end = to.y - 1
+    if end < 0 || end <= y { return .None }
+    let x = to.mid_x()
+    let r = Route {}
+    let left = from.right()
+    let right = x
+    if x > from.mid_x() {
+        if x <= from.right() { return .None }
+        r.fix(from.right(), y, '├')
+        r.across(from.right() + 1, x, y, e)
+        r.step(x, y, '┐')
+    } else {
+        if from.x <= x { return .None }
+        left = x
+        right = from.x
+        r.fix(from.x, y, '┤')
+        r.back(x + 1, from.x, y, e)
+        r.step(x, y, '┌')
+    }
+    r.down(x, y + 1, end, e)
+    r.tip(x, end, e, down_of(e.stroke), '▼')
+    r.note = note_on(e, Spot { x: left, y: y }, Spot { x: right, y: y })
+    .Some(move r)
+}
+
+/// Down first, then along the row above the box it goes to.
+priv fn drop_then_turn(from: Box, to: Box, e: Edge) -> Option<Route> {
+    let y = to.y - 1
+    if y < 0 || y <= from.bottom() { return .None }
+    let a = from.mid_x()
+    let b = to.mid_x()
+    let r = Route {}
+    r.fix(a, from.bottom(), '┬')
+    r.down(a, from.bottom() + 1, y, e)
+    if b > a {
+        r.step(a, y, '└')
+        r.across(a + 1, b, y, e)
+    } else {
+        r.step(a, y, '┘')
+        r.back(b + 1, a, y, e)
+    }
+    r.tip(b, y, e, across_of(e.stroke), '▼')
+    r.note = note_on(e, Spot { x: std.num.min(a, b), y: y }, Spot { x: std.num.max(a, b), y: y })
+    .Some(move r)
+}
+
+/// Into the side of a group.
+priv fn side_entry(from: Box, to: Box, e: Edge) -> Option<Route> {
+    let y = from.mid_y()
+    if y < to.y || y > to.bottom() { return .None }
+    let r = Route {}
+    let start: i64 = 0
+    let end: i64 = 0
+    if from.mid_x() < to.mid_x() {
+        if to.x <= from.right() + 1 { return .None }
+        start = from.right() + 1
+        end = to.x - 1
+        r.fix(from.right(), y, '├')
+        r.across(start, end, y, e)
+        r.tip(end, y, e, across_of(e.stroke), '►')
+    } else {
+        if from.x <= to.right() + 1 { return .None }
+        start = to.right() + 1
+        end = from.x - 1
+        r.fix(from.x, y, '┤')
+        r.tip(start, y, e, across_of(e.stroke), '◄')
+        r.across(start + 1, from.x, y, e)
+    }
+    r.note = note_on(e, Spot { x: start, y: y }, Spot { x: end, y: y })
+    .Some(move r)
+}
+
+/// Back to a higher box, by a lane on the right.
+priv fn back_up(from: Box, to: Box, e: Edge) -> Option<Route> {
+    let lane = std.num.max(from.right(), to.right()) + 4
+    let a = from.mid_y()
+    let b = to.mid_y()
+    if a <= b || lane <= from.right() { return .None }
+    let r = Route {}
+    r.fix(from.right(), a, '├')
+    r.across(from.right() + 1, lane, a, e)
+    r.step(lane, a, '┘')
+    r.down(lane, b + 1, a, e)
+    r.step(lane, b, '┐')
+    if e.arrow { r.fix(to.right() + 1, b, '◄') }
+    r.across(to.right() + (if e.arrow { 2 } else { 1 }), lane, b, e)
+    r.note = note_beside(e, lane, b, a)
+    r.wide = match r.note {
+        .Some(n) => std.num.max(lane + 3, n.x + n.width + 1)
+        .None => lane + 3
+    }
+    .Some(move r)
+}

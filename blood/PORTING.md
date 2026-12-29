@@ -189,6 +189,28 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `buf<T>`, which `regex` returns, is no slice and no `for` walks it: index it.
 - A slow copy hides well: `text[a..b].clone()` in a check made once for each
   opener is quadratic. Time each new pass on a file that is all openers.
+- **A slice that cuts a character traps at run time**, in `s[a..b]` as in Rust,
+  and std has few functions that take any offset. To look for ASCII, compare
+  bytes with `s.byte(i)` or `s.matches_at(i, "..")`; before slicing at an offset
+  you computed, ask `s.is_char_boundary(i)`. Fuzz with wide characters: both
+  times this happened in `diagrams`, only generated text found it.
+- `0u64..7` gives a range its type; `0.to_u64()..7` does not.
+- `Vec.pop()` and `Vec.remove()` fail with `NotFound`. To drop the last, use
+  `truncate(len - 1)`; to drop by a test, `retain`.
+- A `BTreeSet` is not iterated: `for x in set.to_vec_cloned()`.
+- `[x]` with no type is a fixed array: annotate the `let` for a `Vec`. A fixed
+  array does not pass as a `view [str]`: lend its `.to_vec()`.
+- `try f()` as a `Result` holds one failure type. For a call with several,
+  `let x: Option<T> = try f()` drops them all.
+- `return f()` with a call that can fail must be `return f()?`.
+- `catch` arms for a failure that the callee cannot raise are refused.
+- `[a ?? "", ..]` borrows from `a` for as long as the array lives: write
+  `(a ?? "").clone()`.
+- `if`/`else` arms that mix a `view str` and a `str` need views on both sides.
+- A closure kept in a `let` or a `fn(T) -> R` parameter captures nothing. Write
+  the parameter `f: T -> R` to accept one that does.
+- `==` on an enum needs `@derive(Eq)`; matching needs nothing.
+- `std.text.fmt_f64_fixed_ties_even(x, n)` prints as Rust's `{:.n}`.
 
 ## Where the port differs on purpose
 
@@ -338,6 +360,32 @@ clicks). `tools/headless.py` is what keeps them off the real desktop. Both
 run on X11. On Wayland it was tried once by hand, under a headless `sway`:
 reload, find, the drawer, a link and the clipboard work; no pointer was tried.
 
+- `diagrams`: Blood's `mermaid` package was tried first. It reads 485 of the
+  1,052 sample diagrams that Rust draws, and none of ten of the kinds, and it
+  lays out in pixels. So the parts of merman-core and merman-ascii that draw text
+  are ported, with parsers written by hand. Colors are dropped: Rust asks
+  merman for plain text.
+- `diagrams`: these Gantt charts hang the Rust renderer or hold it for seconds,
+  and do not here: a `dateFormat` of dozens of `D` and `M`, one of thousands of
+  nested fields, and a task that spans thousands of years with days off. Past
+  5 million days a task with days off is refused as too large.
+- `diagrams`: subgraphs or states that hold each other's nodes can keep Rust
+  busy for minutes, which only its time budget ends. Here three limits do
+  (`MAX_CLEARING_WORK`, `MAX_ROUTING_GRID`, `MAX_ROUTING_WORK`), set past what
+  Rust draws in its 5 seconds, so nothing the reader shows is lost.
+- `diagrams`: the front matter of a diagram is read by a small YAML parser.
+  Anchors, aliases, tags, `|` and `>` text inside `[..]` or `{..}`, and tabs in
+  the indentation are refused, so such a diagram stays source. Nor are
+  `dompurifyConfig` overrides read, and a color in `themeVariables` that Rust
+  cannot read refuses the diagram there and not here.
+- `diagrams`: a state that is named before the group of that name opens, or a
+  group inside itself, is drawn by Rust in an order that changes from one run
+  to the next. Here it is always one of those. A least value of `-0` in an
+  `xychart` may be shown as `0` or `-0`.
+- `diagrams`: some of merman's flaws are kept, since the art is to be the same.
+  `#35;` in a class or an entity shows as `ﬂ°°35¶ß`, and an `accDescr {` that
+  never closes drops the rest of an `xychart` unsaid.
+
 ## Ledger
 
 | Rust | Blood | State |
@@ -366,7 +414,8 @@ reload, find, the drawer, a link and the clipboard work; no pointer was tried.
 | `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |
 | `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
 | `carrel` (terminal), the rest | | to do |
-| Mermaid (`merman`) | | to do; 176k lines, so try the `mermaid` package |
+| Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
+| `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood` | the limits and their tests done; `plan`, the worker, the time budget and what one document may ask for wait for the reader |
 | `carrel-gtk`: window, page, find, links, dialogs, reload, outline, lamp, zoom, keys, `motion`, `look` | `gtk/`, `carrel_gtk/` | proven on a stand-in document; see "The desktop reader" |
 | `carrel-gtk`: home page, folder tree (`room`, `desk`, `tree`, `library`), menus, `positions`, light from the lamp, card motion | | to do |
 | packaging, CI | | to do |

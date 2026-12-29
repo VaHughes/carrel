@@ -1,0 +1,691 @@
+/// Days and times, in the formats that gantt charts write them: merman-core's
+/// `time/civil.rs` and `gantt/date.rs`. A time is its milliseconds since 1970;
+/// the reader draws in UTC, and today is always the first of January 1970, so
+/// a chart is the same drawing every day. Copyright (c) 2026 merman
+/// contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.date
+
+pub const DAY: i64 = 86400000
+
+/// The furthest time that a browser's clock has.
+const FURTHEST: i64 = 8640000000000000
+
+@derive(Copy)
+pub struct Day { pub year: i64, pub month: i64, pub day: i64 }
+
+pub fn plus(a: i64, b: i64) -> Option<i64> {
+    let sum: Option<i64> = try std.i64.checked_add(a, b)
+    sum
+}
+
+pub fn times(a: i64, b: i64) -> Option<i64> {
+    let product: Option<i64> = try std.i64.checked_mul(a, b)
+    product
+}
+
+priv fn month_days(year: i64, month: i64) -> i64 {
+    match month {
+        2 => if std.i64.rem_floor(year, 4) == 0 && (std.i64.rem_floor(year, 100) != 0 || std.i64.rem_floor(year, 400) == 0) { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+}
+
+/// The day's number, with 1970-01-01 as 0.
+priv fn number_of(d: Day) -> i64 {
+    let year = if d.month <= 2 { d.year - 1 } else { d.year }
+    let era = std.i64.div_floor(year, 400)
+    let of_era = year - era * 400
+    let month = if d.month > 2 { d.month - 3 } else { d.month + 9 }
+    let of_year = (153 * month + 2) / 5 + d.day - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+pub fn day_of(time: i64) -> Day {
+    let days = std.i64.div_floor(time, DAY) + 719468
+    let era = std.i64.div_floor(days, 146097)
+    let of_era = days - era * 146097
+    let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * year + year / 4 - year / 100)
+    let month = (5 * of_year + 2) / 153
+    let day = of_year - (153 * month + 2) / 5 + 1
+    let shown = if month < 10 { month + 3 } else { month - 9 }
+    let on = if shown <= 2 { year + era * 400 + 1 } else { year + era * 400 }
+    Day { year: on, month: shown, day: day }
+}
+
+/// A day at a time of the day. `None` for a day that there is not.
+priv fn at(d: Day, within: i64) -> Option<i64> {
+    if d.month < 1 || d.month > 12 || d.day < 1 || d.day > month_days(d.year, d.month) { return .None }
+    if times(number_of(d), DAY) is .Some(t) { plus(t, within) } else { .None }
+}
+
+priv fn clock(hour: i64, minute: i64, second: i64, ms: i64) -> i64 { ((hour * 60 + minute) * 60 + second) * 1000 + ms }
+
+pub fn add_days(time: i64, days: i64) -> Option<i64> {
+    let .Some(day) = plus(std.i64.div_floor(time, DAY), days) else { return .None }
+    let .Some(t) = times(day, DAY) else { return .None }
+    plus(t, std.i64.rem_floor(time, DAY))
+}
+
+/// Months later, on the month's last day when it has no such day.
+priv fn add_months(time: i64, months: i64) -> Option<i64> {
+    let d = day_of(time)
+    let .Some(n) = plus(d.year * 12 + d.month - 1, months) else { return .None }
+    let year = std.i64.div_floor(n, 12)
+    if year > 2147483647 || year < -2147483648 { return .None }
+    let month = std.i64.rem_floor(n, 12) + 1
+    at(Day { year: year, month: month, day: std.num.min(d.day, month_days(year, month)) }, std.i64.rem_floor(time, DAY))
+}
+
+/// The number at the start of `s` with `digits` digits.
+priv fn digits_at(s: str, from: u64, digits: u64) -> Option<i64> {
+    if from + digits > s.len() { return .None }
+    let n: i64 = 0
+    for i in from..from + digits {
+        if !std.text.is_ascii_digit(s.byte(i)) { return .None }
+        n = n * 10 + (s.byte(i) - '0').to_i64()
+    }
+    .Some(n)
+}
+
+/// All of `s` as a number: digits only, and no more than `most`.
+priv fn whole(s: view str, most: i64) -> Option<i64> {
+    if s.is_empty() { return .None }
+    let n: i64 = 0
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return .None }
+        n = std.num.min(n * 10 + (s.byte(i) - '0').to_i64(), 1 << 40)
+    }
+    if n > most { .None } else { .Some(n) }
+}
+
+const U32: i64 = 4294967295
+const I32: i64 = 2147483647
+
+@derive(Copy, Eq, Show)
+priv enum Token {
+    Year4,
+    Year2,
+    MonthLong,
+    MonthShort,
+    Month2,
+    Month1,
+    DayOrdinal,
+    Day2,
+    Day1,
+    Hour2,
+    Hour1,
+    Half2,
+    Half1,
+    Minute2,
+    Minute1,
+    Second2,
+    Second1,
+    Millis3,
+    Millis2,
+    Millis1,
+    Zone,
+    ZoneColon,
+    HalfUpper,
+    HalfLower,
+    UnixMs,
+    UnixSeconds,
+    WeekdayLong,
+    WeekdayShort,
+}
+
+priv enum Part { Text(str), Field(Token) }
+
+/// A format, taken apart once.
+pub struct Format { priv parts: Vec<Part> = [], pub bracketed: bool = false }
+
+pub fn Format.of(source: view str) -> Format {
+    let s = diagram_art.trimmed(source).to_owned()
+    let known: Vec<(str, Token)> = [("YYYY", .Year4), ("MMMM", .MonthLong), ("MMM", .MonthShort), ("MM", .Month2), ("M", .Month1), ("Do", .DayOrdinal), ("DD", .Day2), ("D", .Day1), ("HH", .Hour2), ("H", .Hour1), ("hh", .Half2), ("h", .Half1), ("mm", .Minute2), ("m", .Minute1), ("ss", .Second2), ("s", .Second1), ("SSS", .Millis3), ("SS", .Millis2), ("S", .Millis1), ("ZZ", .Zone), ("Z", .ZoneColon), ("A", .HalfUpper), ("a", .HalfLower), ("x", .UnixMs), ("X", .UnixSeconds), ("dddd", .WeekdayLong), ("ddd", .WeekdayShort), ("YY", .Year2)]
+    let f = Format { bracketed: s.contains("[") }
+    let text = ""
+    let i: u64 = 0
+    // Without a `]` ahead, a `[` is a letter.
+    let closes = true
+    while i < s.len() {
+        if s.byte(i) == '[' && closes {
+            if s.find_sub_in(i + 1, s.len(), "]") is .Some(end) {
+                text.push(s[i + 1..end])
+                i = end + 1
+                continue
+            }
+            closes = false
+        }
+        let found: Option<(u64, Token)> = .None
+        for k in known {
+            if s.matches_at(i, k.0) {
+                found = .Some((k.0.len(), k.1))
+                break
+            }
+        }
+        if found is .Some(k) {
+            if !text.is_empty() { f.parts.push(.Text(std.mem.take(mut text))) }
+            f.parts.push(.Field(k.1))
+            i += k.0
+        } else {
+            let len = std.text.decode_char(s, i).len
+            text.push(s[i..i + len])
+            i += len
+        }
+    }
+    if !text.is_empty() { f.parts.push(.Text(move text)) }
+    f
+}
+
+/// Is it `x` or `X` alone, a count of milliseconds or seconds?
+pub fn Format.is_unix(f: Format) -> bool {
+    if f.parts.len() != 1 { return false }
+    match f.parts[0] {
+        .Field(t) => t == .UnixMs || t == .UnixSeconds
+        .Text(_) => false
+    }
+}
+
+priv struct Fields {
+    year: Option<i64> = .None,
+    month: Option<i64> = .None,
+    day: Option<i64> = .None,
+    hour: Option<i64> = .None,
+    half: Option<i64> = .None,
+    minute: i64 = 0,
+    second: i64 = 0,
+    ms: i64 = 0,
+    afternoon: bool = false,
+    offset: i64 = 0,
+    unix: Option<i64> = .None,
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const WEEKDAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+priv fn folded_at(s: str, from: u64, word: str) -> bool {
+    if from + word.len() > s.len() { return false }
+    for i in 0..word.len() { if std.text.ascii_lower(s.byte(from + i)) != std.text.ascii_lower(word.byte(i)) { return false } }
+    true
+}
+
+/// Which of `names`, whole or by its first three letters, and where it ends.
+priv fn name_at(s: str, from: u64, names: Vec<str>) -> Option<(i64, u64)> {
+    for i in 0..names.len() { if folded_at(s, from, names[i]) { return .Some((i.to_i64(), from + names[i].len())) } }
+    for i in 0..names.len() { if folded_at(s, from, names[i][0..3]) { return .Some((i.to_i64(), from + 3)) } }
+    .None
+}
+
+/// `+hh:mm`, in minutes.
+priv fn offset_at(s: str, at: u64, colon: bool) -> Option<(i64, u64)> {
+    let from = if at < s.len() && (s.byte(at) == ' ' || s.byte(at) == '\t') { at + 1 } else { at }
+    if s.matches_at(from, "Z") { return .Some((0, from + 1)) }
+    let back = s.matches_at(from, "-")
+    if !back && !s.matches_at(from, "+") { return .None }
+    let .Some(hours) = digits_at(s, from + 1, 2) else { return .None }
+    let next = from + 3
+    if colon {
+        if !s.matches_at(next, ":") { return .None }
+        next += 1
+    }
+    let .Some(minutes) = digits_at(s, next, 2) else { return .None }
+    if hours > 23 || minutes > 59 { return .None }
+    let all = hours * 60 + minutes
+    .Some((if back { 0 - all } else { all }, next + 2))
+}
+
+/// A whole number of any length, and where it ends.
+priv fn long_at(s: str, from: u64) -> Option<(i64, u64)> {
+    let start = if s.matches_at(from, "-") { from + 1 } else { from }
+    let end = start
+    while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+    if end == start { return .None }
+    let n: Option<i64> = try std.num.parse_i64(s[start..end])
+    if n is .Some(v) { .Some((if start > from { 0 - v } else { v }, end)) } else { .None }
+}
+
+/// How many digits a field has at the least and at the most, and its range.
+priv fn number_field(t: Token) -> Option<(u64, u64, i64, i64)> {
+    match t {
+        .Year4 => .Some((4, 4, 0, 9999))
+        .Year2 => .Some((2, 2, 0, 99))
+        .Month2 => .Some((2, 2, 1, 12))
+        .Month1 => .Some((1, 2, 1, 12))
+        .Day2 => .Some((2, 2, 1, 31))
+        .Day1 => .Some((1, 2, 1, 31))
+        .Hour2 => .Some((2, 2, 0, 23))
+        .Hour1 => .Some((1, 2, 0, 23))
+        .Half2 => .Some((2, 2, 1, 12))
+        .Half1 => .Some((1, 2, 1, 12))
+        .Minute2 | .Second2 => .Some((2, 2, 0, 59))
+        .Minute1 | .Second1 => .Some((1, 2, 0, 59))
+        .Millis3 => .Some((3, 3, 0, 999))
+        .Millis2 => .Some((2, 2, 0, 99))
+        .Millis1 => .Some((1, 1, 0, 9))
+        _ => .None
+    }
+}
+
+priv fn put(mut f: Fields, t: Token, n: i64) {
+    match t {
+        .Year4 => f.year = .Some(n)
+        .Year2 => f.year = .Some(if n <= 68 { 2000 + n } else { 1900 + n })
+        .Month2 | .Month1 => f.month = .Some(n)
+        .Day2 | .Day1 => f.day = .Some(n)
+        .Hour2 | .Hour1 => f.hour = .Some(n)
+        .Half2 | .Half1 => f.half = .Some(n)
+        .Minute2 | .Minute1 => f.minute = n
+        .Second2 | .Second1 => f.second = n
+        .Millis3 => f.ms = n
+        .Millis2 => f.ms = n * 10
+        .Millis1 => f.ms = n * 100
+        _ => {}
+    }
+}
+
+/// A field that is not a plain number: where it ends.
+priv fn other_field(mut f: Fields, t: Token, s: str, at: u64) -> Option<u64> {
+    match t {
+        .MonthLong | .MonthShort => {
+            let .Some(m) = name_at(s, at, MONTHS.to_vec()) else { return .None }
+            f.month = .Some(m.0 + 1)
+            .Some(m.1)
+        }
+        .WeekdayLong | .WeekdayShort => {
+            let .Some(d) = name_at(s, at, WEEKDAYS.to_vec()) else { return .None }
+            .Some(d.1)
+        }
+        .DayOrdinal => {
+            for n in [2u64, 1u64] {
+                let .Some(d) = digits_at(s, at, n) else { continue }
+                for end in ["st", "nd", "rd", "th"] {
+                    if !folded_at(s, at + n, end) { continue }
+                    if d < 1 || d > 31 { return .None }
+                    f.day = .Some(d)
+                    return .Some(at + n + 2)
+                }
+            }
+            .None
+        }
+        .HalfUpper | .HalfLower => {
+            f.afternoon = folded_at(s, at, "pm")
+            if f.afternoon || folded_at(s, at, "am") { .Some(at + 2) } else { .None }
+        }
+        .Zone | .ZoneColon => {
+            let .Some(o) = offset_at(s, at, t == .ZoneColon) else { return .None }
+            f.offset = o.0
+            .Some(o.1)
+        }
+        .UnixMs | .UnixSeconds => {
+            let .Some(n) = long_at(s, at) else { return .None }
+            f.unix = if t == .UnixMs { .Some(n.0) } else { times(n.0, 1000) }
+            if f.unix is .None { .None } else { .Some(n.1) }
+        }
+        _ => .None
+    }
+}
+
+/// Another way to read a number: with one digit where two were tried.
+priv struct Fork { part: u64, at: u64, fields: Fields }
+
+/// How often a number may be read again with one digit less. No format that a
+/// person writes comes near it.
+const MAX_FORKS: u64 = 10000
+
+/// Reads `s` by `f`, all of it. A number of one or two digits is tried with
+/// two first, and with one if the rest does not fit then. Rust tries every
+/// combination; here each part is tried once at each place, which comes to the
+/// same answer without the time that `DMDMDM..` takes.
+pub fn Format.read(f: Format, s: str) -> Option<i64> {
+    if f.parts.is_empty() { return .None }
+    let forks: Vec<Fork> = []
+    let tried: std.BTreeSet<u64> = std.BTreeSet.new()
+    let again: u64 = 0
+    let here = Fork { part: 0, at: 0, fields: Fields {} }
+    while here.part < f.parts.len() {
+        let next: Option<u64> = .None
+        match f.parts[here.part] {
+            .Text(t) => if s.matches_at(here.at, t) { next = .Some(here.at + t.len()) }
+            .Field(t) => {
+                if number_field(t) is .Some(n) {
+                    let key = here.part * (s.len() + 1) + here.at
+                    if n.0 == n.1 || tried.insert(key) {
+                        let digits = n.1
+                        while digits >= n.0 {
+                            if digits_at(s, here.at, digits) is .Some(v) {
+                                if v >= n.2 && v <= n.3 {
+                                    if next is .None {
+                                        // The shorter number waits its turn.
+                                        if digits > n.0 { forks.push(here.clone()) }
+                                        put(mut here.fields, t, v)
+                                        next = .Some(here.at + digits)
+                                    }
+                                }
+                            }
+                            digits -= 1
+                        }
+                    }
+                } else {
+                    next = other_field(mut here.fields, t, s, here.at)
+                }
+            }
+        }
+        if next is .Some(at) {
+            here.at = at
+            here.part += 1
+            continue
+        }
+        // Back to the last number that could be shorter.
+        let found = false
+        again += 1
+        if again > MAX_FORKS { return .None }
+        while !found && !forks.is_empty() {
+            here = forks[forks.len() - 1].clone()
+            forks.truncate(forks.len() - 1)
+            let .Field(t) = f.parts[here.part] else { continue }
+            let .Some(n) = number_field(t) else { continue }
+            let .Some(v) = digits_at(s, here.at, 1) else { continue }
+            if v < n.2 { continue }
+            put(mut here.fields, t, v)
+            here.part += 1
+            here.at += 1
+            found = true
+        }
+        if !found { return .None }
+    }
+    if here.at != s.len() { return .None }
+    let v = here.fields
+    if v.unix is .Some(t) { return if t > FURTHEST || t < 0 - FURTHEST { .None } else { .Some(t) } }
+    let hour = v.hour ?? 0
+    if v.hour is .None { if v.half is .Some(h) { hour = h % 12 + (if v.afternoon { 12 } else { 0 }) } }
+    let .Some(t) = at(Day { year: v.year ?? 1970, month: v.month ?? 1, day: v.day ?? 1 }, clock(hour, v.minute, v.second, v.ms)) else { return .None }
+    plus(t, 0 - v.offset * 60000)
+}
+
+priv fn padded(n: i64, width: u64) -> str {
+    let digits = "${std.num.max(n, 0 - n)}"
+    let sign = if n < 0 { "-" } else { "" }
+    let used = digits.len() + sign.len()
+    if used >= width { "$sign$digits" } else { "$sign${std.text.repeat("0", width - used)}$digits" }
+}
+
+pub fn Format.write(f: Format, time: i64) -> str {
+    let d = day_of(time)
+    let ms = std.i64.rem_floor(time, DAY)
+    let hour = ms / 3600000
+    let half = if hour % 12 == 0 { 12 } else { hour % 12 }
+    let minute = ms / 60000 % 60
+    let second = ms / 1000 % 60
+    let out = ""
+    for p in f.parts {
+        let t: Token = match p {
+            .Text(s) => {
+                out.push(s)
+                continue
+            }
+            .Field(t) => t
+        }
+        out.push(match t {
+            .Year4 => padded(d.year, 4)
+            .Year2 => padded(std.i64.rem_floor(d.year, 100), 2)
+            .MonthLong => MONTHS[(d.month - 1).to_u64()].clone()
+            .MonthShort => MONTHS[(d.month - 1).to_u64()][0..3].clone()
+            .Month2 => padded(d.month, 2)
+            .Month1 => "${d.month}"
+            .DayOrdinal => {
+                let end = if d.day >= 11 && d.day <= 13 {
+                    "th"
+                } else {
+                    match d.day % 10 {
+                        1 => "st"
+                        2 => "nd"
+                        3 => "rd"
+                        _ => "th"
+                    }
+                }
+                "${d.day}$end"
+            }
+            .Day2 => padded(d.day, 2)
+            .Day1 => "${d.day}"
+            .Hour2 => padded(hour, 2)
+            .Hour1 => "$hour"
+            .Half2 => padded(half, 2)
+            .Half1 => "$half"
+            .Minute2 => padded(minute, 2)
+            .Minute1 => "$minute"
+            .Second2 => padded(second, 2)
+            .Second1 => "$second"
+            .Millis3 => padded(ms % 1000, 3)
+            .Millis2 => padded(ms % 1000 / 10, 2)
+            .Millis1 => "${ms % 1000 / 100}"
+            .Zone => "+0000"
+            .ZoneColon => "+00:00"
+            .HalfUpper => if hour >= 12 { "PM" } else { "AM" }
+            .HalfLower => if hour >= 12 { "pm" } else { "am" }
+            .UnixMs => "$time"
+            .UnixSeconds => "${std.i64.div_floor(time, 1000)}"
+            .WeekdayLong => WEEKDAYS[weekday_of(time)].clone()
+            .WeekdayShort => WEEKDAYS[weekday_of(time)][0..3].clone()
+        })
+    }
+    out
+}
+
+/// 0 for a Monday.
+pub fn weekday_of(time: i64) -> u64 { std.i64.rem_floor(std.i64.div_floor(time, DAY) + 3, 7).to_u64() }
+
+/// The day as it is drawn: `YYYY-MM-DD`.
+pub fn shown(time: i64) -> str {
+    let d = day_of(time)
+    let sign = if d.year > 9999 { "+" } else if d.year < 0 { "-" } else { "" }
+    "$sign${padded(std.num.max(d.year, 0 - d.year), 4)}-${padded(d.month, 2)}-${padded(d.day, 2)}"
+}
+
+/// Is `s` a day, `YYYY-MM-DD`?
+pub fn is_day(s: view str) -> bool {
+    let t = s.to_owned()
+    if t.len() != 10 || t.byte(4) != '-' || t.byte(7) != '-' { return false }
+    let .Some(year) = digits_at(t, 0, 4) else { return false }
+    let .Some(month) = digits_at(t, 5, 2) else { return false }
+    let .Some(day) = digits_at(t, 8, 2) else { return false }
+    !(at(Day { year: year, month: month, day: day }, 0) is .None)
+}
+
+/// `s` in two at `byte`, or before the character that `byte` is inside.
+priv fn split_near(s: view str, byte: u64) -> (str, str) {
+    let i = std.num.min(byte, s.len())
+    while i > 0 && i < s.len() && s.byte(i) & 0xc0 == 0x80 { i -= 1 }
+    (s[0..i].clone(), s[i..s.len()].clone())
+}
+
+/// `-05:30`, `Z`: minutes, and what follows.
+priv fn loose_offset(s: view str) -> Option<(i64, str)> {
+    if s.starts_with("Z") || s.starts_with("z") { return .Some((0, s[1..s.len()].clone())) }
+    if !s.starts_with("+") && !s.starts_with("-") { return .None }
+    let hours = split_near(s[1..s.len()], 2)
+    let rest: view str = hours.1
+    let minutes = split_near(if rest.starts_with(":") { rest[1..rest.len()] } else { rest }, 2)
+    let .Some(h) = whole(hours.0, 23) else { return .None }
+    let .Some(m) = whole(minutes.0, 59) else { return .None }
+    let all = h * 60 + m
+    .Some((if s.starts_with("-") { 0 - all } else { all }, minutes.1.clone()))
+}
+
+/// `2024-1-5`, `2024/01/05 10:30:15.250 +02:00`: a browser's own reading.
+priv fn year_first(s: view str) -> Option<i64> {
+    let end = s.len()
+    for (i, c) in s.char_indices() {
+        if c == 'T' || c == 't' || std.text.is_whitespace(c) {
+            end = i
+            break
+        }
+    }
+    let date: view str = s[0..end]
+    let sep: u8 = if date.contains("-") { '-' } else { '/' }
+    let parts = diagram_art.split_byte(date, sep)
+    if parts.len() < 3 { return .None }
+    let named = date.len() - parts[parts.len() - 1].len() - parts[parts.len() - 2].len() - 2
+    let year: view str = date[0..named]
+    let signed = year.starts_with("+") || year.starts_with("-")
+    let digits: view str = if signed { year[1..year.len()] } else { year }
+    if signed && (sep != '-' || digits.len() != 6) { return .None }
+    if digits.len() < 1 || (!signed && digits.len() > 4) { return .None }
+    let .Some(y) = whole(digits, I32) else { return .None }
+    if signed && y == 0 && year.starts_with("-") { return .None }
+    let .Some(month) = whole(parts[parts.len() - 2], U32) else { return .None }
+    let .Some(day) = whole(parts[parts.len() - 1], U32) else { return .None }
+    let on = Day { year: if year.starts_with("-") { 0 - y } else { y }, month: month, day: day }
+    let .Some(midnight) = at(on, 0) else { return .None }
+    let rest: view str = diagram_art.trim_front(s[end..s.len()])
+    if rest.is_empty() { return .Some(midnight) }
+    if rest.starts_with("T") || rest.starts_with("t") { rest = diagram_art.trim_front(rest[1..rest.len()]) }
+    let .Some(colon) = rest.find_sub_in(0, rest.len(), ":") else { return .None }
+    let .Some(hour) = whole(rest[0..colon], 23) else { return .None }
+    let more = split_near(rest[colon + 1..rest.len()], 2)
+    let .Some(minute) = whole(more.0, 59) else { return .None }
+    let left = more.1.clone()
+    let second: i64 = 0
+    let ms: i64 = 0
+    if left.starts_with(":") {
+        more = split_near(left[1..left.len()], 2)
+        let .Some(n) = whole(more.0, 59) else { return .None }
+        second = n
+        left = more.1.clone()
+        if left.starts_with(".") {
+            let to: u64 = 1
+            while to < left.len() && std.text.is_ascii_digit(left.byte(to)) { to += 1 }
+            let .Some(n) = whole(left[1..std.num.min(to, 4)], 999) else { return .None }
+            ms = match to {
+                2 => n * 100
+                3 => n * 10
+                _ => n
+            }
+            left = left[to..left.len()].clone()
+        }
+    }
+    let offset: i64 = 0
+    let zone = diagram_art.trim_front(left)
+    if !zone.is_empty() {
+        let .Some(z) = loose_offset(zone) else { return .None }
+        if !diagram_art.is_blank(z.1) { return .None }
+        offset = z.0
+    }
+    .Some(midnight + clock(hour, minute, second, ms) - offset * 60000)
+}
+
+/// `12-31-2024-10:30`.
+priv fn month_first(s: view str) -> Option<i64> {
+    let parts = diagram_art.split_byte(s, '-')
+    if parts.len() < 4 { return .None }
+    let .Some(month) = whole(parts[0], 12) else { return .None }
+    let .Some(day) = whole(parts[1], 31) else { return .None }
+    let named = parts[2].clone()
+    let digits: view str = if named.starts_with("+") { named[1..named.len()] } else { named[0..named.len()] }
+    let .Some(year) = whole(digits, I32) else { return .None }
+    if named.len() == 2 { year += if year <= 49 { 2000 } else { 1900 } }
+    let time: view str = s[parts[0].len() + parts[1].len() + parts[2].len() + 3..s.len()]
+    let .Some(colon) = time.find_sub_in(0, time.len(), ":") else { return .None }
+    let .Some(hour) = whole(time[0..colon], 23) else { return .None }
+    let rest = two(time[colon + 1..time.len()])
+    let .Some(minute) = whole(rest.0, 59) else { return .None }
+    let second: i64 = 0
+    let ms: i64 = 0
+    if rest.1.starts_with(":") {
+        rest = two(rest.1[1..rest.1.len()])
+        let .Some(n) = whole(rest.0, 59) else { return .None }
+        second = n
+        if rest.1.starts_with(".") {
+            let to: u64 = 1
+            while to < rest.1.len() && std.text.is_ascii_digit(rest.1.byte(to)) { to += 1 }
+            ms = std.num.min(whole(rest.1[1..to], U32) ?? 0, 999)
+        }
+    }
+    at(Day { year: year, month: month, day: day }, clock(hour, minute, second, ms))
+}
+
+/// The first two bytes and the rest, or all of `s` when they are no text.
+priv fn two(s: view str) -> (str, str) {
+    if s.len() < 2 || (s.len() > 2 && s.byte(2) & 0xc0 == 0x80) { return (s.to_owned(), "") }
+    (s[0..2].clone(), s[2..s.len()].clone())
+}
+
+/// A day that is not in the chart's format, as a browser reads it.
+pub fn loose(source: view str) -> Option<i64> {
+    let s = diagram_art.trimmed(source)
+    let t = year_first(s)
+    if t is .None { t = month_first(s) }
+    if t is .Some(v) {
+        let year = day_of(v).year
+        return if year < -10000 || year > 10000 { .None } else { .Some(v) }
+    }
+    let .Some(n) = whole(s, 10000) else { return .None }
+    at(Day { year: if s.len() <= 2 { 2000 + n } else { n }, month: 1, day: 1 }, 0)
+}
+
+/// `value` as a whole number. `None` when there is none so large.
+priv fn cut(value: f64) -> Option<i64> {
+    let v = std.f64.trunc(value)
+    if v < -9223372036854775808.0 || v >= 9223372036854775808.0 { .None } else { .Some(v.to_i64()) }
+}
+
+/// `time` and a duration, `5d` or `1.5h`. `None` when `s` is not one.
+pub fn after(time: i64, source: view str) -> Option<i64> {
+    let s = diagram_art.trimmed(source)
+    let end: u64 = 0
+    while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+    if end == 0 { return .None }
+    if end < s.len() && s.byte(end) == '.' {
+        let dot = end
+        end += 1
+        while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+        if end == dot + 1 { return .None }
+    }
+    let unit: str = s[end..s.len()].clone()
+    let ms: f64 = match unit {
+        "ms" => 1.0
+        "s" => 1000.0
+        "m" => 60000.0
+        "h" => 3600000.0
+        "d" => 86400000.0
+        "w" => 604800000.0
+        "M" | "y" => 0.0
+        _ => return .None
+    }
+    let value = std.num.parse_f64(s[0..end]) catch { std.Malformed { .. } => return .None }
+    if !std.f64.is_finite(value) { return .None }
+    let is_whole = std.f64.fract(value) == 0.0
+    if ms == 0.0 && !is_whole { return .None }
+    if !is_whole || ms < 86400000.0 && ms > 0.0 {
+        let .Some(n) = cut(value * ms) else { return .None }
+        return plus(time, n)
+    }
+    let .Some(n) = cut(value) else { return .None }
+    match unit {
+        "d" => add_days(time, n)
+        "w" => if times(n, 7) is .Some(days) { add_days(time, days) } else { .None }
+        "M" => add_months(time, n)
+        // As many months as Rust can count years in.
+        _ => if n > I32 { .None } else { add_months(time, n * 12) }
+    }
+}
+
+/// A count of milliseconds, whether the format says so or says seconds.
+pub fn count(s: str) -> Option<i64> {
+    let .Some(n) = long_at(s, 0) else { return .None }
+    if n.1 != s.len() || s.starts_with("-") || n.0 > FURTHEST { .None } else { .Some(n.0) }
+}
+
+/// 0 for `monday`.
+pub fn weekday_named(s: str) -> Option<u64> {
+    for i in 0u64..7 { if std.text.lower(WEEKDAYS[i]) == s { return .Some(i) } }
+    .None
+}
+
+pub fn is_weekday(s: str) -> bool { !(weekday_named(s) is .None) }
+
+/// The day as `YYYY-MM-DD`, with the year as the formats write it.
+pub fn excluded_name(time: i64) -> str {
+    let d = day_of(time)
+    "${padded(d.year, 4)}-${padded(d.month, 2)}-${padded(d.day, 2)}"
+}

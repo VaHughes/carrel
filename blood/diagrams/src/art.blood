@@ -1,0 +1,42 @@
+/// Mermaid diagrams as text art, the art of merman-ascii 0.8.0-alpha.5.
+namespace diagram_art
+
+/// The diagram as lines of text, or why there is none: `.NotDrawable` for a
+/// kind that is not drawn and for source that is not a diagram, `.TooLarge`
+/// for one that a limit kept back. Either way the reader shows the source.
+pub fn render(src: view str) -> Vec<str> fails { Refused } {
+    if !admits(src) { fail .TooLarge }
+    let s = Source.read(src)?
+    let art = match s.kind {
+        .Flowchart => diagram_art.graph.draw(diagram_art.flow.read(s)?, MAX_ART_CELLS)?
+        .State => diagram_art.graph.draw(diagram_art.state.read(s)?, MAX_ART_CELLS)?
+        .Sequence => diagram_art.sequence.draw(s)?
+        .Class => diagram_art.class.draw(s)?
+        .Er => diagram_art.er.draw(s)?
+        .Journey => diagram_art.journey.draw_journey(s)?
+        .Timeline => diagram_art.journey.draw_timeline(s)?
+        .Packet => diagram_art.packet.draw(s)?
+        .TreeView => diagram_art.tree_view.draw(s)?
+        .Mindmap => diagram_art.mindmap.draw(s)?
+        .Kanban => diagram_art.kanban.draw(s)?
+        .GitGraph => diagram_art.git_graph.draw(s)?
+        .Gantt => diagram_art.gantt.draw(s)?
+        .XyChart => diagram_art.xychart.draw(s)?
+        _ => fail .NotDrawable
+    }
+    let cells: i64 = 0
+    let lines = lines_of(art)
+    for line in lines { cells += line.char_count().to_i64() }
+    if cells > MAX_ART_CELLS { fail .TooLarge }
+    if lines.is_empty() { fail .NotDrawable }
+    lines
+}
+
+/// What to say above a diagram that is shown as its source.
+pub fn Refused.caption(r: Refused) -> Option<str> {
+    match r {
+        .TooLarge => .Some("too large to draw — shown as text")
+        .Budget => .Some("not drawn: this document has too many diagrams — shown as text")
+        .NotDrawable => .None
+    }
+}

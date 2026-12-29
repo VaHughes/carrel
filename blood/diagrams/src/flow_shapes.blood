@@ -1,0 +1,45 @@
+/// The shapes a flowchart may name, from merman-core's `flowchart/shape_data.rs`
+/// and merman-ascii's `graph/adapter.rs`. Copyright (c) 2026 merman contributors,
+/// MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.flow
+
+/// The shape called `name`: `None` for one that Mermaid has and that is not
+/// drawn as text. A name it does not have is an error in the diagram.
+priv fn shape_named(name: str) -> Option<diagram_art.graph.Shape> fails { diagram_art.Refused } {
+    match name {
+        "rect" | "rectangle" | "st-rect" | "stacked-rectangle" | "processes" | "procs" | "tag-rect" |
+            "tag-proc" | "tagged-process" | "tagged-rectangle" | "lin-rect" | "lin-proc" | "lined-process" |
+            "lined-rectangle" | "shaded-process" => .Some(.Rect)
+        "rounded" | "event" => .Some(.Rounded)
+        "circle" | "circ" => .Some(.Circle)
+        "stadium" | "terminal" | "pill" => .Some(.Stadium)
+        "doublecircle" | "dbl-circ" | "double-circle" => .Some(.DoubleCircle)
+        "diamond" | "question" | "diam" | "decision" => .Some(.Diamond)
+        "subroutine" | "fr-rect" | "subproc" | "subprocess" | "framed-rectangle" => .Some(.Subroutine)
+        "cylinder" | "cyl" | "db" | "database" => .Some(.Cylinder)
+        "lean-r" | "lean-right" | "in-out" => .Some(.LeanRight)
+        "lean-l" | "lean-left" | "out-in" => .Some(.LeanLeft)
+        "datastore" | "data-store" => .Some(.Datastore)
+        "doc" | "document" | "docs" | "documents" | "st-doc" | "stacked-document" | "lin-doc" |
+            "lined-document" | "tag-doc" | "tagged-document" => .Some(.Document)
+        "hexagon" | "hex" | "prepare" => .Some(.Hexagon)
+        "odd" | "flag" | "paper-tape" => .Some(.Asymmetric)
+        "choice" => .Some(.Choice)
+        "fork" | "join" => .Some(.ForkJoinAcross)
+        "start" | "small-circle" | "sm-circ" => .Some(.StateStart)
+        "stop" | "framed-circle" | "fr-circ" => .Some(.StateEnd)
+        "trapezoid" | "trap-b" | "priority" | "trapezoid-bottom" => .Some(.Trapezoid)
+        "inv-trapezoid" | "trap-t" | "manual" | "trapezoid-top" => .Some(.TrapezoidAlt)
+        "anchor" | "bang" | "bolt" | "bow-rect" | "bow-tie-rectangle" | "brace" | "brace-l" | "brace-r" |
+            "braces" | "card" | "cloud" | "collate" | "com-link" | "comment" | "cross-circ" |
+            "crossed-circle" | "curv-trap" | "curved-trapezoid" | "das" | "delay" | "disk" | "display" |
+            "div-proc" | "div-rect" | "divided-process" | "divided-rectangle" | "extract" | "f-circ" |
+            "filled-circle" | "flip-tri" | "flipped-triangle" | "h-cyl" | "half-rounded-rectangle" |
+            "horizontal-cylinder" | "hourglass" | "icon" | "internal-storage" | "junction" |
+            "lightning-bolt" | "lin-cyl" | "lined-cylinder" | "loop-limit" | "manual-file" | "manual-input" |
+            "notch-pent" | "notch-rect" | "notched-pentagon" | "notched-rectangle" | "note" | "proc" |
+            "process" | "sl-rect" | "sloped-rectangle" | "state" | "stored-data" | "summary" | "text" |
+            "tri" | "triangle" | "win-pane" | "window-pane" => .None
+        _ => fail .NotDrawable
+    }
+}

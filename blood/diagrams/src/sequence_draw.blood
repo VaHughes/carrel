@@ -1,0 +1,416 @@
+/// Lifelines, messages, notes and the frames around them: merman-ascii's
+/// `sequence/{layout,plan,events,notes,control,boxes,render}.rs`. Copyright (c)
+/// 2026 merman contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.sequence
+
+/// Columns that a wrapped name, and at least a wrapped box title, may take.
+const NAME_WRAP: i64 = 12
+const NOTE_WRAP: i64 = 24
+const LOOP_WIDTH: i64 = 4
+
+priv struct Post {
+    lines: Vec<str>,
+    /// Inside the borders.
+    width: i64,
+    center: i64,
+    seen: bool = true,
+    awake: i64 = 0,
+}
+
+@derive(Copy)
+priv struct Split { at: u64, row: u64 }
+
+/// A frame around rows `from..end` of the drawing.
+priv struct Frame { block: Block, label: str, from: u64, end: u64 = 0, splits: Vec<Split> = [], names: Vec<str> = [] }
+
+priv struct Stage { posts: Vec<Post> = [], width: i64 = 0, rows: Vec<diagram_art.Row> = [], frames: Vec<Frame> = [] }
+
+priv fn Post.left(p: Post) -> i64 { p.center - (p.width + 2) / 2 }
+
+priv fn drawn(s: Scene) -> str fails { diagram_art.Refused } {
+    let t = Stage {}
+    let x: i64 = 0
+    let tall: u64 = 1
+    for p in s.people {
+        let name = if p.label.is_empty() { p.id.clone() } else { p.label.clone() }
+        let lines = if p.wrap { diagram_art.wrapped_label_lines(name, NAME_WRAP) } else { diagram_art.label_lines(name) }
+        if lines.is_empty() { lines.push("") }
+        tall = std.num.max(tall, lines.len())
+        let width = std.num.max(diagram_art.widest(lines) + 2, 3)
+        if !t.posts.is_empty() { x += 5 }
+        t.posts.push(Post { lines: move lines, width: width, center: x + (width + 2) / 2, seen: p.made is .None })
+        x += width + 2
+        t.width = t.posts[t.posts.len() - 1].center + (width + 2) / 2
+    }
+    for row in 0..tall + 2 {
+        let r = diagram_art.Row.blank(0)
+        for p in t.posts {
+            if p.seen {
+                r.pad(p.left())
+                r.append(head_row(p, row, tall))
+            }
+        }
+        t.rows.push(move r)
+    }
+    let open: Vec<u64> = []
+    for i in 0..s.events.len() {
+        match s.events[i] {
+            .Wake(p) => { t.posts[p].awake += 1 }
+            .Sleep(p) => {
+                if t.posts[p].awake <= 0 { fail .NotDrawable }
+                t.posts[p].awake -= 1
+            }
+            .Open(b, label) => {
+                open.push(t.frames.len())
+                t.frames.push(Frame { block: b, label: label.clone(), from: t.rows.len() })
+            }
+            .Split(name) => {
+                let row = t.rows.len()
+                let f = open[open.len() - 1]
+                if t.frames[f].section() == row { fail .NotDrawable }
+                t.frames[f].splits.push(Split { at: t.frames[f].names.len(), row: row })
+                t.frames[f].names.push(name.clone())
+            }
+            .Close => {
+                let row = t.rows.len()
+                let .Some(f) = open.try_pop() else { fail .NotDrawable }
+                if t.frames[f].section() == row { fail .NotDrawable }
+                t.frames[f].end = row
+            }
+            .Message { from, to, label, wrap, arrow } => {
+                arrive(mut t, s, i, tall)
+                if !t.posts[from].seen || !t.posts[to].seen { fail .NotDrawable }
+                let gone = s.people[from].ended == .Some(i)
+                let lost = s.people[to].ended == .Some(i)
+                if from == to {
+                    self_message(mut t, from, label, wrap, arrow, gone)
+                } else {
+                    message(mut t, from, to, label, wrap, arrow, gone, lost)
+                }
+                leave(mut t, s, i)
+            }
+            .Note { from, to, label, wrap, side } => {
+                arrive(mut t, s, i, tall)
+                if !t.posts[from].seen || !t.posts[to].seen { fail .NotDrawable }
+                note_box(mut t, from, to, label, wrap, side)
+                leave(mut t, s, i)
+            }
+            .Quiet => {}
+        }
+    }
+    let last = t.lifelines()
+    t.rows.push(move last)
+    if !t.frames.is_empty() { t.rows = framed(t) }
+    if !s.groups.is_empty() { t.rows = grouped(t, s) }
+    let art = diagram_art.joined_rows(t.rows)
+    if s.title.is_empty() { return move art }
+    let top = diagram_art.Row.blank(diagram_art.less(diagram_art.widest_row(t.rows), diagram_art.cells(s.title)) / 2)
+    top.push(s.title)
+    top.trim()
+    "${top.text()}\n$art"
+}
+
+priv fn Frame.section(f: Frame) -> u64 { if f.splits.is_empty() { f.from } else { f.splits[f.splits.len() - 1].row } }
+
+/// The row before a message, and the heads of those it brings in.
+priv fn arrive(mut t: Stage, s: Scene, event: u64, tall: u64) {
+    let new: Vec<u64> = []
+    for p in 0..s.people.len() {
+        if s.people[p].made == .Some(event) {
+            t.posts[p].seen = true
+            new.push(p)
+        }
+    }
+    let gap = t.lifelines()
+    t.rows.push(move gap)
+    if new.is_empty() { return }
+    for row in 0..tall + 2 {
+        let r = t.lifelines()
+        r.pad(t.width + 1)
+        for p in new { r.pad(t.posts[p].left() + t.posts[p].width + 2) }
+        for p in new { r.lay(t.posts[p].left(), head_row(t.posts[p], row, tall)) }
+        r.trim()
+        t.rows.push(move r)
+    }
+}
+
+priv fn leave(mut t: Stage, s: Scene, event: u64) {
+    for p in 0..s.people.len() {
+        if s.people[p].ended == .Some(event) {
+            t.posts[p].seen = false
+            t.posts[p].awake = 0
+        }
+    }
+}
+
+priv fn line_of(p: Post) -> u32 { if p.awake > 0 { '┃' } else { '│' } }
+
+priv fn Stage.lifelines(t: Stage) -> diagram_art.Row {
+    let r = diagram_art.Row.blank(t.width + 1)
+    for p in t.posts { if p.seen { r.set(p.center, line_of(p)) } }
+    r.trim()
+    r
+}
+
+/// One row of a box: `left` and `right` at its ends and `fill` between them.
+priv fn bar(width: i64, left: u32, fill: u32, right: u32) -> diagram_art.Row {
+    let r = diagram_art.Row.blank(width + 2)
+    r.set(0, left)
+    for x in 1..width + 1 { r.set(x, fill) }
+    r.set(width + 1, right)
+    r
+}
+
+priv fn head_row(p: Post, row: u64, tall: u64) -> diagram_art.Row {
+    if row == 0 { return bar(p.width, '┌', '─', '┐') }
+    if row == tall + 1 {
+        let r = bar(p.width, '└', '─', '┘')
+        r.set(p.width / 2 + 1, '┬')
+        return move r
+    }
+    let r = diagram_art.Row.blank(p.width + 2)
+    r.set(0, '│')
+    let above = (tall - p.lines.len()) / 2
+    if row > above && row - 1 - above < p.lines.len() {
+        let line = p.lines[row - 1 - above].clone()
+        r.write(1 + (p.width - diagram_art.cells(line)) / 2, line)
+    }
+    // Last, since a cluster may take more cells than it measures.
+    r.set(p.width + 1, '│')
+    r
+}
+
+priv fn label_rows(label: str, wrap: bool, width: i64) -> Vec<str> {
+    if label.is_empty() { return [] }
+    if wrap { diagram_art.wrapped(label, width) } else { [label.clone()] }
+}
+
+priv fn head_right(a: Arrow) -> u32 { match a { .Filled | .DottedFilled => '►', .Open | .DottedOpen => '>', _ => '×' } }
+priv fn head_left(a: Arrow) -> u32 { match a { .Filled | .DottedFilled => '◄', .Open | .DottedOpen => '<', _ => '×' } }
+
+priv fn message(mut t: Stage, from: u64, to: u64, label: str, wrap: bool, arrow: Arrow, gone: bool, lost: bool) {
+    let a = t.posts[from].center
+    let b = t.posts[to].center
+    let near = std.num.min(a, b)
+    let far = std.num.max(a, b)
+    for line in label_rows(label, wrap, diagram_art.less(far - near, 2)) {
+        let r = t.lifelines()
+        r.pad(std.num.max(t.width, near + 2 + diagram_art.cells(line)) + 10)
+        r.write(near + 2, line)
+        r.trim()
+        t.rows.push(move r)
+    }
+    let r = t.lifelines()
+    let dash: u32 = match arrow { .DottedFilled | .DottedOpen | .DottedCross => '┈', _ => '─' }
+    for x in near + 1..far { r.set(x, dash) }
+    let crossed = lost && arrow is .Cross | .DottedCross
+    r.set(a, if gone { '×' } else if a < b { '├' } else { '┤' })
+    if !crossed { if a < b { r.set(b - 1, head_right(arrow)) } else { r.set(b + 1, head_left(arrow)) } }
+    r.set(b, if lost { '×' } else { line_of(t.posts[to]) })
+    r.trim()
+    t.rows.push(move r)
+}
+
+priv fn self_message(mut t: Stage, who: u64, label: str, wrap: bool, arrow: Arrow, gone: bool) {
+    let x = t.posts[who].center
+    let wide = t.width + LOOP_WIDTH + 1
+    for line in label_rows(label, wrap, LOOP_WIDTH + 10) {
+        let r = t.lifelines()
+        r.pad(std.num.max(wide, x + 12 + diagram_art.cells(line)))
+        r.write(x + 2, line)
+        r.trim()
+        t.rows.push(move r)
+    }
+    let corner = x + LOOP_WIDTH - 1
+    for part in 0..3u32 {
+        let r = t.lifelines()
+        r.pad(wide)
+        if part == 1 {
+            r.set(corner, '│')
+        } else {
+            for i in x + 1..corner { r.set(i, '─') }
+            r.set(corner, if part == 0 { '┐' } else { '┘' })
+            if part == 0 {
+                r.set(x, '├')
+            } else {
+                r.set(x, if gone { '×' } else { line_of(t.posts[who]) })
+                r.set(x + 1, head_left(arrow))
+            }
+        }
+        r.trim()
+        t.rows.push(move r)
+    }
+}
+
+priv fn note_box(mut t: Stage, from: u64, to: u64, label: str, wrap: bool, side: Side) {
+    let a = std.num.min(t.posts[from].center, t.posts[to].center)
+    let b = std.num.max(t.posts[from].center, t.posts[to].center)
+    let at = t.posts[from].center
+    let lines = if wrap { diagram_art.wrapped_label_lines(label, std.num.max(b - a, NOTE_WRAP)) } else { diagram_art.label_lines(label) }
+    let width = std.num.max(diagram_art.widest(lines) + 2, 3)
+    let left: i64 = match side {
+        .Left => diagram_art.less(at, width + 4)
+        .Right => at + 2
+        .Over => if a == b { diagram_art.less(at, (width + 2) / 2) } else { diagram_art.less(a, 1) }
+    }
+    if side == .Over && a != b { width = std.num.max(width, b - a + 1) }
+    t.lay_over(left, bar(width, '┌', '─', '┐'))
+    for line in lines {
+        let r = diagram_art.Row.blank(width + 2)
+        r.set(0, '│')
+        r.write(1 + (width - diagram_art.cells(line)) / 2, line)
+        r.set(width + 1, '│')
+        t.lay_over(left, r)
+    }
+    t.lay_over(left, bar(width, '└', '─', '┘'))
+}
+
+priv fn Stage.lay_over(mut t: Stage, left: i64, over: diagram_art.Row) {
+    let r = t.lifelines()
+    r.pad(left + over.len())
+    r.lay(left, over)
+    r.trim()
+    t.rows.push(move r)
+}
+
+/// The rows with a frame around each block.
+priv fn framed(t: Stage) -> Vec<diagram_art.Row> {
+    let out: Vec<diagram_art.Row> = []
+    let row: u64 = 0
+    let next: u64 = 0
+    while next < t.frames.len() {
+        let f = next
+        while row < t.frames[f].from {
+            out.push(t.rows[row].clone())
+            row += 1
+        }
+        for r in frame_rows(t, mut next, 0) { out.push(r.clone()) }
+        row = t.frames[f].end
+    }
+    while row < t.rows.len() {
+        out.push(t.rows[row].clone())
+        row += 1
+    }
+    out
+}
+
+/// Frame `next`, with the frames inside it, which are those that follow it and
+/// start before it ends. It recurs no deeper than blocks may nest.
+priv fn frame_rows(t: Stage, mut next: u64, inset: i64) -> Vec<diagram_art.Row> {
+    let f = next
+    next += 1
+    let body: Vec<diagram_art.Row> = []
+    // Where in `body` each part after the first starts.
+    let cuts: Vec<u64> = []
+    let row = t.frames[f].from
+    while row < t.frames[f].end {
+        while cuts.len() < t.frames[f].splits.len() && t.frames[f].splits[cuts.len()].row == row { cuts.push(body.len()) }
+        if next < t.frames.len() && t.frames[next].from == row {
+            let end = t.frames[next].end
+            for r in frame_rows(t, mut next, inset + 2) { body.push(r.clone()) }
+            row = end
+        } else {
+            body.push(t.rows[row].clone())
+            row += 1
+        }
+    }
+    let block = t.frames[f].block
+    let title = titled(word_for(block), t.frames[f].label)
+    let word = match block { .Alt => "else", .Par => "and", .Critical => "option", _ => word_for(block) }
+    let width = std.num.max(diagram_art.cells(title) + 2, 3)
+    for r in body { width = std.num.max(width, diagram_art.less(r.len(), inset) + 3) }
+    for name in t.frames[f].names { width = std.num.max(width, diagram_art.cells(titled(word, name)) + 2) }
+    let out: Vec<diagram_art.Row> = []
+    out.push(border(inset, width, '┌', '┐', title))
+    let cut: u64 = 0
+    for i in 0..body.len() {
+        while cut < cuts.len() && cuts[cut] == i {
+            out.push(border(inset, width, '├', '┤', titled(word, t.frames[f].names[cut])))
+            cut += 1
+        }
+        let r = body[i].clone()
+        r.pad(inset + width)
+        r.set(inset, '│')
+        r.set(inset + width - 1, '│')
+        r.trim()
+        out.push(move r)
+    }
+    out.push(border(inset, width, '└', '┘', ""))
+    out
+}
+
+priv fn titled(word: str, label: str) -> str { if label.is_empty() { " $word " } else { " $word $label " } }
+
+priv fn border(inset: i64, width: i64, left: u32, right: u32, title: str) -> diagram_art.Row {
+    let r = diagram_art.Row.blank(inset)
+    r.append(bar(width - 2, left, '─', right))
+    r.write(inset + 1, title)
+    r.trim()
+    r
+}
+
+/// The rows with each `box` around its participants.
+priv fn grouped(t: Stage, s: Scene) -> Vec<diagram_art.Row> {
+    let content = diagram_art.widest_row(t.rows) + 4
+    let width = content
+    let lefts: Vec<i64> = []
+    let rights: Vec<i64> = []
+    let titles: Vec<Vec<str>> = []
+    let extra: u64 = 0
+    for g in s.groups {
+        let left: i64 = 0
+        let right = std.num.max(content, if g.name.is_empty() { 5 } else { diagram_art.cells(g.name) + 4 })
+        if !g.members.is_empty() {
+            left = std.i64.MAX
+            right = 0
+            for m in g.members {
+                left = std.num.min(left, t.posts[m].left())
+                right = std.num.max(right, t.posts[m].left() + t.posts[m].width + 4)
+            }
+            if g.members.len() == t.posts.len() { right = std.num.max(right, content) }
+        }
+        let lines: Vec<str> = []
+        if !g.name.is_empty() {
+            let room = std.num.max(std.num.max(diagram_art.less(right, left + 4), 1), NAME_WRAP)
+            lines = if g.wrap { diagram_art.wrapped_label_lines(g.name, room) } else { diagram_art.label_lines(g.name) }
+            right = std.num.max(right, left + diagram_art.widest(lines) + 4)
+        }
+        width = std.num.max(width, right + 1)
+        extra = std.num.max(extra, std.num.max(lines.len(), 1) - 1)
+        lefts.push(left)
+        rights.push(right)
+        titles.push(move lines)
+    }
+    let out: Vec<diagram_art.Row> = []
+    for _k in 0..extra + 1 { out.push(diagram_art.Row.blank(width)) }
+    for r in t.rows {
+        let row = diagram_art.Row.blank(2)
+        row.append(r)
+        row.pad(width)
+        out.push(move row)
+    }
+    out.push(diagram_art.Row.blank(width))
+    let bottom = out.len() - 1
+    for i in 0..titles.len() {
+        let left = lefts[i]
+        let right = rights[i]
+        for y in [0u64, bottom] {
+            for x in left..right + 1 { out[y].set(x, '─') }
+            out[y].set(left, if y == 0 { '┌' } else { '└' })
+            out[y].set(right, if y == 0 { '┐' } else { '┘' })
+        }
+        for y in 1..bottom {
+            for x in [left, right] { if out[y].is_blank_at(x) { out[y].set(x, '│') } }
+        }
+        for k in 0..titles[i].len() {
+            if k > bottom { break }
+            let x = left + 2
+            for c in " ${titles[i][k]} ".chars() {
+                if x + diagram_art.char_cells(c) <= right { out[k].set(x, c) }
+                x += diagram_art.char_cells(c)
+            }
+        }
+    }
+    for i in 0..out.len() { out[i].trim() }
+    out
+}

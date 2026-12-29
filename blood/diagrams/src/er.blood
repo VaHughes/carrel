@@ -1,0 +1,545 @@
+/// Entity relationship diagrams: merman-core's `er_grammar.lalrpop` and
+/// `er.rs`, and merman-ascii's `er/render.rs`. Copyright (c) 2026 merman
+/// contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.er
+
+@derive(Copy, Eq, Show)
+priv enum Card { ZeroOrOne, ZeroOrMore, OneOrMore, OnlyOne, Parent }
+
+@derive(Eq, Show)
+priv enum Tok {
+    Newline, Diagram, Style, ClassDef, Class,
+    Open, Close, SquareOpen, SquareClose, Styled, Colon, Comma, Question,
+    Card(Card), Line, Dotted,
+    Name(str), Quoted(str), Ids(Vec<str>), Rest(str),
+    Word(str), Key(str), Remark(str),
+    /// A line that changes nothing here.
+    Nothing,
+    Finish,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Mode { Top, Block, Ids, IdsThenRest, FirstIds, SecondIds, Rest }
+
+@derive(Copy)
+priv struct Lexer { at: u64 = 0, mode: Mode = .Top }
+
+priv fn is_gap(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == 12 }
+
+priv fn skip_spaces(s: view str, mut l: Lexer) {
+    while l.at < s.len() && (s.byte(l.at) == ' ' || s.byte(l.at) == '\t' || s.byte(l.at) == '\r' || (l.mode == .Block && s.byte(l.at) == '\n')) { l.at += 1 }
+}
+
+priv fn starts(s: view str, at: u64, word: str) -> bool {
+    at + word.len() <= s.len() && s.is_char_boundary(at + word.len()) && std.text.eq_ignore_ascii_case(s[at..at + word.len()], word)
+}
+
+/// Skips `word` if it is next and ends there.
+priv fn take(s: view str, mut l: Lexer, word: str) -> bool {
+    if !starts(s, l.at, word) { return false }
+    let end = l.at + word.len()
+    if end < s.len() {
+        let b = s.byte(end)
+        if !(is_gap(b) || b == ':' || b == '{' || b == '}' || b == '[' || b == ']' || b == ';') { return false }
+    }
+    l.at = end
+    true
+}
+
+/// The text up to `end`, which is skipped too.
+priv fn up_to(s: view str, mut l: Lexer, end: str) -> str fails { diagram_art.Refused } {
+    let .Some(to) = s.find_sub_in(l.at, s.len(), end) else { fail .NotDrawable }
+    let from = l.at
+    l.at = to + 1
+    s[from..to].clone()
+}
+
+/// Letters, digits, `_`, `-`, `*`, `.` and all that is not ASCII.
+priv fn plain_word(s: view str, mut l: Lexer) -> str {
+    let from = l.at
+    while l.at < s.len() {
+        let b = s.byte(l.at)
+        if !(b >= 128 || std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '*' || b == '.') { break }
+        l.at += 1
+    }
+    s[from..l.at].clone()
+}
+
+priv fn read_words(s: view str) -> Vec<Tok> fails { diagram_art.Refused } {
+    let out: Vec<Tok> = []
+    let l = Lexer {}
+    loop {
+        skip_spaces(s, mut l)
+        if l.at >= s.len() { break }
+        if s.matches_at(l.at, "%%") {
+            l.at = diagram_art.line_end(s, l.at)
+            continue
+        }
+        out.push(if l.mode == .Block && s.byte(l.at) != '}' { inner_word(s, mut l)? } else { word(s, mut l)? })
+    }
+    if l.mode == .Block { fail .NotDrawable }
+    out
+}
+
+priv fn inner_word(s: view str, mut l: Lexer) -> Tok fails { diagram_art.Refused } {
+    let b = s.byte(l.at)
+    if b == ',' || b == '?' {
+        l.at += 1
+        return if b == ',' { Tok.Comma } else { Tok.Question }
+    }
+    if b == '"' {
+        l.at += 1
+        return .Remark(up_to(s, mut l, "\"")?)
+    }
+    if b == '`' {
+        l.at += 1
+        let w = up_to(s, mut l, "`")?
+        if w.is_empty() { fail .NotDrawable }
+        return .Word(move w)
+    }
+    for key in ["PK", "FK", "UK"] {
+        if !starts(s, l.at, key) { continue }
+        let before: u8 = if l.at == 0 { ' ' } else { s.byte(l.at - 1) }
+        let after: u8 = if l.at + 2 < s.len() { s.byte(l.at + 2) } else { ' ' }
+        if (before == ' ' || before == '\t' || before == '\r' || before == '\n' || before == ',') && (is_gap(after) || after == ',' || after == '"' || after == '}') {
+            l.at += 2
+            return .Key(key.clone())
+        }
+    }
+    let from = l.at
+    let tildes: u64 = 0
+    let fine = true
+    while l.at < s.len() {
+        let d = std.text.decode_char(s, l.at)
+        if std.text.is_whitespace(d.c) || d.c == '"' || d.c == '}' || d.c == '?' { break }
+        if d.c == '~' { tildes += 1 }
+        let letter = d.len > 1 || std.text.is_ascii_alpha(s.byte(l.at)) || d.c == '*' || d.c == '_'
+        let more = std.text.is_ascii_digit(s.byte(l.at)) || d.c == '-' || d.c == '.' || d.c == ',' || d.c == '[' || d.c == ']' || d.c == '(' || d.c == ')'
+        if !(letter || (more && l.at > from)) { fine = false }
+        l.at += d.len
+    }
+    if l.at == from || (tildes < 2 && !fine) { fail .NotDrawable }
+    .Word(s[from..l.at].clone())
+}
+
+priv fn word(s: view str, mut l: Lexer) -> Tok fails { diagram_art.Refused } {
+    if l.mode == .Rest {
+        let from = l.at
+        l.at = diagram_art.line_end(s, from)
+        l.mode = .Top
+        return .Rest(s[from..l.at].clone())
+    }
+    if s.byte(l.at) == '\n' {
+        while l.at < s.len() && s.byte(l.at) == '\n' { l.at += 1 }
+        return .Newline
+    }
+    if starts(s, l.at, "accTitle") {
+        let after = s[l.at + 8..s.len()].clone()
+        let t = diagram_art.trim_front(after)
+        if t.starts_with(":") {
+            l.at = diagram_art.line_end(s, s.len() - t.len())
+            return .Nothing
+        }
+    }
+    if starts(s, l.at, "accDescr") {
+        let after = s[l.at + 8..s.len()].clone()
+        if diagram_art.trim_front(after).starts_with("{") {
+            let _body = up_to(s, mut l, "}")?
+            return .Nothing
+        }
+        if s.find_sub_in(l.at, s.len(), ":") is .Some(colon) {
+            l.at = diagram_art.line_end(s, colon)
+            return .Nothing
+        }
+    }
+    if take(s, mut l, "direction") {
+        skip_spaces(s, mut l)
+        let from = l.at
+        while l.at < s.len() && !is_gap(s.byte(l.at)) && s.byte(l.at) != ';' { l.at += 1 }
+        let known = false
+        for d in ["TB", "BT", "LR", "RL"] { if std.text.eq_ignore_ascii_case(s[from..l.at], d) { known = true } }
+        if !known { fail .NotDrawable }
+        l.at = diagram_art.line_end(s, l.at)
+        return .Nothing
+    }
+    if take(s, mut l, "erDiagram") { return .Diagram }
+    if take(s, mut l, "style") {
+        l.mode = .IdsThenRest
+        return .Style
+    }
+    if take(s, mut l, "classDef") {
+        l.mode = .IdsThenRest
+        return .ClassDef
+    }
+    if take(s, mut l, "class") {
+        l.mode = .FirstIds
+        return .Class
+    }
+    if l.mode is .Ids | .IdsThenRest | .FirstIds | .SecondIds {
+        let ids = id_list(s, mut l)
+        if !ids.is_empty() {
+            l.mode = match l.mode {
+                .IdsThenRest => Mode.Rest
+                .FirstIds => Mode.SecondIds
+                _ => Mode.Top
+            }
+            return .Ids(move ids)
+        }
+    }
+    if mark(s, mut l) is .Some(t) { return t.clone() }
+    if s.byte(l.at) == '"' {
+        l.at += 1
+        let t = up_to(s, mut l, "\"")?
+        for i in 0..t.len() {
+            let b = t.byte(i)
+            if b == '%' || b == '\\' || b == '\r' || b == '\n' || b == 8 || b == 11 { return .Quoted(move t) }
+        }
+        return if t.is_empty() { Tok.Quoted(move t) } else { Tok.Name(move t) }
+    }
+    let name = plain_word(s, mut l)
+    if name.is_empty() { fail .NotDrawable }
+    .Name(move name)
+}
+
+priv fn id_list(s: view str, mut l: Lexer) -> Vec<str> {
+    let ids: Vec<str> = []
+    loop {
+        let id = plain_word(s, mut l)
+        if id.is_empty() { break }
+        ids.push(move id)
+        skip_spaces(s, mut l)
+        if l.at >= s.len() || s.byte(l.at) != ',' { break }
+        l.at += 1
+        skip_spaces(s, mut l)
+    }
+    ids
+}
+
+priv fn mark(s: view str, mut l: Lexer) -> Option<Tok> {
+    let b = s.byte(l.at)
+    if b == '{' || (b == '}' && l.mode == .Block) {
+        l.at += 1
+        l.mode = if b == '{' { .Block } else { .Top }
+        return .Some(if b == '{' { Tok.Open } else { Tok.Close })
+    }
+    if s.matches_at(l.at, ":::") {
+        l.at += 3
+        l.mode = .Ids
+        return .Some(.Styled)
+    }
+    let one: Option<Tok> = if b == '[' { .Some(.SquareOpen) } else if b == ']' { .Some(.SquareClose) } else if b == ':' { .Some(.Colon) } else if b == ',' { .Some(.Comma) } else { .None }
+    if one is .Some(_) {
+        l.at += 1
+        return one
+    }
+    let words: Vec<(str, Tok)> = [
+        ("optionally to", .Dotted), ("one or zero", .Card(.ZeroOrOne)), ("zero or one", .Card(.ZeroOrOne)),
+        ("one or more", .Card(.OneOrMore)), ("one or many", .Card(.OneOrMore)), ("zero or more", .Card(.ZeroOrMore)),
+        ("zero or many", .Card(.ZeroOrMore)), ("only one", .Card(.OnlyOne)), ("many(0)", .Card(.ZeroOrMore)),
+        ("many(1)", .Card(.OneOrMore)), ("0+", .Card(.ZeroOrMore)), ("1+", .Card(.OneOrMore)),
+        ("many", .Card(.ZeroOrMore)), ("one", .Card(.OnlyOne)),
+    ]
+    for w in words {
+        if starts(s, l.at, w.0) {
+            l.at += w.0.len()
+            return .Some(w.1.clone())
+        }
+    }
+    if is_one(s, l.at) {
+        l.at += 1
+        return .Some(.Card(.OnlyOne))
+    }
+    let marks: Vec<(str, Tok)> = [
+        ("to", .Line), ("||", .Card(.OnlyOne)), ("|o", .Card(.ZeroOrOne)), ("o|", .Card(.ZeroOrOne)), ("|{", .Card(.OneOrMore)),
+        ("o{", .Card(.ZeroOrMore)), ("}|", .Card(.OneOrMore)), ("}o", .Card(.ZeroOrMore)),
+        ("..", .Dotted), (".-", .Dotted), ("-.", .Dotted), ("--", .Line),
+    ]
+    for m in marks {
+        if (m.0 == "to" && starts(s, l.at, "to")) || s.matches_at(l.at, m.0) {
+            l.at += 2
+            return .Some(m.1.clone())
+        }
+    }
+    if b == 'u' && l.at > 0 && l.at + 1 < s.len() {
+        let p = s.byte(l.at - 1)
+        let n = s.byte(l.at + 1)
+        if (p == ' ' || p == '\t' || p == '\r') && (n == '-' || n == '.') {
+            l.at += 1
+            return .Some(.Card(.Parent))
+        }
+    }
+    .None
+}
+
+/// A `1` before a line, or before the name of an entity.
+priv fn is_one(s: view str, at: u64) -> bool {
+    if s.byte(at) != '1' { return false }
+    for m in ["--", "..", ".-", "-."] { if s.matches_at(at + 1, m) { return true } }
+    let i = at + 1
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !std.text.is_whitespace(d.c) { break }
+        i += d.len
+    }
+    if i == at + 1 || i >= s.len() { return false }
+    let b = s.byte(i)
+    std.text.is_ascii_alnum(b) || b == '_' || b == '"' || b == '\''
+}
+
+priv struct Entity {
+    label: str,
+    alias: str,
+    lines: Vec<str> = [],
+    /// Of its styles, and how many there are.
+    items: u64 = 0,
+    text: u64 = 0,
+}
+
+priv struct Relation { a: str, b: str, left: Card, right: Card, dotted: bool, role: str }
+
+priv struct Db {
+    entities: Vec<Entity> = [],
+    /// By name, which is the order they are drawn in.
+    index: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    relations: Vec<Relation> = [],
+    classes: std.BTreeSet<str> = std.BTreeSet.new(),
+    items: u64 = 0,
+    text: u64 = 0,
+}
+
+priv struct Reader { toks: Vec<Tok>, at: u64 = 0 }
+
+priv fn Reader.peek(r: Reader) -> Tok { if r.at < r.toks.len() { r.toks[r.at].clone() } else { .Finish } }
+
+priv fn Reader.next(mut r: Reader) -> Tok {
+    let t = r.peek()
+    r.at += 1
+    move t
+}
+
+priv fn Reader.take(mut r: Reader, t: Tok) -> bool {
+    if r.peek() != t { return false }
+    r.at += 1
+    true
+}
+
+priv fn Reader.need(mut r: Reader, t: Tok) fails { diagram_art.Refused } { if !r.take(t) { fail .NotDrawable } }
+
+priv fn Reader.name(mut r: Reader) -> str fails { diagram_art.Refused } {
+    let .Name(n) = r.next() else { fail .NotDrawable }
+    n.clone()
+}
+
+priv fn Reader.ids(mut r: Reader) -> Vec<str> fails { diagram_art.Refused } {
+    let .Ids(v) = r.next() else { fail .NotDrawable }
+    v.clone()
+}
+
+/// Which entity `name` is, added if there is none.
+priv fn Db.add(mut d: Db, name: str, alias: str) -> u64 {
+    if d.index.get_cloned(name) is .Some(i) {
+        if d.entities[i].alias.is_empty() { d.entities[i].alias = alias.clone() }
+        return i
+    }
+    let n = d.entities.len()
+    d.index.insert(name.clone(), n)
+    d.entities.push(Entity { label: name.clone(), alias: alias.clone() })
+    n
+}
+
+/// Counts what is written about an entity that is not drawn.
+priv fn Db.count(mut d: Db, name: str, items: u64, text: u64) {
+    if d.index.get_cloned(name) is .Some(i) {
+        d.entities[i].items += items
+        d.entities[i].text += text
+    }
+}
+
+/// Styles: how many, and how long.
+priv fn styles_of(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = diagram_art.trimmed(raw).to_owned()
+    while t.ends_with(";") { t = t[0..t.len() - 1].clone() }
+    for p in diagram_art.split_byte(t, ',') {
+        let bare = diagram_art.joined(diagram_art.words_of(p), "")
+        if !bare.is_empty() { out.push(move bare) }
+    }
+    out
+}
+
+priv fn length(v: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for s in v { n += s.len() }
+    n
+}
+
+priv fn read_script(s: view str) -> Db fails { diagram_art.Refused } {
+    let r = Reader { toks: read_words(s)? }
+    let d = Db {}
+    while r.take(.Newline) {}
+    r.need(.Diagram)?
+    r.need(.Newline)?
+    loop {
+        match r.next() {
+            .Finish => break
+            .Newline | .Nothing => {}
+            .Name(a) => about(mut r, mut d, a)?
+            .Style => {
+                let ids = r.ids()?
+                let .Rest(raw) = r.next() else { fail .NotDrawable }
+                let styles = styles_of(raw)
+                for id in ids { d.count(id, styles.len(), length(styles)) }
+            }
+            .ClassDef => {
+                let ids = r.ids()?
+                let .Rest(raw) = r.next() else { fail .NotDrawable }
+                let styles = styles_of(raw)
+                let items = styles.len()
+                let text = length(styles)
+                for st in styles {
+                    if !st.contains("color") { continue }
+                    items += 1
+                    text += st.replace("fill", "bgFill").len()
+                }
+                for id in ids {
+                    if d.classes.insert(id.clone()) {
+                        d.items += 1
+                        d.text += id.len() * 2
+                    }
+                    d.items += items
+                    d.text += text
+                }
+            }
+            .Class => {
+                let ids = r.ids()?
+                let classes = r.ids()?
+                for id in ids { d.count(id, 0, length(classes) + classes.len()) }
+            }
+            _ => fail .NotDrawable
+        }
+        if d.items > diagram_art.MAX_ITEMS { fail .TooLarge }
+    }
+    d
+}
+
+priv fn classes_of(mut r: Reader) -> Vec<str> fails { diagram_art.Refused } {
+    if r.take(.Styled) { r.ids()? } else { [] }
+}
+
+/// An entity, or a relation of two.
+priv fn about(mut r: Reader, mut d: Db, a: str) fails { diagram_art.Refused } {
+    let alias = ""
+    let square = r.take(.SquareOpen)
+    if square {
+        alias = r.name()?
+        r.need(.SquareClose)?
+    }
+    let classes = classes_of(mut r)?
+    if !square && r.peek() is .Card(left) {
+        r.at += 1
+        let dotted = r.take(.Dotted)
+        if !dotted { r.need(.Line)? }
+        let .Card(right) = r.next() else { fail .NotDrawable }
+        let b = r.name()?
+        let others = classes_of(mut r)?
+        r.need(.Colon)?
+        let role = match r.next() {
+            .Name(n) => n.clone()
+            .Quoted(n) => n.clone()
+            _ => fail .NotDrawable
+        }
+        let _a = d.add(a, "")
+        let _b = d.add(b, "")
+        d.count(a, 0, length(classes) + classes.len())
+        d.count(b, 0, length(others) + others.len())
+        d.relations.push(Relation { a: a.clone(), b: move b, left: left, right: right, dotted: dotted, role: move role })
+        return
+    }
+    let i = d.add(a, alias)
+    d.entities[i].text += length(classes) + classes.len()
+    if r.take(.Open) {
+        let items: u64 = 0
+        while !r.take(.Close) {
+            let line = attribute(mut r, mut items)?
+            d.entities[i].text += line.len()
+            d.entities[i].lines.push(move line)
+        }
+        d.entities[i].items += items
+    }
+}
+
+/// `type name PK, FK "remark"`, on one line.
+priv fn attribute(mut r: Reader, mut items: u64) -> str fails { diagram_art.Refused } {
+    let .Word(ty) = r.next() else { fail .NotDrawable }
+    let out = ty.clone()
+    if r.take(.Question) { out.push("?") }
+    let .Word(name) = r.next() else { fail .NotDrawable }
+    out.push(" ")
+    out.push(name)
+    items += 1
+    let keys: u64 = 0
+    while r.peek() is .Key(k) {
+        r.at += 1
+        out.push(if keys == 0 { " " } else { "," })
+        out.push(k)
+        keys += 1
+        if !r.take(.Comma) { break }
+        if !(r.peek() is .Key(_)) { fail .NotDrawable }
+    }
+    items += keys
+    if r.peek() is .Remark(c) {
+        r.at += 1
+        if !c.is_empty() {
+            out.push(" ")
+            out.push(c)
+        }
+    }
+    out
+}
+
+priv fn foot(c: Card) -> str fails { diagram_art.Refused } {
+    match c {
+        .OnlyOne => "||"
+        .ZeroOrOne => "o|"
+        .OneOrMore => "|{"
+        .ZeroOrMore => "o{"
+        .Parent => fail .NotDrawable
+    }
+}
+
+pub fn draw(s: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let d = read_script(s.code)?
+    let all = d.index.entries_cloned()
+    let w = diagram_art.Weight { items: d.items + all.len() + d.relations.len(), text: d.text, depth: 0 }
+    for e in d.entities {
+        w.items += e.items
+        w.text += e.text + e.label.len() * 3 + e.alias.len() + 28
+    }
+    for r in d.relations { w.text += r.a.len() + r.b.len() + r.role.len() + 40 }
+    w.check()?
+    if diagram_art.relation_work(all.len(), d.relations.len()) > diagram_art.MAX_RELATION_WORK { fail .TooLarge }
+
+    let shown: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let boxes: Vec<diagram_art.relations.Box> = []
+    for (name, i) in all {
+        let e = d.entities[i].clone()
+        let title = if e.alias.is_empty() { e.label.clone() } else { e.alias.clone() }
+        let sections: Vec<Vec<str>> = [[title.clone()]]
+        if !e.lines.is_empty() { sections.push(e.lines.clone()) }
+        shown.insert(name.clone(), move title)
+        boxes.push(diagram_art.relations.Box.of_sections(name, sections))
+    }
+    if boxes.is_empty() { return "" }
+    let links: Vec<diagram_art.relations.Link> = []
+    for r in d.relations {
+        let left = foot(r.left)?
+        let right = foot(r.right)?
+        let line = if r.dotted { ".." } else { "--" }
+        links.push(diagram_art.relations.Link {
+            top: r.a.clone(), bottom: r.b.clone(), sign: "${left}${line}${right}",
+            top_name: shown.get_cloned(r.a) ?? "", bottom_name: shown.get_cloned(r.b) ?? "",
+            label: diagram_art.relations.label_of(r.role), top_mark: move left, bottom_mark: move right, dotted: r.dotted, crow: true,
+        })
+    }
+    diagram_art.relations.finished(diagram_art.relations.drawn(boxes, links)?)
+}

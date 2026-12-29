@@ -1,1 +1,1 @@
-Workspace { members: ["core", "cmark", "grammars", "hyphen", "latex", "state", "term", "carrel", "gtk", "carrel_gtk"] }
+Workspace { members: ["core", "cmark", "diagrams", "grammars", "hyphen", "latex", "state", "term", "carrel", "gtk", "carrel_gtk"] }

@@ -1,0 +1,6 @@
+Package {
+    name: "dump"
+    entry: "dump.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [Dep { name: "diagram_art", source: .Path { path: "../diagrams" }, caps: [] }]
+}
