@@ -1,0 +1,400 @@
+/// LaTeX math to an expression tree with no cells and no widths in it: a port
+/// of carrel's `math.rs`.
+///
+/// It stops short of layout on purpose. A `MathExpr` has no rows, no baseline
+/// and no width; those are the frontend's business.
+namespace latex
+
+/// What kind of atom this is. A scope, never a color: each frontend maps
+/// these itself.
+@derive(Copy, Eq, Show)
+pub enum MathClass {
+    Ordinary
+    Number
+    BinaryOp
+    Relation
+    /// `∑`, `∫`, `∏`: an operator that may carry limits above and below.
+    LargeOp
+    Punct
+    /// A bracket, brace, or bar that grows with what it encloses.
+    Fence
+}
+
+/// The delimiters around a matrix.
+@derive(Copy, Eq, Show)
+pub enum MatrixDelim { None, Paren, Bracket, Brace }
+
+/// A parsed math expression.
+@derive(Eq, Show)
+pub enum MathExpr {
+    Sym { text: str, class: MathClass }
+    Row(Vec<MathExpr>)
+    Frac { num: MathExpr, den: MathExpr }
+    Sqrt { radicand: MathExpr, index: Option<MathExpr> }
+    /// `limits` when the scripts belong above and below the base rather than
+    /// beside it: `\sum_{i}^{n}` in display style.
+    Script { base: MathExpr, sub: Option<MathExpr>, sup: Option<MathExpr>, limits: bool }
+    Matrix { rows: Vec<Vec<MathExpr>>, delim: MatrixDelim }
+}
+
+/// Does this need parentheses as an operand of an inline solidus or caret?
+///
+/// A row does. A fraction does too: `\frac{\frac{a+b}{c}}{z}` without them
+/// flattens to `(a+b)/c/z`, another expression. A root, script or matrix
+/// carries its own grouping.
+pub fn MathExpr.is_compound(e: MathExpr) -> bool { e is .Row(_) || e is .Frac { .. } }
+
+/// Parse LaTeX math, or `None` if it will not parse. That is a normal outcome:
+/// a reader shows the source of math it cannot lay out, never an error.
+pub fn parse(latex: str) -> Option<MathExpr> {
+    let .Some(ready) = prepare(latex) else { return .None }
+    let .Some(given) = (try events(ready)).ok() else { return .None }
+    let w = Walker { s: ready, events: given }
+    let .Some(e) = walk_group(mut w, 0) else { return .None }
+    // An event left over means the stream was malformed in a way the walker
+    // tolerated. Refuse rather than render half an equation.
+    if w.at == w.events.len() { .Some(e) } else { .None }
+}
+
+/// The formula as the parser is given it, unless the scan refuses it.
+priv fn prepare(latex: str) -> Option<str> {
+    let text: Vec<Cursor> = []
+    if refused(scan(latex, mut text)) { return .None }
+    // In order and apart: a group in a text argument is text all the way in,
+    // so only the outermost matter.
+    text = outermost(move text)
+    let ready = latex.clone()
+    if brace_root_indexes(latex, text) is .Some(braced) {
+        // Braces added, so scanned again: for the limits, and for where the
+        // text arguments are now.
+        ready = braced.clone()
+        text.clear()
+        if refused(scan(ready, mut text)) { return .None }
+        text = outermost(move text)
+    }
+    .Some(plain_spaces(ready, text))
+}
+
+priv fn outermost(move text: Vec<Cursor>) -> Vec<Cursor> {
+    text.sort_by { a, b => a.pos.cmp(b.pos) }
+    let out: Vec<Cursor> = []
+    let end: u64 = 0
+    for t in text {
+        if out.len() > 0 && t.pos < end { continue }
+        out.push(t)
+        end = t.end
+    }
+    out
+}
+
+/// The events, and how far the walk has got.
+priv struct Walker { s: view str, events: Vec<Event>, at: u64 = 0 }
+
+/// A row of one element is that element, and an empty row an empty symbol, so
+/// that no layout has to deal with either.
+priv fn row(move parts: Vec<MathExpr>) -> MathExpr {
+    if parts.len() == 1 {
+        let .Some(only) = (try parts.pop()).ok() else { return empty() }
+        return only
+    }
+    if parts.is_empty() { empty() } else { .Row(parts) }
+}
+
+priv fn empty() -> MathExpr { .Sym { text: "", class: .Ordinary } }
+
+/// Walk to the end of this group, or of the events, as one row.
+priv fn walk_group(mut w: Walker, depth: u64) -> Option<MathExpr> {
+    if depth > MAX_DEPTH { return .None }
+    let parts: Vec<MathExpr> = []
+    while w.at < w.events.len() {
+        if w.events[w.at] == .End { break }
+        match walk_one(mut w, depth)? {
+            .Node(e) => parts.push(e)
+            .Skip => {}
+        }
+    }
+    .Some(row(move parts))
+}
+
+/// What one event came to: a node, or nothing that affects shape.
+priv enum Walked { Node(MathExpr), Skip }
+
+/// Walk exactly one node. Every command stands before its operands, a script
+/// before its base, so they are taken from the events here and not from the
+/// row built so far.
+priv fn walk_one(mut w: Walker, depth: u64) -> Option<Walked> {
+    if depth > MAX_DEPTH || w.at >= w.events.len() { return .None }
+    let event = w.events[w.at]
+    w.at += 1
+    .Some(match event {
+        .Atom { text, class } => .Node(.Sym { text: spelled(w.s, text), class: class })
+        .Begin(group) => .Node(walk_begin(mut w, group, depth + 1)?)
+        .Fraction => {
+            let num = operand(mut w, depth + 1)?
+            let den = operand(mut w, depth + 1)?
+            .Node(.Frac { num: num, den: den })
+        }
+        .SquareRoot => .Node(.Sqrt { radicand: operand(mut w, depth + 1)?, index: .None })
+        .Root => {
+            // The radicand comes first, whatever the order in the source.
+            let radicand = operand(mut w, depth + 1)?
+            let index = operand(mut w, depth + 1)?
+            .Node(.Sqrt { radicand: radicand, index: .Some(index) })
+        }
+        // The slash is left to whoever draws it.
+        .Negation => .Node(operand(mut w, depth + 1)?)
+        .Script { sub, sup, position } => {
+            let base = operand(mut w, depth + 1)?
+            let limits = position == .AboveBelow || (position == .Movable && base is .Sym { class: .LargeOp, .. })
+            let below: Option<MathExpr> = .None
+            let above: Option<MathExpr> = .None
+            if sub { below = .Some(operand(mut w, depth + 1)?) }
+            if sup { above = .Some(operand(mut w, depth + 1)?) }
+            .Node(.Script { base: base, sub: below, sup: above, limits: limits })
+        }
+        // A `\quad` stands between two statements. Kerning has no shape.
+        .Space { wide: true } => .Node(.Sym { text: " ", class: .Ordinary })
+        .Space { .. } | .End | .StateChange | .Alignment | .NewLine | .StartLines => .Skip
+    })
+}
+
+/// An atom's text, as it is read.
+priv fn spelled(s: str, text: Text) -> str {
+    match text {
+        .Slice { from, to } => s[from..to].clone()
+        .One(c) => std.text.from_scalar(c)
+        .Two(a, b) => {
+            let out = std.text.from_scalar(a)
+            out.push_scalar(b)
+            out
+        }
+        .Fixed(.Space) => " "
+        .Fixed(.Mod) => "mod"
+        .Fixed(.LimInf) => "lim inf"
+        .Fixed(.LimSup) => "lim sup"
+    }
+}
+
+/// Walk one operand: an atom, or a whole group.
+priv fn operand(mut w: Walker, depth: u64) -> Option<MathExpr> {
+    while w.at < w.events.len() && (w.events[w.at] is .Space { .. } | .StateChange) { w.at += 1 }
+    match walk_one(mut w, depth)? {
+        .Node(e) => .Some(e)
+        // A slot filled by something with no shape is an empty box, not a
+        // failure: `x^{}` is legal LaTeX.
+        .Skip => .Some(empty())
+    }
+}
+
+/// A group whose `Begin` was just read: plain, fenced, or a grid.
+priv fn walk_begin(mut w: Walker, group: Group, depth: u64) -> Option<MathExpr> {
+    if group == .Grid { return walk_grid(mut w, depth) }
+    let inner = walk_group(mut w, depth)?
+    if w.at >= w.events.len() || w.events[w.at] != .End { return .None }
+    w.at += 1
+    match group {
+        .Fenced(delim) if delim != .None => .Some(.Matrix { rows: [[inner]], delim: delim })
+        _ => .Some(inner)
+    }
+}
+
+priv fn walk_grid(mut w: Walker, depth: u64) -> Option<MathExpr> {
+    let rows: Vec<Vec<MathExpr>> = []
+    let cells: Vec<MathExpr> = []
+    let cell: Vec<MathExpr> = []
+    while true {
+        if w.at >= w.events.len() { return .None }
+        match w.events[w.at] {
+            .End => {
+                w.at += 1
+                break
+            }
+            .Alignment => {
+                w.at += 1
+                cells.push(row(std.mem.take(mut cell)))
+            }
+            .NewLine => {
+                w.at += 1
+                cells.push(row(std.mem.take(mut cell)))
+                rows.push(std.mem.take(mut cells))
+            }
+            _ => {
+                match walk_one(mut w, depth)? {
+                    .Node(e) => cell.push(e)
+                    .Skip => {}
+                }
+            }
+        }
+    }
+    cells.push(row(move cell))
+    rows.push(move cells)
+    .Some(.Matrix { rows: rows, delim: .Bracket })
+}
+
+// The one-row rendering.
+
+/// The expression on one line of text.
+///
+/// This is a change of text, not layout: it takes no width. Inline math enters
+/// the display text already rendered, because that text is what wraps, selects
+/// and is searched.
+///
+/// Scripts take their Unicode forms (`x²`, `aᵢ`) where they have them, and fall
+/// back to `^` and `_` with parentheses where precedence needs them.
+pub fn inline_text(e: MathExpr) -> str {
+    let out = ""
+    push_inline(mut out, e)
+    out
+}
+
+priv fn push_inline(mut out: str, e: MathExpr) {
+    match e {
+        .Sym { text, class } => {
+            let spaced = (class == .BinaryOp || class == .Relation) && text.len() > 0
+            if spaced { out.push(" ") }
+            out.push(text)
+            if spaced { out.push(" ") }
+        }
+        .Row(parts) => {
+            let start = out.len()
+            for i in 0..parts.len() {
+                // A space the author asked for separates two things; at a
+                // row's edge it would only indent it.
+                let edge = i == 0 || i + 1 == parts.len()
+                if edge && is_space(parts[i]) { continue }
+                // A raised index right after a coefficient reads as its power
+                // (`2⁵√x`): the root stands apart.
+                if out.len() > start && has_raised_index(parts[i]) && !ends_open(out) { out.push(" ") }
+                push_inline(mut out, parts[i])
+            }
+        }
+        .Frac { num, den } => {
+            push_grouped(mut out, num)
+            out.push("/")
+            push_grouped(mut out, den)
+        }
+        .Sqrt { radicand, index } => {
+            if index is .Some(i) { out.push(indexed_sign(i)) } else { out.push("\u{221a}") }
+            push_grouped(mut out, radicand)
+        }
+        .Script { base, sub, sup, .. } => {
+            push_inline(mut out, base)
+            if sub is .Some(x) { push_script(mut out, x, SUBS, "_") }
+            if sup is .Some(x) { push_script(mut out, x, SUPERS, "^") }
+        }
+        .Matrix { rows, delim } => {
+            out.push(match delim { .None => "", .Paren => "(", .Bracket => "[", .Brace => "{" })
+            for r in 0..rows.len() {
+                if r > 0 { out.push("; ") }
+                for c in 0..rows[r].len() {
+                    if c > 0 { out.push(" ") }
+                    push_inline(mut out, rows[r][c])
+                }
+            }
+            out.push(match delim { .None => "", .Paren => ")", .Bracket => "]", .Brace => "}" })
+        }
+    }
+}
+
+priv fn is_space(e: MathExpr) -> bool {
+    match e {
+        .Sym { text, .. } => text == " "
+        _ => false
+    }
+}
+
+/// Is this a root whose index has no sign of its own?
+priv fn has_raised_index(e: MathExpr) -> bool {
+    match e {
+        .Sqrt { index: .Some(i), .. } => own_sign(i).is_none()
+        _ => false
+    }
+}
+
+/// Does `out` end in a space or an opening parenthesis?
+priv fn ends_open(out: str) -> bool {
+    let end = out.len()
+    let at = end - 1
+    while at > 0 && is_continuation(out.byte(at)) { at -= 1 }
+    out.byte(at) == '(' || space_len(out, at, end) > 0
+}
+
+/// An operand, in parentheses when flattening would change what it means.
+priv fn push_grouped(mut out: str, e: MathExpr) {
+    let text = inline_text(e)
+    let t = trimmed(text, 0, text.len())
+    let compound = e.is_compound()
+    if compound { out.push("(") }
+    out.push(text[t.pos..t.end])
+    if compound { out.push(")") }
+}
+
+priv fn push_script(mut out: str, e: MathExpr, forms: [u32; 14], mark: str) {
+    if unicode_script(e, forms) is .Some(raised) {
+        out.push(raised)
+        return
+    }
+    out.push(mark)
+    push_grouped(mut out, e)
+}
+
+/// The characters that have raised and lowered forms, and the forms.
+const PLAIN: [u8; 14] = b"0123456789+-ni"
+const SUPERS: [u32; 14] = [0x2070, 0xB9, 0xB2, 0xB3, 0x2074, 0x2075, 0x2076, 0x2077, 0x2078, 0x2079, 0x207A, 0x207B, 0x207F, 0x2071]
+const SUBS: [u32; 14] = [0x2080, 0x2081, 0x2082, 0x2083, 0x2084, 0x2085, 0x2086, 0x2087, 0x2088, 0x2089, 0x208A, 0x208B, 0x2099, 0x1D62]
+
+/// The raised or lowered form, if every character has one: half a script reads
+/// worse than `^(n + 1)`.
+priv fn unicode_script(e: MathExpr, forms: [u32; 14]) -> Option<str> {
+    match e {
+        .Sym { text, .. } => {
+            let t = trimmed(text, 0, text.len())
+            if t.pos == t.end { return .None }
+            let out = ""
+            for i in t.pos..t.end {
+                let found = false
+                for k in 0..14 {
+                    if PLAIN[k] == text.byte(i) {
+                        out.push_scalar(forms[k])
+                        found = true
+                    }
+                }
+                if !found { return .None }
+            }
+            .Some(out)
+        }
+        _ => .None
+    }
+}
+
+/// The radical for an inline root, index and all: `∛` and `∜` have signs of
+/// their own, any other simple index is raised (`ⁿ√`), and one of several terms
+/// is in parentheses.
+pub fn root_sign(index: Option<MathExpr>) -> str {
+    if index is .Some(i) { indexed_sign(i) } else { "\u{221a}" }
+}
+
+priv fn indexed_sign(index: MathExpr) -> str {
+    if own_sign(index) is .Some(sign) { return sign }
+    let out = ""
+    if unicode_script(index, SUPERS) is .Some(raised) { out.push(raised) } else { push_grouped(mut out, index) }
+    out.push("\u{221a}")
+    out
+}
+
+/// The sign for a second, third or fourth root.
+priv fn own_sign(index: MathExpr) -> Option<str> {
+    match index {
+        .Sym { text, .. } => {
+            let t = trimmed(text, 0, text.len())
+            if t.end - t.pos != 1 { return .None }
+            match text.byte(t.pos) {
+                '2' => .Some("\u{221a}")
+                '3' => .Some("\u{221b}")
+                '4' => .Some("\u{221c}")
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}

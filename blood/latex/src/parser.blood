@@ -1,0 +1,821 @@
+// The parser: a port of pulldown-latex 0.8.0's `parser.rs` and
+// `parser/primitives.rs`, for the part carrel reads. MIT, Copyright 2024
+// Charles Edward Gagnon: see LICENSE-pulldown-latex.
+//
+// The Rust gives events a renderer can set in type. These keep only what has
+// a shape in `MathExpr`: no fonts, colors, styles, delimiter sizes or column
+// alignments. What the Rust reads for those is still read, and still refused
+// where it is malformed.
+//
+// Macros are not here. `scan` refuses every formula that defines one before
+// it gets this far, along with `\char` and `\buildrel`.
+namespace latex
+
+/// Where an atom's text comes from.
+@derive(Copy, Eq, Show)
+priv enum Text {
+    Slice { from: u64, to: u64 }
+    One(u32)
+    Two(u32, u32)
+    Fixed(Word)
+}
+
+/// Text that is not in the formula.
+@derive(Copy, Eq, Show)
+priv enum Word { Space, Mod, LimInf, LimSup }
+
+/// What stands around a group.
+@derive(Copy, Eq, Show)
+priv enum Group { Plain, Fenced(MatrixDelim), Grid }
+
+/// Where a script goes.
+@derive(Copy, Eq, Show)
+priv enum Position { Right, AboveBelow, Movable }
+
+@derive(Copy, Eq, Show)
+priv enum Event {
+    Atom { text: Text, class: MathClass }
+    Begin(Group)
+    End
+    /// Each of these comes before its operands: numerator and denominator,
+    /// radicand, radicand and index, what is struck out.
+    Fraction, SquareRoot, Root, Negation
+    /// Then the base, the subscript and the superscript, those there are.
+    Script { sub: bool, sup: bool, position: Position }
+    /// `wide` is a word space, anything less is kerning.
+    Space { wide: bool }
+    StateChange
+    /// The end of a grid's cell, and of its row.
+    Alignment, NewLine
+    /// Rules above a grid's first row.
+    StartLines
+}
+
+/// Something on the parser's stack: an event to give, or text to read.
+@derive(Copy, Eq, Show)
+priv enum Step {
+    Give(Event)
+    Read(Piece)
+}
+
+/// Text to read, and how many `&` its row may have, inside a grid.
+@derive(Copy, Eq, Show)
+priv struct Piece { text: Cursor, cells: Option<Cells> = .None }
+
+@derive(Copy, Eq, Show)
+priv struct Cells { used: u64 = 0, most: u64 }
+
+/// As many `&` as anyone likes.
+const ANY: u64 = 65535
+
+/// How many commands may wait on one another here. `scan` refuses chains far
+/// shorter; this is so that the stack does not rest on the scan being right.
+const MAX_WAITING: u64 = 256
+
+/// How many bytes the text of the atoms may come to. A command that takes a
+/// text and is given a bare character takes the rest of its group with it, as
+/// the Rust does, so a run of them is quadratic in the formula.
+const MAX_TEXT: u64 = 134_217_728
+
+/// One atom being read.
+priv struct Reader {
+    s: view str,
+    at: Cursor,
+    cells: Option<Cells>,
+    out: Vec<Step>,
+    waiting: u64 = 0,
+    allow_modifiers: bool = false,
+    position: Position = .Right,
+    skip_scripts: bool = false,
+    in_argument: bool = false,
+}
+
+/// Every event of `s`, in order, or a failure if any of it does not parse.
+priv fn events(s: str) -> Vec<Event> fails { Bad } {
+    let given: Vec<Event> = []
+    let stack: Vec<Step> = [.Read(Piece { text: Cursor { pos: 0, end: s.len() } })]
+    let text: u64 = 0
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        match stack[top] {
+            .Give(event) => {
+                stack.truncate(top)
+                if event is .Atom { text: .Slice { from, to }, .. } {
+                    text += to - from
+                    if text > MAX_TEXT { fail Bad {} }
+                }
+                given.push(event)
+            }
+            .Read(piece) => {
+                if skip_space(s, piece.text.pos, piece.text.end) >= piece.text.end {
+                    stack.truncate(top)
+                    continue
+                }
+                let r = Reader { s: s, at: piece.text, cells: piece.cells, out: [] }
+                let scripts = read_atom(mut r)?
+                stack[top] = .Read(Piece { text: r.at, cells: r.cells })
+                push_atom(mut stack, r.out, scripts)
+            }
+        }
+    }
+    given
+}
+
+/// The scripts an atom was found to have, by where in the reader's output
+/// they start.
+@derive(Copy)
+priv struct Scripts { first: u64, second: u64, sub_first: bool, position: Position }
+
+/// Stack an atom so that it comes off as the script event, the base, the
+/// subscript and the superscript, whichever of the two was written first.
+priv fn push_atom(mut stack: Vec<Step>, out: [Step], scripts: Option<Scripts>) {
+    let .Some(x) = scripts else {
+        push_reversed(mut stack, out)
+        return
+    }
+    let two = x.second < out.len()
+    if two && !x.sub_first {
+        push_reversed(mut stack, out[x.first..x.second])
+        push_reversed(mut stack, out[x.second..])
+    } else {
+        push_reversed(mut stack, out[x.first..])
+    }
+    push_reversed(mut stack, out[..x.first])
+    stack.push(.Give(.Script { sub: two || x.sub_first, sup: two || !x.sub_first, position: x.position }))
+}
+
+priv fn push_reversed(mut stack: Vec<Step>, steps: [Step]) {
+    for i in 0..steps.len() { stack.push(steps[steps.len() - 1 - i]) }
+}
+
+/// Read one token with its arguments, then the scripts on it.
+priv fn read_atom(mut r: Reader) -> Option<Scripts> fails { Bad } {
+    if !has_token(r.s, r.at) {
+        r.at.pos = r.at.end
+        return .None
+    }
+    let t = token(r.s, mut r.at)?
+    read_token(mut r, t)?
+    if r.skip_scripts { return .None }
+    if r.allow_modifiers {
+        if limit_modifiers(r.s, mut r.at) is .Some(limits) {
+            r.position = if limits { .AboveBelow } else { .Right }
+        }
+    }
+    r.at.pos = skip_space(r.s, r.at.pos, r.at.end)
+    let sub_first = next_is(r, '_')
+    if !sub_first && !next_is(r, '^') { return .None }
+    r.at.pos += 1
+    let first = r.out.len()
+    read_argument(mut r)?
+    let second = r.out.len()
+    if next_is(r, if sub_first { '^' } else { '_' }) {
+        r.at.pos += 1
+        read_argument(mut r)?
+    }
+    // A third script, or the same one twice.
+    if next_is(r, '_') || next_is(r, '^') { fail Bad {} }
+    .Some(Scripts { first: first, second: second, sub_first: sub_first, position: r.position })
+}
+
+priv fn next_is(r: Reader, b: u8) -> bool { r.at.pos < r.at.end && r.s.byte(r.at.pos) == b }
+
+priv fn read_token(mut r: Reader, t: Token) fails { Bad } {
+    if r.waiting >= MAX_WAITING { fail Bad {} }
+    r.waiting += 1
+    match t {
+        .Word { from, to } => read_word(mut r, from, to)?
+        .Char { c, from, to } => read_char(mut r, c, from, to)?
+    }
+    r.waiting -= 1
+}
+
+/// Read the next argument and what is in it.
+priv fn read_argument(mut r: Reader) fails { Bad } {
+    let a = argument(r.s, mut r.at)?
+    put_argument(mut r, a)?
+}
+
+priv fn put_argument(mut r: Reader, a: Argument) fails { Bad } {
+    match a {
+        .One(t) => {
+            r.in_argument = true
+            read_token(mut r, t)?
+        }
+        .Group(inner) => put_group(mut r, .Plain, inner, .None)
+    }
+}
+
+priv fn put(mut r: Reader, event: Event) { r.out.push(.Give(event)) }
+
+priv fn put_group(mut r: Reader, group: Group, inner: Cursor, cells: Option<Cells>) {
+    put(mut r, .Begin(group))
+    r.out.push(.Read(Piece { text: inner, cells: cells }))
+    put(mut r, .End)
+}
+
+priv fn put_char(mut r: Reader, c: u32, class: MathClass) {
+    put(mut r, .Atom { text: .One(c), class: class })
+}
+
+priv fn put_word(mut r: Reader, word: Word) {
+    put(mut r, .Atom { text: .Fixed(word), class: .Ordinary })
+}
+
+priv fn put_slice(mut r: Reader, from: u64, to: u64, class: MathClass) {
+    put(mut r, .Atom { text: .Slice { from: from, to: to }, class: class })
+}
+
+priv fn read_char(mut r: Reader, c: u32, from: u64, to: u64) fails { Bad } {
+    if c >= '0' && c <= '9' {
+        // A bare argument is one digit; anywhere else a number is read whole.
+        let end = from + 1
+        if !r.in_argument {
+            while end < to && in_number(r.s.byte(end)) { end += 1 }
+            let last = r.s.byte(end - 1)
+            if last == '.' || last == ',' { end -= 1 }
+        }
+        r.at = Cursor { pos: end, end: to }
+        put_slice(mut r, from, end, .Number)
+        return
+    }
+    if c == '_' || c == '^' {
+        // A script on nothing: an empty base, and the script is still to read.
+        if r.in_argument { fail Bad {} }
+        put(mut r, .Begin(.Plain))
+        put(mut r, .End)
+        r.at = Cursor { pos: from, end: to }
+        return
+    }
+    if c == '&' {
+        let .Some(cells) = r.cells else { fail Bad {} }
+        if r.in_argument || cells.used >= cells.most { fail Bad {} }
+        r.cells = .Some(Cells { used: cells.used + 1, most: cells.most })
+        put(mut r, .Alignment)
+        return
+    }
+    if c == '{' {
+        let inner = group_content(r.s, mut r.at, "{", "}")?
+        put_group(mut r, .Plain, inner, .None)
+        return
+    }
+    if c == '$' || c == '#' || c == '}' { fail Bad {} }
+    if c == '~' {
+        put_word(mut r, .Space)
+    } else if c == '.' || c == ',' || c == ';' {
+        put_char(mut r, c, .Punct)
+    } else if c == '\'' {
+        put_char(mut r, 0x2032, .Ordinary)
+    } else if c == '-' {
+        put_char(mut r, 0x2212, .BinaryOp)
+    } else if c == '*' {
+        put_char(mut r, 0x2217, .BinaryOp)
+    } else {
+        put_char(mut r, c, class_of(c))
+    }
+}
+
+priv fn in_number(b: u8) -> bool { std.text.is_ascii_digit(b) || b == '.' || b == ',' }
+
+priv fn class_of(c: u32) -> MathClass {
+    if in_runs(BINARY, c) { return .BinaryOp }
+    if in_runs(RELATION, c) { return .Relation }
+    if in_runs(BRACKETS, c) { .Fence } else { .Ordinary }
+}
+
+/// Read a control sequence: `s[from..to]`, without its backslash.
+priv fn read_word(mut r: Reader, from: u64, to: u64) fails { Bad } {
+    if find_symbol(r.s[from..to]) is .Some(x) {
+        read_symbol(mut r, x, from, to)?
+        return
+    }
+    match r.s[from..to] {
+        "," | "thinspace" | ">" | ":" | "medspace" | ";" | "thickspace" | "enspace"
+        | "!" | "negthinspace" | "negmedspace" | "negthickspace" | "mathstrut" | "strut" => put(mut r, .Space { wide: false })
+        "quad" | "qquad" => put(mut r, .Space { wide: true })
+        "~" | "nobreakspace" => put_word(mut r, .Space)
+        "#" | "%" | "&" | "$" | "_" => put_char(mut r, r.s.byte(from).to_u32(), .Ordinary)
+        "kern" => {
+            let d = length(r.s, mut r.at, false)?
+            put_space(mut r, d.0)
+        }
+        "hskip" => {
+            let d = length(r.s, mut r.at, true)?
+            put_space(mut r, d.0)
+        }
+        "mkern" | "mskip" => {
+            let d = length(r.s, mut r.at, r.s.byte(from + 1) == 's')?
+            if !d.1 { fail Bad {} }
+            put_space(mut r, d.0)
+        }
+        "hspace" => {
+            let inner = group_only(mut r)?
+            let d = glue(r.s, mut inner)?
+            put_space(mut r, d.0)
+        }
+        "Space" => {
+            let inner = group_only(mut r)?
+            let width = dimension(r.s, mut inner)?
+            for _ in 0..2 {
+                inner = group_only(mut r)?
+                dimension(r.s, mut inner)?
+            }
+            put_space(mut r, width)
+        }
+
+        "dots" => {
+            let i = skip_space(r.s, r.at.pos, r.at.end)
+            let low = i < r.at.end && (r.s.byte(i) == '.' || r.s.byte(i) == ',')
+            put_char(mut r, if low { 0x2026 } else { 0x22EF }, .Ordinary)
+        }
+        "bmod" => put_word(mut r, .Mod)
+        "pmod" => {
+            let a = argument(r.s, mut r.at)?
+            put(mut r, .Space { wide: true })
+            put(mut r, .Begin(.Plain))
+            put_char(mut r, '(', .Fence)
+            put_word(mut r, .Mod)
+            put_argument(mut r, a)?
+            put(mut r, .End)
+            put_char(mut r, ')', .Fence)
+        }
+        "liminf" => {
+            take_limits(mut r, .Movable)
+            put_word(mut r, .LimInf)
+        }
+        "limsup" => {
+            take_limits(mut r, .Movable)
+            put_word(mut r, .LimSup)
+        }
+        "smallint" => {
+            r.allow_modifiers = true
+            put_char(mut r, 0x222B, .LargeOp)
+        }
+        "operatorname" => {
+            r.allow_modifiers = true
+            let text = text_argument(mut r)?
+            put_slice(mut r, text.pos, text.end, .Ordinary)
+        }
+        "mathord" | "mathinner" => read_class(mut r, .Ordinary)?
+        "mathop" => {
+            take_limits(mut r, .Movable)
+            read_class(mut r, .LargeOp)?
+        }
+        "mathbin" => read_class(mut r, .BinaryOp)?
+        "mathrel" => read_class(mut r, .Relation)?
+        "mathopen" | "mathclose" => read_class(mut r, .Fence)?
+        "mathpunct" => read_class(mut r, .Punct)?
+        "text" => put_text(mut r)?
+        "textrm" | "textbf" | "textit" | "textsf" | "texttt" => {
+            let text = text_argument(mut r)?
+            put(mut r, .Begin(.Plain))
+            put(mut r, .StateChange)
+            put(mut r, text_atom(r.s, text))
+            put(mut r, .End)
+        }
+
+        "color" => {
+            read_color(mut r)?
+            r.skip_scripts = true
+            put(mut r, .StateChange)
+        }
+        "textcolor" => {
+            read_color(mut r)?
+            let a = argument(r.s, mut r.at)?
+            put(mut r, .Begin(.Plain))
+            put(mut r, .StateChange)
+            put_argument(mut r, a)?
+            put(mut r, .End)
+        }
+        "colorbox" => {
+            read_color(mut r)?
+            put(mut r, .Begin(.Plain))
+            put(mut r, .StateChange)
+            put_text(mut r)?
+            put(mut r, .End)
+        }
+        "fcolorbox" => {
+            read_color(mut r)?
+            read_color(mut r)?
+            put(mut r, .Begin(.Plain))
+            put(mut r, .StateChange)
+            put(mut r, .StateChange)
+            put_text(mut r)?
+            put(mut r, .End)
+        }
+
+        "left" => {
+            let open = fence(mut r)?
+            let inner = group_content(r.s, mut r.at, "\\left", "\\right")?
+            fence(mut r)?
+            put_group(mut r, fenced(open), inner, .None)
+        }
+        "middle" => {
+            let d = delimiter(r.s, mut r.at)?
+            put_char(mut r, d, .Fence)
+        }
+
+        "xleftarrow" | "xrightarrow" => {
+            let below = optional(r.s, mut r.at)
+            let above = argument(r.s, mut r.at)?
+            put(mut r, .Script { sub: below.is_some(), sup: true, position: .AboveBelow })
+            put_char(mut r, if r.s.byte(from + 1) == 'l' { 0x2190 } else { 0x2192 }, .Relation)
+            if below is .Some(inner) { put_group(mut r, .Plain, inner, .None) }
+            put_argument(mut r, above)?
+        }
+        "frac" => read_fraction(mut r, .None, false)?
+        "cfrac" | "dfrac" | "tfrac" => read_fraction(mut r, .None, true)?
+        "binom" => read_fraction(mut r, .Some(.Fenced(.Paren)), false)?
+        "dbinom" | "tbinom" => read_fraction(mut r, .Some(.Fenced(.Paren)), true)?
+        "genfrac" => read_genfrac(mut r)?
+        "overset" | "stackrel" => read_stack(mut r, true)?
+        "underset" => read_stack(mut r, false)?
+        "substack" => {
+            let inner = braced(r.s, mut r.at)?
+            put_group(mut r, .Plain, inner, .Some(Cells { most: 0 }))
+        }
+        "sideset" => {
+            argument(r.s, mut r.at)?
+            argument(r.s, mut r.at)?
+            read_argument(mut r)?
+        }
+        "sqrt" => {
+            if optional(r.s, mut r.at) is .Some(index) {
+                put(mut r, .Root)
+                read_argument(mut r)?
+                r.out.push(.Read(Piece { text: index }))
+            } else {
+                put(mut r, .SquareRoot)
+                read_argument(mut r)?
+            }
+        }
+        "surd" => {
+            put(mut r, .SquareRoot)
+            put(mut r, .Space { wide: false })
+        }
+        "not" | "cancel" => {
+            put(mut r, .Negation)
+            read_argument(mut r)?
+        }
+        "relax" => { if r.in_argument { fail Bad {} } }
+
+        "begingroup" => {
+            let inner = group_content(r.s, mut r.at, "\\begin", "\\end")?
+            put_group(mut r, .Plain, inner, .None)
+        }
+        "begin" => read_environment(mut r)?
+        "\\" | "cr" => {
+            let .Some(cells) = r.cells else { fail Bad {} }
+            if r.in_argument { fail Bad {} }
+            r.cells = .Some(Cells { most: cells.most })
+            if optional(r.s, mut r.at) is .Some(space) {
+                let inner = space
+                dimension(r.s, mut inner)?
+            }
+            horizontal_lines(r.s, mut r.at)
+            put(mut r, .NewLine)
+        }
+
+        // Out of place, or refused by `scan` before it could be read.
+        "right" | "end" | "endgroup" | "char" | "buildrel" | "def" | "let" | "futurelet"
+        | "newcommand" | "renewcommand" | "providecommand" => fail Bad {}
+        _ => {
+            // `\ ` and a backslash before any other space.
+            if skip_space(r.s, from, to) < to { fail Bad {} }
+            put_word(mut r, .Space)
+        }
+    }
+}
+
+priv fn read_symbol(mut r: Reader, x: Symbol, from: u64, to: u64) fails { Bad } {
+    let Symbol { act, a, b } = x
+    match act {
+        .Ordinary => put_char(mut r, a, .Ordinary)
+        .Binary => put_char(mut r, a, .BinaryOp)
+        .Relation => put(mut r, .Atom { text: if b == 0 { .One(a) } else { .Two(a, b) }, class: .Relation })
+        .Fence => put_char(mut r, a, .Fence)
+        .Op | .MovableOp => {
+            take_limits(mut r, if act == .Op { .Right } else { .Movable })
+            put_char(mut r, a, .LargeOp)
+        }
+        .Function => put_slice(mut r, from, to, .Ordinary)
+        .MovableFunction => {
+            take_limits(mut r, .Movable)
+            put_slice(mut r, from, to, .Ordinary)
+        }
+        .Accent | .AccentLimits | .Under | .UnderLimits => {
+            let over = act == .Accent || act == .AccentLimits
+            if act == .AccentLimits || act == .UnderLimits { r.position = .AboveBelow }
+            let inner = argument(r.s, mut r.at)?
+            put(mut r, .Script { sub: !over, sup: over, position: .AboveBelow })
+            put_argument(mut r, inner)?
+            put_char(mut r, a, .Ordinary)
+        }
+        .StateChange => {
+            r.skip_scripts = true
+            put(mut r, .StateChange)
+        }
+        .FontGroup => {
+            let inner = argument(r.s, mut r.at)?
+            put(mut r, .Begin(.Plain))
+            put(mut r, .StateChange)
+            // Unlike any other argument, a bare one is read as if it stood
+            // alone: `\mathrm 12` takes the whole number.
+            match inner {
+                .One(t) => read_token(mut r, t)?
+                .Group(text) => r.out.push(.Read(Piece { text: text }))
+            }
+            put(mut r, .End)
+        }
+        .SizedDelimiter => {
+            let d = delimiter(r.s, mut r.at)?
+            put_char(mut r, d, .Fence)
+        }
+    }
+}
+
+/// `\limits` may follow, and scripts go at `position` if it does not.
+priv fn take_limits(mut r: Reader, position: Position) {
+    r.allow_modifiers = true
+    r.position = position
+}
+
+/// An argument that has to be a group.
+priv fn group_only(mut r: Reader) -> Cursor fails { Bad } {
+    match argument(r.s, mut r.at)? {
+        .Group(inner) => inner
+        .One(_) => fail Bad {}
+    }
+}
+
+priv fn read_color(mut r: Reader) fails { Bad } {
+    let name = group_only(mut r)?
+    if !is_color(r.s, name) { fail Bad {} }
+}
+
+priv fn put_space(mut r: Reader, width: Dimension) {
+    put(mut r, .Space { wide: ems(width) >= 0.9 })
+}
+
+/// A width in ems, near enough to tell a word space from kerning: `\kern1pt`
+/// and `\mkern1mu` are a hair, and by their bare number read as a `\quad`.
+priv fn ems(w: Dimension) -> f32 {
+    match w.unit {
+        .Em => w.value
+        .Mu => w.value / 18.0
+        .Ex => w.value / 2.0
+        .Pt | .Bp | .Dd => w.value / 10.0
+        .Pc | .Cc => w.value * 1.2
+        .In => w.value * 7.2
+        .Cm => w.value * 2.8
+        .Mm => w.value * 0.28
+        .Sp => 0.0
+    }
+}
+
+/// The text of `\text` and its like. Given a bare character the Rust takes
+/// everything from there to the end of the group, and then reads on from
+/// after the character, so the rest is shown twice; so does this.
+priv fn text_argument(mut r: Reader) -> Cursor fails { Bad } {
+    match argument(r.s, mut r.at)? {
+        .Group(inner) => inner
+        .One(.Char { from, to, .. }) => Cursor { pos: from, end: to }
+        .One(_) => fail Bad {}
+    }
+}
+
+priv fn put_text(mut r: Reader) fails { Bad } {
+    let text = text_argument(mut r)?
+    put(mut r, text_atom(r.s, text))
+}
+
+/// Text that is `&nbsp;` is the parser's own word for a space.
+priv fn text_atom(s: str, text: Cursor) -> Event {
+    let space = text.end - text.pos == 6 && s.matches_at(text.pos, "&nbsp;")
+    let from: Text = if space { .Fixed(.Space) } else { .Slice { from: text.pos, to: text.end } }
+    .Atom { text: from, class: .Ordinary }
+}
+
+/// `\mathbin` and its like: one character is given the class, and anything
+/// longer keeps the classes it has.
+priv fn read_class(mut r: Reader, class: MathClass) fails { Bad } {
+    let a = argument(r.s, mut r.at)?
+    match a {
+        .One(.Char { c, .. }) => {
+            put_char(mut r, c, class)
+            return
+        }
+        .Group(inner) => {
+            let t = trimmed(r.s, inner.pos, inner.end)
+            if t.pos < t.end {
+                let d = std.text.decode_char(r.s, t.pos)
+                if t.pos + d.len == t.end {
+                    put_char(mut r, d.c, class)
+                    return
+                }
+            }
+            if class == .LargeOp {
+                put_slice(mut r, inner.pos, inner.end, .Ordinary)
+                return
+            }
+        }
+        .One(_) => {}
+    }
+    put(mut r, .Begin(.Plain))
+    put_argument(mut r, a)?
+    put(mut r, .End)
+}
+
+/// The delimiter after `\left` or `\right`: `.` is none.
+priv fn fence(mut r: Reader) -> Option<u32> fails { Bad } {
+    if next_is(r, '.') {
+        r.at.pos += 1
+        return .None
+    }
+    .Some(delimiter(r.s, mut r.at)?)
+}
+
+/// The group a left delimiter opens.
+priv fn fenced(open: Option<u32>) -> Group {
+    .Fenced(match open {
+        .Some('[') => .Bracket
+        .Some('{') => .Brace
+        .Some('(') => .Paren
+        _ => .None
+    })
+}
+
+/// `around` is the group a fraction with delimiters stands in; one with a
+/// style of its own stands in a plain one.
+priv fn read_fraction(mut r: Reader, around: Option<Group>, styled: bool) fails { Bad } {
+    let grouped = styled || around.is_some()
+    if grouped { put(mut r, .Begin(around ?? .Plain)) }
+    if styled { put(mut r, .StateChange) }
+    put(mut r, .Fraction)
+    read_argument(mut r)?
+    read_argument(mut r)?
+    if grouped { put(mut r, .End) }
+}
+
+priv fn read_genfrac(mut r: Reader) fails { Bad } {
+    let left = maybe_delimiter(mut r)?
+    let right = maybe_delimiter(mut r)?
+    let bar = group_only(mut r)?
+    if bar.pos < bar.end {
+        dimension(r.s, mut bar)?
+        if bar.pos < bar.end { fail Bad {} }
+    }
+    let styled = true
+    let digit = match argument(r.s, mut r.at)? {
+        .One(.Char { c, .. }) => c
+        .One(_) => fail Bad {}
+        .Group(inner) => {
+            if inner.pos == inner.end {
+                styled = false
+                '0'
+            } else if inner.end - inner.pos == 1 {
+                r.s.byte(inner.pos).to_u32()
+            } else {
+                fail Bad {}
+            }
+        }
+    }
+    if digit < '0' || digit > '3' { fail Bad {} }
+    let around: Option<Group> = if left.is_some() || right.is_some() { .Some(fenced(left)) } else { .None }
+    read_fraction(mut r, around, styled)?
+}
+
+/// A delimiter, or an empty group for none.
+priv fn maybe_delimiter(mut r: Reader) -> Option<u32> fails { Bad } {
+    match argument(r.s, mut r.at)? {
+        .One(t) => {
+            let d = token_delimiter(r.s, t)
+            if d.is_none() { fail Bad {} }
+            d
+        }
+        .Group(inner) => {
+            if inner.pos < inner.end { fail Bad {} }
+            .None
+        }
+    }
+}
+
+/// `\overset` and `\underset`: the script is written first and given last.
+priv fn read_stack(mut r: Reader, over: bool) fails { Bad } {
+    put(mut r, .Script { sub: !over, sup: over, position: .AboveBelow })
+    let start = r.out.len()
+    read_argument(mut r)?
+    let script = r.out.slice(start, r.out.len())
+    r.out.truncate(start)
+    read_argument(mut r)?
+    r.out.append_copy(script)
+}
+
+/// What an environment is, by name.
+@derive(Copy)
+priv struct Environment {
+    group: Group = .Plain,
+    /// How many `&` a row may have.
+    most: u64 = 0,
+    /// The delimiters round a matrix are a group of their own.
+    wrap: Option<MatrixDelim> = .None,
+    styled: bool = false,
+    reads: Extra = .Nothing,
+}
+
+/// What stands between an environment's name and its content.
+@derive(Copy, Eq)
+priv enum Extra { Nothing, Columns, Alignment, Pairs, Position }
+
+priv fn environment(name: str) -> Option<Environment> {
+    let grid = Environment { group: .Grid, most: ANY }
+    .Some(match name {
+        "array" => Environment { reads: .Columns, ..grid }
+        "darray" => Environment { reads: .Columns, styled: true, ..grid }
+        "matrix" => grid
+        "matrix*" => Environment { reads: .Alignment, ..grid }
+        "smallmatrix" => Environment { styled: true, ..grid }
+        "pmatrix" => Environment { wrap: .Some(.Paren), ..grid }
+        "pmatrix*" => Environment { wrap: .Some(.Paren), reads: .Alignment, ..grid }
+        "bmatrix" => Environment { wrap: .Some(.Bracket), ..grid }
+        "bmatrix*" => Environment { wrap: .Some(.Bracket), reads: .Alignment, ..grid }
+        "Bmatrix" => Environment { wrap: .Some(.Brace), ..grid }
+        "Bmatrix*" => Environment { wrap: .Some(.Brace), reads: .Alignment, ..grid }
+        "vmatrix" | "Vmatrix" => Environment { wrap: .Some(.None), ..grid }
+        "vmatrix*" | "Vmatrix*" => Environment { wrap: .Some(.None), reads: .Alignment, ..grid }
+        "cases" | "rcases" => Environment { group: .Grid, most: 1 }
+        "dcases" | "drcases" => Environment { group: .Grid, most: 1, styled: true }
+        "align" | "align*" | "aligned" => Environment { most: ANY }
+        "equation" | "equation*" | "gather" | "gather*" | "gathered" | "multline" => Environment {}
+        "split" => Environment { most: 1 }
+        "alignat" | "alignat*" | "alignedat" => Environment { reads: .Pairs }
+        "subarray" => Environment { reads: .Position }
+        _ => return .None
+    })
+}
+
+priv fn read_environment(mut r: Reader) fails { Bad } {
+    let name = group_only(mut r)?
+    let .Some(env) = environment(r.s[name.pos..name.end]) else { fail Bad {} }
+    let most = read_extra(mut r, env)?
+    let lines = horizontal_lines(r.s, mut r.at)
+    let open = "\\begin{${r.s[name.pos..name.end]}}"
+    let close = "\\end{${r.s[name.pos..name.end]}}"
+    let inner = group_content(r.s, mut r.at, open, close)?
+    if env.wrap is .Some(delim) { put(mut r, .Begin(.Fenced(delim))) }
+    put(mut r, .Begin(env.group))
+    if env.styled { put(mut r, .StateChange) }
+    if lines { put(mut r, .StartLines) }
+    r.out.push(.Read(Piece { text: inner, cells: .Some(Cells { most: most }) }))
+    put(mut r, .End)
+    if env.wrap.is_some() { put(mut r, .End) }
+}
+
+/// Read what stands before an environment's content, and answer how many `&`
+/// a row may have.
+priv fn read_extra(mut r: Reader, env: Environment) -> u64 fails { Bad } {
+    match env.reads {
+        .Nothing => env.most
+        .Columns => {
+            let list = group_only(mut r)?
+            columns(r.s, list)?
+        }
+        .Alignment => {
+            if optional(r.s, mut r.at) is .Some(side) { one_of_lcr(r.s, side)? }
+            env.most
+        }
+        .Pairs => {
+            let pairs = group_only(mut r)?
+            let cells = integer_u16(r.s, pairs)? * 2 % 65536
+            if cells == 0 { 0 } else { cells - 1 }
+        }
+        .Position => {
+            let side = group_only(mut r)?
+            one_of_lcr(r.s, side)?
+            env.most
+        }
+    }
+}
+
+priv fn one_of_lcr(s: str, c: Cursor) fails { Bad } {
+    if c.end - c.pos != 1 { fail Bad {} }
+    let b = s.byte(c.pos)
+    if b != 'l' && b != 'c' && b != 'r' { fail Bad {} }
+}
+
+/// How many `&` an array's column list allows in a row. The Rust counts
+/// columns in sixteen bits.
+priv fn columns(s: str, c: Cursor) -> u64 fails { Bad } {
+    let count: u64 = 0
+    for i in c.pos..c.end {
+        let b = s.byte(i)
+        if b == 'l' || b == 'c' || b == 'r' {
+            count += 1
+        } else if b != '|' && b != ':' {
+            fail Bad {}
+        }
+    }
+    if count == 0 { fail Bad {} }
+    let kept = count % 65536
+    if kept == 0 { 0 } else { kept - 1 }
+}
