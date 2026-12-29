@@ -1,0 +1,126 @@
+/// What the home page, the drawer and the stage say and draw, without a window.
+namespace carrel_gtk
+
+priv fn view(move shelf: Shelf) -> View {
+    View { shelf, root: .Some(std.bytes.of_str("/home/me/notes")), empty: false, overview: .None, visits: [], fresh: [], start: .None, places: [], now: 1000 }
+}
+priv fn home() -> Option<Vec<u8>> { .Some(std.bytes.of_str("/home/me")) }
+
+test "an empty page says what to do" {
+    assert invitation(view(.None), home()).starts_with("Choose a folder, and every Markdown document in it")
+    assert invitation(view(.Gone { why: "it isn’t there any more" }), home())
+        == "~/notes can’t be opened: it isn’t there any more. Choose another folder, or put it back and it will return by itself."
+    assert invitation(view(.Looking), home()).is_empty() && invitation(view(.Ready), home()).is_empty()
+    let bare = view(.Ready)
+    bare.empty = true
+    assert invitation(bare, home()) == "There is no Markdown in this folder yet. Anything written here will appear by itself."
+}
+
+test "the line under the greeting names the folder" {
+    assert standfirst(view(.Looking), home()) == "Looking through ~/notes…"
+    assert standfirst(view(.Ready), home()) == "A quiet place to read your Markdown."
+    assert standfirst(view(.None), .None) == "A quiet place to read your Markdown."
+}
+
+test "the big card says how a document was left" {
+    let v = Visit { path: std.bytes.of_str("/home/me/notes/plan.md"), at: 990, permille: .Some(400), words: .Some(1000) }
+    let (foot, head, button) = words_for(v, 1000, home())
+    assert foot == "40% · 3 min left · plan.md in notes · just now" && head == "Pick up where you left off" && button == "Keep reading"
+    v.permille = .Some(990)
+    assert words_for(v, 1000, home()).1 == "You finished" && words_for(v, 1000, home()).2 == "Read again"
+    v.permille = .None
+    assert words_for(v, 1000, home()) == ("plan.md in notes · just now", "Last opened", "Open again")
+}
+
+test "a row says how far it was read" {
+    assert far_of(5) == "" && far_of(10) == "1%" && far_of(979) == "97%" && far_of(980) == "read"
+}
+
+test "the drawer says why it has no rows" {
+    assert said_for(.None, true, "", 0) == "Looking for documents…" && said_for(.None, false, "x", 0) == ""
+    let doc = Found { path: std.bytes.of_str("/n/a.md"), modified: carrel_state.scan.EPOCH, bytes: 1 }
+    let lib: Option<Library> = .Some(Library.new(std.bytes.of_str("/n"), [doc], .None))
+    assert said_for(lib, false, " zz ", 0) == "Nothing here is called “zz”. Esc clears the filter."
+    assert said_for(lib, false, "a", 1) == "" && said_for(lib, false, " ", 0) == ""
+}
+
+test "the folder in use is not among the others" {
+    let a = std.bytes.of_str("/a")
+    let b = std.bytes.of_str("/b")
+    let both: Vec<Vec<u8>> = [a.clone(), b.clone()]
+    assert others_than(both, .Some(a.clone())) == [b.clone()] && others_than(both, .None).len() == 2
+}
+
+test "a book is as big as its share, with room for its title" {
+    assert book_size("notes", 100, 100) == (56, 176) && book_size("a long title", 0, 100) == (30, 158)
+    let (small, _) = book_size("notes", 4, 100)
+    assert small == 35
+}
+
+priv fn area() -> gtk.Rect { gtk.Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 } }
+priv fn card() -> gtk.Rect { gtk.Rect { x: 100.0, y: 50.0, w: 200.0, h: 100.0 } }
+priv fn opened_or_closed(all: [gtk.Layer]) -> i32 {
+    let deep: i32 = 0
+    for l in all {
+        match l {
+            .Clip { .. } => { deep += 1 }
+            .Fade { .. } => { deep += 1 }
+            .Hole { .. } => { deep += 1 }
+            .End => { deep -= 1 }
+            _ => {}
+        }
+    }
+    deep
+}
+priv fn picture_at(all: [gtk.Layer], which: u32) -> Option<gtk.Rect> {
+    for l in all { if l is .Picture { n, at, .. } && n == which { return .Some(at) } }
+    .None
+}
+priv fn fade_of(all: [gtk.Layer]) -> f64 {
+    for l in all { if l is .Fade { opacity } { return opacity } }
+    -1.0
+}
+
+test "what plays is drawn whole at every moment, over the window itself" {
+    let inks = page_inks(false)
+    let acts: [Act] = [
+        .Open { area: area(), from: card(), inks }, .Close { area: area(), to: card(), inks },
+        .Turn { area: area(), turn: .Onward }, .Light { x: 10.0, y: 10.0 },
+    ]
+    for act in acts {
+        for i in 0..11 {
+            let t = i.to_f64() / 10.0
+            let all = layers(.Some(act), t, 1.0 - t, 800.0, 600.0)
+            assert opened_or_closed(all) == 0
+            assert all[0] is .Child { n: 0 }
+        }
+    }
+    assert layers(.None, 0.0, 1.0, 800.0, 600.0).len() == 1
+}
+
+test "a card grows into its page and a page goes back to its card" {
+    let inks = page_inks(true)
+    let open = Act.Open { area: area(), from: card(), inks }
+    assert picture_at(layers(.Some(open), 0.0, 1.0, 800.0, 600.0), 1) == .Some(card())
+    // Its face has gone before it fills the page.
+    assert picture_at(layers(.Some(open), 1.0, 1.0, 800.0, 600.0), 1).is_none()
+    let close = Act.Close { area: area(), to: card(), inks }
+    assert picture_at(layers(.Some(close), 0.0, 1.0, 800.0, 600.0), 0) == .Some(area())
+    assert picture_at(layers(.Some(close), 1.0, 1.0, 800.0, 600.0), 0) == .Some(card())
+    assert fade_of(layers(.Some(close), 0.5, 1.0, 800.0, 600.0)) == 1.0 && fade_of(layers(.Some(close), 1.0, 1.0, 800.0, 600.0)) < 0.001
+}
+
+test "a page leaves the way it is going, and stays when it is the same" {
+    for turn in [Turn.Onward, Turn.Back, Turn.Stay] {
+        let x: f32 = match turn { .Onward => -18.0, .Back => 18.0, .Stay => 0.0 }
+        let at = gtk.Rect { x, y: 0.0, w: 800.0, h: 600.0 }
+        assert picture_at(layers(.Some(.Turn { area: area(), turn }), 0.0, 0.5, 800.0, 600.0), 0) == .Some(at)
+    }
+}
+
+test "the light reaches the farthest corner" {
+    let all = layers(.Some(.Light { x: 700.0, y: 500.0 }), 1.0, 1.0, 800.0, 600.0)
+    let r: f32 = 0.0
+    for l in all { if l is .Hole { r: found, .. } { r = found } }
+    assert r.to_f64() > std.f64.sqrt(700.0 * 700.0 + 500.0 * 500.0)
+}

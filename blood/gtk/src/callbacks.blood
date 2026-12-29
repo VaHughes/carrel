@@ -145,3 +145,23 @@ pub fn on_pasted(clipboard: Option<Obj>, result: Obj, data: u64) {
         once(data, .Pasted { text: if text.is_some() { .Some(given(text)) } else { .None } })
     }
 }
+
+/// A list view's row was chosen.
+@c_fn("blood_gtk_picked")
+pub fn on_picked(_list: Obj, at: u32, data: u64) { post(data, .Row { at: at.to_i32() }) }
+
+/// The desktop's wish for less motion changed.
+@c_fn("blood_gtk_wish")
+pub fn on_wish(_settings: Obj, _what: Option<Obj>, _data: u64) { provide { Linked } { obey_wish() } }
+
+/// A press beside a drawer that lies over the room: it puts the drawer away,
+/// and nothing else sees it.
+@c_fn("blood_gtk_press")
+pub fn on_press(gesture: Obj, _times: i32, x: f64, _y: f64, data: u64) {
+    provide { Linked } {
+        let .Some(w) = C.gtk_event_controller_get_widget(gesture) else { return }
+        if !beside(w, x) { return }
+        let _ = C.gtk_gesture_set_state(gesture, EVENT_SEQUENCE_STATE_CLAIMED)
+        post(data, .Fired)
+    }
+}

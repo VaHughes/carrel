@@ -9,132 +9,41 @@
 ///
 /// `SourceFilter.may_match` is a SUPERSET test: `false` only when
 /// `Document.search` finds nothing in `Document.parse(src)`. A `true` costs one
-/// parse and a wrong `false` a file, so every doubt here says `true`. Three
-/// passes, cheapest first:
+/// parse and a wrong `false` a file, so every doubt here says `true`. Two passes:
 ///
-/// 1. The reader's own pattern over the source.
-/// 2. A loose one: the needle in pieces, one for each character it shows or
-///    glyph that smart punctuation makes, each also spelled as any entity, with
-///    a gap between any two that takes in every construct the parser hides. The
-///    gap may absorb a construct or read through it, and both are tried, so
-///    nothing guesses which `[` opens a link. White space in the needle is only
-///    a gap: a cell, a block break or a `<br>` can show a space that the source
-///    spells without one.
-/// 3. The loose one again over `math_view`, because rendering reorders and
-///    invents (`x^{ab}_{c}` shows `x_c^(ab)`) and no pattern follows that.
+/// 1. The needle's characters in order over the source, with a gap between any
+///    two that takes in every construct the parser hides: see `Loose`. White
+///    space in the needle is only a gap: a cell, a block break or a `<br>` can
+///    show a space that the source spells without one.
+/// 2. The same over `math_view`, because rendering reorders and invents
+///    (`x^{ab}_{c}` shows `x_c^(ab)`) and no pattern follows that.
 ///
 /// It says "maybe", never "how many": a count still comes from parsing.
 namespace carrel_core
 
-/// Any one entity: up to seven decimal digits, six hex digits, or a name, of
-/// which HTML's longest has 31 characters.
-priv const ENTITY: str = r"&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"
-
-/// What may stand in the source between two characters shown side by side:
-/// the constructs the parser hides, each read a little wider than it is. Bytes,
-/// not characters, so its classes are ASCII whatever the case rule.
-priv fn gap() -> str {
-    let atoms: Vec<str> = [
-        // Not an ASCII letter or digit: white space, every block marker and
-        // delimiter, pipes, brackets, soft hyphens. Other letters too, which
-        // costs a parse and never a miss.
-        r"[^0-9A-Za-z]",
-        ENTITY,
-        // A tag, to its `>` or not: an `<img alt="..">` shows what is in it.
-        // Here and in the next two, a `>` that starts a line is a quote's bar.
-        r"<(?:[^>]|[\r\n][ \t>]*)*",
-        // The rest of a tag after a quoted value it shows (`" src=x.png>`).
-        r#"["'](?:[^>]|[\r\n][ \t>]*)*>"#,
-        // A whole tag whose quoted values hold a `>`. The two above strand what
-        // follows it, and after an inline `<script>` the stripper takes every
-        // later tag whole while the text between them still shows.
-        r#"<(?:[^>"']|[\r\n][ \t>]*|"[^"]*"|'[^']*')*>?"#,
-        // A comment, to any later `-->`, a line end, or the end: the HTML block
-        // may end first, and then only the rest of that block was hidden.
-        r"<!--(?s:.)*?(?:-->|[\r\n]|\z)",
-        // A script's or style's body, or to a line end for the same reason.
-        r"<(?:script|style)(?s:.)*?(?:</(?:script|style)[^>]*>|[\r\n]|\z)",
-        // After a script left open in a paragraph, any later tag or comment is
-        // its body too, up to a closer that may be inside the comment.
-        r"<(?s:.)*?</(?:script|style)[^>]*>",
-        // `](..)`, a link's destination and title, up to a blank line: a title
-        // may hold `)` and may wrap.
-        r"\]\((?:[^\n]|\n[ \t]*[^ \t\n])*",
-        // `][label]`.
-        r"\]\[(?:[^\]\\]|\\(?s:.))*\]",
-        // `[label]:` or `[^n]:` and what follows it on its lines.
-        r"\[(?:[^\]\\]|\\(?s:.))*\]:(?:[^\n]|\n[ \t]*[^ \t\n])*",
-        // The same where the label holds a wikilink, brackets and all.
-        r"\[(?:[^\n]|\n[ \t]*[^ \t\n])*\]:(?:[^\n]|\n[ \t]*[^ \t\n])*",
-        // A wikilink's target, before the `|`. It may hold a `]`.
-        r"\[\[[^|]*\|",
-        // A task box.
-        r"\[[xX]\]",
-        // An ordered item's number.
-        r"[0-9]{1,9}[.)]",
-        // A fence and its info string.
-        r"(?:```|~~~)[^\n]*",
-        // Cells past the header's count, which GFM drops.
-        r"\|[^\n]*(?:[\r\n]|\z)",
-        // A line that starts with a bare carriage return, which the parser
-        // loses after an indented code block.
-        r"\r[^\n]*",
-    ]
-    "(?-u:${std.text.join(atoms, "|")})*"
-}
-
-/// The second characters of the HTML entities that stand for two (`&nlt;` is
-/// `<` and U+20D2). A needle's may come from the same entity as the character
-/// before it, so its piece is optional.
-priv fn is_entity_tail(c: u32) -> bool {
-    match c { 0x331 | 0x333 | 0x338 | 0x20D2 | 0x20E5 | 0xFE00 => true, _ => false }
-}
-
-/// A longer needle is looked for by its first pieces: a text that holds it
-/// holds those. It bounds the pattern of a pasted paragraph.
-priv const MAX_PIECES: u64 = 32
-
-/// The three passes for one needle. Make it once and ask it of many files.
-pub struct SourceFilter {
-    /// The reader's pattern, for a source with no soft hyphen.
-    priv plain: Pattern,
-    /// The reader's pattern, for one with a soft hyphen.
-    priv soft: Pattern,
-    /// `None` if it would not compile, and then every file is a maybe.
-    priv loose: Option<regex.Matcher>,
-}
+/// A needle to ask of many files.
+pub struct SourceFilter { priv loose: Loose }
 
 /// `None` for a blank needle, as for `content_pattern`.
 pub fn SourceFilter.new(needle: str) -> Option<SourceFilter> {
-    let .Some(plain) = content_pattern(needle, true) else { return .None }
-    let .Some(soft) = content_pattern_soft(needle, true) else { return .None }
-    let between = gap()
-    // Any case, always: wider than the reader's smart case. What a document
-    // never shows is no part of a needle, as the reader's search has it.
-    let source = "(?i)${std.text.join(pieces(hidden.strip(needle), between), between)}"
-    let loose = try regex.Matcher.compile(source, regex.CompileOptions { budget: .Runtime })
-    .Some(SourceFilter { plain: move plain, soft: move soft, loose: (move loose).ok() })
+    // What a document never shows is no part of a needle, as the reader's
+    // search has it.
+    let shown = hidden.strip(needle)
+    if text.is_blank(shown) { return .None }
+    .Some(SourceFilter { loose: Loose.new(shown) })
 }
 
 /// `false` only when the reader's search for the needle finds nothing in
 /// `Document.parse(src)`.
 pub fn SourceFilter.may_match(f: SourceFilter, src: str) -> bool {
-    if f.may_match_unrendered(src) { return true }
-    if math_view(src) is .Some(v) { f.may_match_rendered(v) } else { false }
+    if f.passes(src) { return true }
+    if math_view(src) is .Some(v) { f.passes(v) } else { false }
 }
 
-/// The first two passes. `may_match` is this, or `may_match_rendered` of the
-/// file's `math_view`: the view does not depend on the needle and is the dear
-/// part, so whoever searches the same files again keeps it.
-pub fn SourceFilter.may_match_unrendered(f: SourceFilter, src: str) -> bool {
-    let exact = if src.contains(SOFT_HYPHEN) { f.soft.is_in(src) } else { f.plain.is_in(src) }
-    exact || f.may_match_rendered(src)
-}
-
-/// The loose pass alone, over a file's `math_view`.
-pub fn SourceFilter.may_match_rendered(f: SourceFilter, view_of_src: str) -> bool {
-    match f.loose { .Some(m) => regex.is_match(m, view_of_src), .None => true }
-}
+/// One of the two passes. `may_match` is this of a file's source, or this of its
+/// `math_view`: the view does not depend on the needle and is the dear part, so
+/// whoever searches the same files again keeps it.
+pub fn SourceFilter.passes(f: SourceFilter, source_or_view: str) -> bool { f.loose.is_in(source_or_view) }
 
 /// `src` with every inline formula replaced by what the reader shows for it, or
 /// `None` when it holds none. It depends on the source alone.
@@ -161,62 +70,3 @@ priv fn may_hold_inline_math(src: str) -> bool {
 }
 
 priv fn is_ascii_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
-
-/// The character `s`, or any entity.
-priv fn or_entity(s: str) -> str {
-    let escaped = if s.len() == 1 && is_meta(s.byte(0)) { "\\$s" } else { s.clone() }
-    "(?:$escaped|$ENTITY)"
-}
-
-/// A run of `n` ASCII characters the text may show as one glyph, or as itself
-/// with markup between (`-\-` shows `--`).
-priv fn run_or_glyph(ascii: str, n: u64, glyph: str, between: str) -> str {
-    let each: Vec<str> = []
-    for _ in 0..n { each.push(or_entity(ascii)) }
-    "(?:${std.text.join(each, between)}|$glyph|$ENTITY)"
-}
-
-/// The needle's pieces, its punctuation read greedily as `fold_punctuation`
-/// reads it. White space and soft hyphens make none: the gap stands for them.
-priv fn pieces(needle: str, between: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 0
-    let prev: u32 = 0
-    while i < needle.len() && out.len() < MAX_PIECES {
-        let d = std.text.decode_char(needle, i)
-        let c: u32 = d.c
-        let rest: view str = needle[i..]
-        let own = needle[i..i + d.len].clone()
-        i += d.len
-        if carrel_core.text.is_space(c) || c == 0xAD {
-            prev = c
-            continue
-        }
-        match c {
-            '\'' | '‘' | '’' => out.push("(?:['‘’]|$ENTITY)"),
-            '"' | '“' | '”' => out.push("(?:[\"“”]|$ENTITY)"),
-            '…' => out.push(run_or_glyph(".", 3, "…", between)),
-            '—' => out.push(run_or_glyph("-", 3, "—", between)),
-            '–' => out.push(run_or_glyph("-", 2, "–", between)),
-            _ => {
-                if rest.starts_with("...") {
-                    out.push(run_or_glyph(".", 3, "…", between))
-                    i += 2
-                } else if rest.starts_with("---") {
-                    out.push(run_or_glyph("-", 3, "—", between))
-                    i += 2
-                } else if rest.starts_with("--") {
-                    out.push(run_or_glyph("-", 2, "–", between))
-                    i += 1
-                } else if is_entity_tail(c) || ((c == 'j' || c == 'J') && (prev == 'f' || prev == 'F')) {
-                    // `&fjlig;` shows `fj`: one entity for the two letters.
-                    out.push("${or_entity(own)}?")
-                } else {
-                    out.push(or_entity(own))
-                }
-            },
-        }
-        prev = c
-    }
-    out
-}

@@ -132,7 +132,8 @@ fn links(move j: carrel_state.Job<carrel_state.links.Msg>, mut o: str) {
 ///   among LIST and under ROOT.
 /// - `grep LIST ROOT NEEDLE..`: every search twice, its hits and its page.
 /// - `tagged LIST ROOT`: the tags of the list and of ROOT walked, and the page.
-/// - `time LIST NEEDLE..`: how long each search takes, three times, and the tags.
+/// - `time LIST NEEDLE..`: the hits and microseconds of each search, three times,
+///   and of the tags. For speed.py.
 fn files(a: Vec<str>) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Threads, carrel_state.Disk }
     fails { std.sys.IoError, carrel_state.Fault } {
@@ -196,7 +197,7 @@ fn files(a: Vec<str>) -> bool
                     let n: u64 = 0
                     while j.next() is .Some(_) { n += 1 }
                     j.end()
-                    o.push("$needle: ${n - 1} hits, ${(std.sys.Clock.now() - begun) / 1000} us\n")
+                    o.push("$needle\t${n - 1}\t${(std.sys.Clock.now() - begun) / 1000}\n")
                 }
             }
             let begun = std.sys.Clock.now()
@@ -204,7 +205,7 @@ fn files(a: Vec<str>) -> bool
             let n: u64 = 0
             while j.next() is .Some(_) { n += 1 }
             j.end()
-            o.push("tags: ${n - 1} documents, ${(std.sys.Clock.now() - begun) / 1000} us\n")
+            o.push("tags\t${n - 1}\t${(std.sys.Clock.now() - begun) / 1000}\n")
         },
         _ => return false,
     }

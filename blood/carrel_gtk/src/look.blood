@@ -57,4 +57,31 @@ pub fn font_faces(dir: [u8]) -> str {
     }
     out
 }
-pub const FONT_FILES: [str; 4] = ["Caprasimo.ttf", "Figtree.ttf", "Literata.ttf", "Literata-Italic.ttf"]
+
+/// Put `bytes` in `dir` as `name`, unless they are there already. The bytes are
+/// compared, not only the length: a build with a changed icon must not wear the
+/// last one's.
+priv fn unpack_one(dir: [u8], name: str, bytes: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let to = carrel_state.path.join(dir, name)
+    let old: Option<Vec<u8>> = (try carrel_state.store.read_regular(to)).ok()
+    if old is .Some(old) && std.bytes.eq(old, bytes) { return }
+    // Whole or not at all: another window may be starting too.
+    carrel_state.store.write_atomic(to, bytes)?
+}
+
+/// Put the fonts and icons in `cache`, where fontconfig, GTK and WebKit can
+/// read them: all three want files. They can always be written again. Gives the
+/// folder they are in.
+pub fn unpack(cache: [u8]) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let dir = carrel_state.path.join(cache, "desktop-1")
+    let icons = carrel_state.path.join(dir, "icons/hicolor/scalable/actions")
+    carrel_state.make_dirs(icons)?
+    for (name, coded) in FONTS {
+        let bytes = std.enc.base64_decode_vec_with(coded, .Standard, .Strict) catch { _ => fail carrel_state.fault(.InvalidData, "the font $name is damaged") }
+        unpack_one(dir, name, bytes)?
+    }
+    // A font may be passed on only with its license.
+    for (name, words) in FONT_LICENSES { unpack_one(dir, name, words)? }
+    for (name, svg) in ICONS { unpack_one(icons, name, svg)? }
+    dir
+}

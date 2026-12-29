@@ -57,20 +57,22 @@ pub enum Msg {
     Done { capped: bool, generation: u64 },
 }
 
-/// A needle and the source filter for it.
+/// A needle, compiled once for all the files.
 linear struct Query {
-    needle: str,
+    needle: carrel_core.Needle,
     filter: carrel_core.SourceFilter,
     views: Views,
 }
 
 /// `None` for a needle that is empty or blank, `views` then being let go.
 fn Query.new(needle: str, move views: Views) -> Option<Query> {
-    let .Some(filter) = carrel_core.SourceFilter.new(needle) else {
-        views.release()
-        return .None
+    match (carrel_core.Needle.new(needle, true), carrel_core.SourceFilter.new(needle)) {
+        (.Some(compiled), .Some(filter)) => .Some(Query { needle: compiled, filter, views: move views }),
+        _ => {
+            views.release()
+            .None
+        },
     }
-    .Some(Query { needle: needle.clone(), filter: move filter, views: move views })
 }
 
 /// The same query for another worker.
@@ -150,21 +152,21 @@ priv fn grep_file(q: Query, path: [u8]) -> Option<Hit> needs { carrel_state.Disk
     if bytes.len() > MAX_BYTES { return .None }
     let .Ok(decoded) = try carrel_state.text.decode_document(bytes) else { return .None }
     let text = decoded.text
-    if !q.filter.may_match_unrendered(text) {
+    if !q.filter.passes(text) {
         let view = q.views.of(path, Stamp { modified: meta.modified.ns, len: file.len }, text)
         let .Some(v) = view else { return .None }
-        if !q.filter.may_match_rendered(v) { return .None }
+        if !q.filter.passes(v) { return .None }
     }
     let doc = carrel_core.Document.parse(text)
-    let found = doc.search(q.needle, true)
+    let found = doc.find(q.needle)
     let matches: Vec<HitLine> = []
-    for r in found.ranges {
+    for r in found {
         if matches.len() == MATCH_LINES { break }
         let lineno = doc.line_of(carrel_core.DocByte { raw: r.start })
         matches.push(HitLine { lineno, line: source_line(text, lineno) })
     }
     if matches.is_empty() { return .None }
-    .Some(Hit { path: path.to_vec(), count: found.ranges.len(), first_line: matches[0].line.clone(), matches })
+    .Some(Hit { path: path.to_vec(), count: found.len(), first_line: matches[0].line.clone(), matches })
 }
 
 /// Line `lineno` of `text`, from 1, by the line endings that
@@ -201,7 +203,7 @@ priv const VIEWS_BUDGET: u64 = 32 * 1024 * 1024
 priv const VIEW_MAX: u64 = 1024 * 1024
 priv const VIEWS_MAX: u64 = 16_384
 
-struct Kept { files: std.BTreeMap<Vec<u8>, View>, bytes: u64 }
+struct Kept { files: Map<Vec<u8>, View>, bytes: u64 }
 
 /// `carrel_core.math_view` of each file, kept from one search to the next. To
 /// make one is the filter's dearest step and does not depend on the needle, so
@@ -211,7 +213,7 @@ struct Kept { files: std.BTreeMap<Vec<u8>, View>, bytes: u64 }
 /// program makes one, hands it to every search, and releases it.
 pub linear struct Views { priv kept: std.sync.Shared<std.sync.Mutex<Kept>> }
 
-pub fn Views.new() -> Views { Views { kept: std.sync.Shared.new_mutex(Kept { files: std.BTreeMap.new(), bytes: 0 }) } }
+pub fn Views.new() -> Views { Views { kept: std.sync.Shared.new_mutex(Kept { files: Map.new(), bytes: 0 }) } }
 
 /// Another handle to the same views.
 fn Views.share(v: Views) -> Views { Views { kept: v.kept.share() } }
@@ -223,13 +225,20 @@ pub fn Views.release(move v: Views) {
 
 /// The view of the file at `path`, whose text is `text`.
 fn Views.of(v: Views, path: [u8], stamp: Stamp, text: str) -> Option<str> {
-    let name = path.to_vec()
-    let known = v.kept.with_mutex({ mut k => k.files.get_cloned(name) })
-    if known is .Some(old) { if old.stamp == stamp { return old.text } }
+    let known: Option<View> = .None
+    v.kept.with_mutex({ mut k => known = k.current(path, stamp) })
+    if known is .Some(old) { return old.text }
     // Made outside the lock: another worker may be waiting for it.
     let made = carrel_core.math_view(text)
-    v.kept.with_mutex({ mut k => k.insert(name, View { stamp, text: made.clone() }) })
+    v.kept.with_mutex({ mut k => k.insert(path.to_vec(), View { stamp, text: made.clone() }) })
     made
+}
+
+/// The view kept of the file at `path`, unless the file has changed since.
+fn Kept.current(k: Kept, path: [u8], stamp: Stamp) -> Option<View> {
+    let .Some(i) = k.files.index_of_slice_opt(path) else { return .None }
+    let old = k.files.values_view()[i]
+    if old.stamp == stamp { .Some(old.clone()) } else { .None }
 }
 
 /// On overflow all are dropped, so that the accounting does not depend on how
@@ -251,13 +260,22 @@ priv fn size_of(v: View) -> u64 { match v.text { .Some(s) => s.len(), .None => 0
 /// Drop the view of every file that `entries` does not list: one deleted since,
 /// or under a root the list has left.
 fn Views.keep_only(v: Views, entries: Vec<carrel_state.scan.Entry>) {
-    // Made before the lock is taken, which the next search may be waiting for.
-    let listed: std.BTreeMap<Vec<u8>, bool> = std.BTreeMap.new()
-    for e in entries { listed.insert(e.path.clone(), true) }
     v.kept.with_mutex({ mut k =>
-        for path in k.files.keys_cloned() {
-            if listed.contains(path) { continue }
-            if k.files.remove(path) is .Some(old) { k.bytes -= size_of(old) }
+        // Which of the kept ones are listed: most often all, and then nothing is
+        // left to do, or to copy.
+        let listed: Vec<bool> = std.Vec.filled(k.files.len(), false)
+        let n: u64 = 0
+        for e in entries {
+            let .Some(i) = k.files.index_of_slice_opt(e.path) else { continue }
+            if !listed[i] { n += 1 }
+            listed[i] = true
+        }
+        if n < listed.len() {
+            let i: u64 = 0
+            for path in k.files.keys() {
+                if !listed[i] { if k.files.remove(path) is .Some(old) { k.bytes -= size_of(old) } }
+                i += 1
+            }
         }
     })
 }

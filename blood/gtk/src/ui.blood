@@ -50,8 +50,9 @@ pub linear struct Ui {
     priv stage_type: u64,
 }
 
-/// What calls off the questions of a scope, and the hook each answer brings.
-priv struct Asking { scope: u32, cancel: Obj, hooks: Vec<u64> }
+/// A question: what calls it off, and the hook its answer brings.
+@derive(Copy)
+priv struct Asking { scope: u32, tag: u32, cancel: Obj, hook: u64 }
 
 @derive(Copy)
 priv struct Timer { source: u32, scope: u32, tag: u32, serial: u32 }
@@ -174,32 +175,45 @@ pub fn Ui.count(ui: Ui, s: Scope) -> u64 {
 
 /// For a question of `s`: what calls it off, and the hook of its answer.
 fn Ui.asks(mut ui: Ui, s: Scope, tag: u32) -> (Obj, u64) needs { Toolkit } {
+    ui.forget_answered()
     let hook = ui.hook(s, tag)
-    for i in 0..ui.asking.len() {
-        if ui.asking[i].scope != s.n { continue }
-        ui.asking[i].hooks.retain({ h => is_hook(h) })
-        ui.asking[i].hooks.push(hook)
-        return (ui.asking[i].cancel, hook)
-    }
     let cancel = C.g_cancellable_new()
-    ui.asking.push(Asking { scope: s.n, cancel, hooks: [hook] })
+    ui.asking.push(Asking { scope: s.n, tag, cancel, hook })
     (cancel, hook)
+}
+priv fn Ui.forget_answered(mut ui: Ui) needs { Toolkit } {
+    let open: Vec<Asking> = []
+    for a in ui.asking { if is_hook(a.hook) { open.push(a) } else { C.g_object_unref(a.cancel) } }
+    ui.asking = open
+}
+
+/// Take back the questions of `s` with `tag`: their dialogs close, and nothing
+/// is told of them.
+pub fn Ui.withdraw(mut ui: Ui, s: Scope, tag: u32) needs { Toolkit } {
+    ui.forget_answered()
+    let all = ui.asking.clone()
+    for a in all {
+        if a.scope != s.n || a.tag != tag { continue }
+        let _ = std.hot.try_with_box_mut<Hook, ()>(a.hook, { h => h.scope = 0 })
+        C.g_cancellable_cancel(.Some(a.cancel))
+    }
 }
 
 /// Call off what `s` has asked and not been told, and wait for the answers.
 /// Each frees what its question holds, the dialog too: were the window under
 /// the dialog gone by then, GTK would destroy the dialog twice.
 fn Ui.call_off(mut ui: Ui, s: Scope) needs { Toolkit } {
-    let .Some(at) = ui.asking.find_index({ a => a.scope == s.n }) else { return }
-    let cancel = ui.asking[at].cancel
-    let Asking { hooks, .. } = ui.asking.remove(at) ?? Asking { scope: 0, cancel, hooks: [] }
-    C.g_cancellable_cancel(.Some(cancel))
+    ui.forget_answered()
+    let mine: Vec<Asking> = []
+    for a in ui.asking { if a.scope == s.n { mine.push(a) } }
+    for a in mine { C.g_cancellable_cancel(.Some(a.cancel)) }
     // The answers are ready, and come within a turn or two of the loop.
     for _ in 0..200 {
-        if !hooks.any({ h => is_hook(h) }) { break }
+        if !mine.any({ a => is_hook(a.hook) }) { break }
         let _ = C.g_main_context_iteration(.None, 0)
     }
-    C.g_object_unref(cancel)
+    for a in mine { C.g_object_unref(a.cancel) }
+    ui.asking.retain({ a => a.scope != s.n })
 }
 
 /// End `s`: call off its questions, cancel its timers, disconnect its handlers and let its objects
@@ -257,6 +271,11 @@ fn Ui.adopt<T>(mut ui: Ui, s: Scope, object: Obj) -> Id<T> {
         }
     }
 }
+
+/// Any widget, whatever its kind.
+@derive(Copy) pub struct Any {}
+impl Widget for Any {}
+pub fn Id.any<T: Widget>(id: Id<T>) -> Id<Any> { Id { at: id.at, turn: id.turn } }
 
 /// Keep a new widget, which belongs to nobody yet.
 fn Ui.keep<T>(mut ui: Ui, s: Scope, widget: Obj) -> Id<T> needs { Toolkit } {

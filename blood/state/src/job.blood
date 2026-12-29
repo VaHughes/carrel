@@ -17,12 +17,12 @@ pub linear struct Job<M> {
 
 /// The worker's end of a job, and what it was asked.
 pub linear struct Post<A, M> {
-    ask: A,
+    pub ask: A,
     found: std.sync.Sink<M>,
     left: std.sync.Shared<std.sync.Atomic<bool>>,
 }
 
-fn Post.release<A: std.Portable, M: std.Portable>(move p: Post<A, M>) { let _ = p.take() }
+pub fn Post.release<A: std.Portable, M: std.Portable>(move p: Post<A, M>) { let _ = p.take() }
 
 /// Let go of all but what was asked, which is given back.
 fn Post.take<A: ?Discard + std.Portable, M: std.Portable>(move p: Post<A, M>) -> A {
@@ -33,15 +33,15 @@ fn Post.take<A: ?Discard + std.Portable, M: std.Portable>(move p: Post<A, M>) ->
 }
 
 /// Send `m`; whether anyone still listens.
-fn Post.send<A: ?Discard, M: std.Portable>(p: Post<A, M>, move m: M) -> bool {
+pub fn Post.send<A: ?Discard, M: std.Portable>(p: Post<A, M>, move m: M) -> bool {
     !p.is_left() && p.found.send(move m).is_ok()
 }
 
 /// Has the job been let go?
-fn Post.is_left<A: ?Discard, M>(p: Post<A, M>) -> bool { p.left.with({ l => l.load(.Relaxed) }) }
+pub fn Post.is_left<A: ?Discard, M>(p: Post<A, M>) -> bool { p.left.with({ l => l.load(.Relaxed) }) }
 
 /// Start `run` on a thread. It must release what it is handed.
-fn start_job<A: std.Portable, M: std.Portable>(move ask: A, run: (move Post<A, M>) -> ()) -> Job<M>
+pub fn start_job<A: std.Portable, M: std.Portable>(move ask: A, run: (move Post<A, M>) -> ()) -> Job<M>
     needs { std.sys.Threads } fails { Fault } {
     start_job_with(move ask, run, { move _ask => () })?
 }
@@ -63,7 +63,7 @@ fn start_job_with<A: ?Discard + std.Portable, M: std.Portable>(
             drop_ask(arg.take())
             left.release()
             found.release()
-            fail fault(.Other, "could not start a search: $error")
+            fail fault(.Other, "could not start a thread: $error")
         },
     }
 }

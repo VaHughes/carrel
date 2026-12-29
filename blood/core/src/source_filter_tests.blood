@@ -100,8 +100,19 @@ test "a wikilink target may hold a bracket" {
     passes("see [[^a]|b]] c\n", "see b")
 }
 
+test "code, a formula or an image that holds a target's bar is shown whole" {
+    passes("é[[x`\\|`]]\n", "é\\")
+    passes("é[[x$$a|b$$]]\n", "éa")
+    passes("é[[x![a|b](u)]]\n", "éa")
+}
+
 test "a comment that closes a script is bridged to there" {
     passes("a<script>b<!-- x <i>y</script>c -->d\n", "bc")
+}
+
+test "a script or comment left open ends with the instruction around it" {
+    passes("a<?>b <style>c?>d\n", "b d")
+    passes("a<?>b <!-- c > c ?>d\n", "b d")
 }
 
 test "a definition's label may hold a wikilink" {

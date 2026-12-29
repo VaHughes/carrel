@@ -35,6 +35,7 @@ pub shareable extern service Own {
     fn cairo_set_line_width(cr: Obj, width: f64) = "cairo_set_line_width"
     fn cairo_set_source_rgba(cr: Obj, red: f64, green: f64, blue: f64, alpha: f64) = "cairo_set_source_rgba"
     fn cairo_stroke_preserve(cr: Obj) = "cairo_stroke_preserve"
+    fn cairo_show_layout(cr: Obj, layout: Obj) = "pango_cairo_show_layout"
     fn cairo_translate(cr: Obj, x: f64, y: f64) = "cairo_translate"
 
     @c_symbol("blood_gtk_unhook") fn unhook() -> std.ffi.CFn<fn(u64, Obj) -> ()>
@@ -43,6 +44,15 @@ pub shareable extern service Own {
     @c_symbol("blood_gtk_fired") fn fired() -> std.ffi.CFn<fn(Obj, u64) -> ()>
     @c_symbol("blood_gtk_fired_3") fn fired_3() -> std.ffi.CFn<fn(Obj, Option<Obj>, u64) -> ()>
     @c_symbol("blood_gtk_row") fn row() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_picked") fn picked() -> std.ffi.CFn<fn(Obj, u32, u64) -> ()>
+    @c_symbol("blood_gtk_unhook_none") fn unhook_none() -> std.ffi.CFn<fn(u64, Obj) -> ()>
+    @c_symbol("blood_gtk_unlist") fn unlist() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_unface") fn unface() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_row_new") fn row_new() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_row_bind") fn row_bind() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_row_free") fn row_free() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_wish") fn wish() -> std.ffi.CFn<fn(Obj, Option<Obj>, u64) -> ()>
+    @c_symbol("blood_gtk_press") fn press() -> std.ffi.CFn<fn(Obj, i32, f64, f64, u64) -> ()>
     @c_symbol("blood_gtk_close") fn close() -> std.ffi.CFn<fn(Obj, u64) -> i32>
     @c_symbol("blood_gtk_key") fn key() -> std.ffi.CFn<fn(Obj, u32, u32, u32, u64) -> i32>
     @c_symbol("blood_gtk_drop") fn drop() -> std.ffi.CFn<fn(Obj, Value, f64, f64, u64) -> i32>

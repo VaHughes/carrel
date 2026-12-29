@@ -8,68 +8,49 @@ namespace carrel_gtk
 const WORLD: str = "carrel"
 
 // What an event is about.
-priv const T_WEB: u32 = 1
-priv const T_CLOSE: u32 = 2
-priv const T_READY: u32 = 3
-priv const T_LAST: u32 = 4
-priv const T_DEADLINE: u32 = 5
-priv const T_NOTE: u32 = 6
-priv const T_RELOAD: u32 = 7
-priv const T_CHANGED: u32 = 8
-priv const T_FILE: u32 = 9
-priv const T_OUTSIDE: u32 = 10
-priv const T_OUTLINE: u32 = 11
-priv const T_FIND: u32 = 12
-priv const T_FIND_MODE: u32 = 13
-priv const T_NEXT: u32 = 14
-priv const T_PREVIOUS: u32 = 15
-priv const T_SLASH: u32 = 16
-priv const T_DROP: u32 = 17
-priv const T_DRAG: u32 = 18
-priv const T_TOGGLE: u32 = 19
-priv const T_FRAME_DRAWER: u32 = 20
-priv const T_FRAME_TURN: u32 = 21
-priv const T_FRAME_RIBBON: u32 = 22
-priv const T_PATIENCE: u32 = 23
-priv const T_JS: u32 = 24
-priv const T_FOLDER: u32 = 25
+const T_WEB: u32 = 1
+const T_CLOSE: u32 = 2
+const T_READY: u32 = 3
+const T_LAST: u32 = 4
+const T_DEADLINE: u32 = 5
+const T_NOTE: u32 = 6
+const T_RELOAD: u32 = 7
+const T_CHANGED: u32 = 8
+const T_FILE: u32 = 9
+const T_OUTSIDE: u32 = 10
+const T_OUTLINE: u32 = 11
+const T_FIND: u32 = 12
+const T_FIND_MODE: u32 = 13
+const T_NEXT: u32 = 14
+const T_PREVIOUS: u32 = 15
+const T_SLASH: u32 = 16
+const T_DROP: u32 = 17
+const T_DRAG: u32 = 18
+const T_TOGGLE: u32 = 19
+const T_FRAME_DRAWER: u32 = 20
+const T_FRAME_GO: u32 = 21
+const T_FRAME_RIBBON: u32 = 22
+const T_PATIENCE: u32 = 23
+const T_JS: u32 = 24
+const T_FOLDER: u32 = 25
 /// A window of its own over this one closes, in its own scope.
-priv const T_SHEET: u32 = 26
+const T_SHEET: u32 = 26
+/// The writer's second is up.
+pub const T_SAVE: u32 = 27
+const T_FRAME_VEIL: u32 = 28
+const T_SLIP: u32 = 29
+const T_FOLDER_TAB: u32 = 30
+const T_HEADINGS_TAB: u32 = 31
+const T_NARROW: u32 = 32
+const T_BESIDE: u32 = 33
+/// The walk of a folder is slow enough to be waited for.
+const T_WALK_SLOW: u32 = 34
+const T_WALK_AGAIN: u32 = 35
+/// Lines of the Open menu count on from here.
+const T_MENU: u32 = 40
+// The tree's are 60 and on, and the home page's 80 and on.
 /// Actions count on from here, in the order of `ACTIONS`.
-priv const T_ACTION: u32 = 100
-
-/// Every action of a window, and its keys.
-pub struct Shortcut { pub name: str, pub keys: Vec<str> }
-pub fn actions() -> Vec<Shortcut> {
-    [
-        Shortcut { name: "open", keys: ["<Control>o"] },
-        Shortcut { name: "find", keys: ["<Control>f"] },
-        Shortcut { name: "back", keys: ["<Alt>Left"] },
-        Shortcut { name: "sidebar", keys: ["F9"] },
-        Shortcut { name: "reload", keys: ["<Control>r", "F5"] },
-        Shortcut { name: "close", keys: ["<Control>w", "<Control>q"] },
-        Shortcut { name: "find-next", keys: ["F3"] },
-        Shortcut { name: "folder", keys: ["<Control><Shift>o"] },
-        Shortcut { name: "lamp", keys: ["<Control>l"] },
-        Shortcut { name: "larger", keys: ["<Control>plus", "<Control>equal", "<Control>KP_Add"] },
-        Shortcut { name: "smaller", keys: ["<Control>minus", "<Control>KP_Subtract"] },
-        Shortcut { name: "usual-size", keys: ["<Control>0"] },
-        Shortcut { name: "keys", keys: ["F1", "<Control>question"] },
-    ]
-}
-
-/// The keys, and what they do, as the shortcuts window says it.
-pub const KEYS: [(str, str); 9] = [
-    ("Ctrl+F", "Find words in the document"),
-    ("Alt+Left", "Back"),
-    ("F9", "Show or hide the sidebar"),
-    ("Ctrl+L", "Light or dark"),
-    ("Ctrl++   Ctrl+−   Ctrl+0", "Larger, smaller, usual text"),
-    ("Ctrl+O", "Open a document"),
-    ("Ctrl+Shift+O", "Open a folder"),
-    ("Ctrl+R", "Load the document again"),
-    ("Ctrl+W", "Close the window"),
-]
+const T_ACTION: u32 = 100
 
 /// What all windows share.
 pub linear struct App {
@@ -84,211 +65,109 @@ pub linear struct App {
     pub config: Option<Vec<u8>>,
     pub state: Option<Vec<u8>>,
     pub debug: bool,
+    /// What outlives every window: its timer is the writer's.
+    pub all: gtk.Scope,
+    pub writer: Writer,
+    pub waiting: bool,
+    /// What colors code, when no document is being read.
+    pub pens: Option<carrel_core.highlight.Highlighter>,
 }
 pub bundle Desktop = { Working, std.sys.Threads, std.sys.Stdio }
 
 pub fn App.debug(a: App, line: str) needs { std.sys.Stdio } { if a.debug { std.sys.Stdio.eprintln("carrel-gtk: $line") } }
 
-/// How a document was come to.
-pub enum Intent { Choose, Follow { fragment: Option<str> }, Back { at: u32 }, Reload { asked: bool } }
-
-priv struct Widgets {
-    window: gtk.Id<gtk.Window>,
-    web: gtk.Id<gtk.Web>,
-    outline: gtk.Id<gtk.List>,
-    toggle: gtk.Id<gtk.Toggle>,
-    split: gtk.Id<gtk.Box>,
-    pages: gtk.Id<gtk.Stack>,
-    stage: gtk.Id<gtk.Stage>,
-    floor: gtk.Id<gtk.Box>,
-    name: gtk.Id<gtk.Label>,
-    inside: gtk.Id<gtk.Label>,
-    lamp: gtk.Id<gtk.Button>,
-    ribbon: gtk.Id<gtk.Canvas>,
-    slip: gtk.Id<gtk.Revealer>,
-    slip_text: gtk.Id<gtk.Label>,
-    bar: gtk.Id<gtk.SearchBar>,
-    entry: gtk.Id<gtk.SearchEntry>,
-    count: gtk.Id<gtk.Label>,
-    status: gtk.Id<gtk.Label>,
+/// Have what is waiting written in a second, unless it is on its way already.
+pub fn App.save_soon(mut a: App) needs { Desktop } {
+    if a.waiting || a.writer.is_busy() { return }
+    a.waiting = true
+    a.ui.after(a.all, 1000, T_SAVE)
+}
+/// Write what is waiting now, one place after another.
+pub fn App.save_now(mut a: App) needs { Desktop } {
+    if a.waiting { a.ui.stop(a.all, T_SAVE) }
+    a.waiting = false
+    let .Some(s) = a.writer.next() else { return }
+    a.debug("save top=${s.top} permille=${s.permille}")
+    let scope = s.scope
+    a.crew.begin(scope, 0, .Writing, .Position { dir: a.state.clone(), what: s })
 }
 
-/// A picture of the page that is leaving, and where it is going.
-@derive(Copy)
-priv struct Leaving { picture: gtk.Id<gtk.Picture>, way: f64, fades: bool }
+/// How a document was come to.
+pub enum Intent { Choose, Follow { fragment: Option<str> }, Back { at: u32, root: Vec<u8> }, Reload { asked: bool } }
+
 priv struct Been { path: Vec<u8>, root: Vec<u8>, at: u32 }
 
 pub struct Reader {
     pub scope: gtk.Scope,
     /// Set once the window has gone.
     pub gone: bool,
-    priv w: Widgets,
-    priv opened: Option<Opened>,
+    w: Widgets,
+    tree: Tree,
+    desk: Desk,
+    stage: Stage,
+    opened: Option<Opened>,
     priv history: Vec<Been>,
     priv request: u32,
     priv intent: Intent,
-    priv opening: bool,
+    opening: bool,
     priv changed_during_read: bool,
     priv page_id: u32,
     priv page_uri: str,
     /// The page's text nodes matched the segment table when it loaded.
-    priv mapped: bool,
+    mapped: bool,
     /// Where to put the view once the page is ready.
     priv pending: u32,
     priv top: u32,
     priv permille: u16,
-    priv matches: Matches,
-    priv watch: Option<gtk.Id<gtk.Watch>>,
+    priv matches: Option<carrel_core.Matches>,
+    watch: Option<gtk.Id<gtk.Watch>>,
     /// The file a question is being asked about, and the place in it.
     priv asked: Option<(Vec<u8>, Option<str>)>,
-    priv closing: bool,
+    closing: bool,
     priv sheet: Option<(gtk.Scope, gtk.Id<gtk.Window>)>,
-    /// Whether the drawer is out; `.None` until someone says.
-    priv drawer: Option<bool>,
-    priv drawer_wide: i32,
-    priv slide: Motion,
-    priv slide_beat: Option<gtk.Beat>,
-    priv ribbon: Motion,
-    priv ribbon_beat: Option<gtk.Beat>,
-    priv turn: Motion,
-    priv turn_beat: Option<gtk.Beat>,
-    priv leaving: Option<Leaving>,
+    priv ribbon: Mover,
+
+    /// The home page is showing, not a document.
+    home: bool,
+    /// Whether the drawer is out, on the home page and beside a document.
+    /// `.None` until someone says: then the window chooses.
+    drawer_home: Option<bool>,
+    drawer_reading: Option<bool>,
+    /// The drawer was called out over the page of a narrow window. That is a
+    /// look, not a choice: it is put away with the next page.
+    peek: bool,
+    shown: bool,
+    drawer_wide: i32,
+    slide: Mover,
+
+    /// The folder being read in.
+    root: Option<Vec<u8>>,
+    /// Counts walks asked for; an answer to any but the last is dropped.
+    walk: u32,
+    /// The walk that is waited for before the page says it is slow.
+    slow: u32,
+    busy: bool,
+    /// How long to wait before the next look.
+    again: u32,
+    known: std.Map<Vec<u8>, Known>,
+    /// The folders read in before, those that are still there.
+    places: Vec<Vec<u8>>,
+    /// The list of other folders: its lines are a scope of their own.
+    menu: gtk.Scope,
+    others: Vec<Vec<u8>>,
 }
 
-/// Open a window, with nothing in it yet.
-pub fn Reader.new(mut a: App) -> Reader needs { Desktop } {
+/// Open a window: on the home page when `welcome`, else with nothing in it yet.
+pub fn Reader.new(mut a: App, welcome: bool) -> Reader needs { Desktop } {
     let s = a.ui.scope()
-    let window = a.ui.window(s, "Carrel", 1180, 820)
-    a.ui.add_class(window, "carrel")
-
-    let toggle = a.ui.icon_toggle(s, "carrel-drawer-symbolic", "Show or hide the sidebar (F9)")
-    let back = a.ui.icon_button(s, "carrel-back-symbolic", "Back to where you came from (Alt+Left)")
-    a.ui.runs(back, "win.back")
-    let open = a.ui.button(s, "Open")
-    a.ui.runs(open, "win.open")
-    let find = a.ui.icon_button(s, "carrel-find-symbolic", "Find in this document (Ctrl+F)")
-    a.ui.runs(find, "win.find")
-    let lamp = a.ui.icon_button(s, "carrel-lamp-symbolic", "Turn the lamp on or off (Ctrl+L)")
-    a.ui.runs(lamp, "win.lamp")
-    let name = a.ui.label(s, "Carrel")
-    a.ui.add_class(name, "where")
-    a.ui.set_text_place(name, 0.5, .Middle)
-    let inside = a.ui.label(s, "")
-    a.ui.add_class(inside, "inside")
-    a.ui.set_text_place(inside, 0.5, .Start)
-    a.ui.show(inside, false)
-    let title = a.ui.column(s, 0)
-    a.ui.place(title, .Fill, .Center)
-    a.ui.append(title, name)
-    a.ui.append(title, inside)
-    let header = a.ui.header_bar(s)
-    a.ui.head(header, title)
-    a.ui.pack_start(header, toggle)
-    a.ui.pack_start(header, back)
-    a.ui.pack_start(header, open)
-    a.ui.pack_end(header, lamp)
-    a.ui.pack_end(header, find)
-    a.ui.set_titlebar(window, header)
-
-    let web = a.ui.web(s, WORLD, CONTROLLER, T_WEB)
-    a.ui.grow(web, .Both)
-    a.ui.zoom(web, a.zoom.to_f64() / 100.0)
-    a.ui.paper(web, ink("paper", a.lit))
-
-    let entry = a.ui.search_entry(s, "Find in document", 32)
-    let count = a.ui.label(s, "")
-    a.ui.add_class(count, "dim-label")
-    a.ui.label_width(count, 12)
-    let previous = a.ui.icon_button(s, "carrel-up-symbolic", "Previous match (Shift+Enter)")
-    let next = a.ui.icon_button(s, "carrel-down-symbolic", "Next match (Enter)")
-    let find_row = a.ui.row(s, 6)
-    a.ui.append(find_row, entry)
-    a.ui.append(find_row, count)
-    a.ui.append(find_row, previous)
-    a.ui.append(find_row, next)
-    let bar = a.ui.search_bar(s, find_row, entry)
-
-    let status = a.ui.label(s, "")
-    a.ui.set_text_place(status, 0.0, .Middle)
-    a.ui.add_class(status, "status")
-    let outline = a.ui.list(s, "Headings")
-    a.ui.add_class(outline, "outline")
-    let outline_scroll = a.ui.scroll(s, outline)
-    a.ui.grow(outline_scroll, .Down)
-
-    // The ribbon hangs over the page's right margin, and takes no clicks.
-    let ribbon = a.ui.canvas(s, 20, 0)
-    a.ui.place(ribbon, .End, .Fill)
-    a.ui.margins(ribbon, 0, 22, 0, 0)
-    a.ui.untouchable(ribbon)
-    let over_page = a.ui.overlay(s, web)
-    a.ui.lay_over(over_page, ribbon)
-    let reading = a.ui.column(s, 0)
-    a.ui.add_class(reading, "reader")
-    a.ui.append(reading, bar)
-    a.ui.append(reading, over_page)
-    a.ui.append(reading, status)
-    let welcome = a.ui.label(s, "Open a document with Ctrl+O, or drop one here.")
-    a.ui.add_class(welcome, "dim-label")
-    let pages = a.ui.stack(s)
-    a.ui.add_class(pages, "floor")
-    a.ui.add_page(pages, reading, "reader")
-    a.ui.add_page(pages, welcome, "home")
-    a.ui.show_page(pages, "home")
-
-    let drawer = a.ui.column(s, 0)
-    a.ui.add_class(drawer, "drawer")
-    a.ui.append(drawer, outline_scroll)
-    let handle = a.ui.row(s, 0)
-    a.ui.add_class(handle, "handle")
-    a.ui.cursor(handle, "col-resize")
-    let split = a.ui.laid_out(s, split_plan(300, 0.0, false))
-    a.ui.append(split, pages)
-    a.ui.append(split, drawer)
-    a.ui.append(split, handle)
-    a.ui.grow(split, .Both)
-    let floor = a.ui.column(s, 0)
-    a.ui.add_class(floor, "floor")
-    a.ui.append(floor, split)
-    let stage = a.ui.stage(s)
-    a.ui.put_on(stage, floor)
-    a.ui.set_scene(stage, still_scene(), [])
-    let slip_text = a.ui.label(s, "")
-    a.ui.wrap(slip_text, 70)
-    a.ui.add_class(slip_text, "slip")
-    let slip = a.ui.revealer(s, slip_text, 190)
-    a.ui.place(slip, .Center, .End)
-    a.ui.untouchable(slip)
-    let over = a.ui.overlay(s, stage)
-    a.ui.lay_over(over, slip)
-    a.ui.fill_window(window, over)
-
-    a.ui.on_toggle(toggle, T_TOGGLE)
-    a.ui.on_search(entry, T_FIND)
-    a.ui.on_enter(entry, T_NEXT)
-    a.ui.on_next_match(entry, T_NEXT)
-    a.ui.on_previous_match(entry, T_PREVIOUS)
-    a.ui.on_click(next, T_NEXT)
-    a.ui.on_click(previous, T_PREVIOUS)
-    let shift = gtk.MODIFIER_TYPE_SHIFT_MASK
-    a.ui.on_key(entry, [gtk.KeyRule { key: gtk.KEY_RETURN, with: shift }, gtk.KeyRule { key: gtk.KEY_KP_ENTER, with: shift }], false, T_PREVIOUS)
-    a.ui.on_search_mode(bar, T_FIND_MODE)
-    a.ui.on_row(outline, T_OUTLINE)
-    a.ui.on_drag(handle, T_DRAG)
-    a.ui.on_drop(window, T_DROP)
-    a.ui.on_close(window, T_CLOSE)
-    // `/` finds, as in the terminal reader, but only from the page: in the
-    // find box it is a character.
-    let mods = gtk.MODIFIER_TYPE_CONTROL_MASK | gtk.MODIFIER_TYPE_ALT_MASK | gtk.MODIFIER_TYPE_SUPER_MASK
-    a.ui.on_key(web, [gtk.KeyRule { key: gtk.KEY_SLASH, without: mods }], true, T_SLASH)
-    let all = actions()
-    for i in 0..all.len() { a.ui.action(window, all[i].name, all[i].keys, T_ACTION + i.to_u32()) }
-    a.ui.enable_action(window, "back", false)
-
+    let Built { w, tree, desk, stage } = build(mut a, s)
     let r = Reader {
         scope: s,
         gone: false,
-        w: Widgets { window, web, outline, toggle, split, pages, stage, floor, name, inside, lamp, ribbon, slip, slip_text, bar, entry, count, status },
+        w,
+        tree,
+        desk,
+        stage,
         opened: .None,
         history: [],
         request: 0,
@@ -301,55 +180,70 @@ pub fn Reader.new(mut a: App) -> Reader needs { Desktop } {
         pending: 0,
         top: 0,
         permille: 0,
-        matches: Matches {},
+        matches: .None,
         watch: .None,
         asked: .None,
         closing: false,
         sheet: .None,
-        drawer: .None,
+        ribbon: Mover.new(0.0),
+        home: false,
+        drawer_home: .None,
+        drawer_reading: .None,
+        peek: false,
+        shown: false,
         drawer_wide: 300,
-        slide: Motion.new(0.0),
-        slide_beat: .None,
-        ribbon: Motion.new(0.0),
-        ribbon_beat: .None,
-        turn: Motion.new(0.0),
-        turn_beat: .None,
-        leaving: .None,
+        slide: Mover.new(0.0),
+        root: .None,
+        walk: 0,
+        slow: 0,
+        busy: false,
+        again: 0,
+        known: Map.new(),
+        places: [],
+        menu: a.ui.scope(),
+        others: [],
     }
-    r.dress_lamp(mut a)
-    r.draw_ribbon(a)
-    a.ui.present(window)
+    r.dress_lamp(a)
+    r.fill_places(mut a, true)
+    if welcome { r.go_home(mut a) } else { r.sync_chrome(mut a) }
+    a.ui.present(r.w.window)
     r
 }
 
 /// Whether `s` is this window's scope, or that of a window over it.
 pub fn Reader.has(r: Reader, s: gtk.Scope) -> bool {
-    if r.scope == s { return true }
+    if r.scope == s || r.menu == s || r.desk.has(s) { return true }
     match r.sheet { .Some((over, _)) => over == s, .None => false }
 }
 
 // ---- what is said
 
 /// Say `text` on a slip of paper that comes up for a few seconds.
-priv fn Reader.note(r: Reader, mut a: App, text: str) needs { Desktop } {
+fn Reader.note(r: Reader, mut a: App, text: str) needs { Desktop } {
     a.debug(text)
+    if r.closing { return }
     a.ui.say(r.w.slip_text, text)
+    a.ui.show(r.w.slip, true)
     a.ui.reveal(r.w.slip, true)
     a.ui.after(r.scope, 5000, T_NOTE)
 }
-priv fn Reader.idle_status(mut r: Reader, mut a: App) needs { Desktop } {
+fn Reader.idle_status(mut r: Reader, mut a: App) needs { Desktop } {
     if r.opening { return }
-    let words = match r.opened { .Some(o) => o.page.words, .None => { a.ui.say(r.w.status, ""); return } }
+    let words = match r.opened { .Some(o) => o.words, .None => { a.ui.say(r.w.status, ""); return } }
     a.ui.say(r.w.status, progress(words, r.permille))
+    r.move_ribbon(mut a, r.permille)
 }
-priv fn Reader.dress_lamp(r: Reader, mut a: App) needs { Desktop } {
+priv fn Reader.dress_lamp(r: Reader, a: App) needs { Desktop } {
     if a.lit { a.ui.add_class(r.w.lamp, "lit") } else { a.ui.remove_class(r.w.lamp, "lit") }
+    name_lamp(a.ui, r.w.lamp, a.lit)
 }
 /// The lamp was turned, here or in another window.
 pub fn Reader.relight(mut r: Reader, mut a: App) needs { Desktop } {
     a.ui.paper(r.w.web, ink("paper", a.lit))
     r.js(mut a, "document.documentElement.classList.toggle('dark', ${a.lit})")
-    r.dress_lamp(mut a)
+    r.desk.turn_lamp(mut a.ui, a.lit)
+    r.tree.relight(a.ui, a.lit)
+    r.dress_lamp(a)
     r.draw_ribbon(a)
 }
 
@@ -366,76 +260,132 @@ priv fn Reader.scroll_to(mut r: Reader, mut a: App, at: u32) needs { Desktop } {
         r.pending = at
         return
     }
-    let p = match r.opened { .Some(o) => point_of(o.page, at), .None => Option<Point>.None }
+    let p = match r.opened { .Some(o) => point_of(o, at), .None => Option<Point>.None }
     if p is .Some(p) { r.js(mut a, "carrel.to(${p.seg},${p.off},0)") }
 }
 
+/// Give up older reads, dialogs and queued reloads together.
 priv fn Reader.begin(mut r: Reader, mut a: App) needs { Desktop } {
     r.request += 1
     r.opening = true
     a.ui.stop(r.scope, T_RELOAD)
+    a.crew.call_off(r.scope, .Document)
+    a.ui.withdraw(r.scope, T_FILE)
+    a.ui.withdraw(r.scope, T_OUTSIDE)
+    r.asked = .None
+}
+/// Whatever was on its way in is not wanted any more.
+fn Reader.give_up(mut r: Reader, mut a: App) needs { Desktop } {
+    r.begin(mut a)
+    r.settled(mut a)
+}
+/// Go to a place in the document, which also takes back an opening.
+priv fn Reader.jump(mut r: Reader, mut a: App, at: u32) needs { Desktop } {
+    if r.opening {
+        r.give_up(mut a)
+        r.idle_status(mut a)
+    }
+    r.scroll_to(mut a, at)
 }
 
-pub fn Reader.open(mut r: Reader, mut a: App, path: [u8], move intent: Intent, root: Option<Vec<u8>> = .None) needs { Desktop } {
+pub fn Reader.open(mut r: Reader, mut a: App, path: [u8], move intent: Intent) needs { Desktop } {
     r.begin(mut a)
+    a.ui.stop(r.scope, T_NOTE)
+    a.ui.reveal(r.w.slip, false)
     if !(intent is .Reload { .. }) { a.ui.say(r.w.status, "Opening ${shown(path)}…") }
+    let prior: Option<Vec<u8>> = match r.opened { .Some(o) => .Some(o.root.clone()), .None => .None }
+    let root: Option<Vec<u8>> = match intent { .Choose => .None, .Back { root, .. } => .Some(root.clone()), _ => prior }
+    let land: Landing = match intent {
+        .Back { at, .. } => .At { byte: at },
+        .Reload { .. } => match r.opened {
+            .Some(o) => .Kept { place: carrel_state.place.Place.kept(o.doc, carrel_core.DocByte { raw: r.top }) },
+            .None => .At { byte: 0 },
+        },
+        _ => match a.writer.latest(path) {
+            .Some(s) => match s.place { .Some(place) => .Kept { place }, .None => .At { byte: 0 } },
+            .None => .Saved { dir: a.state.clone() },
+        },
+    }
     r.intent = move intent
-    a.crew.begin(r.scope, r.request, .Open { path: path.to_vec(), root: root.clone(), home: a.home.clone() })
+    let pens = std.mem.replace(mut a.pens, Option<carrel_core.highlight.Highlighter>.None)
+    a.crew.begin(r.scope, r.request, .Document, .Open { path: path.to_vec(), root, home: a.home.clone(), land, pens })
+}
+
+/// The newest request has its answer. A change of the file seen meanwhile is
+/// not lost.
+priv fn Reader.settled(mut r: Reader, mut a: App) needs { Desktop } {
+    r.opening = false
+    if r.changed_during_read {
+        r.changed_during_read = false
+        a.ui.after(r.scope, 250, T_RELOAD)
+    }
 }
 
 pub fn Reader.answer(mut r: Reader, mut a: App, request: u32, move done: Done) needs { Desktop } {
     match move done {
-        .Kept => {}
-        .Unkept { why } => std.sys.Stdio.eprintln("carrel-gtk: $why"),
-        .Opened { path, result } => {
+        .Opened { path, result, .. } => {
             // Only the last asked for counts.
             if request != r.request || r.closing { return }
-            r.opening = false
+            r.settled(mut a)
             match move result {
-                .Ok(o) => r.show(mut a, move o),
-                .Err(e) => {
-                    r.note(mut a, cannot_open(path, e))
-                    r.idle_status(mut a)
-                }
-            }
-            if r.changed_during_read {
-                r.changed_during_read = false
-                a.ui.after(r.scope, 250, T_RELOAD)
+                .Ok(read) => r.show(mut a, move read),
+                .Err(e) => r.failed(mut a, cannot_open(path, e)),
             }
         }
+        .Placed { path, failed } => {
+            if failed is .Some(why) && !r.closing { r.note(mut a, unsaved(path, why)) }
+        }
+        .Walked { found, known, took } => r.walked(mut a, request, move found, move known, took),
+        .Looked { past } => r.waited(mut a, request, move past),
+        .Forgotten { why } => r.note(mut a, "This folder will not be remembered: $why."),
+        _ => {}
     }
 }
+/// A document would not open. Say why; and when nothing was open before, go to
+/// the home page rather than leave an empty window.
+priv fn Reader.failed(mut r: Reader, mut a: App, why: str) needs { Desktop } {
+    r.stage.cancel(mut a.ui)
+    r.note(mut a, why)
+    if r.opened.is_none() && !r.home { r.go_home(mut a) }
+    r.idle_status(mut a)
+}
+pub fn unsaved(path: [u8], why: str) -> str { "Could not save the reading position for ${shown(path)}: $why." }
 
-priv fn Reader.show(mut r: Reader, mut a: App, move o: Opened) needs { Desktop } {
+/// Put where the document stands in the writer's hands.
+fn Reader.queue_position(mut r: Reader, mut a: App) needs { Desktop } {
+    let s = match r.opened { .Some(o) => snapshot_of(o, r.scope, r.top, r.permille), .None => { return } }
+    a.writer.put(s)
+    a.save_soon()
+}
+
+priv fn Reader.show(mut r: Reader, mut a: App, move read: Read) needs { Desktop } {
+    a.save_now()
+    let Read { opened: o, land } = move read
     let intent = std.mem.replace(mut r.intent, Intent.Choose)
-    let land: u32 = 0
-    let way: f64 = 1.0
-    let fades = false
+    // Coming from the home page the card is already growing; between documents,
+    // the one leaving stays up until the next is painted.
+    if !r.home && r.opened.is_some() {
+        r.stage.hold(mut a.ui, r.w.pages, match intent { .Reload { .. } => .Stay, .Back { .. } => .Back, _ => .Onward })
+    }
+    let reload = intent is .Reload { .. }
     match intent {
-        .Choose => r.leave_behind(),
+        // A document opened from the home page is a fresh start: Back goes home
+        // from it, not to whatever was read before.
+        .Choose => if r.home { r.history = [] } else { r.leave_behind() },
         .Follow { fragment } => {
             r.leave_behind()
             if fragment is .Some(f) {
-                match fragment_target(o.page, f) { .Some(at) => { land = at }, .None => r.note(mut a, no_heading(f)) }
+                match carrel_state.links.fragment_target(o.doc, f) { .Some(at) => { land = at }, .None => r.note(mut a, no_heading(f)) }
             }
         }
-        .Back { at } => {
-            land = at
-            way = -1.0
+        .Back { .. } => {
             let _ = r.history.pop() ?? Been { path: [], root: [], at: 0 }
         }
-        .Reload { asked } => {
-            // Without the core's places, the byte is the best there is.
-            land = if r.top.to_u64() < o.page.text.len() { r.top } else { 0 }
-            fades = true
-            r.note(mut a, if asked { "Reloaded." } else { "Reloaded — the file changed on disk." })
-        }
+        .Reload { asked } => r.note(mut a, if asked { "Reloaded." } else { "Reloaded — the file changed on disk." }),
     }
-    let reload = intent is .Reload { .. }
-    r.hold_page(mut a, way, fades)
     if !reload {
-        r.matches = Matches {}
-        if a.state is .Some(dir) { a.crew.begin(r.scope, 0, .Viewed { dir: dir.clone(), path: o.path.clone() }) }
+        r.matches = .None
+        if a.state is .Some(dir) { a.crew.begin(r.scope, 0, .Writing, .Viewed { dir: dir.clone(), path: o.path.clone() }) }
     }
     r.page_id += 1
     r.page_uri = "${file_uri(o.path)}?carrel-page=${r.page_id}"
@@ -444,27 +394,26 @@ priv fn Reader.show(mut r: Reader, mut a: App, move o: Opened) needs { Desktop }
     r.permille = 0
     r.mapped = false
     a.ui.empty_list(r.w.outline)
-    for h in o.page.headings {
+    for h in o.headings {
         let l = a.ui.label(r.scope, h.title)
         a.ui.set_text_place(l, 0.0, .End)
-        a.ui.margins(l, 10 + 14 * (h.level.to_i32() - 1), 0, 4, 4)
+        a.ui.margins(l, 10 + 14 * (h.level.to_i32() - 1), 10, 4, 4)
         a.ui.tooltip(l, h.title)
         if h.level == 1 { a.ui.add_class(l, "top") }
         a.ui.add_row(r.w.outline, l)
     }
-    let name = shown(carrel_state.path.file_name(o.path) ?? o.path.clone())
+    r.turn_drawer(mut a, o.headings.len())
+    let name = std.text.from_utf8_lossy(carrel_state.path.file_name(o.path) ?? o.path.clone())
     a.ui.title(r.w.window, "$name — Carrel")
-    a.ui.say(r.w.name, name)
-    a.ui.say(r.w.inside, shown(carrel_state.path.parent_or_dot(o.path)))
+    a.ui.say(r.w.name, carrel_state.clip.line(name))
+    a.ui.say(r.w.inside, place_path(carrel_state.path.parent_or_dot(o.path), a.home))
     a.ui.show(r.w.inside, true)
-    a.ui.show_page(r.w.pages, "reader")
+    r.tree.set_current(a.ui, .Some(o.path.clone()))
     if r.watch is .Some(old) { a.ui.unwatch(old) }
     r.watch = a.ui.watch(r.scope, o.path, T_CHANGED)
-    let many = o.page.headings.len() >= 2
-    a.ui.load(r.w.web, document_html(o.page, a.faces, a.lit), r.page_uri)
+    a.ui.load(r.w.web, document_html(o, a.faces, a.lit), r.page_uri)
     r.opened = .Some(move o)
-    a.ui.enable_action(r.w.window, "back", !r.history.is_empty())
-    r.set_drawer(mut a, r.drawer ?? many)
+    r.go_reading(mut a)
     a.ui.focus(r.w.web)
 }
 /// Put the document on screen onto Back.
@@ -475,7 +424,7 @@ priv fn Reader.leave_behind(mut r: Reader) {
 priv fn Reader.report(mut r: Reader, mut a: App, json: str) needs { Desktop } {
     let .Some(report) = report_of(json, r.page_id) else { return }
     match report {
-        .Painted => r.let_page_go(mut a),
+        .Painted => r.stage.page_ready(mut a.ui),
         .Far { permille } => { if r.mapped { r.move_ribbon(mut a, permille) } }
         .Top { at, permille } => {
             // Before the page is checked against its map, or when it failed
@@ -483,17 +432,17 @@ priv fn Reader.report(mut r: Reader, mut a: App, json: str) needs { Desktop } {
             if !r.mapped { return }
             let (byte, row) = match r.opened {
                 .Some(o) => {
-                    let byte: Option<u32> = match at { .Some(p) => byte_of(o.page, p), .None => .None }
+                    let byte: Option<u32> = match at { .Some(p) => byte_of(o, p), .None => .None }
                     let top = top_after(r.top, byte, permille)
-                    (top, section_row(o.page.headings, top))
+                    (top, section_row(o.headings, top))
                 }
                 .None => { return }
             }
             r.top = byte
             r.permille = permille
             a.debug("top=$byte permille=$permille")
+            r.queue_position(mut a)
             a.ui.select_row(r.w.outline, row)
-            r.move_ribbon(mut a, permille)
             r.idle_status(mut a)
         }
     }
@@ -510,7 +459,7 @@ priv fn Reader.ready(mut r: Reader, mut a: App, said: Result<str, str>) needs { 
     // already drawn.
     r.js(mut a, "carrel.painted()")
     if r.mapped { r.js(mut a, "carrel.report()") }
-    if a.ui.is_searching(r.w.bar) { r.search(mut a, true) }
+    if a.ui.is_searching(r.w.bar) && !a.ui.typed(r.w.entry).is_empty() { r.search(mut a, true) } else { r.matches = .None }
     r.idle_status(mut a)
 }
 
@@ -519,187 +468,98 @@ priv fn Reader.ready(mut r: Reader, mut a: App, said: Result<str, str>) needs { 
 /// Find what is typed. `keep` stays at the current match, as a reload should.
 priv fn Reader.search(mut r: Reader, mut a: App, keep: bool) needs { Desktop } {
     let query = a.ui.typed(r.w.entry)
-    let was: Option<u32> = if keep && r.matches.current < r.matches.all.len() { .Some(r.matches.all[r.matches.current].start) } else { .None }
-    let (m, script) = match r.opened {
+    let was: Option<carrel_core.Span> = .None
+    if keep && r.matches is .Some(m) && m.current is .Some(i) { was = .Some(m.ranges[i]) }
+    let found: Option<carrel_core.Matches> = .None
+    let count = ""
+    let script = MARK_NOTHING.clone()
+    match r.opened {
         .Some(o) => {
-            let all = find_all(o.page, query)
-            let m = Matches { current: begin_at(all, r.top, was), all }
-            let script = mark_script(o.page, m)
-            (m, script)
+            if !query.is_empty() {
+                let m = find(o, query, r.top, was)
+                count = count_of(m)
+                script = mark_script(o, m, r.mapped)
+                found = .Some(m)
+            }
         }
-        .None => { return }
+        .None => {
+            a.ui.say(r.w.count, if query.is_empty() { "" } else { "Open a document first" })
+            return
+        }
     }
-    a.ui.say(r.w.count, if query.is_empty() { "" } else { m.count() })
-    r.matches = m
-    if r.mapped { r.js(mut a, script) }
+    r.matches = found
+    a.ui.say(r.w.count, count)
+    r.js(mut a, script)
 }
 priv fn Reader.step(mut r: Reader, mut a: App, forward: bool) needs { Desktop } {
-    if r.matches.all.is_empty() { return }
-    r.matches.step(forward)
-    a.ui.say(r.w.count, r.matches.count())
-    let script = match r.opened { .Some(o) => current_script(o.page, r.matches), .None => { return } }
-    if r.mapped { r.js(mut a, script) }
+    let .Some(m) = std.mem.replace(mut r.matches, Option<carrel_core.Matches>.None) else { return }
+    let some = m.step(forward) is .Some(_)
+    let count = count_of(m)
+    r.matches = .Some(m)
+    if !some { return }
+    a.ui.say(r.w.count, count)
+    if !r.mapped { return }
+    if r.opened is .Some(o) && r.matches is .Some(m) { r.js(mut a, current_script(o, m)) }
 }
 
 // ---- links
 
-priv fn Reader.link(mut r: Reader, mut a: App, id: u64) needs { Desktop } {
+priv fn Reader.link(mut r: Reader, mut a: App, id: u32) needs { Desktop } {
     let act = match r.opened { .Some(o) => link_action(o, id), .None => { return } }
     match move act {
         .Copy(url) => {
             a.ui.set_clipboard(url)
             r.note(mut a, copied_note(url))
         }
-        .Jump(at) => r.scroll_to(mut a, at),
+        .Jump(at) => r.jump(mut a, at),
         .Nowhere(why) => r.note(mut a, why),
         .Open { path, fragment, outside } => {
             if outside {
+                r.begin(mut a)
                 a.ui.ask(r.w.window, "Open a file outside this folder?", "This link leads to ${shown(path)}, which is outside the folder you are reading.", ["Cancel", "Open"], T_OUTSIDE)
                 r.asked = .Some((path, fragment))
                 return
             }
-            let root = match r.opened { .Some(o) => Option<Vec<u8>>.Some(o.root.clone()), .None => Option<Vec<u8>>.None }
-            r.open(mut a, path, .Follow { fragment }, root)
+            r.open(mut a, path, .Follow { fragment })
         }
     }
 }
 priv fn Reader.back(mut r: Reader, mut a: App) needs { Desktop } {
-    if r.history.is_empty() { return }
+    if r.history.is_empty() {
+        r.go_home(mut a)
+        return
+    }
     let last = r.history.len() - 1
     let path = r.history[last].path.clone()
     let root = r.history[last].root.clone()
-    r.open(mut a, path, .Back { at: r.history[last].at }, .Some(root))
+    r.open(mut a, path, .Back { at: r.history[last].at, root })
 }
 priv fn Reader.reload(mut r: Reader, mut a: App, asked: bool) needs { Desktop } {
-    if r.opening && !asked { return }
-    let (path, root) = match r.opened { .Some(o) => (o.path.clone(), o.root.clone()), .None => { return } }
-    r.open(mut a, path, .Reload { asked }, .Some(root))
+    if r.home || r.opening && !asked { return }
+    let path = match r.opened { .Some(o) => o.path.clone(), .None => { return } }
+    r.open(mut a, path, .Reload { asked })
 }
 
-// ---- what moves
-
-priv fn split_plan(width: i32, share: f64, shown: bool) -> gtk.Plan {
-    .Split { width, share, shown, narrow: 780, handle: 8, least: 210 }
-}
-priv fn Reader.lay(r: Reader, mut a: App) needs { Desktop } {
-    a.ui.lay(r.w.split, split_plan(r.drawer_wide, r.slide.value(), r.slide.target() > 0.5))
-}
-priv fn Reader.set_drawer(mut r: Reader, mut a: App, out: bool) needs { Desktop } {
-    a.ui.set_on(r.w.toggle, out)
-    let to = if out { 1.0 } else { 0.0 }
-    if r.slide.target() == to { return }
-    if !gtk.animated(a.ui) || !a.ui.is_mapped(r.w.split) {
-        r.slide.jump(to)
-        r.lay(mut a)
-        return
-    }
-    r.slide.go(to, QUICK)
-    if r.slide_beat.is_none() { r.slide_beat = .Some(a.ui.beat(r.w.split, T_FRAME_DRAWER)) }
-    r.lay(mut a)
-}
+// ---- the ribbon
 
 priv fn Reader.move_ribbon(mut r: Reader, mut a: App, permille: u16) needs { Desktop } {
     let to = permille.to_f64() / 1000.0
-    if r.ribbon.target() == to { return }
-    if gtk.animated(a.ui) {
-        r.ribbon.go(to, PLAY)
-        if r.ribbon_beat.is_none() { r.ribbon_beat = .Some(a.ui.beat(r.w.ribbon, T_FRAME_RIBBON)) }
-    } else {
-        r.ribbon.jump(to)
-        r.draw_ribbon(a)
-    }
+    if r.ribbon.m.target() == to { return }
+    if r.ribbon.go(mut a.ui, r.w.ribbon, T_FRAME_RIBBON, to, QUICK) { r.draw_ribbon(a) }
 }
-/// A bookmark ribbon that hangs as far down as has been read, its second
-/// plate a little off register.
-priv fn Reader.draw_ribbon(r: Reader, a: App) needs { Desktop } {
-    let end = gtk.Len { px: 24.0, h: 0.0 }
-    let hang = r.ribbon.value()
-    let foot = gtk.Len { px: end.px * (1.0 - hang), h: hang }
-    let strokes: Vec<gtk.Stroke> = []
-    for (dx, color) in [(3.0f64, ink("ochre", a.lit)), (0.0, ink("tomato", a.lit))] {
-        strokes.push(.Begin)
-        strokes.push(.Ink(color))
-        strokes.push(.Move { x: gtk.px(2.0 + dx), y: gtk.px(0.0) })
-        strokes.push(.Line { x: gtk.px(15.0 + dx), y: gtk.px(0.0) })
-        strokes.push(.Line { x: gtk.px(15.0 + dx), y: above(foot, 2.0) })
-        strokes.push(.Line { x: gtk.px(8.5 + dx), y: above(foot, 9.0) })
-        strokes.push(.Line { x: gtk.px(2.0 + dx), y: above(foot, 2.0) })
-        strokes.push(.Close)
-        strokes.push(.Fill)
-    }
-    strokes.push(.Ink(ink("line", a.lit)))
-    strokes.push(.Draw { width: 2.0 })
-    a.ui.paint(r.w.ribbon, strokes)
-}
+priv fn Reader.draw_ribbon(r: Reader, a: App) needs { Desktop } { a.ui.paint(r.w.ribbon, ribbon(RIBBON, r.ribbon.value(), a.lit)) }
 
-priv fn above(l: gtk.Len, by: f64) -> gtk.Len { gtk.Len { px: l.px - by, w: l.w, h: l.h } }
-priv fn still_scene() -> Vec<gtk.Layer> { [gtk.Layer.Child { n: 0, dx: gtk.px(0.0), dy: gtk.px(0.0), opacity: 1.0 }] }
-/// Keep the page on screen as a picture until the next one is drawn.
-priv fn Reader.hold_page(mut r: Reader, mut a: App, way: f64, fades: bool) needs { Desktop } {
-    r.drop_picture(mut a)
-    if r.opened.is_none() || !gtk.animated(a.ui) || !a.ui.is_mapped(r.w.floor) { return }
-    let picture = a.ui.picture(r.scope, r.w.floor)
-    r.leaving = .Some(Leaving { picture, way, fades })
-    r.turn.jump(0.0)
-    r.set_stage(mut a)
-    // A page that never says it was drawn must not leave the picture up.
-    a.ui.after(r.scope, 2500, T_PATIENCE)
-}
-priv fn Reader.let_page_go(mut r: Reader, mut a: App) needs { Desktop } {
-    a.ui.stop(r.scope, T_PATIENCE)
-    if r.leaving.is_none() || r.turn.running { return }
-    r.turn.go(1.0, PAGE)
-    if r.turn_beat.is_none() { r.turn_beat = .Some(a.ui.beat(r.w.stage, T_FRAME_TURN)) }
-}
-priv fn Reader.set_stage(r: Reader, mut a: App) needs { Desktop } {
-    let layers = still_scene()
-    match r.leaving {
-        .Some(l) => {
-            let t = r.turn.value()
-            let x = gtk.Len { w: if l.fades { 0.0 } else { -t * l.way } }
-            if !l.fades { layers.push(.Shadow { at: gtk.Part { x }, round: 0.0, ink: gtk.Rgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.35 }, dx: 0.0, dy: 0.0, blur: 18.0 }) }
-            layers.push(.Picture { n: 0, at: gtk.Part { x }, opacity: if l.fades { 1.0 - t } else { 1.0 } })
-            a.ui.set_scene(r.w.stage, layers, [l.picture])
-        }
-        .None => a.ui.set_scene(r.w.stage, layers, []),
-    }
-}
-priv fn Reader.drop_picture(mut r: Reader, mut a: App) needs { Desktop } {
-    let old = std.mem.replace(mut r.leaving, Option<Leaving>.None)
-    if old is .Some(l) {
-        r.set_stage(mut a)
-        a.ui.let_go(l.picture)
-    }
-}
-
-/// One frame of `what` moves.
+/// One frame of what moves.
 priv fn Reader.frame(mut r: Reader, mut a: App, what: u32, at: i64) needs { Desktop } {
     if what == T_FRAME_DRAWER {
-        let _ = r.slide.frame(at)
-        r.lay(mut a)
-        if !r.slide.running && r.slide_beat is .Some(b) {
-            a.ui.still(r.w.split, b)
-            r.slide_beat = .None
-        }
+        let _ = r.slide.frame(mut a.ui, r.w.split, at)
+        r.lay(a)
     }
     if what == T_FRAME_RIBBON {
-        let _ = r.ribbon.frame(at)
+        let _ = r.ribbon.frame(mut a.ui, r.w.ribbon, at)
         r.draw_ribbon(a)
-        if !r.ribbon.running && r.ribbon_beat is .Some(b) {
-            a.ui.still(r.w.ribbon, b)
-            r.ribbon_beat = .None
-        }
     }
-    if what == T_FRAME_TURN {
-        let _ = r.turn.frame(at)
-        if r.turn.running { r.set_stage(mut a) } else {
-            r.drop_picture(mut a)
-            if r.turn_beat is .Some(b) {
-                a.ui.still(r.w.stage, b)
-                r.turn_beat = .None
-            }
-        }
-    }
+    r.stage.frame(mut a.ui, what, at)
 }
 
 // ---- windows over this one, and the end
@@ -739,8 +599,14 @@ priv fn Reader.close_sheet(mut r: Reader, mut a: App) needs { Desktop } {
 priv fn Reader.close(mut r: Reader, mut a: App) needs { Desktop } {
     if r.closing { return }
     r.closing = true
+    a.ui.withdraw(r.scope, T_FILE)
+    a.ui.withdraw(r.scope, T_OUTSIDE)
+    a.ui.withdraw(r.scope, T_FOLDER)
+    a.crew.call_off(r.scope, .Document)
+    a.crew.call_off(r.scope, .Folder)
     a.ui.stop_loading(r.w.web)
-    if !r.mapped {
+    // At home the document was already saved, and its hidden page says nothing.
+    if !r.mapped || r.home {
         r.destroy(mut a)
         return
     }
@@ -753,6 +619,9 @@ priv fn Reader.close(mut r: Reader, mut a: App) needs { Desktop } {
 priv fn Reader.destroy(mut r: Reader, mut a: App) needs { Desktop } {
     r.close_sheet(mut a)
     a.debug("closed at top=${r.top} permille=${r.permille}")
+    a.save_now()
+    r.desk.close(mut a.ui)
+    a.ui.end(r.menu)
     a.ui.destroy(r.w.window)
     r.gone = true
 }
@@ -768,30 +637,38 @@ priv fn Reader.set_zoom(mut r: Reader, mut a: App, step: i32) needs { Desktop } 
 }
 /// Remember a setting of the desktop reader.
 priv fn App.keep(mut a: App, s: gtk.Scope, name: str, value: str) needs { Desktop } {
-    if a.config is .Some(dir) { a.crew.begin(s, 0, .Setting { dir: dir.clone(), name: name.clone(), value: value.clone() }) }
+    if a.config is .Some(dir) { a.crew.begin(s, 0, .Writing, .Setting { dir: dir.clone(), name: name.clone(), value: value.clone() }) }
 }
 
-priv fn Reader.act(mut r: Reader, mut a: App, name: str) needs { Desktop } {
-    let folder: Option<Vec<u8>> = match r.opened { .Some(o) => .Some(carrel_state.path.parent_or_dot(o.path)), .None => .None }
+fn Reader.act(mut r: Reader, mut a: App, name: str) needs { Desktop } {
     match name {
-        "open" => a.ui.pick_file(r.w.window, "Open a document", folder, [
-            gtk.Filter { name: "Markdown and text", patterns: ["*.md", "*.markdown", "*.txt", "*.diff", "*.patch"], types: ["text/markdown", "text/plain"] },
-            gtk.Filter { name: "All files", patterns: ["*"] },
-        ], T_FILE),
-        "folder" => a.ui.pick_folder(r.w.window, "Open a folder", folder, T_FOLDER),
+        "open" => {
+            r.begin(mut a)
+            a.ui.pick_file(r.w.window, "Open a Markdown file", .None, [
+                gtk.Filter { name: "Markdown and text", patterns: ["*.md", "*.markdown", "*.mdown", "*.mkd", "*.txt", "*.diff", "*.patch"], types: ["text/markdown"] },
+                gtk.Filter { name: "All files", patterns: ["*"] },
+            ], T_FILE)
+        }
+        "folder" => {
+            let from: Option<Vec<u8>> = match r.root { .Some(d) => if carrel_state.is_dir(d) { .Some(d.clone()) } else { .None }, .None => .None }
+            a.ui.pick_folder(r.w.window, "Open a folder", "Open this folder", from, T_FOLDER)
+        }
         "find" => {
-            if r.opened.is_none() { return }
+            if r.home {
+                r.filter(mut a)
+                return
+            }
             a.ui.search_mode(r.w.bar, true)
             a.ui.focus(r.w.entry)
         }
+        "desk" => r.go_home(mut a),
+        "filter" => r.filter(mut a),
+        "sidebar-open" => r.choose_drawer(mut a, true),
         "find-next" => r.step(mut a, true),
         "back" => r.back(mut a),
-        "sidebar" => r.choose_drawer(mut a, r.slide.target() < 0.5),
+        "sidebar" => r.choose_drawer(mut a, !r.shown),
         "reload" => r.reload(mut a, true),
-        "lamp" => {
-            a.lit = !a.lit
-            a.keep(r.scope, "lamp", if a.lit { "on" } else { "off" })
-        }
+        "lamp" => r.turn_lamp(mut a),
         "larger" => r.set_zoom(mut a, 1),
         "smaller" => r.set_zoom(mut a, -1),
         "usual-size" => r.set_zoom(mut a, 0),
@@ -800,9 +677,26 @@ priv fn Reader.act(mut r: Reader, mut a: App, name: str) needs { Desktop } {
         _ => {}
     }
 }
-priv fn Reader.choose_drawer(mut r: Reader, mut a: App, out: bool) needs { Desktop } {
-    r.drawer = .Some(out)
-    r.set_drawer(mut a, out)
+/// Turn the lamp on or off: the new light spreads from the lamp in sight, on
+/// the desk if that is where we are, over the window as it was. The program
+/// dresses every window once this returns.
+priv fn Reader.turn_lamp(mut r: Reader, mut a: App) needs { Desktop } {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    if a.ui.is_mapped(r.desk.lamp) {
+        if a.ui.bounds(r.desk.lamp, r.w.floor) is .Some(b) {
+            let k = b.w.to_f64() / LAMP_WIDE.to_f64()
+            x = b.x.to_f64() + BULB.0 * k
+            y = b.y.to_f64() + BULB.1 * k
+        }
+    } else if a.ui.bounds(r.w.lamp, r.w.floor) is .Some(b) {
+        x = b.x.to_f64() + b.w.to_f64() / 2.0
+        y = b.y.to_f64() + b.h.to_f64() / 2.0
+    }
+    let before = r.stage.picture(mut a.ui)
+    a.lit = !a.lit
+    r.stage.light(mut a.ui, before, x, y)
+    a.keep(r.scope, "lamp", if a.lit { "on" } else { "off" })
 }
 
 /// Take one event of this window.
@@ -814,6 +708,28 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
             r.destroy(mut a)
         }
         if e.tag == T_DEADLINE { r.destroy(mut a) }
+        return
+    }
+    if e.scope == r.menu {
+        a.ui.pop_down(r.w.place_menu)
+        let i = e.tag.to_u64()
+        if i < r.others.len() { r.choose_root(mut a, r.others[i].clone()) } else { r.act(mut a, "folder") }
+        return
+    }
+    if r.desk.has(e.scope) || e.tag >= T_DESK_LAMP && e.tag <= T_DESK_SWING {
+        if r.desk.hear(mut a.ui, e) is .Some(ask) { r.asked_for(mut a, move ask) }
+        return
+    }
+    if e.tag >= T_TREE_PICK && e.tag <= T_TREE_FLASH {
+        if r.tree.hear(mut a.ui, e) is .Some(c) {
+            match c.row {
+                .Some(row) => {
+                    r.open_from(mut a, c.path, row)
+                    a.ui.let_go(row)
+                }
+                .None => r.open_from(mut a, c.path, r.tree.list),
+            }
+        }
         return
     }
     if e.tag >= T_ACTION {
@@ -829,7 +745,7 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
     match e.what {
         .Loaded { page } => {
             if page != r.page_uri || r.opened.is_none() { return }
-            let lengths = match r.opened { .Some(o) => list_of(o.page.units), .None => "[]" }
+            let lengths = match r.opened { .Some(o) => list_of(o.utf16), .None => "[]" }
             a.ui.run_script(r.w.web, WORLD, "carrel.ready($lengths,${r.page_id})", T_READY)
         }
         .Answer { value } => {
@@ -838,15 +754,15 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
         .Message { json } => r.report(mut a, json),
         .Fragment { page, name } => {
             if page != r.page_uri { return }
-            if link_of_fragment(name) is .Some(id) { r.link(mut a, id) }
+            if carrel_core.html.link_of_fragment(name) is .Some(id) { r.link(mut a, id) }
         }
         .Hover { uri } => {
             let said: Option<str> = match (uri, r.opened) {
                 (.Some(u), .Some(o)) => {
                     let at = std.text.find_byte_in(u, 0, u.len(), '#')
-                    let id: Option<u64> = if at < u.len() { link_of_fragment(u[at + 1..]) } else { .None }
+                    let id: Option<u32> = if at < u.len() { carrel_core.html.link_of_fragment(u[at + 1..]) } else { .None }
                     match id {
-                        .Some(id) => link_destination(o.page, id),
+                        .Some(id) => link_destination(o, id),
                         .None => .None,
                     }
                 }
@@ -855,6 +771,7 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
             match said { .Some(s) => a.ui.say(r.w.status, s), .None => r.idle_status(mut a) }
         }
         .Changed { gone } => {
+            if r.home { return }
             if r.opening { r.changed_during_read = true } else if gone {
                 // Often a save that puts a new file in the old one's place: a
                 // change follows, and reloads. If none does, this stands.
@@ -864,38 +781,59 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
         .Time => {
             if e.tag == T_NOTE { a.ui.reveal(r.w.slip, false) }
             if e.tag == T_RELOAD { r.reload(mut a, false) }
-            if e.tag == T_PATIENCE { r.let_page_go(mut a) }
+            if e.tag == T_PATIENCE { r.stage.page_ready(mut a.ui) }
+            if e.tag == T_WALK_SLOW { r.say_slow(mut a) }
+            if e.tag == T_WALK_AGAIN { r.look_again(mut a) }
         }
         .Frame { at } => r.frame(mut a, e.tag, at),
-        .Chosen { choice } => match choice {
-            .Path { path } => {
-                if e.tag == T_FILE { r.open(mut a, path, .Choose) } else { r.note(mut a, "The folder's list is not part of this proof: ${shown(path)}") }
+        .Chosen { choice } => {
+            let file = e.tag == T_FILE
+            if file {
+                r.settled(mut a)
+                r.idle_status(mut a)
             }
-            .Elsewhere => r.note(mut a, "That is not a file on this computer."),
-            .Nothing => {}
-            .Failed { why } => r.note(mut a, why),
-        },
+            match choice {
+                .Path { path } => if file { r.open(mut a, path, .Choose) } else { r.choose_root(mut a, path) },
+                .Elsewhere => r.note(mut a, if file { "Choose a file on this computer." } else { "Choose a folder on this computer." }),
+                .Nothing => {}
+                .Failed { why } => r.note(mut a, if file {
+                    "Could not show the file chooser ($why). Open a file from the command line instead."
+                } else { "Could not show the folder chooser ($why). Drop a folder on the window instead." }),
+            }
+        }
         .Pressed { button } => {
             let asked = std.mem.replace(mut r.asked, Option<(Vec<u8>, Option<str>)>.None)
+            r.settled(mut a)
+            r.idle_status(mut a)
             if button == .Some(1) { if asked is .Some((path, fragment)) { r.open(mut a, path, .Follow { fragment: fragment.clone() }) } }
+        }
+        .Narrow { .. } => {
+            r.peek = false
+            r.sync_chrome(mut a)
         }
         .Row { at } => {
             let to: Option<u32> = match r.opened {
-                .Some(o) => if at >= 0 && at.to_u64() < o.page.headings.len() { .Some(o.page.headings[at.to_u64()].at) } else { .None },
+                .Some(o) => if at >= 0 && at.to_u64() < o.headings.len() { .Some(o.headings[at.to_u64()].at) } else { .None },
                 .None => .None,
             }
             if to is .Some(at) {
-                r.scroll_to(mut a, at)
+                r.jump(mut a, at)
                 a.ui.focus(r.w.web)
             }
         }
-        .Dropped { path } => r.open(mut a, path, .Choose),
+        .Dropped { path } => {
+            if carrel_state.is_dir(path) {
+                r.choose_root(mut a, path)
+                r.go_home(mut a)
+            } else { r.open(mut a, path, .Choose) }
+        }
         .Dragged { start_x, dx } => {
-            // The handle moves under the pointer: its place is the drawer's
-            // edge, less half its width.
-            let to = (r.drawer_wide.to_f64() - 4.0 + start_x + dx).to_i32()
-            r.drawer_wide = if to < 210 { 210 } else if to > 560 { 560 } else { to }
-            r.lay(mut a)
+            // The handle moves under the pointer as it drags, so the place is
+            // read in the split's own coordinates.
+            let .Some(at) = a.ui.bounds(r.w.handle, r.w.split) else { return }
+            let to = (at.x.to_f64() + start_x + dx).to_i32()
+            r.drawer_wide = if to < LEAST { LEAST } else if to > MOST { MOST } else { to }
+            r.lay(a)
         }
         .Key { .. } => { if e.tag == T_SLASH { r.act(mut a, "find") } else { r.step(mut a, false) } }
         .CloseAsked => r.close(mut a),
@@ -905,11 +843,21 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
             if e.tag == T_PREVIOUS { r.step(mut a, false) }
             if e.tag == T_FIND { r.search(mut a, false) }
             if e.tag == T_TOGGLE { r.choose_drawer(mut a, a.ui.is_on(r.w.toggle)) }
+            if e.tag == T_BESIDE { r.choose_drawer(mut a, false) }
+            if e.tag == T_SLIP && a.ui.is_down(r.w.slip) { a.ui.show(r.w.slip, false) }
+            if e.tag == T_FOLDER_TAB { r.side(mut a, true) }
+            if e.tag == T_HEADINGS_TAB { a.ui.show_page(r.w.sides, "headings") }
+            if e.tag >= T_MENU && e.tag < T_MENU + MENU.len.to_u32() {
+                a.ui.pop_down(r.w.open_menu)
+                let _ = a.ui.run(r.w.window, MENU[(e.tag - T_MENU).to_u64()].1)
+            }
             if e.tag == T_FIND_MODE {
-                if a.ui.is_searching(r.w.bar) { r.search(mut a, false) } else {
-                    r.matches = Matches {}
+                if a.ui.is_searching(r.w.bar) {
+                    if !a.ui.typed(r.w.entry).is_empty() { r.search(mut a, false) }
+                } else {
+                    r.matches = .None
                     a.ui.say(r.w.count, "")
-                    r.js(mut a, "carrel.mark([], null)")
+                    r.js(mut a, MARK_NOTHING)
                     a.ui.focus(r.w.web)
                 }
             }

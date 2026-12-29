@@ -1,0 +1,245 @@
+namespace images
+
+priv const NORMAL: DecodeCaps = DecodeCaps { max_width_px: 2560, budget_bytes: 268435456 }
+priv const PLAIN: Picker = Picker { protocol: .HalfBlocks, tmux: false, font: USUAL_FONT }
+
+/// Everything still to come, waited for.
+priv fn all_news(mut p: Pictures) -> Vec<News> {
+    let out: Vec<News> = []
+    while p.is_busy() {
+        match p.jobs[p.jobs.len() - 1].next() {
+            .Some(m) => out.push(p.taken(move m)),
+            .None => p.busy = false,
+        }
+    }
+    for n in p.poll() { out.push(n.clone()) }
+    out
+}
+
+priv fn idx(raw: u32) -> carrel_core.BlockIdx { carrel_core.BlockIdx { raw } }
+
+/// What `decode_all` says, and how many files it decoded.
+priv fn collect(reqs: Vec<Request>, caps: DecodeCaps) -> (Vec<Message>, u64) needs { carrel_state.Disk } {
+    let out: Vec<Message> = []
+    let decodes: u64 = 0
+    decode_all(
+        reqs, caps,
+        { path =>
+            decodes += 1
+            try decode_file(path, { => false })
+        },
+        { => false },
+        { move m =>
+            out.push(move m)
+            true
+        }
+    )
+    (out, decodes)
+}
+
+test "the worker decodes a file and reports a missing one" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        in_temp { d =>
+            let ok = write_png(d, "ok.png", 12, 7)?
+            let p = Pictures.new(PLAIN, 1)
+            p.restart([request(0, ok), request(1, at(d, "missing.png"))], NORMAL)
+            assert p.is_busy()
+            let got = all_news(mut p)
+            assert got.len() == 2
+            assert got[0] == News.Arrived { block: idx(0), width: 12, height: 7 }
+            let why = "No such file or directory (os error 2)"
+            assert got[1] == News.Failed { block: idx(1), path: at(d, "missing.png"), why }
+            assert p.has(idx(0)) && !p.has(idx(1)) && !p.is_busy()
+            assert p.spent == 252
+
+            // More of the same document costs what is left of its budget.
+            p.add([request(5, ok), request(6, ok)], DecodeCaps { max_width_px: 2560, budget_bytes: 600 })
+            let more = all_news(mut p)
+            assert more[0] == News.Arrived { block: idx(5), width: 12, height: 7 }
+            assert more[1] == News.Failed { block: idx(6), path: ok.clone(), why: "past the 348-byte image budget for one document" }
+            assert p.has(idx(0)) && p.has(idx(5))
+
+            let b = term.Buffer.empty(term.Rect.new(0, 0, 4, 2))
+            assert p.paint(idx(0), term.Rect.new(1, 0, 3, 1), mut b)
+            assert !p.paint(idx(1), term.Rect.new(1, 0, 3, 1), mut b)
+            assert b.symbol(0, 0) == " " && b.symbol(1, 0) == "\u{2580}" && b.symbol(1, 1) == " "
+
+            p.clear()
+            assert !p.has(idx(0)) && p.spent == 0
+            assert !p.paint(idx(0), term.Rect.new(1, 0, 3, 1), mut b)
+            p.end()
+        }?
+    }
+}
+
+test "a file that is not an image fails cleanly" {
+    provide { OnDisk } {
+        in_temp { d =>
+            save(at(d, "fake.png"), "not a png at all")?
+            let (got, _) = collect([request(0, at(d, "fake.png"))], NORMAL)
+            assert got.len() == 1 && got[0] is .Failed { .. }
+        }?
+    }
+}
+
+test "many references to one file decode it once" {
+    provide { OnDisk } {
+        in_temp { d =>
+            let pic = write_png(d, "pic.png", 10, 10)?
+            // Another spelling of the same file shares the decode too.
+            let other = at(d, "./pic.png")
+            let reqs: Vec<Request> = []
+            for b in 0u32..5 { reqs.push(request(b, if b % 2 == 0 { pic } else { other })) }
+            let (got, decodes) = collect(reqs, NORMAL)
+            assert decodes == 1
+            assert got.len() == 5
+            for m in got {
+                assert m is .Decoded(_, _)
+                if m is .Decoded(_, p) { assert p.data.len() == 300 }
+            }
+        }?
+    }
+}
+
+test "past the document's budget a picture gives way to its alt text" {
+    provide { OnDisk } {
+        in_temp { d =>
+            // 30,000 bytes each: room for two, and then for a small one.
+            let pic = write_png(d, "pic.png", 100, 100)?
+            let small = write_png(d, "small.png", 10, 10)?
+            let reqs: Vec<Request> = [request(0, pic), request(1, pic), request(2, pic), request(3, small)]
+            let (got, _) = collect(reqs, DecodeCaps { budget_bytes: 70000, ..NORMAL })
+            assert got.len() == 4
+            assert got[0] is .Decoded(_, _) && got[1] is .Decoded(_, _) && got[3] is .Decoded(_, _)
+            assert got[2] is .Failed { .. }
+            if got[2] is .Failed { block, why, .. } {
+                assert block == idx(2)
+                assert why == "past the 70000-byte image budget for one document"
+            }
+        }?
+    }
+}
+
+test "a wide image is made smaller as it is decoded" {
+    provide { OnDisk } {
+        in_temp { d =>
+            let pic = write_png(d, "wide.png", 300, 100)?
+            let (got, _) = collect([request(0, pic)], DecodeCaps { max_width_px: 60, ..NORMAL })
+            assert got.len() == 1 && got[0] is .Decoded(_, _)
+            if got[0] is .Decoded(_, p) { assert (p.width, p.height) == (60, 20) }
+        }?
+    }
+    assert DecodeCaps.for_terminal(800).max_width_px == 2560
+    assert DecodeCaps.for_terminal(4000).max_width_px == 4000
+}
+
+test "the approved path must still be free of links" {
+    provide { OnDisk } {
+        in_temp { d =>
+            carrel_state.make_dirs(at(d, "figures"))?
+            let file = write_png(at(d, "figures"), "figure.png", 2, 2)?
+            let j = judge([request(0, file)], .Some(d.clone()))
+            assert j.inside.len() == 1
+            carrel_state.rename(at(d, "figures"), at(d, "renamed"))?
+            link(at(d, "renamed"), at(d, "figures"))?
+            let (got, _) = collect(j.inside, NORMAL)
+            assert got.len() == 1 && got[0] is .Failed { .. }
+        }?
+    }
+}
+
+test "a FIFO is refused without waiting, and the next image still arrives" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        in_temp { d =>
+            make_fifo(at(d, "p.png"))?
+            let red = write_png(d, "red.png", 3, 3)?
+            let p = Pictures.new(PLAIN, 1)
+            p.restart([request(0, at(d, "p.png")), request(1, red)], NORMAL)
+            let got = all_news(mut p)
+            assert got.len() == 2
+            if got[0] is .Failed { why, .. } { assert why.contains("not a regular file") } else { assert false }
+            assert got[1] == News.Arrived { block: idx(1), width: 3, height: 3 }
+            p.end()
+        }?
+    }
+}
+
+test "a file past the cap is refused unread" {
+    provide { OnDisk } {
+        in_temp { d =>
+            let path = at(d, "big.png")
+            save(path, "")?
+            let fd = carrel_state.open(path, std.os.O_WRONLY, 0)?
+            defer carrel_state.close(move fd)
+            std.os.ftruncate(mut fd, 67108865)?
+            let (got, _) = collect([request(0, path)], NORMAL)
+            assert got.len() == 1 && got[0] is .Failed { .. }
+            if got[0] is .Failed { why, .. } { assert why == "67108865 bytes is past the 67108864-byte cap" }
+        }?
+    }
+}
+
+test "a decode that is not wanted ends within a row, in every format" {
+    let files = golden_files()
+    assert files.len() == 6
+    for file in files {
+        let asked: u64 = 0
+        let tall: u64 = 0
+        let whole = try decode(file, { =>
+            asked += 1
+            false
+        })
+        if whole is .Ok(p) { tall = p.height.to_u64() }
+        assert tall > 100
+        // Once for sixteen rows at the least, which is a row of blocks.
+        assert asked >= tall / 16
+        for stop in [1u64, asked / 2 + 1, asked] {
+            let n: u64 = 0
+            let got = try decode(file, { =>
+                n += 1
+                n >= stop
+            })
+            assert got.is_err() && n == stop
+            if got is .Err(e) { assert e == Refused.Left }
+        }
+    }
+}
+
+test "clearing leaves the old worker, and its pictures never arrive" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        in_temp { d =>
+            let big = write_png(d, "big.png", 3000, 3000)?
+            let small = write_png(d, "small.png", 4, 4)?
+            let p = Pictures.new(PLAIN, 1)
+            for i in 0u32..20 { p.restart([request(i, big)], NORMAL) }
+            p.restart([request(99, small)], NORMAL)
+            let got = all_news(mut p)
+            assert got.len() == 1 && got[0] == News.Arrived { block: idx(99), width: 4, height: 4 }
+            for i in 0u32..20 { assert !p.has(idx(i)) }
+            assert p.spent == 48
+            p.end()
+        }?
+    }
+}
+
+test "a worker that is left stops, though it has much to do" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        in_temp { d =>
+            let file = png_file(plain_picture(2000, 2000))
+            let reqs: Vec<Request> = []
+            for i in 0u32..40 {
+                let path = at(d, "$i.png")
+                save(path, file)?
+                reqs.push(request(i, path))
+            }
+            let p = Pictures.new(PLAIN, 1)
+            p.restart(move reqs, NORMAL)
+            p.clear()
+            let sent: u64 = 0
+            while p.jobs[0].next() is .Some(_) { sent += 1 }
+            // One for each file if it had gone on.
+            assert sent < 40
+            p.end()
+        }?
+    }
+}

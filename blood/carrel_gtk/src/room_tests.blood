@@ -1,0 +1,87 @@
+/// The Rust reader's tests of a walk, and of what a walk remembers.
+namespace carrel_gtk
+
+priv fn nowhere(state: Option<Vec<u8>>, config: Option<Vec<u8>>) -> Dirs {
+    Dirs { state: state.clone(), config: config.clone(), home: .None }
+}
+/// One walk of `root`, or `.None` when it was told to stop.
+priv fn survey_of(root: [u8], dirs: Dirs, mut known: std.Map<Vec<u8>, Known>, stopped: bool) -> Option<Survey> needs { OnDisk } {
+    let left = std.sync.Shared.new(std.sync.Atomic.new(stopped))
+    defer left.release()
+    survey(.Some(root.to_vec()), dirs, mut known, left)
+}
+priv fn walk(root: [u8]) -> Survey needs { OnDisk } fails { carrel_state.Fault } {
+    let known: std.Map<Vec<u8>, Known> = Map.new()
+    survey_of(root, nowhere(.None, .None), mut known, false) ?? fail carrel_state.fault(.Other, "the walk stopped")
+}
+
+test "a folder behind a link lists the paths places are saved under" {
+    provide { Real } {
+        in_temp { d =>
+            let real = at(d, "real")
+            carrel_state.make_dirs(real)?
+            put(at(real, "a.md"), "# A")?
+            let link = at(d, "link")
+            std.sys.Fs.symlink(std.text.from_utf8_lossy(real), std.text.from_utf8_lossy(link))?
+            let found = walk(link)?
+            assert match found.library { .Some(l) => l.docs[0].path == at(real, "a.md"), .None => false }
+        }?
+    }
+}
+
+test "a folder that is gone or a file says so" {
+    provide { Real } {
+        in_temp { d =>
+            let file = at(d, "a.md")
+            put(file, "# A")?
+            assert walk(at(d, "no"))?.shelf == .Gone { why: "it isn’t there any more" }
+            assert walk(file)?.shelf == .Gone { why: "it is a file, not a folder" }
+            assert walk(d)?.shelf == .Ready
+        }?
+    }
+}
+
+test "a walk told to stop brings nothing back" {
+    provide { Real } {
+        in_temp { d =>
+            put(at(d, "a.md"), "# A")?
+            let known: std.Map<Vec<u8>, Known> = Map.new()
+            assert survey_of(d, nowhere(.None, .None), mut known, true).is_none()
+        }?
+    }
+}
+
+test "a start is offered until something was read, and gone places are left out" {
+    provide { Real } {
+        in_temp { d =>
+            let lib = at(d, "lib")
+            let state = at(d, "state")
+            let config = at(d, "config")
+            carrel_state.make_dirs(lib)?
+            put(at(lib, "README.md"), "# Read this\n\nFirst words.")?
+            put(at(lib, "b.md"), "# B")?
+            carrel_state.config.add_place_in(config, lib)?
+            carrel_state.config.add_place_in(config, at(d, "gone"))?
+            let dirs = nowhere(.Some(state.clone()), .Some(config))
+            let known: std.Map<Vec<u8>, Known> = Map.new()
+            let first = survey_of(lib, dirs, mut known, false) ?? fail carrel_state.fault(.Other, "the walk stopped")
+            assert first.start is .Some(x) && x.glance.title == "Read this" && first.fresh.len() == 2
+            assert first.past.places == [lib.clone()] && first.past.visits.is_empty()
+            // What was read of a file is not read again until it changes.
+            assert known.len() == 2
+            let b = at(lib, "b.md")
+            let when = match known.lookup(b) { .Some(k) => k.modified, .None => carrel_state.scan.EPOCH }
+            known.insert(b, Known { modified: when, glance: Glance { title: "Kept", excerpt: "" } })
+            carrel_state.state.note_viewed_in(state, at(lib, "b.md"))?
+            let then = survey_of(lib, dirs, mut known, false) ?? fail carrel_state.fault(.Other, "the walk stopped")
+            assert then.start.is_none() && then.past.cards.len() == 1 && then.past.cards[0].glance.title == "Kept"
+            known.insert(at(lib, "b.md"), Known { modified: carrel_state.scan.EPOCH, glance: Glance { title: "Old", excerpt: "" } })
+            let last = survey_of(lib, dirs, mut known, false) ?? fail carrel_state.fault(.Other, "the walk stopped")
+            assert last.past.cards[0].glance.title == "B"
+        }?
+    }
+}
+
+test "a big folder is walked less often" {
+    assert again_after(0) == 3000 && again_after(60) == 3000 && again_after(100) == 5000 && again_after(1_000_000) == 300_000
+}

@@ -191,12 +191,12 @@ fn files(a: &[String]) -> bool {
                 for _ in 0..3 {
                     let begun = std::time::Instant::now();
                     let n = carrel_state::grep::spawn(all.clone(), needle.clone(), 0).iter().count();
-                    println!("{needle:?}: {} hits, {:?}", n - 1, begun.elapsed());
+                    println!("{needle}\t{}\t{}", n - 1, begun.elapsed().as_micros());
                 }
             }
             let begun = std::time::Instant::now();
             let n = carrel_state::tags::spawn(carrel_state::tags::Source::Entries(entries(&a[2])), false, 0).iter().count();
-            println!("tags: {} documents, {:?}", n - 1, begun.elapsed());
+            println!("tags\t{}\t{}", n - 1, begun.elapsed().as_micros());
         }
         _ => return false,
     }

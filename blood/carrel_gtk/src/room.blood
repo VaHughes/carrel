@@ -1,0 +1,150 @@
+/// The folder being read in: walking it, and gathering what the tree in the
+/// drawer and the home page show of it.
+///
+/// Nothing here touches the disk on the first thread. A walk runs on a worker
+/// and gives up when the folder is changed or the window closes.
+namespace carrel_gtk
+
+/// The soonest a folder is walked again, to notice what changed in it.
+priv const AGAIN: u64 = 3000
+priv const MOST_VISITS: u64 = 200
+
+/// How the folder on the desk is doing.
+@derive(Eq, Show)
+pub enum Shelf {
+    /// No folder was ever chosen.
+    None,
+    /// The first walk of it is under way.
+    Looking,
+    Ready,
+    /// It cannot be read; the reason, as the end of a sentence.
+    Gone { why: str },
+}
+
+/// A document opened before, and what its card says.
+@derive(Eq, Show)
+pub struct Card { pub visit: Visit, pub glance: Glance }
+/// A document of the folder, and what its card says.
+@derive(Eq, Show)
+pub struct Leaf { pub doc: Doc, pub glance: Glance }
+
+/// What cards said when the files were last read, by path.
+pub struct Known { pub modified: carrel_state.scan.Time, pub glance: Glance }
+
+/// Where a worker looks, which it cannot ask the environment about.
+pub struct Dirs {
+    pub state: Option<Vec<u8>>,
+    pub config: Option<Vec<u8>>,
+    pub home: Option<Vec<u8>>,
+}
+
+/// What was read before, wherever it is.
+pub struct Past {
+    pub visits: Vec<Visit>,
+    /// The latest of them.
+    pub cards: Vec<Card>,
+    /// The folders read in before, those that are still there.
+    pub places: Vec<Vec<u8>>,
+}
+
+/// What one walk brought back.
+pub struct Survey {
+    pub shelf: Shelf,
+    pub library: Option<Library>,
+    pub overview: Option<Overview>,
+    pub fresh: Vec<Leaf>,
+    /// Where to begin, for someone who has read nothing yet.
+    pub start: Option<Leaf>,
+    pub past: Past,
+}
+
+/// `path`'s title and first words, read again only when it has changed.
+priv fn glance_at(mut known: std.Map<Vec<u8>, Known>, path: Vec<u8>, modified: carrel_state.scan.Time) -> Glance needs { carrel_state.Disk } {
+    if known.lookup(path) is .Some(k) && k.modified == modified { return k.glance.clone() }
+    let g = glance(path)
+    if known.len() > 500 { known = Map.new() }
+    known.insert(path.clone(), Known { modified, glance: g.clone() })
+    g
+}
+
+pub fn past(dirs: Dirs, mut known: std.Map<Vec<u8>, Known>) -> Past needs { carrel_state.Disk } {
+    let seen: Vec<Visit> = match dirs.state { .Some(d) => visits(d, MOST_VISITS), .None => [] }
+    let cards: Vec<Card> = []
+    for v in seen {
+        if cards.len() == 5 { break }
+        let at = match try carrel_state.modified(v.path, true) {
+            .Ok(t) => carrel_state.scan.Time { secs: t.sec, nanos: t.nsec.to_u32() },
+            .Err(_) => carrel_state.scan.EPOCH,
+        }
+        cards.push(Card { visit: v.clone(), glance: glance_at(mut known, v.path, at) })
+    }
+    let places: Vec<Vec<u8>> = []
+    if dirs.config is .Some(d) {
+        for p in carrel_state.config.load_all_in(d).places { if carrel_state.is_dir(p) { places.push(p.clone()) } }
+    }
+    Past { visits: seen, cards, places }
+}
+
+priv fn leaf(lib: Library, i: u64, mut known: std.Map<Vec<u8>, Known>) -> Leaf needs { carrel_state.Disk } {
+    let doc = lib.docs[i].clone()
+    let glance = glance_at(mut known, doc.path, doc.modified)
+    Leaf { doc, glance }
+}
+
+/// Everything the home page and the tree need. `.None` when told to stop.
+pub fn survey(root: Option<Vec<u8>>, dirs: Dirs, mut known: std.Map<Vec<u8>, Known>, left: std.sync.Shared<std.sync.Atomic<bool>>) -> Option<Survey>
+    needs { carrel_state.Disk } {
+    let shelf: Shelf = .None
+    let library: Option<Library> = .None
+    if root is .Some(root) {
+        let listed: Vec<carrel_state.Listed> = []
+        match try carrel_state.list_dir(root, mut listed) {
+            .Err(e) => { shelf = .Gone { why: reason(e) } }
+            .Ok(_) => {
+                // Saved places are kept under real paths, so a folder reached
+                // through a link is walked by its real one.
+                let real = carrel_state.canonicalize(root) ?? root.clone()
+                let found: Vec<Found> = []
+                let whole = carrel_state.scan.walk_asking(real, { => nobody_waits(left) }, { move e =>
+                    found.push(Found { path: e.path, modified: e.mtime, bytes: 0 })
+                    true
+                })
+                if !whole { return .None }
+                for i in 0..found.len() {
+                    if i % 64 == 0 && nobody_waits(left) { return .None }
+                    found[i].bytes = size_of(found[i].path)
+                }
+                shelf = .Ready
+                library = .Some(Library.new(real, move found, dirs.home))
+            }
+        }
+    }
+    // Read after the walk, which may have been long.
+    let past = past(dirs, mut known)
+    let fresh: Vec<Leaf> = []
+    let start: Option<Leaf> = .None
+    let overview: Option<Overview> = .None
+    if library is .Some(lib) {
+        for i in lib.newest(6) { fresh.push(leaf(lib, i, mut known)) }
+        // Only someone who has read nothing yet is told where to begin.
+        if past.visits.is_empty() && lib.start() is .Some(i) { start = .Some(leaf(lib, i, mut known)) }
+        let now = std.sys.Clock.wall().ns
+        overview = .Some(lib.overview(carrel_state.scan.Time { secs: now / 1_000_000_000, nanos: (now % 1_000_000_000).to_u32() }))
+    }
+    .Some(Survey { shelf, library, overview, fresh, start, past })
+}
+
+/// Why a folder would not open, as the end of a sentence.
+priv fn reason(e: carrel_state.Fault) -> str {
+    match e.kind {
+        .NotFound => "it isn’t there any more",
+        .PermissionDenied => "you don’t have permission to read it",
+        .NotADirectory => "it is a file, not a folder",
+        _ => carrel_state.clip.line(e.text),
+    }
+}
+
+/// How long to wait before the next walk, in milliseconds, when the last took
+/// `took`: soon in a small folder, later in one that takes long to walk.
+pub fn again_after(took: u64) -> u32 { std.num.min(std.num.max(AGAIN, took * 50), 300_000).to_u32() }
+priv fn size_of(path: [u8]) -> u64 needs { carrel_state.Disk } { match try carrel_state.stat(path) { .Ok(s) => s.len, .Err(_) => 0 } }

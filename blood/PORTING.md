@@ -58,6 +58,21 @@ Blood is pre-alpha. This port is written against 0.0.25.
   `str` where an owned one is wanted takes `.clone()`.
 - Two closures of one call may not both change the same local.
 - A workspace member may not be a symlink.
+- Loops have no labels. A `for` over data to leave two deep wants a function.
+- Top-level names, `priv` ones too, are one set for a whole namespace.
+- `if try f(x) is .Ok(y)` does not bind `y`; write `(try f(x)).ok() is .Some(y)`,
+  or name the result first.
+- A function type cannot name failures: hand down `() -> std.Result<T, E>`.
+- A closure in a `let` or a field may capture nothing. Pass it as an argument.
+- An array literal in a `let` stays an array. For a `Vec` parameter, say
+  `let xs: Vec<T> = [..]`.
+- `out[a..b]` bound to a name cannot be written to; pass `mut out[a..b]` on.
+- `std.bytes.store_*` want a `buf`; for a `Vec` or slice there is `store_*_slice`.
+- `Vec.pop` fails with `std.NotFound`; it gives no `Option`.
+- Converting a number to the type it has is an error, and a shift's amount must
+  have the type of what is shifted.
+- A thread that has sent its last message may not be `is_finished` yet. Ask that
+  first and then empty the channel, never the other way round.
 - `std.text` is Unicode 18 with width rules of its own. Against `unicode-width`
   0.2.2 it measures 1,222 single characters differently, and it splits some
   clusters elsewhere than `unicode-segmentation` 1.13.3. Text measuring goes
@@ -165,6 +180,15 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - A `std.sync.Channel` closes for good when its last `Sink` goes, and a later
   `send` or `try_recv` says so only in its result. Whoever owns a channel whose
   senders come and go keeps a sink too (`carrel_gtk.Crew`).
+- `@derive(Clone)` is refused: whatever is not `linear` has `.clone()` already.
+- `try` stands before a call or a block, not before a chain: `(try f()).ok()`.
+- A pattern lends what it binds, and it cannot be `mut`. To change what an
+  `Option` holds, take it out with `std.mem.replace`, change it, put it back.
+- A closure whose parameter is a struct cannot be kept in a `let`: name a function.
+- There is no `.expect` or `.unwrap`: `o ?? fail Why { .. }`, or `let .Some(x) = o
+  else { return }`.
+- `carrel_state.store.write_atomic` writes whole or not at all. Nothing needs a
+  second one.
 - C calls back only into a `@c_fn` function without `needs`; it may open the
   `ffi` layer itself. Its address comes from a `@c_symbol` in an extern service.
 - C keeps a Blood value by number: `std.hot.box_new` and, in the destroy notify,
@@ -280,10 +304,15 @@ Blood is pre-alpha. This port is written against 0.0.25.
   places, titles, backlinks, grep and tags with the Rust, on the documents of
   `core/tools/document-oracle` and on random trees. `golden.py WORK` rewrites the
   golden tests.
-- `dump time LIST NEEDLE..` and `blood-dump time LIST NEEDLE..` time a search.
-  Over 6,500 files (70 MB) one that finds nothing or fills the cap takes 1 to 3
-  times what the Rust takes, and one whose loose pattern starts with a common
-  letter 3 to 12 times.
+- `tools/state-oracle/speed.py WORK` times 28 searches of 6,500 files (70 MB)
+  against the Rust, after `build.sh WORK`. Run it after any change to
+  `source_loose.blood`, `grep.blood` or `crew.blood`. One letter that fills the
+  cap, or a sign that any entity may stand for, takes what the Rust takes, give
+  or take 2 ms; every other search takes less, and two common words about a tenth.
+- The source filter's loose pass is a machine of its own (`source_loose.blood`),
+  not the Rust's regular expression, on which `regex` took 0.4 microseconds a
+  byte. The expression is kept in `source_loose_tests.blood`, which holds the
+  machine to it. A new kind of hidden text goes in both.
 
 ## Where the port differs on purpose
 
@@ -306,14 +335,26 @@ Blood is pre-alpha. This port is written against 0.0.25.
   finds the needle in them are passed here: a tag that wraps inside a quote, a
   needle holding a character no screen draws, a wikilink's target with a `]` in
   it, a definition's label with a wikilink in it, a comment holding the closer
-  of a script left open, a table row that ends in a bare `\r`, and a line that
-  starts with one after indented code, which both parsers lose.
+  of a script left open, a table row that ends in a bare `\r`, a line that
+  starts with one after indented code, which both parsers lose, a wikilink whose
+  `|` is inside code, a formula or an image, which is then shown whole, and a
+  script or comment left open in a `<? .. ?>`.
 - `grep`: a search that found its 500th file with others unread says that it
   stopped. The Rust sometimes says so and sometimes not, when none of the
   others matches, by how far its workers have come.
 - `links.spawn_under`: a file under the near folder is not counted as unread
   when the rest of the root is walked, so a search that read everything and
   found exactly the cap does not say that it stopped. The Rust says so.
+- `images`: files that the Rust's decoder panics on, after which no picture of the
+  document arrives, are refused by themselves. They are PNGs whose palette's
+  length is not a multiple of 3, JPEGs with a color plane finer across than the
+  brightness, and animated WebPs with a frame that is not of its stated size.
+- `images`: JPEGs with more than 100 scans, and WebPs whose code tables would
+  take more than 64 MiB, are refused. The Rust has no such limit.
+- `images`: a cell is taken to be at least 1 pixel. The Rust divides by zero when
+  a window reports fewer pixels than cells.
+- `images`: a picture's number to kitty counts up from the program's choice. The
+  Rust draws a random one for each.
 - `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
   program, so a parent sees the signal. The Rust catches them and exits with
   128 + n. A shell shows the same number for both.
@@ -467,6 +508,68 @@ things and lends them down, and nothing below it keeps a view of another's.
 - `theme_switching.rs`: its three looks at a drawn frame need `App` and
   `render`. The rest is ported. `tests/math.rs` needs `App` as well.
 
+## Pictures in the terminal (`images/`)
+
+| Files | Port of |
+|---|---|
+| `png inflate`, `gif lzw`, `jpeg*`, `webp* vp8*` | `png`, `gif`, `zune-jpeg`, `image-webp`, as `image` 0.25.10 uses them |
+| `picture resize decode` | `image`: samples kept as in the file, limits, `thumbnail`, `resize` |
+| `fit protocol slot half_blocks kitty sixel quantize iterm2 png_write` | `ratatui-image` 11.0.6, `icy_sixel`, `quantette` |
+| `pictures`, `plan` | `carrel/images.rs` and `Images` in `main.rs`, without `App` |
+
+- Blood's own `image` package was tried on the crates' test files and on 10,000
+  damaged ones of each format. It never crashed, but it reads 16-bit PNGs, most
+  JPEGs and a few GIFs and animated WebPs as other pixels, and refuses many
+  damaged files that the Rust shows in part. So all four decoders are ported.
+- Pixels, refusals and their words, and every byte sent are the Rust's. To keep
+  it so, do not tidy the order in which a decoder reads and checks.
+- `left` is asked after every row or so. A decoder must neither trap nor ask for
+  memory by what a file claims: sizes are checked against `decode.blood`'s limits
+  before anything is made.
+
+### The seam
+
+The loop owns one `Pictures`, the port of `Images`, beside `App`:
+
+- Start: `Pictures.new(Picker.from_env(font_of(cols, rows, px_w, px_h), get), id)`.
+  The size comes from the window's report (`TIOCGWINSZ`). The terminal is never
+  asked through its input. `App.font_px` is the picker's font, and `--doctor`'s
+  words are `Protocol.name`. Inside tmux an iTerm2 picture needs `tmux set -p
+  allow-passthrough on`, which ratatui-image runs by itself; here the program
+  has to run it, once, and only if `picker().tmux`.
+- `sync_key`, `plan` and `plan_consented` belong to `App` and are to be written
+  there, on `local_requests` and `judge`. A key like the last means nothing to
+  do. On a new one: `restart(judged.inside, DecodeCaps.for_terminal(cols × font
+  width))`, which never waits. If only the count of consents moved: once
+  `is_busy` is false, `add(…)`, which keeps the pictures and pays out of what is
+  left of the budget. Leaving for the home screen: forget the key and nothing
+  else, as the Rust does.
+- Every turn: `for n in pictures.poll()`. `Arrived` goes into
+  `App.image_dims`, `Failed` into `App.image_errors` and the note, as
+  `"${shown(path)}: $why"`; then lay out once if anything arrived. `rows_for`
+  is the height a picture gets. Poll at the pace of a scan while `is_busy`.
+- Paint: `paint(block, area, mut frame)`, false when it is not there. The
+  rectangle is the Rust's: `x + indent`, the rest of the width, and as many rows
+  as are left of the block below the top of the screen. A picture partly
+  scrolled away is fitted into those, and so gets smaller; that is the Rust's
+  way too. The full-screen view calls the same with its own rectangle.
+- `outside_where`, `outside_question`, `outside_note`, `SHOW_OUTSIDE` are the
+  words over a refused picture. `outside_where` takes `carrel.plain.shown`.
+- At the end: `end`.
+
+Blood joins every thread. `restart` and `clear` tell the old worker to stop and
+keep it; `poll` joins it when it has ended, so the loop never waits. `end` does
+wait: a decoder asks `left` at least every 10 ms on usual files, and every 160 ms
+at worst on the largest the limits let in (48 million pixels).
+
+Drawing at a size is done in `paint`, on the loop, as in the Rust. For 200 by 60
+cells from a 1600 by 1200 file that is 2 ms for half blocks, 20 for kitty, 45 for
+iTerm2 and 110 for sixel (the Rust: 7, 15, 15 and 68), and nothing until the
+place changes. There is no resize worker, for the Rust has none.
+
+`images/tools/oracle/run.sh WORK [CORPUS...]` compares all of it with the Rust, and
+`golden.py WORK` rewrites `golden_tests.blood`.
+
 ## The grammar engine (`grammars/`)
 
 - The program owns one `Highlighter` and lends it. `Highlighter.new()` unpacks
@@ -519,19 +622,43 @@ drops events past 1,024.
 - Only `gtk.wake` may be called off the first thread. The compiler does not hold
   a worker to that: `Ui` is not `shareable`, but a worker given `gtk.Toolkit`
   could call the raw functions that take no `Obj`.
-- `page.blood` stands in for the core's document, HTML and search. When
-  `document` lands, drop it, and take `Place`s for the reload and for the
-  positions file, neither of which it can give.
-- Fonts and icons are read from `$CARREL_GTK_DATA` or `share/carrel-gtk`. The
-  Rust carries them inside; a base64 constant of all the fonts builds in 2 s.
+- `main.blood` owns the `App` and every `Reader`, takes the events and lends both
+  down: `window.blood` puts a window together, `reader.blood` is a document in
+  it, `home.blood` the home page, the drawer and the folder. `desk`, `tree` and
+  `stage` own their widgets and know nothing of the reader: `hear` gives back
+  what was asked of them.
+- A folder is walked, and everything read or written, on a worker (`jobs.blood`).
+  An answer carries the number of its request, and only the last one counts.
+  What cards say of files (`Known`) goes out with a walk and comes back with it.
+- What is made again while a window lives has a `Scope` of its own: a section of
+  the home page, the list of other folders, the window of keys. They are ended
+  before the window is destroyed.
+- The page is the same byte for byte as the Rust's, over 2,768 documents. The
+  reading position, the places and the settings are the same files, and each
+  reader goes back to the pixel the other left.
+- The fonts, their licenses and the icons are inside the binary, as base64 in
+  `fonts.blood` and `data.blood`, which `tools/gen_data.py` writes from the
+  Rust's files. They are unpacked to `desktop-1` in the cache folder, as the Rust
+  does; the licenses are unpacked only here.
+- Fixed here and left in the Rust (see "Shared state" for the four before):
+  - A file dropped over the page is lost there, because the web view takes the
+    drop. Here the window hears it first.
+  - "There is no Markdown in this folder yet" stays up there after the first
+    document appears.
 
-Two programs try it, on an X server and a D-Bus session of their own:
-`gtk/tools/probe/probe.py FOLDER [ROUNDS]` (what a page can reach, what is left
-of windows made and thrown away, a stale handle) and
-`carrel_gtk/tools/window.py BINARY FOLDER [SHOTS]` (the reader, by keys and
-clicks). `tools/headless.py` is what keeps them off the real desktop. Both
-run on X11. On Wayland it was tried once by hand, under a headless `sway`:
-reload, find, the drawer, a link and the clipboard work; no pointer was tried.
+`gtk/tools/probe/probe.py FOLDER [ROUNDS]` tries the bindings: what a page can
+reach, what is left of windows made and thrown away, a stale handle.
+`carrel_gtk/tools/window.py BINARY FOLDER [SHOTS]` tries the reader by keys,
+clicks and drops, and fails on any complaint of GTK's and on anything kept at the
+end. `carrel_gtk/tools/beside.py` drives the Rust reader and this one alike and
+counts the pixels that differ: run it after a change to anything seen.
+`gtk/tools/headless.py` keeps all three off the real desktop.
+
+- A build with `--asan` runs under `window.py` with
+  `ASAN_OPTIONS=detect_leaks=0`. With leaks on, what is told is what fontconfig,
+  Pango, Mesa and JavaScriptCore keep for the life of the program.
+- Text that goes away can leave a row of specks under GTK 4.24: what it redraws
+  is a pixel short. It is gone with the next redraw.
 
 - `diagrams`: Blood's `mermaid` package was tried first. It reads 485 of the
   1,052 sample diagrams that Rust draws, and none of ten of the kinds, and it
@@ -595,12 +722,13 @@ reload, find, the drawer, a link and the clipboard work; no pointer was tried.
 | `carrel/main.rs`: `key_action`, `pane_key` | `carrel/src/dispatch.blood` | as `app.rs` |
 | `carrel/plain.rs`, `ansi.rs`, `cli.rs`, `stream.rs` | `carrel/src/{plain,ansi,cli,stream}.blood` | done, all tests |
 | `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported |
-| `carrel/main.rs`: the loops, images, the reloader | | to do, with their 62 tests |
+| `carrel/main.rs`: the loops, the reloader | | to do, with their 62 tests |
+| `carrel/images.rs`, `Images` in `main.rs` | `images/src/{plan,pictures}.blood`, `carrel/src/images.blood` | done but for the tests of `Images` in `main.rs`; `sync_key`, `plan` and `plan_consented` are in `carrel` |
+| `image` 0.25.10 (PNG, JPEG, GIF, WebP), `ratatui-image` 11.0.6 | `images/` | done; see "Pictures in the terminal" |
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
 | `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood` | the limits and their tests done; `plan`, the worker, the time budget and what one document may ask for wait for the reader |
-| `carrel-gtk`: window, page, find, links, dialogs, reload, outline, lamp, zoom, keys, `motion`, `look` | `gtk/`, `carrel_gtk/` | proven on a stand-in document; see "The desktop reader" |
-| `carrel-gtk`: home page, folder tree (`room`, `desk`, `tree`, `library`), menus, `positions`, light from the lamp, card motion | | to do |
+| `carrel-gtk` | `gtk/`, `carrel_gtk/` | done, all tests, and looked at beside the Rust; see "The desktop reader" |
 | packaging, CI | | to do |
 
 ## The document (`core/src/document*.blood`)
