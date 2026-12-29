@@ -1,0 +1,123 @@
+/// Every way a document arrives lays it out the same way. From
+/// tests/openers.rs.
+///
+/// `App.new` runs the full layout. The later openers (a file from the file list or
+/// a link, a reload, a growing pipe, search results) once built a plain one of
+/// their own instead: no heights for formulas, the default form of tables whatever
+/// the reader had chosen, no divided words. It was replaced only if something
+/// happened to force another layout, such as a resize or a picture arriving, so
+/// the same file looked different by how it was reached.
+namespace carrel.app
+
+priv const OPENED_SRC: str = "Some prose before the math.\n\n$$$$\n\\frac{a}{b} + \\sqrt{x^2 + y^2}\n$$$$\n\nSome prose after it.\n\n| name | description | note |\n|---|---|---|\n| alpha | a value long enough to overflow a narrow window easily | the first one |\n| beta | another lengthy entry that keeps going and going | short |\n"
+
+priv fn opened_heights(app: App) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..app.doc.block_count().to_u32() { out.push(app.layout.height(carrel_core.BlockIdx { raw: i })) }
+    out
+}
+
+test "a file opened later has the layout of one opened first" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.steps.write(d, "m.md", OPENED_SRC)?
+
+            let first = carrel.fixture.named("m.md", OPENED_SRC, 60, 30)
+            let math: Option<u32> = .None
+            for i in 0..first.app.doc.block_count().to_u32() {
+                if math is .None && first.app.doc.node_for_block(carrel_core.BlockIdx { raw: i }).kind is .Math { math = .Some(i) }
+            }
+            assert math is .Some(_)
+            // The fixture's formula must be taller drawn than as its source.
+            assert first.app.layout.height(carrel_core.BlockIdx { raw: math ?? 0 }) > 2
+
+            let opened = carrel.fixture.reader("x", 60, 30)
+            opened.app.open_path(mut opened.words, carrel.steps.at(d, "m.md"))?
+            assert opened_heights(opened.app) == opened_heights(first.app)
+
+            let reloaded = carrel.fixture.reader("x", 60, 30)
+            reloaded.app.reload_from(mut reloaded.words, OPENED_SRC)
+            assert opened_heights(reloaded.app) == opened_heights(first.app)
+        }?
+    }
+}
+
+test "the table mode the reader chose survives opening another document" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.steps.write(d, "m.md", OPENED_SRC)?
+            let r = carrel.fixture.reader("x", 40, 30)
+            // `t`: columns, not cards.
+            r.app.wrap_tables = true
+            r.app.relayout(mut r.words)
+            r.app.open_path(mut r.words, carrel.steps.at(d, "m.md"))?
+            // The layout in hand is the one that the reader's setting asks for.
+            assert r.app.layout.page.wrap_tables
+            // And after a reload.
+            r.app.reload_from(mut r.words, OPENED_SRC)
+            assert r.app.layout.page.wrap_tables
+        }?
+    }
+}
+
+// --- the destination of a link is a URL on the way in ---
+
+/// `[notes](my%20notes.md)` is how every other tool writes a link to a file with a
+/// blank in its name. It used to look for a file really called `my%20notes.md`.
+test "a percent encoded link opens the file it names" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.steps.write(d, "my notes.md", "the spaced one\n")?
+            let r = carrel.steps.told(d, "doc.md", "[notes](my%20notes.md)\n", 60, 20)
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.doc.text.contains("the spaced one")
+        }?
+    }
+}
+
+test "a name that really contains a percent escape still wins" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            // Both exist. The link names the literal one, so that is what opens.
+            carrel.steps.write(d, "50%20off.md", "the literal one\n")?
+            carrel.steps.write(d, "50 off.md", "the decoded one\n")?
+            let r = carrel.steps.told(d, "doc.md", "[sale](50%20off.md)\n", 60, 20)
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.doc.text.contains("the literal one")
+        }?
+    }
+}
+
+/// Decoding must not become a way around the folder's edge: an encoded `..` is
+/// judged as the path that it decodes to.
+test "an encoded path out of the folder still asks first" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { outer =>
+            let inside = carrel.steps.at(outer, "library")
+            carrel_state.make_dirs(inside)?
+            carrel.steps.write(outer, "secret.md", "not yours\n")?
+            let r = carrel.steps.told(inside, "doc.md", "[out](%2E%2E/secret.md)\n", 60, 20)
+            let _ = r.go(.LinkOpen(0))
+            assert !r.app.doc.text.contains("not yours")
+            assert carrel.steps.said(r.app).contains("outside this folder")
+        }?
+    }
+}
+
+/// Search results are written the same way as the tags page, from the same file
+/// names from outside.
+test "a search hit in an awkwardly named file opens at its line" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for name in ["C# notes.md", "re: plan.md", "what?.md"] {
+                carrel.steps.write(d, name, "first\n\nthe needle is here\n")?
+                let path = carrel.steps.at(d, name)
+                let r = carrel.fixture.reader("x", 60, 20)
+                r.app.library_root = .Some(d.clone())
+                r.app.open_results(mut r.words, d, "needle", [carrel.steps.hit(path, 3, "the needle is here")], false)
+                let _ = r.go(.LinkOpen(0))
+                assert r.app.file == Option.Some(path.clone())
+            }
+        }?
+    }
+}

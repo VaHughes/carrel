@@ -244,6 +244,12 @@ test "the ctrl pairs move wherever typing owns the letters" {
     assert map_outline(Press.plain(.Enter)) == i(.OutlineJump)
 }
 
+test "ctrl n and p move in both home modes" {
+    let m = Keys.new()
+    assert m.map_home(ctrl('n'), .Filter) == i(.HomeMove(1))
+    assert m.map_home(ctrl('p'), .Normal) == i(.HomeMove(-1))
+}
+
 test "every letter types into the picker path and arrows move" {
     // `/home/jay` could not be typed otherwise.
     for c in "jk".chars() { assert alone("folder picker", k(c)) == i(.HomeKey(.Char(c))) }
@@ -461,6 +467,14 @@ priv fn walk(table: [carrel.keymap.HelpRow], home: bool) -> (u64, str) {
         if does is .Some(_) { buttons += 1 } else { inert.push("${row.keys}\n") }
     }
     (buttons, inert)
+}
+
+/// A click on a row of the help sheet does what the key it names does. A heading
+/// of the sheet does nothing.
+test "every help row runs what its key does" {
+    let (reader, _) = walk(carrel.keymap.READER_HELP[..], false)
+    let (home, _) = walk(carrel.keymap.HOME_HELP[..], true)
+    assert reader + home > 40
 }
 
 test "every help row runs its key or is known to be a sentence" {

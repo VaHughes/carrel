@@ -1,0 +1,593 @@
+/// The tests of `menu.rs`: the box, its rows, and that every action has a way in
+/// for a pointer, or deliberately none.
+namespace carrel.menu
+
+priv fn app(src: str) -> carrel.fixture.Rig { carrel.fixture.reader(src, 80, 24) }
+priv fn menu(move items: Vec<Item>) -> Menu { Menu.new(move items, (0, 0)) }
+/// A row with its key written out.
+priv fn spelled(label: str, key: str, action: carrel.Action) -> Item {
+    Item { label: label.clone(), accel: key.clone(), action: .Some(action), enabled: true }
+}
+priv fn labels(items: [Item]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in items { out.push(i.label.clone()) }
+    out
+}
+priv fn has(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+test "a box is two wider than its widest row on each side" {
+    let m = menu([spelled("Themes", "T", .ThemeCycle)])
+    // 6 of label, 2 between and 1 of key are 9, and 4 of chrome 13: under the
+    // floor, so the floor wins.
+    assert m.zone(80, 24).w == MIN_W
+    let m = menu([spelled("What this points at", "l", .Do(.ForwardToggle))])
+    assert m.zone(80, 24).w == 19 + COLUMN_GAP + 1 + CHROME_W
+}
+
+test "a menu drops below the pointer and flips above at the bottom" {
+    let items: Vec<Item> = []
+    for _ in 0..4 { items.push(item("Themes", .ThemeCycle)) }
+    // Row 2 of 24: it fits below, so it opens below.
+    let z = Menu.new(items.clone(), (10, 2)).zone(80, 24)
+    assert (z.x, z.y, z.h) == (10, 3, 6)
+    // Row 22 of 24: six rows do not fit below, so its last row is the one above
+    // the pointer.
+    let z = Menu.new(move items, (10, 22)).zone(80, 24)
+    assert (z.y, z.h) == (16, 6)
+    assert z.y + z.h == 22
+}
+
+test "a menu at the right edge is pulled back on screen" {
+    let m = Menu.new([item("Document info", .Do(.InfoToggle))], (78, 1))
+    let z = m.zone(80, 24)
+    assert z.x + z.w <= 80
+    // And it is never negative on a screen narrower than the box.
+    let z = m.zone(6, 3)
+    assert z.x + z.w <= 6
+    assert z.y + z.h <= 3
+}
+
+test "nothing is lit until something moves and gaps are skipped" {
+    let m = menu([item("Themes", .ThemeCycle), gap(), item("Help", .Do(.HelpToggle))])
+    assert m.selected is .None
+    m.step(1)
+    assert m.selected == .Some(0)
+    m.step(1)
+    // The gap is not a row.
+    assert m.selected == .Some(2)
+    m.step(1)
+    // It stops, and does not go round.
+    assert m.selected == .Some(2)
+    m.step(-5)
+    assert m.selected == .Some(0)
+}
+
+test "up from nothing lands on the last row" {
+    let m = menu([item("Themes", .ThemeCycle), item("Help", .Do(.HelpToggle))])
+    m.step(-1)
+    assert m.selected == .Some(1)
+}
+
+test "a grayed row can be neither hovered nor chosen" {
+    let gray = Item { enabled: false, ..item("Keep up with the end", .Do(.FollowToggle)) }
+    let m = menu([move gray, item("Help", .Do(.HelpToggle))])
+    m.hover(0)
+    assert m.selected is .None
+    // A click on it does nothing.
+    assert m.item(0) is .None
+    m.step(1)
+    // And the keyboard steps over it.
+    assert m.selected == .Some(1)
+    assert m.chosen() == .Some(.Do(.HelpToggle))
+}
+
+test "hovering off a row puts the light out" {
+    let m = menu([item("Help", .Do(.HelpToggle)), gap()])
+    m.hover(0)
+    assert m.selected == .Some(0)
+    m.hover(1)
+    // A gap is not a row.
+    assert m.selected is .None
+    m.hover(99)
+    // Nor is an index past the end.
+    assert m.selected is .None
+}
+
+test "every accelerator a menu prints is a key the help sheet names" {
+    let r = app("# T\n\nsee [x](notes.md) and `code`\n")
+    let keys: Vec<str> = []
+    for row in carrel.keymap.READER_HELP { keys.push(row.keys.clone()) }
+    for row in carrel.keymap.HOME_HELP { keys.push(row.keys.clone()) }
+    let rows = std.text.join(keys, " | ")
+    let checked: u64 = 0
+    for items in [global(r.app), context(r.app, 0)] {
+        for i in items {
+            if i.accel.is_empty() {
+                // Unprinted only where there is no key, or where the open menu
+                // takes it for something else.
+                let missing = false
+                if i.action is .Some(a) {
+                    if carrel.keymap.accel(a) is .Some(k) { missing = !carrel.keymap.menu_takes(carrel.keymap.first(k)) }
+                }
+                assert !missing || i.label == "has a key and prints it"
+                continue
+            }
+            assert rows.contains(i.accel) || "${i.label}: ${i.accel}" == "a key that a help row names"
+            // A menu prints one key.
+            assert !i.accel.contains(" ") || "${i.label}: ${i.accel}" == "one key"
+            checked += 1
+        }
+    }
+    // The menus must be walked.
+    assert checked > 10
+}
+
+/// A row borrows a key only when the key does the row's job. `za` does that of
+/// "Collapse this section". `%` does not do that of "Go to the footnote text":
+/// it goes to and fro from the mark that governs the top of the view, so with a
+/// footnote's own text on top it goes back to the reference.
+test "the footnote row teaches no key that goes somewhere else" {
+    provide { carrel_state.RealDisk } {
+        let filler = "filler\n\n".repeat(60)
+        let after = "after\n\n".repeat(60)
+        let src = "Body[^n] here.\n\n# Later\n\nmore[^m].\n\n$filler[^n]: one\n\n[^m]: two\n\n$after"
+        let r = footnote_on_top(src)
+        let row = context(r.app, r.byte_of("more") + 4)[0].clone()
+        assert row.label == "Go to the footnote text"
+        assert row.accel == ""
+
+        // Why: the row goes to the text of `[^m]`; `%` from here goes back up to
+        // the reference of `[^n]`.
+        let start = r.app.view.anchor
+        let by_key = footnote_on_top(src)
+        let _ = by_key.go(.FootnoteJump)
+        let by_row = footnote_on_top(src)
+        if row.action is .Some(a) { let _ = by_row.act(a) }
+        assert by_key.app.view.anchor != start
+        assert by_row.app.view.anchor != start
+        assert by_key.app.view.anchor != by_row.app.view.anchor
+
+        // And what the rule keeps: the heading's row still prints the fold key,
+        // which collapses a section too.
+        let fold = context(r.app, r.byte_of("Later"))[0].clone()
+        assert fold.label == "Collapse this section"
+        assert carrel.keymap.accel(.Do(.FoldToggle)) is .Some(_)
+        assert fold.accel == carrel.keymap.first(carrel.keymap.accel(.Do(.FoldToggle)) ?? "")
+        assert fold.accel != ""
+    }
+}
+
+/// A reader with the first footnote's text at the top of the view.
+priv fn footnote_on_top(src: str) -> carrel.fixture.Rig {
+    let r = app(src)
+    let h = r.app.text_h()
+    let top = r.byte_of("one")
+    r.app.reveal_byte(mut r.words, top, h, .Top)
+    r
+}
+
+test "the context menu head follows the pointer" {
+    let r = app("# Heading\n\nplain words\n\n```rust\nlet x = 1;\n```\n")
+    assert context(r.app, r.byte_of("Heading"))[0].label == "Collapse this section"
+    assert context(r.app, r.byte_of("plain"))[0].label == "Select word"
+    assert context(r.app, r.byte_of("let x"))[0].label == "Copy code block"
+}
+
+test "a URL is offered for copying and a local file for opening" {
+    let r = app("see [out](https://example.com) and [in](notes.md)\n")
+    let out = labels(context(r.app, r.byte_of("out")))
+    // Carrel does not open a URL, it copies it.
+    assert !has(out, "Open link")
+    assert has(out, "Copy link")
+    assert has(labels(context(r.app, r.byte_of("in"))), "Open link")
+}
+
+/// A document with one of everything a menu has a row for.
+priv const CORPUS: str = "# Heading\n\nplain prose, a [local](notes.md), a [url](https://e.com),\nand a footnote[^n].\n\n- [ ] a task\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n```rust\nlet x = 1;\n```\n\n"
+
+/// A reader of a file with a bookmark, so that the rows which need one are
+/// there, and every menu of it: the global one, and the one at every byte.
+priv fn corpus(rest: str, mut menus: Vec<Vec<Item>>) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = app("$CORPUS$rest")
+    r.app.file = .Some(std.bytes.of_str("t.md"))
+    let _ = r.go(.MarkToggle)
+    menus.push(global(r.app))
+    for byte in 0u64..r.app.doc.text.len() { menus.push(context(r.app, byte.to_u32())) }
+    r
+}
+priv fn home_menu() -> Vec<Item> {
+    let r = carrel.fixture.at_home(std.bytes.of_str("."), [], 80, 24)
+    global(r.app)
+}
+
+/// A key printed in a row never does something else while that menu is up. `q`
+/// closes the menu, so a row that printed it for "Close" or "Quit" taught a key
+/// that did not do so where it was read. A row's key may do nothing in the menu;
+/// it may not do something different.
+test "no menu prints a key the menu itself takes" {
+    provide { carrel_state.RealDisk } {
+        let menus: Vec<Vec<Item>> = []
+        let _ = corpus("```sh\nls\n```\n\n[^n]: the definition\n", mut menus)
+        menus.push(home_menu())
+        let printed: u64 = 0
+        for items in menus {
+            for i in items {
+                if i.accel.is_empty() { continue }
+                printed += 1
+                assert !carrel.keymap.menu_takes(i.accel) || "${i.label}: ${i.accel}" == "a key the menu leaves alone"
+            }
+        }
+        // The keys must be read.
+        assert printed > 10
+    }
+}
+
+/// Math is not a code block. The code rows go by the block cursor, which math
+/// never takes, so on math they copied whichever code block was nearest.
+test "math offers its drawing and not the code rows" {
+    let r = app("```rust\nlet x = 1;\n```\n\n$$$$ x^2 $$$$\n")
+    // As it is displayed the needle need not be there; then byte 0 is asked, as
+    // the block below would be found from it.
+    let at: u64 = 0
+    if (try r.app.doc.text.find("x^2")) is .Ok(i) { at = i }
+    let block = r.app.doc.block_at_doc(carrel_core.DocByte { raw: at.to_u32() })
+    let names = labels(context(r.app, r.app.doc.node_for_block(block).doc.start))
+    assert has(names, "Drawn ↔ text")
+    assert !has(names, "Copy code block")
+    assert !has(names, "Next code block")
+}
+
+test "every context menu ends with the same tail" {
+    provide { carrel_state.RealDisk } {
+        let r = app("# H\n\ntext\n\n| a | b |\n| - | - |\n| 1 | 2 |\n")
+        // With a bookmark to list: `Bookmarks…` is offered only then.
+        let _ = r.go(.MarkToggle)
+        for byte in [0u32, 5, 12] {
+            let names = labels(context(r.app, byte))
+            let n = names.len()
+            assert std.text.join(names[n - 3..].to_vec(), "|") == "Search…|Outline…|Bookmarks…"
+            assert has(names, "Bookmark here")
+        }
+    }
+}
+
+/// Where a pointer reaches an action, or why it deliberately does not.
+///
+/// The help sheet's guard says that every action names a key. This one says that
+/// every action a reader would want has a way in that needs no key at all.
+@derive(Eq, Show)
+enum Reach {
+    /// A click on the document itself.
+    Doc,
+    /// A button of the chrome: the footer's hints, the words of the status row,
+    /// the lamp, the `≡`.
+    Chrome,
+    /// A row of an open pane or of the file list.
+    Pane,
+    /// A menu row, named so that the test can find it.
+    Menu(str),
+    /// By key only, on purpose.
+    KeyboardOnly,
+    /// Not something a person means to do: a clock, or plumbing.
+    Internal,
+}
+
+/// No catch-all here or in `reach_intent`, so that a new action does not compile
+/// until its way in is decided. An arm for each action where the reasons differ:
+/// the reasons are what this is for.
+priv fn reach(a: carrel.Action) -> Reach {
+    match a {
+        .Do(i) => reach_intent(i),
+
+        // The chrome is a row of buttons.
+        .HintsToggle => .Chrome,       // the lamp
+        .ThemeCycle => .Chrome,        // `T theme`
+        .MenuOpen { .. } => .Chrome,   // the `≡`, and every right click
+        .PaneClose => .Chrome,         // a click beside any open pane
+
+        // The document itself.
+        .FootnotePeek { .. } => .Doc,  // a click on a `[^mark]`
+        .ScrollTo(_) => .Doc,          // the scrollbar
+
+        // A row or a button of a pane.
+        .PeekGo => .Pane,              // the footnote box's own button
+        .PeekScroll(_) => .Pane,       // the wheel over the box, and its ↑/↓
+        .HelpRun(_) => .Pane,          // a row of the help sheet
+        // A row of the settings, which is where every remembered choice can be
+        // clicked.
+        .MeasureStep(_) => .Pane,
+        .SettingsMove(_) | .SettingsAdjust(_) | .SettingsPickAt(_) => .Pane,
+
+        .BreadcrumbToggle => .Menu("Heading bar"),
+
+        .GoToRow(_) => .KeyboardOnly,  // a count
+
+        // The menu's own machinery.
+        .MenuMove(_) | .MenuHover(_) | .MenuChoose | .MenuPick(_) | .MenuClose => .Internal,
+
+        // Nothing a person means to do.
+        .HelpKey(_) => .Internal,      // typing, on the help sheet
+        .Hover(_) => .Internal,        // decoration; it decides nothing
+        .AutoTick => .Internal,        // a clock
+        .DragScroll(_) => .Internal,   // a clock, while a drag is held
+        .Absorb => .Internal,          // dropped where a click is looked up
+    }
+}
+
+priv fn reach_intent(i: carrel_state.intent.Intent) -> Reach {
+    match i {
+        // The chrome is a row of buttons.
+        .Scroll(_, _) => .Chrome,      // `j/k scroll`, `spc page`
+        .SearchOpen(_) => .Chrome,     // `/ search`
+        .OutlineToggle => .Chrome,     // `o outline`
+        .HelpToggle => .Chrome,        // `h more`
+        .CloseFile => .Chrome,         // `q home`, `q quit`
+        .MatchStep(_) => .Chrome,      // `n/N next/prev`
+        .Recenter(_) => .Chrome,       // `zz center`
+        .Dismiss => .Chrome,           // `esc clear`
+        .LinkStep(_) => .Chrome,       // `tab next`
+        .LinkFollow => .Chrome,        // `enter follow`
+        .FollowToggle => .Chrome,      // `F follow the end`
+        .YankBlock => .Chrome,         // `y copy block`
+        .OutlineJump => .Chrome,       // `enter go`
+        .OutlineKey(_) => .Chrome,     // `esc back`
+        .HomeMove(_) => .Chrome,       // `j/k move`, `↑/↓ move`
+        .HomeOpen => .Chrome,          // `enter open`
+        .PickerOpen => .Chrome,        // `d directory`
+        .HomeFilterMode => .Chrome,    // `i filter`
+        .HomeSearchMode => .Chrome,    // `/ search`
+        .HomeOpenResults => .Chrome,   // `tab results`
+        .HomeKey(_) => .Chrome,        // `esc back`
+        .PickerChoose => .Chrome,      // `enter choose`
+        // `→ go in` is a button of the footer. `←` is a key only: a pointer goes
+        // up by the `..` row, which selects and opens the folder above.
+        .PickerDescend => .Chrome,
+        .PickerUp => .KeyboardOnly,
+        .HomeUp => .Chrome,            // the `↑` at the head of the path row
+        .HomeCrumb(_) => .Chrome,      // a part of the path row
+        .CrumbJump(_) => .Chrome,      // a part of the heading bar
+        .GoHome => .Chrome,            // the `⌂` on the reader's status row
+        .Forward => .Chrome,           // the `›` beside it
+        .TaskOpen => .Chrome,          // `7/12 tasks` on the status row
+        .ChangeStep(_) => .Chrome,     // `3 changed` beside it
+        .SiblingOpen => .Chrome,       // `PLAN.md changed` beside that
+        .BackTo(_) => .Chrome,         // a document's name on the trail
+
+        // The document itself.
+        .LinkOpen(_) => .Doc,
+        .FoldAt(_) => .Doc,
+        .OutlineJumpTo(_) => .Doc,     // the outline in the margin
+        .SelectAnchor(_) | .SelectDrag(_) | .SelectRelease => .Doc,
+        .SelectWord(_) | .SelectBlock(_) => .Doc,
+
+        // A row of a pane or of the file list.
+        .BacklinksOpenAt(_) | .ForwardOpenAt(_) | .MarkListJumpAt(_) | .OutlineJumpAt(_)
+        | .HomeSelect(_) | .PickerSelect(_) | .HomeResume(_) => .Pane,
+
+        // Only a menu offers most of these.
+        .HomeTags => .Menu("Tags"),
+        .HomeSort => .Menu("Change the order"),
+        .TagOpen(_) => .Doc,           // a tag on the metadata card
+        .Back => .Menu("Back"),
+        .InfoToggle => .Menu("Document info"),
+        // `Images…` in the `≡` menu, a click on any image, and the context
+        // menu's row on a refused one.
+        .ImageOpen(_) => .Doc,
+        .ImageStep(_) => .Pane,
+        // Only the lightbox's `[show]`, under the path it names: a press on the
+        // block or its menu row asks that question, and never answers it.
+        .ImageAllow(_, _) => .Pane,
+        .FocusToggle => .Menu("Focus on one paragraph"),
+        .AutoToggle => .Menu("Auto-read"),
+        .Quit => .Menu("Quit"),
+        .FoldAll => .Menu("Collapse all"),
+        .UnfoldAll => .Menu("Expand all"),
+        .LinkCopy => .Menu("Copy link"),
+        .CopyRef(_) => .Menu("Copy path and line"),
+        .CopySection(_) => .Menu("Copy link to this section"),
+        .CopyQuote => .Menu("Copy as a quote"),
+        .YankBlockAt(_) => .Doc,       // the `copy` chip under a code block
+        .NotesCopy => .Pane,           // `[copy]` in the list of notes
+        .BacklinksToggle => .Menu("What links here"),
+        .ForwardToggle => .Menu("What this points at"),
+        .CodeStep(_) => .Menu("Next code block"),
+        .RenderedToggle => .Menu("Drawn ↔ text"),
+        .HighlightAt(_) | .NoteAt(_) => .Doc,
+        .NoteMove(_) | .NoteSelect(_) | .NoteJump | .NoteDelete | .NoteInput(_) => .Pane,
+        .HighlightAdd => .Doc,         // the context menu names the paragraph clicked
+        .NoteEdit => .Pane,
+        .NotesToggle => .Menu("Notes and highlights…"),
+        .NoteNext => .KeyboardOnly,    // the list of notes goes to each directly
+        .NotesExport => .Pane,
+        .TableScroll { .. } => .Doc,
+        .TableToggle => .Menu("Cards ↔ columns"),
+        .FootnoteJumpAt(_) => .Menu("Go to the footnote text"),
+        .TaskStep(_) => .Menu("Next task"),
+        .MarkToggle => .Menu("Bookmark here"),
+        .MarkListToggle => .Menu("Bookmarks…"),
+
+        // By key only, on purpose. Each refines something a pointer does
+        // directly: a click picks the row it means and need not walk to it.
+        //
+        // `za` folds the section at the top of the view. A pointer says which
+        // section it means, from the fold marker or the menu row.
+        .FoldToggle => .KeyboardOnly,
+        // `%` goes to the footnote of the reference at the top of the view, or
+        // back. A pointer names the reference: a click on the mark shows its
+        // text, the menu row goes there, and `Back` is the way home.
+        .FootnoteJump => .KeyboardOnly,
+        .GoToStart | .GoToEnd => .KeyboardOnly, // the scrollbar goes there
+        .BlockStep(_) => .KeyboardOnly,         // steps
+        .HomeGo(_) => .KeyboardOnly,
+        // A page of the file list. The pointer's own is the wheel.
+        .HomePage(_) => .KeyboardOnly,
+        // Its own rows, and a menu row to open it.
+        .SettingsToggle => .Menu("Settings…"),
+        // An empty folder offers it as a button, and `carrel --tutorial` is the
+        // other way in: a reader with files does not need it in a menu.
+        .WelcomeOpen => .Chrome,
+        .MarkNext => .KeyboardOnly,             // `Bookmarks…` lists them
+        // `↑/↓ move` and `enter open` or `go` of the three list panes are
+        // buttons, on the footer and on the pane's own border. A click on a row
+        // is the direct way; a key named on the screen answers a click too.
+        .BacklinksMove(_) | .ForwardMove(_) | .MarkListMove(_) => .Chrome,
+        .BacklinksOpen | .ForwardOpen | .MarkListJump => .Chrome,
+        // The outline's hints have no `↑/↓`: a click lands on the row.
+        .OutlineMove(_) => .KeyboardOnly,
+        .HomeNormalMode | .PickerCancel => .KeyboardOnly, // Esc, and a click outside
+
+        // Nothing a person means to do.
+        .SearchKey(_) => .Internal,    // typing
+        .HomeOpenTags => .Internal,    // the search for tags has ended
+    }
+}
+
+/// What `update` says when it refuses.
+priv fn refusals() -> Vec<str> {
+    [
+        "No image here",
+        "no headings in this document",
+        "no bookmarks — press m to set one",
+        "there is no folder here to read tags from",
+        "no documents here to read tags from",
+        "a document read from a pipe has no folder to link from",
+        "no code block that way",
+        "no code block here to copy",
+        "no task lists in this document",
+        "no footnotes in this document",
+        "no section here to collapse",
+        "nothing has changed since this was opened",
+        "nothing to follow",
+    ]
+}
+
+priv const BARE: str = "Just prose here, nothing else.\n\nAnother paragraph of it.\n"
+priv const RICH: str = "# Heading\n\nplain prose, a [local](notes.md), a [url](https://e.com),\nand a footnote[^n].\n\n![alt](pic.png)\n\n- [ ] a task\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n```rust\nlet x = 1;\n```\n\n$$$$ x^2 $$$$\n\n```sh\nls\n```\n\n[^n]: the definition\n"
+
+/// A reader with the menu of `byte` open; the rich one has a file and a
+/// bookmark.
+priv fn opened(rich: bool, file: [u8], byte: Option<u32>) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = app(if rich { RICH } else { BARE })
+    if rich {
+        r.app.file = .Some(file.to_vec())
+        let _ = r.go(.MarkToggle)
+    }
+    r.app.note = .None
+    let _ = r.act(.MenuOpen { at: (1, 1), byte: byte })
+    r
+}
+
+/// Pick every row that can be picked, of the global menu and of the one at each
+/// byte, each on a fresh reader. Returns how many, and which were refused.
+priv fn pick_all(rich: bool, file: [u8], mut problems: Vec<str>) -> u64 needs { carrel_state.Disk } {
+    let picked: u64 = 0
+    let bytes: Vec<Option<u32>> = [.None]
+    let probe = app(if rich { RICH } else { BARE })
+    for b in 0u64..probe.app.doc.text.len() { bytes.push(.Some(b.to_u32())) }
+    for byte in bytes {
+        let first = opened(rich, file, byte)
+        let rows: Vec<Item> = if first.app.menu is .Some(m) { m.items.clone() } else { [] }
+        assert !rows.is_empty()
+        for i in 0..rows.len() {
+            if !rows[i].pickable() { continue }
+            let r = opened(rich, file, byte)
+            let _ = r.act(.MenuPick(i.to_u32()))
+            picked += 1
+            if r.app.note is .Some(note) {
+                if !has(refusals(), note) { continue }
+                let line = "${if rich { "rich" } else { "bare" }} $byte: ${rows[i].label} says $note"
+                if !has(problems, line) { problems.push(line) }
+            }
+        }
+    }
+    picked
+}
+
+/// No menu offers a row that can do nothing in this document, as `Images…` did
+/// where there were none. Each row is picked the way a reader does, and must not
+/// answer with one of the notes that refuse. In a bare document and in a rich
+/// one, so that a row right in one is looked at in the other.
+test "no menu row is offered where it can do nothing" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let file = carrel.temp.at(dir, "rich.md")
+            carrel.temp.put(file, std.bytes.of_str(RICH))?
+            let problems: Vec<str> = []
+            let picked = pick_all(false, file, mut problems)
+            picked += pick_all(true, file, mut problems)
+            // The menus must be walked.
+            assert picked > 500
+            assert std.text.join(problems, "\n") == ""
+        }?
+    }
+}
+
+/// Every menu row must be one that `reach` says a menu reaches, under the label
+/// the row prints. This direction can be walked whole, and catches a row that is
+/// renamed or taken out of the menu.
+test "every action is reachable by pointer or deliberately not" {
+    provide { carrel_state.RealDisk } {
+        let menus: Vec<Vec<Item>> = []
+        let r = corpus("$$$$ x^2 $$$$\n\n[^n]: the definition\n", mut menus)
+        // With something selected `Copy selection` joins the rows for prose; a
+        // heading has no copy rows.
+        r.app.selection = .Some(carrel_core.Span { start: 0, end: 4 })
+        menus.push(context(r.app, r.byte_of("plain prose")))
+        menus.push(home_menu())
+
+        let seen: Set<str> = Set.new()
+        for items in menus {
+            for i in items {
+                let .Some(action) = i.action else { continue }
+                let way = reach(action)
+                // A row that no pointer is said to reach contradicts itself: it
+                // is in a menu, and a menu is for a pointer.
+                let barred = way is .KeyboardOnly | .Internal
+                assert !barred || "${i.label} runs $action" == "an action a pointer reaches"
+                // And one that only a menu reaches has the label its arm names.
+                if way is .Menu(named) { assert named == i.label }
+                let _ = seen.insert(i.label.clone())
+            }
+        }
+        // The corpus must bring out every branch, or the loop looked at nothing.
+        for label in [
+            "Back",
+            "Collapse this section",
+            "Copy link",
+            "What links here",
+            "Drawn ↔ text",
+            "Cards ↔ columns",
+            "Go to the footnote text",
+            "Next task",
+            "Bookmarks…",
+            "Copy path and line",
+            "Copy link to this section",
+            "Copy as a quote",
+            "Copy selection",
+        ] {
+            assert seen.contains(label) || label == "a row of the corpus"
+        }
+    }
+}
+
+test "following is grayed until something is growing" {
+    let r = app("body")
+    // Nothing is growing yet.
+    assert follow_row(r.app) == "grayed"
+    r.app.streaming = true
+    r.app.path = "(stdin)"
+    r.app.piped = .Some("body")
+    // A pipe is open, so to follow it means something.
+    assert follow_row(r.app) == "pickable"
+}
+
+/// The row is there in both states.
+priv fn follow_row(app: carrel.app.App) -> str {
+    for i in global(app) {
+        if i.label == "Keep up with the end" { return if i.pickable() { "pickable" } else { "grayed" } }
+    }
+    "missing"
+}

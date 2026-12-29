@@ -1,0 +1,418 @@
+/// Notes survive changes to a document and never change it. From
+/// tests/marginalia.rs. Its tests of the painted notes pane wait for the painter.
+namespace carrel.app
+
+priv const NOTES_SRC: str = "# Reading\n\nA unique café quote to remember.\n\nAnother paragraph.\n"
+
+priv fn notes_reader(dir: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.steps.write(dir, "reading.md", NOTES_SRC)?
+    let r = carrel.fixture.named("reading.md", NOTES_SRC, 70, 20)
+    r.app.state_dir = .Some(carrel.steps.at(dir, "state"))
+    r.app.config_dir = .Some(carrel.steps.at(dir, "config"))
+    r.app.open_path(mut r.words, carrel.steps.at(dir, "reading.md"))?
+    r
+}
+
+priv fn notes_select(mut r: carrel.fixture.Rig, quote: str) {
+    let start = r.byte_of(quote)
+    r.app.selection = .Some(carrel_core.Span { start: start, end: start + quote.len().to_u32() })
+}
+
+priv fn notes_highlight(mut r: carrel.fixture.Rig, quote: str) needs { carrel_state.Disk } {
+    notes_select(mut r, quote)
+    let _ = r.go(.HighlightAdd)
+}
+
+priv fn notes_type(mut r: carrel.fixture.Rig, text: str) needs { carrel_state.Disk } {
+    for c in text.chars() { let _ = r.go(.NoteInput(if c == '\n' { .Newline } else { .Char(c) })) }
+}
+
+/// The text of the note being written.
+priv fn notes_draft(app: App) -> Option<str> { if app.notes.draft is .Some(d) { .Some(d.text.clone()) } else { .None } }
+
+test "selection highlight persists separately and deduplicates" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_select(mut r, "café quote")
+            let selection = r.app.selection
+            let _ = r.go(.HighlightAdd)
+            let _ = r.go(.HighlightAdd)
+            assert r.app.notes.entries.len() == 1
+            assert r.app.notes.entries[0].range == selection
+            let file = carrel.steps.at(dir, "reading.md")
+            assert carrel_state.marginalia.load_in(carrel.steps.at(dir, "state"), file, r.app.doc.text)? == r.app.notes.entries
+            assert carrel.steps.read(file)? == NOTES_SRC
+        }?
+    }
+}
+
+test "multiline unicode note edits by grapheme and cancel preserves saved note" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_select(mut r, "café quote")
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, "first\n👩‍💻é")
+            let _ = r.go(.NoteInput(.Backspace))
+            let _ = r.go(.NoteInput(.Left))
+            let _ = r.go(.NoteInput(.Delete))
+            notes_type(mut r, "界")
+            let _ = r.go(.NoteInput(.Save))
+            assert r.app.notes.draft is .None
+            assert r.app.notes.entries[0].note == "first\n界"
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, " discarded")
+            let _ = r.go(.NoteInput(.Cancel))
+            assert r.app.notes.entries[0].note == "first\n界"
+            assert carrel.steps.read(carrel.steps.at(dir, "reading.md"))? == NOTES_SRC
+        }?
+    }
+}
+
+test "inserting before a combining mark keeps the cursor on a grapheme boundary" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_select(mut r, "café quote")
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, "\u{301}")
+            let _ = r.go(.NoteInput(.Home))
+            notes_type(mut r, "a")
+            assert notes_draft(r.app) == Option.Some("a\u{301}")
+            if r.app.notes.draft is .Some(d) { assert d.cursor == d.text.len() }
+            let _ = r.go(.NoteInput(.Backspace))
+            assert notes_draft(r.app) == Option.Some("")
+        }?
+    }
+}
+
+test "reload reanchors unique quotes and preserves missing notes" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_select(mut r, "café quote")
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, "Remember this")
+            let _ = r.go(.NoteInput(.Save))
+            let old = r.app.notes.entries[0].range
+            r.app.reload_from(mut r.words, "Inserted introduction.\n\n$NOTES_SRC")
+            let now = r.app.notes.entries[0].range
+            assert now != old
+            assert now is .Some(_)
+            if now is .Some(at) { assert carrel_core.text.cut(r.app.doc.text, at) == "café quote" }
+            r.app.reload_from(mut r.words, "The quote was removed.")
+            assert r.app.notes.entries[0].range is .None
+            assert r.app.notes.entries[0].note == "Remember this"
+            let _ = r.go(.NotesToggle)
+            let _ = r.go(.NoteJump)
+            assert r.app.notes.pane is .Some(_)
+            assert carrel.steps.said(r.app).contains("missing or ambiguous")
+            r.app.reload_from(mut r.words, NOTES_SRC)
+            assert r.app.notes.entries[0].range is .Some(_)
+        }?
+    }
+}
+
+test "reflow preserves search and annotation byte coordinates (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_highlight(mut r, "café quote")
+            let entries = r.app.notes.entries.clone()
+            let _ = r.go(.SearchOpen(.Forward))
+            for c in "café".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+            let _ = r.go(.SearchKey(.Accept))
+            assert r.app.matches is .Some(_)
+            let matches = r.app.matches.clone()
+            if matches is .Some(m) { assert !m.ranges.is_empty() }
+            let widths: [u16; 4] = [12, 120, 24, 70]
+            for width in widths {
+                r.app.on_resize(mut r.words, width, 20)
+                assert r.app.notes.entries == entries
+                assert r.app.matches is .Some(_)
+                if r.app.matches is .Some(now) && matches is .Some(then) { assert now.ranges == then.ranges }
+            }
+        }?
+    }
+}
+
+test "switching documents loads only their own notes" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            let first = carrel.steps.at(dir, "reading.md")
+            notes_highlight(mut r, "café quote")
+            let second = carrel.steps.at(dir, "second.md")
+            carrel.steps.write(dir, "second.md", "Second document.")?
+            r.app.open_path(mut r.words, second)?
+            assert r.app.notes.entries.is_empty()
+            notes_highlight(mut r, "Second")
+            r.app.open_path(mut r.words, first)?
+            assert r.app.notes.entries.len() == 1
+            assert r.app.notes.entries[0].quote == "café quote"
+            r.app.open_path(mut r.words, second)?
+            assert r.app.notes.entries[0].quote == "Second"
+        }?
+    }
+}
+
+test "pane and editor prevent background navigation" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_highlight(mut r, "café quote")
+            let anchor = r.app.view.anchor
+            let file = r.app.file.clone()
+            let _ = r.go(.NotesToggle)
+            assert r.go(.Scroll(.Page, 1)) == .Idle
+            assert r.go(.GoHome) == .Idle
+            assert r.go(.Back) == .Idle
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, "draft")
+            let _ = r.go(.Scroll(.Page, 1))
+            let _ = r.go(.GoHome)
+            assert notes_draft(r.app) == Option.Some("draft")
+            assert r.app.view.anchor == anchor
+            assert r.app.file == file
+            assert !r.app.is_home()
+        }?
+    }
+}
+
+test "failed save preserves draft and existing entries" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_highlight(mut r, "café quote")
+            let entries = r.app.notes.entries.clone()
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, "unsaved note")
+            carrel.steps.write(dir, "blocked", "not a directory")?
+            r.app.state_dir = .Some(carrel.steps.at(dir, "blocked"))
+            let _ = r.go(.NoteInput(.Save))
+            assert r.app.notes.entries == entries
+            assert notes_draft(r.app) == Option.Some("unsaved note")
+            assert carrel.steps.said(r.app).contains("Could not save notes")
+            r.app.state_dir = .Some(carrel.steps.at(dir, "state"))
+            let _ = r.go(.NoteInput(.Save))
+            assert r.app.notes.draft is .None
+            assert r.app.notes.entries[0].note == "unsaved note"
+        }?
+    }
+}
+
+test "export reports success and failure without losing entries" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_select(mut r, "café quote")
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, "My thought\nSecond line")
+            let _ = r.go(.NoteInput(.Save))
+            let entries = r.app.notes.entries.clone()
+            r.app.clipboard = .None
+            let _ = r.go(.NotesExport)
+            let exports = carrel.steps.at(dir, "state/exports")
+            let export = ""
+            for n in carrel.steps.names(exports)? { if export.is_empty() && n.ends_with(".md") { export = n.clone() } }
+            assert !export.is_empty()
+            let path = carrel.steps.at(exports, export)
+            let markdown = carrel.steps.read(path)?
+            assert markdown.contains("> café quote")
+            // A hard break keeps the note's second line its own when the export
+            // is read back as markdown.
+            assert markdown.contains("My thought\\\nSecond line")
+            // The exact path, in the note and on the clipboard: the next thing
+            // anyone does with an export is open, attach or move it.
+            let shown = std.text.from_utf8_lossy(path)
+            assert carrel.steps.said(r.app).contains("Notes exported")
+            assert carrel.steps.said(r.app).contains(shown)
+            assert carrel.steps.copied(r.app) == Option.Some(shown)
+            // Nothing lands beside the document.
+            for n in carrel.steps.names(dir)? { assert n == "reading.md" || n == "state" || n == "config" }
+            r.app.clipboard = .None
+            carrel.steps.write(dir, "blocked", "not a directory")?
+            r.app.state_dir = .Some(carrel.steps.at(dir, "blocked"))
+            let _ = r.go(.NotesExport)
+            assert carrel.steps.said(r.app).contains("Could not export notes")
+            // A failed export copies nothing.
+            assert r.app.clipboard is .None
+            assert r.app.notes.entries == entries
+            assert carrel.steps.read(carrel.steps.at(dir, "reading.md"))? == NOTES_SRC
+        }?
+    }
+}
+
+test "unreadable sidecar is never replaced by new annotations" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_highlight(mut r, "café quote")
+            let kept = carrel.steps.at(dir, "state/marginalia")
+            let sidecar = carrel.steps.names(kept)?[0].clone()
+            carrel.steps.write(kept, sidecar, "valuable but malformed data")?
+            r.app.open_path(mut r.words, carrel.steps.at(dir, "reading.md"))?
+            assert r.app.notes.load_error is .Some(_)
+            notes_highlight(mut r, "Another")
+            let _ = r.go(.NoteEdit)
+            assert r.app.notes.draft is .None
+            assert r.app.notes.entries.is_empty()
+            assert carrel.steps.read(carrel.steps.at(kept, sidecar))? == "valuable but malformed data"
+        }?
+    }
+}
+
+test "deleting a selected note persists and clamps the pane cursor" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_highlight(mut r, "café quote")
+            notes_highlight(mut r, "Another")
+            let _ = r.go(.NotesToggle)
+            let _ = r.go(.NoteMove(0x7FFFFFFF))
+            assert r.app.notes.pane == Option.Some(1)
+            let _ = r.go(.NoteDelete)
+            assert r.app.notes.pane == Option.Some(0)
+            assert r.app.notes.entries[0].quote == "café quote"
+            let file = carrel.steps.at(dir, "reading.md")
+            r.app.open_path(mut r.words, file)?
+            assert r.app.notes.entries.len() == 1
+            let _ = r.go(.NotesToggle)
+            let _ = r.go(.NoteDelete)
+            let _ = r.go(.NoteDelete)
+            assert r.app.notes.pane == Option.Some(0)
+            r.app.open_path(mut r.words, file)?
+            assert r.app.notes.entries.is_empty()
+        }?
+    }
+}
+
+test "notes overlay has clickable controls and owns empty space at all sizes (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_highlight(mut r, "café quote")
+            let _ = r.go(.NotesToggle)
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, "A visible draft")
+            let sizes: [(u16, u16); 3] = [(70, 20), (18, 6), (1, 1)]
+            for s in sizes {
+                r.app.on_resize(mut r.words, s.0, s.1)
+                assert notes_draft(r.app) == Option.Some("A visible draft")
+            }
+        }?
+    }
+}
+
+/// The title says in words what the list holds and what a `?` row means. It does
+/// not print a bare `?` as if it were a key to press.
+test "the notes title counts notes and explains the lost ones (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            let _ = r.go(.NotesToggle)
+            assert r.app.notes.title() == "Notes · "
+            r.app.notes.pane = .None
+            notes_highlight(mut r, "café quote")
+            notes_highlight(mut r, "Another paragraph")
+            let _ = r.go(.NotesToggle)
+            // Two highlights with no text are highlights and not notes: their
+            // rows say `(highlight)`, and the title must not call them something
+            // else.
+            assert r.app.notes.title() == "Notes · 2 highlights · "
+            // A highlight given words becomes a note; the two are counted apart.
+            r.app.notes.entries[0].note = "worth keeping"
+            assert r.app.notes.title() == "Notes · 1 note · 1 highlight · "
+            r.app.reload_from(mut r.words, "# Reading\n\nAnother paragraph.\n")
+            assert r.app.notes.title() == "Notes · 1 note · 1 highlight · 1 quote not found (marked ?) · "
+        }?
+    }
+}
+
+test "empty documents decline annotations without panicking" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            r.app.reload_from(mut r.words, "")
+            let acts: [carrel_state.intent.Intent; 4] = [.HighlightAdd, .NoteEdit, .HighlightAt(0), .NoteAt(0)]
+            for act in acts {
+                let _ = r.go(act)
+                assert r.app.notes.entries.is_empty()
+                assert r.app.notes.draft is .None
+            }
+        }?
+    }
+}
+
+test "piped notes survive a link round trip without inheriting file notes" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            carrel.steps.write(dir, "target.md", "Target document.")?
+            let target = carrel.steps.at(dir, "target.md")
+            let source = "Piped passage.\n\n[go](${std.text.from_utf8_lossy(target)})"
+            let r = carrel.fixture.named("(stdin)", source, 70, 20)
+            r.app.state_dir = .Some(carrel.steps.at(dir, "state"))
+            r.app.config_dir = .Some(carrel.steps.at(dir, "config"))
+            r.app.piped = .Some(source.clone())
+            notes_select(mut r, "Piped passage")
+            let _ = r.go(.NoteEdit)
+            notes_type(mut r, "Session note")
+            let _ = r.go(.NoteInput(.Save))
+            let piped = r.app.notes.entries.clone()
+            assert piped.len() == 1
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.file == Option.Some(target.clone())
+            assert r.app.notes.entries.is_empty()
+            notes_highlight(mut r, "Target")
+            let _ = r.go(.Back)
+            assert r.app.file is .None
+            assert r.app.notes.entries == piped
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.notes.entries.len() == 1
+            assert r.app.notes.entries[0].quote == "Target"
+            let _ = r.go(.Back)
+            assert r.app.notes.entries == piped
+        }?
+    }
+}
+
+test "next note advances past midrow quotes and wraps" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            let filler = "A filler paragraph.\n\n".repeat(12)
+            r.app.reload_from(mut r.words, "Start.\n\n${filler}Prefix first quote.\n\n${filler}Prefix second quote.\n\n$filler")
+            notes_highlight(mut r, "first quote")
+            notes_highlight(mut r, "second quote")
+            r.app.selection = .None
+            let _ = r.go(.NoteNext)
+            let first = r.app.view.anchor
+            assert first > 0
+            assert r.app.notes.entries[0].range is .Some(_)
+            if r.app.notes.entries[0].range is .Some(at) { assert first < at.start }
+            // The next one is beyond the same wrapped row.
+            let _ = r.go(.NoteNext)
+            assert r.app.view.anchor > first
+            let _ = r.go(.NoteNext)
+            assert r.app.view.anchor == first
+        }?
+    }
+}
+
+test "bracketed paste preserves newlines without saving or executing keys" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = notes_reader(dir)?
+            notes_select(mut r, "café quote")
+            let _ = r.go(.NoteEdit)
+            carrel.notes.paste(mut r.app, "first\r\nq\nV\t界\u{1b}")
+            assert r.app.notes.entries.is_empty()
+            assert notes_draft(r.app) == Option.Some("first\nq\nV    界")
+            carrel.notes.paste(mut r.app, "x".repeat(70_000))
+            assert notes_draft(r.app) == Option.Some("first\nq\nV    界")
+            let _ = r.go(.NoteInput(.Save))
+            assert r.app.notes.entries[0].note == "first\nq\nV    界"
+        }?
+    }
+}

@@ -1,0 +1,104 @@
+/// The tests of `breadcrumb.rs`: what the heading bar says for the top row.
+namespace carrel.breadcrumb
+
+priv const SRC: str = "# Top\n\nintro paragraph\n\n## Middle\n\nmid one\n\nmid two\n\n### Inner\n\ndeep one\n\ndeep two\n\nend\n\nend\n\nend\n\nend\n"
+
+/// Scroll down until the block that holds byte `at` is on top.
+priv fn scroll_past(mut r: carrel.fixture.Rig, at: u32) needs { carrel_state.Disk } {
+    while r.app.doc.node_for_block(r.app.top_block()).doc.end <= at {
+        let before = r.app.view.scroll_row
+        let _ = r.go(.Scroll(.Line, 1))
+        // The place must be one that can be scrolled to.
+        assert r.app.view.scroll_row > before
+        if r.app.view.scroll_row <= before { return }
+    }
+}
+
+priv fn scrolled_to(needle: str) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.reader(SRC, 40, 12)
+    scroll_past(mut r, r.byte_of(needle))
+    r
+}
+
+/// The bar's sections, or that there is no bar.
+priv fn said(app: carrel.app.App, width: u16) -> str {
+    let .Some(c) = of(app, width) else { return "no bar" }
+    let names: Vec<str> = []
+    for s in c.segments { names.push(s.text.clone()) }
+    std.text.join(names, "|")
+}
+priv fn elided(app: carrel.app.App, width: u16) -> bool { if of(app, width) is .Some(c) { c.elided } else { false } }
+
+test "deep in a section the path reads outermost first" {
+    provide { carrel_state.RealDisk } {
+        let r = scrolled_to("deep two")
+        assert said(r.app, 40) == "Top|Middle|Inner"
+        assert !elided(r.app, 40)
+    }
+}
+
+test "the top heading itself is never doubled" {
+    provide { carrel_state.RealDisk } {
+        // The block of the "Inner" heading exactly on the top row.
+        let r = carrel.fixture.reader(SRC, 40, 12)
+        let inner = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("Inner") })
+        assert r.app.doc.block_text(inner) == "Inner"
+        let row = r.app.layout.row_start(inner)
+        while r.app.view.scroll_row < row {
+            let before = r.app.view.scroll_row
+            let _ = r.go(.Scroll(.Line, 1))
+            assert r.app.view.scroll_row > before
+            if r.app.view.scroll_row <= before { break }
+        }
+        assert r.app.top_block() == inner
+        // The heading that shows is left out.
+        assert said(r.app, 40) == "Top|Middle"
+    }
+}
+
+test "above the first heading the band is blank not absent" {
+    let r = carrel.fixture.reader(SRC, 40, 12)
+    // The top block is the first heading itself, and it is left out.
+    assert of(r.app, 40) is .Some(_)
+    assert said(r.app, 40) == ""
+}
+
+test "no headings means no band at all" {
+    let r = carrel.fixture.reader("just prose\n", 40, 12)
+    assert of(r.app, 40) is .None
+}
+
+test "toggled off means none even with headings" {
+    let r = carrel.fixture.reader(SRC, 40, 12)
+    r.app.breadcrumb = false
+    assert of(r.app, 40) is .None
+}
+
+test "too narrow drops the outermost segments first" {
+    provide { carrel_state.RealDisk } {
+        let r = scrolled_to("deep two")
+        // "Middle ▸ Inner" is 14 cells; "Top ▸ Middle ▸ Inner" is 20.
+        assert said(r.app, 19) == "Middle|Inner"
+        // The ellipsis marks what was dropped.
+        assert elided(r.app, 19)
+        // At worst the innermost is left alone.
+        assert said(r.app, 5) == "Inner"
+    }
+}
+
+/// The blank row under a heading on top: the heading has scrolled off, so the
+/// bar names it, as it does one row further down.
+test "the gap under a heading on top is named by that heading" {
+    let r = carrel.fixture.reader(SRC, 40, 12)
+    let b = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("Inner") })
+    let gap = r.app.layout.row_start(b) + r.app.layout.content_height(r.app.doc, b)
+    let h = r.app.text_h()
+    r.app.view.scroll_to(r.app.doc, r.app.layout, mut r.words, gap, h)
+    // The gap is on top.
+    assert r.app.view.scroll_row == gap
+    let .Some(c) = of(r.app, 40) else {
+        assert said(r.app, 40) == "a bar"
+        return
+    }
+    assert c.segments[c.segments.len() - 1].text == "Inner"
+}

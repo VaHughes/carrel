@@ -32,6 +32,9 @@ pub fn Rig.act(mut r: Rig, action: carrel.Action) -> carrel.app.Outcome needs { 
 /// `update` with an action both readers share.
 pub fn Rig.go(mut r: Rig, i: carrel_state.intent.Intent) -> carrel.app.Outcome needs { carrel_state.Disk } { r.act(.Do(i)) }
 
+/// The window has another size.
+pub fn Rig.resize(mut r: Rig, cols: u16, rows: u16) { r.app.on_resize(mut r.words, cols, rows) }
+
 /// What a key means now, by the dispatcher the loops use.
 pub fn Rig.means(mut r: Rig, k: carrel.keys.Press) -> Option<carrel.Action> {
     carrel.dispatch.key_action(mut r.keys, r.app, mut r.words, k)

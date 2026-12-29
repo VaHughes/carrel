@@ -149,7 +149,7 @@ pub fn global(app: carrel.app.App) -> Vec<Item> {
     out.push(gap())
     out.push(item("Notes and highlights…", .Do(.NotesToggle)))
     out.push(item("Document info", .Do(.InfoToggle)))
-    if !carrel.images.image_blocks(app.doc).is_empty() { out.push(item("Images…", .Do(.ImageOpen(.None)))) }
+    if !images.image_blocks(app.doc).is_empty() { out.push(item("Images…", .Do(.ImageOpen(.None)))) }
     if app.tags_readable() { out.push(item("Tags", .Do(.HomeTags))) }
     out.push(item("Focus on one paragraph", .Do(.FocusToggle)))
     out.push(item("Auto-read", .Do(.AutoToggle)))

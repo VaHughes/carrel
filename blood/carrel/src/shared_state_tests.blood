@@ -1,0 +1,508 @@
+/// Two readers on one document share its bookmarks and notes, and a save that
+/// did not reach the disk says so. From tests/shared_state.rs.
+///
+/// Each reader used to write the whole list it held, so the second to save
+/// erased what the first had added, silently, and for good once both had quit.
+/// A save now merges with the file as it is, against what the session last saw
+/// there. These tests are two `App`s over one real state folder, in every order
+/// that the two can act in.
+namespace carrel.app
+
+/// Four paragraphs to mark, and enough below them that each can be scrolled to
+/// the top row, which is the block `m` marks.
+priv fn shared_source() -> str {
+    let s = "# Shared\n\nFirst paragraph here.\n\nSecond paragraph here.\n\nThird paragraph here.\n\nFourth paragraph here.\n"
+    for i in 0..40u64 { s.push("\nFiller $i.\n") }
+    s
+}
+
+priv fn shared_desk(dir: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.steps.write(dir, "shared.md", shared_source())?
+}
+
+/// A reader on `name`, as a second terminal would start one.
+priv fn shared_open_as(dir: [u8], name: str, src: str) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let r = carrel.fixture.named(name, src, 70, 20)
+    r.app.state_dir = .Some(carrel.steps.at(dir, "state"))
+    r.app.open_path(mut r.words, carrel.steps.at(dir, name))?
+    r
+}
+priv fn shared_open(dir: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    shared_open_as(dir, "shared.md", shared_source())?
+}
+
+/// Press `m` with `text`'s block at the top of the view.
+priv fn shared_toggle(mut r: carrel.fixture.Rig, text: str) needs { carrel_state.Disk } {
+    let at = r.byte_of(text)
+    let h = r.app.text_h()
+    r.app.reveal_byte(mut r.words, at, h, .Top)
+    let _ = r.go(.MarkToggle)
+}
+
+/// The first word of each marked block.
+priv fn shared_words(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in app.marks {
+        let from = m.to_u64()
+        let to = from
+        while to < app.doc.text.len() && !carrel_core.text.is_space(app.doc.text.byte(to).to_u32()) { to += 1 }
+        assert to > from
+        out.push(app.doc.text[from..to].clone())
+    }
+    out
+}
+
+/// The bookmarks a reader opening the document now would see.
+priv fn shared_on_disk(dir: [u8]) -> Vec<str> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    shared_words(shared_open(dir)?.app)
+}
+
+test "two readers' bookmarks both survive in either order" {
+    provide { carrel.temp.OnDisk } {
+        for a_first in [true, false] {
+            carrel.temp.in_temp { dir =>
+                shared_desk(dir)?
+                let a = shared_open(dir)?
+                let b = shared_open(dir)?
+                if a_first {
+                    shared_toggle(mut a, "First")
+                    shared_toggle(mut b, "Third")
+                } else {
+                    shared_toggle(mut b, "Third")
+                    shared_toggle(mut a, "First")
+                }
+                assert shared_on_disk(dir)? == ["First", "Third"]
+                // Quitting writes no bookmarks, in either order.
+                if a_first {
+                    let _ = a.go(.Quit)
+                    let _ = b.go(.Quit)
+                } else {
+                    let _ = b.go(.Quit)
+                    let _ = a.go(.Quit)
+                }
+                assert shared_on_disk(dir)? == ["First", "Third"]
+            }?
+        }
+    }
+}
+
+test "a save shows the other reader's bookmarks and counts them" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let a = shared_open(dir)?
+            let b = shared_open(dir)?
+            shared_toggle(mut a, "First")
+            shared_toggle(mut b, "Third")
+            assert shared_words(b.app) == ["First", "Third"]
+            assert b.app.note == Option.Some("bookmark 2 of 2")
+            // A has not saved since, so it has not looked; its next save does.
+            assert shared_words(a.app) == ["First"]
+            shared_toggle(mut a, "Fourth")
+            assert shared_words(a.app) == ["First", "Third", "Fourth"]
+            assert a.app.note == Option.Some("bookmark 3 of 3")
+        }?
+    }
+}
+
+test "a bookmark cleared by one reader is not brought back by the other" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let seed = shared_open(dir)?
+            shared_toggle(mut seed, "First")
+            shared_toggle(mut seed, "Second")
+            // Both load [First, Second].
+            let a = shared_open(dir)?
+            let b = shared_open(dir)?
+            // A clears First.
+            shared_toggle(mut a, "First")
+            assert shared_on_disk(dir)? == ["Second"]
+            // B, still holding First, adds Third, and stops showing First.
+            shared_toggle(mut b, "Third")
+            assert shared_on_disk(dir)? == ["Second", "Third"]
+            assert shared_words(b.app) == ["Second", "Third"]
+            // The other way round: B clears Second, and A, which still holds
+            // it, adds Fourth.
+            shared_toggle(mut b, "Second")
+            shared_toggle(mut a, "Fourth")
+            assert shared_on_disk(dir)? == ["Third", "Fourth"]
+        }?
+    }
+}
+
+test "both readers clearing and adding at once keep every change" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let seed = shared_open(dir)?
+            shared_toggle(mut seed, "First")
+            shared_toggle(mut seed, "Second")
+            let a = shared_open(dir)?
+            let b = shared_open(dir)?
+            // Each clears one and adds one.
+            shared_toggle(mut a, "First")
+            shared_toggle(mut b, "Second")
+            shared_toggle(mut a, "Third")
+            shared_toggle(mut b, "Fourth")
+            assert shared_on_disk(dir)? == ["Third", "Fourth"]
+            // The same block set by both is one bookmark, and one press clears
+            // it. B's save on Third sees Shared, and clears Third.
+            shared_toggle(mut a, "Shared")
+            shared_toggle(mut b, "Third")
+            shared_toggle(mut b, "Shared")
+            assert shared_on_disk(dir)? == ["Fourth"]
+        }?
+    }
+}
+
+priv fn shared_note(mut r: carrel.fixture.Rig, quote: str, text: str) needs { carrel_state.Disk } {
+    let start = r.byte_of(quote)
+    r.app.selection = .Some(carrel_core.Span { start: start, end: start + quote.len().to_u32() })
+    let _ = r.go(.NoteEdit)
+    let _ = r.go(.NoteInput(.DeleteToLineStart))
+    for c in text.chars() { let _ = r.go(.NoteInput(.Char(c))) }
+    let _ = r.go(.NoteInput(.Save))
+    assert r.app.notes.draft is .None
+    r.app.selection = .None
+}
+
+/// `quote=note` for every note a reader opening the document now would see.
+priv fn shared_notes_on_disk(dir: [u8]) -> Vec<str> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let text = carrel_core.Document.parse(shared_source()).text
+    let out: Vec<str> = []
+    for a in carrel_state.marginalia.load_in(carrel.steps.at(dir, "state"), carrel.steps.at(dir, "shared.md"), text)? {
+        assert a.range is .Some(_)
+        out.push("${a.quote}=${a.note}")
+    }
+    out.sort()
+    out
+}
+
+test "two readers' notes both survive in either order" {
+    provide { carrel.temp.OnDisk } {
+        for a_first in [true, false] {
+            carrel.temp.in_temp { dir =>
+                shared_desk(dir)?
+                let a = shared_open(dir)?
+                let b = shared_open(dir)?
+                if a_first {
+                    shared_note(mut a, "First", "A1")
+                    shared_note(mut b, "Second", "B1")
+                } else {
+                    shared_note(mut b, "Second", "B1")
+                    shared_note(mut a, "First", "A1")
+                }
+                assert shared_notes_on_disk(dir)? == ["First=A1", "Second=B1"]
+                shared_note(mut a, "Third", "A2")
+                shared_note(mut b, "Fourth", "B2")
+                let all = ["First=A1", "Fourth=B2", "Second=B1", "Third=A2"]
+                assert shared_notes_on_disk(dir)? == all
+                // The reader that saved last shows all four, each placed.
+                assert b.app.notes.entries.len() == 4
+                for e in b.app.notes.entries { assert e.range is .Some(_) }
+                if a_first {
+                    let _ = a.go(.Quit)
+                    let _ = b.go(.Quit)
+                } else {
+                    let _ = b.go(.Quit)
+                    let _ = a.go(.Quit)
+                }
+                assert shared_notes_on_disk(dir)? == all
+            }?
+        }
+    }
+}
+
+priv fn shared_delete(mut r: carrel.fixture.Rig, quote: str) needs { carrel_state.Disk } {
+    if r.app.notes.pane is .None { let _ = r.go(.NotesToggle) }
+    let at: Option<u32> = .None
+    for i in 0..r.app.notes.entries.len() {
+        if at is .None && r.app.notes.entries[i].quote == quote { at = .Some(i.to_u32()) }
+    }
+    assert at is .Some(_)
+    let _ = r.go(.NoteSelect(at ?? 0))
+    let _ = r.go(.NoteDelete)
+    let _ = r.go(.NotesToggle)
+}
+
+test "a note deleted by one reader stays deleted and an edit outlives a delete" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let seed = shared_open(dir)?
+            shared_note(mut seed, "First", "one")
+            shared_note(mut seed, "Second", "two")
+            shared_note(mut seed, "Third", "three")
+            let a = shared_open(dir)?
+            let b = shared_open(dir)?
+            // A deletes First; B, which still holds it, saves something else.
+            shared_delete(mut a, "First")
+            shared_note(mut b, "Fourth", "four")
+            assert shared_notes_on_disk(dir)? == ["Fourth=four", "Second=two", "Third=three"]
+            for e in b.app.notes.entries { assert e.quote != "First" }
+            // B rewrites Second while A deletes it: what B wrote is not lost.
+            shared_note(mut b, "Second", "two, revised")
+            shared_delete(mut a, "Second")
+            assert shared_notes_on_disk(dir)?.contains("Second=two, revised")
+            // A rewrites Third after B deleted it: nor is what A wrote.
+            shared_delete(mut b, "Third")
+            shared_note(mut a, "Third", "three, revised")
+            assert shared_notes_on_disk(dir)?.contains("Third=three, revised")
+        }?
+    }
+}
+
+test "two readers writing the same note keep both texts" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let seed = shared_open(dir)?
+            shared_note(mut seed, "First", "seed")
+            let a = shared_open(dir)?
+            let b = shared_open(dir)?
+            shared_note(mut a, "First", "from A")
+            shared_note(mut b, "First", "from B")
+            assert shared_notes_on_disk(dir)? == ["First=from B\n\nfrom A"]
+            // Said once: the next save does not join them again.
+            shared_note(mut b, "Second", "more")
+            assert shared_notes_on_disk(dir)? == ["First=from B\n\nfrom A", "Second=more"]
+            // And A, saving an unrelated note, takes B's text for the first.
+            shared_note(mut a, "Third", "third")
+            assert a.app.notes.entries.len() == 3
+            assert shared_notes_on_disk(dir)? == ["First=from B\n\nfrom A", "Second=more", "Third=third"]
+        }?
+    }
+}
+
+test "a bookmark that could not be saved says so and stays for the session" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let r = shared_open(dir)?
+            shared_toggle(mut r, "First")
+            assert r.app.note == Option.Some("bookmark 1 of 1")
+            let state = carrel.steps.at(dir, "state")
+            if carrel.steps.read_only(state)? {
+                // Setting one.
+                shared_toggle(mut r, "Third")
+                let set = carrel.steps.said(r.app)
+                assert set.starts_with("bookmark 2 of 2")
+                assert set.contains("not saved")
+                // Still set in this reader.
+                assert shared_words(r.app) == ["First", "Third"]
+                // Clearing one.
+                shared_toggle(mut r, "First")
+                let cleared = carrel.steps.said(r.app)
+                assert cleared.starts_with("bookmark cleared")
+                assert cleared.contains("not saved")
+                assert shared_words(r.app) == ["Third"]
+                // Nothing reached the disk, and nothing on it was harmed.
+                assert shared_on_disk(dir)? == ["First"]
+                carrel.steps.writable(state)?
+                // The next save carries everything that was held back.
+                shared_toggle(mut r, "Fourth")
+                assert r.app.note == Option.Some("bookmark 2 of 2")
+                assert shared_on_disk(dir)? == ["Third", "Fourth"]
+            }
+        }?
+    }
+}
+
+test "a highlight that could not be saved says so" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let r = shared_open(dir)?
+            let state = carrel.steps.at(dir, "state")
+            if carrel.steps.read_only(state)? {
+                let start = r.byte_of("Second")
+                r.app.selection = .Some(carrel_core.Span { start: start, end: start + 6 })
+                let _ = r.go(.HighlightAdd)
+                carrel.steps.writable(state)?
+                assert carrel.steps.said(r.app).contains("Could not save notes")
+            }
+        }?
+    }
+}
+
+/// The state layer's own half: two handles, real files, no reader.
+test "syncing marks merges with the file under one read" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let file = carrel.steps.at(dir, "shared.md")
+            let state = carrel.steps.at(dir, "state")
+            carrel_state.state.save_marks_in(state, file, [.Legacy(1), .Legacy(2)])?
+            let base = carrel_state.state.load_marks_in(state, file)
+            // Another session adds 3 and removes 1.
+            carrel_state.state.save_marks_in(state, file, [.Legacy(2), .Legacy(3)])?
+            // This one removed 2 and added 4.
+            let mine: Vec<carrel_state.place.Place> = [.Legacy(1), .Legacy(4)]
+            let written = carrel_state.state.sync_marks_in(state, file, { move disk => carrel_state.store.merge3(base, mine, disk) })?
+            assert written == [.Legacy(4), .Legacy(3)]
+            assert carrel_state.state.load_marks_in(state, file) == [.Legacy(4), .Legacy(3)]
+        }?
+    }
+}
+
+/// A document opened while it was empty, just truncated by whoever writes it,
+/// has nowhere to show its bookmarks. They come back with the text, so the next
+/// `m` adds to them. It used to find none in memory and save that.
+test "bookmarks of a file opened empty come back with its text" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let seed = shared_open(dir)?
+            shared_toggle(mut seed, "First")
+            shared_toggle(mut seed, "Second")
+            carrel.steps.write(dir, "shared.md", "")?
+            let r = shared_open(dir)?
+            // Nothing to mark in an empty document.
+            assert r.app.marks.is_empty()
+            // A second look, still empty.
+            r.app.reload(mut r.words)?
+            shared_desk(dir)?
+            r.app.reload(mut r.words)?
+            assert shared_words(r.app) == ["First", "Second"]
+            shared_toggle(mut r, "Third")
+            assert shared_on_disk(dir)? == ["First", "Second", "Third"]
+        }?
+    }
+}
+
+/// The same while reading: emptied, looked at twice, rewritten, then `m`.
+test "bookmarks survive on disk when the open file is emptied and rewritten" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let r = shared_open(dir)?
+            shared_toggle(mut r, "First")
+            shared_toggle(mut r, "Second")
+            carrel.steps.write(dir, "shared.md", "")?
+            r.app.reload(mut r.words)?
+            r.app.reload(mut r.words)?
+            // An empty read saves nothing.
+            assert carrel_state.state.load_marks_in(carrel.steps.at(dir, "state"), carrel.steps.at(dir, "shared.md")).len() == 2
+            shared_desk(dir)?
+            r.app.reload(mut r.words)?
+            shared_toggle(mut r, "Third")
+            assert shared_on_disk(dir)? == ["First", "Second", "Third"]
+        }?
+    }
+}
+
+/// A bookmark on the last block is one bookmark. Its saved place ends in the
+/// zero hash, as nothing follows the last block, and a line of bookmarks was
+/// split inside the place, so that half of it read back as a bookmark on the
+/// first block.
+test "a bookmark on the last block does not also mark the first" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            // The last block is taller than the window, so `G` puts it on the
+            // top row, which is the block `m` marks.
+            let src = "# Title\n\nIntro paragraph.\n\nSecond paragraph.\n\n```\n${"line\n".repeat(60)}```\n"
+            carrel.steps.write(dir, "last.md", src)?
+            let r = shared_open_as(dir, "last.md", src)?
+            let _ = r.go(.GoToEnd)
+            let _ = r.go(.MarkToggle)
+            let last = r.app.doc.node_for_block(carrel_core.BlockIdx { raw: r.app.doc.block_count().to_u32() - 1 }).doc.start
+            // The fixture marks the last block.
+            assert r.app.marks == [last]
+            assert r.app.note == Option.Some("bookmark 1 of 1")
+            shared_toggle(mut r, "Intro")
+            assert r.app.note == Option.Some("bookmark 1 of 2")
+            assert r.app.marks == [r.byte_of("Intro"), last]
+            let again = shared_open_as(dir, "last.md", src)?
+            assert again.app.marks == r.app.marks
+            // Set and cleared: the document's line is gone, and does not hold
+            // half a place for good.
+            shared_toggle(mut r, "Intro")
+            let _ = r.go(.GoToEnd)
+            let _ = r.go(.MarkToggle)
+            assert r.app.marks.is_empty()
+            assert carrel.steps.read(carrel.steps.at(dir, "state/bookmarks"))? == ""
+        }?
+    }
+}
+
+/// A reader still showing the file as it was, when the other has seen it
+/// rewritten, saves its own bookmark and leaves the other's exactly as they were
+/// written. It used to rewrite every one as a place in its own, older text,
+/// which moved a bookmark on a new paragraph to another one.
+test "a reader showing older text leaves the other's bookmarks as written" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            shared_desk(dir)?
+            let a = shared_open(dir)?
+            let v2 = shared_source().replace("# Shared\n", "# Shared\n\nBrand new intro paragraph.\n\nAnother new one.\n")
+            v2.push("\nNewly appended conclusion.\n")
+            carrel.steps.write(dir, "shared.md", v2)?
+            let b = shared_open_as(dir, "shared.md", v2)?
+            shared_toggle(mut b, "Brand new intro")
+            shared_toggle(mut b, "Third")
+            let kept = carrel.steps.at(dir, "state/bookmarks")
+            let before = carrel.steps.read(kept)?
+            // A has not reloaded yet. B's places go through as written.
+            shared_toggle(mut a, "Second")
+            assert carrel.steps.read(kept)?.trim_end().starts_with(before.trim_end())
+            assert shared_words(shared_open_as(dir, "shared.md", v2)?.app) == ["Brand", "Second", "Third"]
+            // And B, saving again, neither loses its own nor drops A's.
+            shared_toggle(mut b, "Fourth")
+            assert shared_words(shared_open_as(dir, "shared.md", v2)?.app) == ["Brand", "Second", "Third", "Fourth"]
+            // A catches up, with those places placed and not only carried, and
+            // its own next save keeps all of them too.
+            a.app.reload(mut a.words)?
+            assert shared_words(a.app) == ["Brand", "Second", "Third"]
+            shared_toggle(mut a, "First")
+            assert shared_words(shared_open_as(dir, "shared.md", v2)?.app) == ["Brand", "First", "Second", "Third", "Fourth"]
+        }?
+    }
+}
+
+/// A file with nowhere to keep its bookmarks, for want of a home folder to hold
+/// state, is a save that failed. It said `bookmark 1 of 1` as if kept. A piped
+/// document, which keeps its bookmarks in memory by design, does not complain.
+test "a bookmark with no folder to keep it in says so" {
+    provide { carrel_state.RealDisk } {
+        let src = "# One\n\ntext\n"
+        let a = carrel.fixture.named("t.md", src, 60, 20)
+        a.app.file = .Some(std.bytes.of_str("t.md"))
+        let _ = a.go(.MarkToggle)
+        assert carrel.steps.said(a.app).contains("not saved")
+        // It is still set for the session.
+        assert a.app.marks.len() == 1
+
+        let piped = carrel.fixture.named("(stdin)", src, 60, 20)
+        let _ = piped.go(.MarkToggle)
+        assert !carrel.steps.said(piped.app).contains("not saved")
+    }
+}
+
+/// A setting changed while the config cannot be written says so, and the
+/// settings stop saying `saved in …`.
+test "a setting that could not be written says so" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let cfg = carrel.steps.at(dir, "cfg")
+            if carrel.steps.read_only(cfg)? {
+                let r = carrel.fixture.named("t.md", "# T\n", 60, 20)
+                r.app.config_dir = .Some(cfg.clone())
+                let acts: [carrel.Action; 3] = [.HintsToggle, .BreadcrumbToggle, .MeasureStep(1)]
+                for act in acts {
+                    r.app.note = .None
+                    let _ = r.act(act)
+                    assert carrel.steps.said(r.app).contains("not saved")
+                    assert r.app.setting_unsaved
+                }
+                // The control: a folder that takes the write says nothing of
+                // the kind.
+                carrel.steps.writable(cfg)?
+                r.app.note = .None
+                let _ = r.act(.HintsToggle)
+                assert !carrel.steps.said(r.app).contains("not saved")
+                assert !r.app.setting_unsaved
+            }
+        }?
+    }
+}

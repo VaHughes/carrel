@@ -1,0 +1,151 @@
+/// Malformed and mixed markdown must stay readable at every terminal size. From
+/// tests/reader_documents.rs. Painting each of these screens waits for the
+/// painter.
+namespace carrel.app
+
+/// Joined on purpose without balancing the delimiters: a document that is still
+/// arriving can end halfway through any of these. Unicode and entities exercise
+/// the seam between the source and the display text, and nested containers the
+/// geometry of blocks.
+priv const MIXED_PARTS: [str; 27] = [
+    "# Heading\n\n",
+    "## Café 界\n\n",
+    "alpha **beta** _gamma_ ~gone~ ^up^\n\n",
+    "e\u{301} 👩‍💻 🇯🇵\n",
+    "\u{200d}\u{301}\u{ad}",
+    "```rust\nfn main() {\n",
+    "```\n\n",
+    "~~~text\n",
+    "> > quoted\n>\n",
+    "- [ ] task\n  - nested\n",
+    "1. ordered\n   continuation\n",
+    "| one | two |\n| --- | --- |\n| 界 | e\u{301} |\n",
+    "| a | b | c | d |\n",
+    "<details><summary>Summary</summary>\n\n",
+    "</details>\n",
+    "<!-- hidden ",
+    " -->\n",
+    "[^note]: note text\n\n",
+    "[ref](#heading)[^note] ![alt](missing.png)\n",
+    "[ref]: #heading\n",
+    "---\ntitle: A title\ntags: [one, two]\n---\n",
+    "$$\\frac{a}{b}$$ and $$$$x^2$$$$\n\n",
+    "&amp; &#x754c; &notAnEntity;\n",
+    "[unclosed](<\n",
+    "<https://example.invalid/a?q=x&b=2>\n",
+    "\t    indentation\n\n",
+    "\r\n\n",
+]
+
+/// Fewer than `most` of the parts, any of them any number of times.
+priv fn mixed_source(mut rng: std.rand.Rng, most: u64) -> str {
+    let out = ""
+    for _ in 0..rng.below(most) { out.push(MIXED_PARTS[rng.below(MIXED_PARTS.len)]) }
+    out
+}
+
+/// The first letter or digit of `text`.
+priv fn mixed_needle(text: str) -> Option<str> {
+    for c in text.chars() {
+        if std.text.is_alphanumeric(c) {
+            let out = ""
+            out.push_char(c)
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+priv fn mixed_ranges(app: App) -> Option<Vec<carrel_core.Span>> { if app.matches is .Some(m) { .Some(m.ranges.clone()) } else { .None } }
+
+test "mixed markdown keeps valid bytes and searches through layout changes (what is drawn waits)" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    provide { carrel_state.RealDisk } {
+        for _ in 0..32 {
+            let source = mixed_source(mut rng, 45)
+            let width = rng.below(120).to_u16()
+            let height = rng.below(40).to_u16()
+            let r = carrel.fixture.named("mixed.md", source, 80, 24)
+            let text = r.app.doc.text.clone()
+            for i in 0..r.app.doc.block_count().to_u32() {
+                let range = r.app.doc.node_for_block(carrel_core.BlockIdx { raw: i }).doc
+                assert range.start <= range.end && range.end.to_u64() <= text.len()
+                assert text.is_char_boundary(range.start.to_u64())
+                assert text.is_char_boundary(range.end.to_u64())
+            }
+            if mixed_needle(text) is .Some(needle) {
+                // A letter that can be seen can be searched for.
+                let matches = carrel_core.Document.search(r.app.doc, needle, true)
+                assert !matches.ranges.is_empty()
+                r.app.matches = .Some(matches)
+            }
+            let ranges = mixed_ranges(r.app)
+            let acts: [carrel_state.intent.Intent; 5] = [.GoToEnd, .FoldAll, .UnfoldAll, .TableToggle, .RenderedToggle]
+            for act in acts {
+                let _ = r.go(act)
+                let sizes: [(u16, u16); 5] = [(width, height), (1, 0), (0, 1), (1, 1), (80, 24)]
+                for (cols, rows) in sizes {
+                    let anchor = r.app.view.anchor
+                    r.app.on_resize(mut r.words, cols, rows)
+                    // A resize does not change the position.
+                    assert r.app.view.anchor == anchor
+                    assert text.is_char_boundary(anchor.to_u64())
+                    assert r.app.view.scroll_row <= r.app.layout.max_scroll(r.app.text_h())
+                    // Nor does layout change the text, or what was found in it.
+                    assert r.app.doc.text == text
+                    assert mixed_ranges(r.app) == ranges
+                }
+            }
+        }
+    }
+}
+
+test "partial rewrites keep search and bookmarks inside the current text (what is drawn waits)" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    provide { carrel_state.RealDisk } {
+        for _ in 0..32 {
+            let source = "# Anchor\n\n${"A paragraph with text.\n\n".repeat(8)}${mixed_source(mut rng, 30)}"
+            let pattern = ["a", "界", "Heading", "Summary", "text"][rng.below(5)]
+            let width = rng.below(100).to_u16()
+            let height = rng.below(30).to_u16()
+            // A writer truncates the file, then grows it again. A cut can land
+            // inside delimiters whose completion changes the parse before it.
+            let ends: Vec<u64> = [0, source.len()]
+            for _ in 0..1 + rng.below(7) {
+                let end = source.len() * rng.below(1001) / 1000
+                while !source.is_char_boundary(end) { end -= 1 }
+                ends.push(end)
+            }
+            ends.sort()
+
+            let r = carrel.fixture.named("rewrite.md", source, 80, 8)
+            let _ = r.go(.GoToEnd)
+            // A stale position needs a place that is not the start.
+            assert r.app.view.anchor > 0
+            let _ = r.go(.MarkToggle)
+            let _ = r.go(.SearchOpen(.Forward))
+            let _ = paste_input(mut r.app, mut r.words, pattern)
+            for i in 0..ends.len() {
+                if i > 0 && ends[i] == ends[i - 1] { continue }
+                let now = source[..ends[i]].clone()
+                r.app.reload_from(mut r.words, now)
+                let text = r.app.doc.text.clone()
+                assert text == carrel_core.Document.parse(now).text
+                assert text.is_char_boundary(r.app.view.anchor.to_u64())
+                // A partial write does not close the search prompt.
+                assert r.app.prompt is .Some(_)
+                if r.app.prompt is .Some(p) { assert text.is_char_boundary(p.saved.to_u64()) }
+                for mark in r.app.marks {
+                    assert mark.to_u64() < text.len()
+                    assert text.is_char_boundary(mark.to_u64())
+                }
+                // And the search is that of the text there is now.
+                assert mixed_ranges(r.app) == Option.Some(carrel_core.Document.search(r.app.doc, pattern, true).ranges)
+                if r.app.matches is .Some(m) && m.current is .Some(at) { assert at < m.ranges.len() }
+                r.app.on_resize(mut r.words, width, height)
+            }
+            let _ = r.go(.SearchKey(.Cancel))
+            assert r.app.doc.text.is_char_boundary(r.app.view.anchor.to_u64())
+        }
+    }
+}

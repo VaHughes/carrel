@@ -1,0 +1,136 @@
+/// A drag in progress outlives a new parse: a pipe parses again with every
+/// chunk and a live reload with every save. From tests/drag_reload.rs.
+namespace carrel.app
+
+priv fn sixty_wide(src: str) -> carrel.fixture.Rig { carrel.fixture.reader(src, 60, 20) }
+
+/// Press on the first byte of `word`.
+priv fn anchor_on(mut r: carrel.fixture.Rig, word: str) needs { carrel_state.Disk } {
+    let at = r.byte_of(word)
+    let _ = r.go(.SelectAnchor((at, at + 1)))
+}
+/// Drag over the first `n` bytes of `word`.
+priv fn drag_over(mut r: carrel.fixture.Rig, word: str, n: u32) needs { carrel_state.Disk } {
+    let at = r.byte_of(word)
+    let _ = r.go(.SelectDrag((at, at + n)))
+}
+priv fn release(mut r: carrel.fixture.Rig) -> Option<str> needs { carrel_state.Disk } {
+    let _ = r.go(.SelectRelease)
+    carrel.pointer.copied(mut r)
+}
+priv fn selected_text(app: App) -> str {
+    match app.selection {
+        .Some(s) => app.doc.text[s.start.to_u64()..s.end.to_u64()].clone(),
+        .None => "(nothing selected)",
+    }
+}
+
+test "a drag survives a chunk arriving and copies on release" {
+    provide { carrel_state.RealDisk } {
+        let src = "alpha one\n\nbeta two\n\ngamma three\n"
+        let r = sixty_wide(src)
+        anchor_on(mut r, "alpha")
+        drag_over(mut r, "beta", 4)
+        r.app.reload_from(mut r.words, "$src\nadded line\n")
+        // The highlight stays while dragging.
+        assert r.app.selection is .Some(_)
+        drag_over(mut r, "gamma", 5)
+        let copied = release(mut r) ?? ""
+        assert copied.starts_with("alpha one") && copied.ends_with("gamma")
+    }
+}
+
+/// An edit above the selection moves its bytes; it follows its text.
+test "a drag follows its text through an edit above" {
+    provide { carrel_state.RealDisk } {
+        let r = sixty_wide("intro\n\nalpha one\n\nbeta two\n")
+        anchor_on(mut r, "alpha")
+        drag_over(mut r, "beta", 4)
+        r.app.reload_from(mut r.words, "a much longer introduction than before\n\nalpha one\n\nbeta two\n")
+        assert release(mut r) == .Some("alpha one\nbeta")
+    }
+}
+
+/// The selected text itself is gone: the selection is dropped and not guessed.
+test "a drag whose text is gone copies nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = sixty_wide("alpha one\n\nbeta two\n")
+        anchor_on(mut r, "alpha")
+        drag_over(mut r, "beta", 4)
+        r.app.reload_from(mut r.words, "something else entirely\n")
+        assert release(mut r) is .None
+    }
+}
+
+/// Press on "alpha", drag to `back` bytes short of that paragraph's end, reload
+/// to `changed`, release: what was copied.
+priv fn dragged_to_paragraph_end(changed: str, back: u32) -> Option<str> needs { carrel_state.Disk } {
+    let r = sixty_wide("intro\n\nalpha one\n\nbeta two\n")
+    anchor_on(mut r, "alpha")
+    let e = r.byte_of("one") + 3 - back
+    let _ = r.go(.SelectDrag((e - 1, e)))
+    r.app.reload_from(mut r.words, changed)
+    release(mut r)
+}
+
+/// A selection ends at an exclusive byte, and at a paragraph's end that byte
+/// belongs to the next block. The drag must not be dropped when a paragraph it
+/// never touched changes.
+test "a drag to a paragraph end does not depend on the next paragraph" {
+    provide { carrel_state.RealDisk } {
+        // Controls: the next block intact, and a selection ending a byte short.
+        assert dragged_to_paragraph_end("a longer intro\n\nalpha one\n\nbeta two\n", 0) == .Some("alpha one")
+        assert dragged_to_paragraph_end("a longer intro\n\nalpha one\n\ngamma\n", 1) == .Some("alpha on")
+        assert dragged_to_paragraph_end("a longer intro\n\nalpha one\n\ngamma\n", 0) == .Some("alpha one")
+        // The next block gone altogether, so the selection ends the text.
+        assert dragged_to_paragraph_end("a longer intro\n\nalpha one\n", 0) == .Some("alpha one")
+    }
+}
+
+/// A heading click remembers its byte, so that a second press can make it a
+/// double click. A parse between the two must not leave that byte pointing into
+/// other text, where the second press would toggle whatever heading stands there
+/// now and select a word nobody clicked.
+test "a double click split by a reload acts where it was pressed" {
+    provide { carrel_state.RealDisk } {
+        let r = sixty_wide("# One\n\nalpha beta\n\n# Two\n\ngamma\n")
+        anchor_on(mut r, "Two")
+        let _ = r.go(.SelectRelease)
+        assert r.app.folded.len() == 1
+        r.app.reload_from(mut r.words, "# One\n\nalpha\n\n# Other\n\nwords here\n\n# Two\n\ngamma\n")
+        let folded = r.app.folded.len()
+        let _ = r.go(.SelectWord(r.byte_of("words")))
+        assert selected_text(r.app) == "words"
+        // No fold toggled at the old byte.
+        assert r.app.folded.len() == folded
+    }
+}
+
+/// The control: with no reload between the presses, the double click selects
+/// the heading's word and undoes the click's fold.
+test "a double click on a heading selects its word and unfolds" {
+    provide { carrel_state.RealDisk } {
+        let r = sixty_wide("# One\n\nalpha beta\n\n# Two\n\ngamma\n")
+        anchor_on(mut r, "Two")
+        let _ = r.go(.SelectRelease)
+        let _ = r.go(.SelectWord(r.byte_of("Two")))
+        assert selected_text(r.app) == "Two"
+        assert r.app.folded.is_empty()
+    }
+}
+
+/// The byte before the exclusive end is inside a character of several bytes. A
+/// place kept there came back a byte past the character's start: a range that
+/// cuts it, and a release that copied nothing.
+test "a drag ending on a wide character survives an edit above" {
+    provide { carrel_state.RealDisk } {
+        for last in ["界", "é", "👩‍💻", "x"] {
+            let src = "intro\n\nhere $last after\n"
+            let r = sixty_wide(src)
+            anchor_on(mut r, "here")
+            drag_over(mut r, last, last.len().to_u32())
+            r.app.reload_from(mut r.words, "a new paragraph\n\n$src")
+            assert release(mut r) == .Some("here $last")
+        }
+    }
+}

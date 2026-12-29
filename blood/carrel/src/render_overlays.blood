@@ -26,7 +26,7 @@ fn draw_lightbox(
     let button_rows = std.num.min(std.num.min(cells(buttons.len()), most), carrel.layout.less16(area.height, 1 + kind_rows))
     let title_rows: u16 = if area.height > button_rows + kind_rows + want { 1 } else { 0 }
     if title_rows > 0 {
-        let all = carrel.images.image_blocks(app.doc)
+        let all = images.image_blocks(app.doc)
         let at: u64 = 0
         for i in 0..all.len() { if all[i] == block { at = i } }
         put(mut buf, 0, 0, "Image ${at + 1}/${all.len()}  $url", area.width, theme.status())
@@ -82,16 +82,16 @@ priv fn viewer_buttons(show: Option<carrel.Action>, width: u16) -> Vec<Vec<Viewe
 /// there is none. Wrapped and not cut, for an error names its file last.
 priv fn viewer_lines(app: carrel.app.App, block: carrel_core.BlockIdx, url: str, body: term.Rect) -> Vec<str> needs { carrel_state.Disk } {
     if app.image_outside.get_view(block) is .Some(path) {
-        return carrel.images.outside_question(carrel.images.outside_where(url, path[..], app.root()), body.width, body.height)
+        return images.outside_question(images.outside_where(url, path[..], app.root(), { p => carrel.plain.shown(p) }), body.width, body.height)
     }
     let says = if app.image_errors.lookup(block) is .Some(why) { "Cannot display image: $why" }
         else if no_image_file(app, url) is .Some(why) { "Image unavailable: $why" }
         else { "Loading image…" }
-    carrel.images.wrap_cells(says, body.width)
+    images.wrap_cells(says, body.width)
 }
 
 /// Why an image's address names no file, or `None` when it does.
-priv fn no_image_file(app: carrel.app.App, url: str) -> Option<str> needs { carrel_state.Disk } {
+fn no_image_file(app: carrel.app.App, url: str) -> Option<str> needs { carrel_state.Disk } {
     let dir: Option<Vec<u8>> = if app.file is .Some(f) { carrel_state.path.parent(f) } else { .None }
     if carrel_state.links.local_image(dir, url) is .Some(_) { return .None }
     if carrel_state.links.has_scheme(url) || url.starts_with("//") { return .Some("remote images are never fetched.") }
