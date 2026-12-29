@@ -105,10 +105,9 @@ pub struct Scene {
     priv pairs: Set<u64>,
 }
 
-/// Every edge's route; none if one of them has no way to go, and then
-/// nothing is drawn.
-pub fn routes(g: Graph, t: Topology, l: Layout) -> Option<Vec<Route>> {
-    let s = Scene { regions: [], paths: Paths.new(l.boxes), ends: Vec.filled(g.id_count(), .None), is_node: Vec.filled(g.id_count(), false), looped: Vec.filled(g.id_count(), false), pairs: Set.new() }
+/// Every edge's route. Nothing is drawn if one of them has no way to go.
+pub fn routes(g: Graph, t: Topology, l: Layout) -> Vec<Route> fails { diagram_art.Refused } {
+    let s = Scene { regions: [], paths: Paths.new(l.boxes)?, ends: Vec.filled(g.id_count(), .None), is_node: Vec.filled(g.id_count(), false), looped: Vec.filled(g.id_count(), false), pairs: Set.new() }
     for i in 0..g.groups.len() {
         if g.groups[i].dir is .Some(d) {
             s.regions.push(Region { id: g.groups[i].id, dir: d, depth: t.depth(i), names: t.names_in(g, i) })
@@ -126,14 +125,16 @@ pub fn routes(g: Graph, t: Topology, l: Layout) -> Option<Vec<Route>> {
     for e in g.edges { if e.from == e.to { s.looped[e.from.to_u64()] = true } }
     let out: Vec<Route> = []
     for e in g.edges {
-        let .Some(from) = s.ends[e.from.to_u64()] else { return .None }
-        let .Some(to) = s.ends[e.to.to_u64()] else { return .None }
+        let .Some(from) = s.ends[e.from.to_u64()] else { fail .NotDrawable }
+        let .Some(to) = s.ends[e.to.to_u64()] else { fail .NotDrawable }
         let pair = std.num.min(e.from, e.to).to_u64() << 32 | std.num.max(e.from, e.to).to_u64()
         let again = !s.pairs.insert(pair)
-        let .Some(r) = route(g, l, mut s, e, from, to, again) else { return .None }
+        let found = route(g, l, mut s, e, from, to, again)
+        if s.paths.looks > diagram_art.MAX_ROUTING_WORK { fail .TooLarge }
+        let .Some(r) = found else { fail .NotDrawable }
         out.push(move r)
     }
-    .Some(move out)
+    out
 }
 
 priv fn route(g: Graph, l: Layout, mut s: Scene, e: Edge, from: Box, to: Box, again: bool) -> Option<Route> {

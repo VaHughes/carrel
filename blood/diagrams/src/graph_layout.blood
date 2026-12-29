@@ -71,9 +71,9 @@ pub struct Layout {
 
 pub fn Layout.cell(l: Layout, s: Spot) -> Spot { Spot { x: l.dx + l.columns.at(s.x), y: l.dy + l.rows.at(s.y) } }
 
-pub fn layout(g: Graph, t: Topology) -> Layout {
+pub fn layout(g: Graph, t: Topology) -> Layout fails { diagram_art.Refused } {
     let across = g.dir.across()
-    let spots = place(g, t)
+    let spots = place(g, t)?
     let labels: Vec<Label> = []
     let columns = Axis {}
     let rows = Axis {}
@@ -158,7 +158,7 @@ pub fn Placing.take(mut p: Placing, level: i64, across: bool) -> Spot {
 
 /// A spot for every node, a child one level on from the first node seen to
 /// point at it.
-priv fn place(g: Graph, t: Topology) -> Vec<Spot> {
+priv fn place(g: Graph, t: Topology) -> Vec<Spot> fails { diagram_art.Refused } {
     let across = g.dir.across()
     let n = g.nodes.len()
     let children: Vec<Vec<u32>> = Vec.filled(g.id_count(), [])
@@ -202,6 +202,6 @@ priv fn place(g: Graph, t: Topology) -> Vec<Spot> {
     }
     let out: Vec<Spot> = []
     for s in spots { out.push(s ?? Spot { x: 0, y: 0 }) }
-    adjust_groups(g, t, mut out)
+    adjust_groups(g, t, mut out)?
     out
 }

@@ -7,8 +7,8 @@ namespace diagram_art.graph
 pub fn draw(g: Graph, max_cells: i64) -> str fails { diagram_art.Refused } {
     if g.nodes.is_empty() { return "" }
     let t = Topology.of(g)
-    let l = layout(g, t)
-    let .Some(found) = routes(g, t, l) else { fail .NotDrawable }
+    let l = layout(g, t)?
+    let found = routes(g, t, l)?
     let w: i64 = 0
     let h: i64 = 0
     for b in l.boxes {

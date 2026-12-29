@@ -17,6 +17,16 @@ pub const MAX_FLOW_NODES: u64 = 400
 pub const MAX_FLOW_WORK: u64 = 160000
 /// The sum of each node's edges squared.
 pub const MAX_FLOW_HUBS: u64 = 40000
+/// Groups whose nodes lie among each other push one another away, round after
+/// round, and may never be done. Rust has no such limit: at this many looks at
+/// a node merman-ascii has spent more than `RENDER_BUDGET_MS`.
+pub const MAX_CLEARING_WORK: u64 = 20000000000
+/// The grid lines that edges are led along, and the cells of that grid looked
+/// at on the way. The same groups may lie so far apart that one search crosses
+/// millions of them. These too are set where merman-ascii takes longer than
+/// `RENDER_BUDGET_MS`.
+pub const MAX_ROUTING_GRID: i64 = 16000000
+pub const MAX_ROUTING_WORK: u64 = 100000000
 /// The square of a class or ER diagram's nodes, times its edges.
 pub const MAX_RELATION_WORK: u64 = 20000000
 /// The grid of a sequence diagram, estimated.

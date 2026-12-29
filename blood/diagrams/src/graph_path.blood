@@ -49,12 +49,14 @@ pub struct Paths {
     priv cost: Vec<u32>,
     priv back: Vec<u32>,
     priv search: u32 = 0,
+    /// Cells looked at by all the searches.
+    pub looks: u64 = 0,
     /// The open cells by priority, first in, first out.
     priv open: Vec<Vec<u32>> = [],
     priv head: Vec<u64> = [],
 }
 
-pub fn Paths.new(boxes: Vec<Box>) -> Paths {
+pub fn Paths.new(boxes: Vec<Box>) -> Paths fails { diagram_art.Refused } {
     let x: i64 = 0
     let y: i64 = 0
     for b in boxes {
@@ -63,6 +65,7 @@ pub fn Paths.new(boxes: Vec<Box>) -> Paths {
     }
     let wide = x + 7
     let high = y + 7
+    if wide * high > diagram_art.MAX_ROUTING_GRID { fail .TooLarge }
     let n = (wide * high).to_u64()
     let p = Paths { wide: wide, high: high, taken: Vec.filled(n, false), mark: Vec.filled(n, 0), cost: Vec.filled(n, 0), back: Vec.filled(n, 0) }
     for b in boxes {
@@ -102,6 +105,8 @@ priv fn Paths.find(mut p: Paths, start: Spot, target: Spot) -> Vec<Spot> {
         }
         let cell = p.open[at][p.head[at]]
         p.head[at] += 1
+        p.looks += 1
+        if p.looks > diagram_art.MAX_ROUTING_WORK { return [] }
         if cell == goal { return p.turns(cell) }
         let x = cell.to_i64() % p.wide
         let y = cell.to_i64() / p.wide

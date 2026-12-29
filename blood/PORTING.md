@@ -115,6 +115,10 @@ Blood is pre-alpha. This port is written against 0.0.25.
   and do not here: a `dateFormat` of dozens of `D` and `M`, one of thousands of
   nested fields, and a task that spans thousands of years with days off. Past
   5 million days a task with days off is refused as too large.
+- `diagrams`: subgraphs or states that hold each other's nodes can keep Rust
+  busy for minutes, which only its time budget ends. Here three limits do
+  (`MAX_CLEARING_WORK`, `MAX_ROUTING_GRID`, `MAX_ROUTING_WORK`), set past what
+  Rust draws in its 5 seconds, so nothing the reader shows is lost.
 - `diagrams`: the front matter of a diagram is read by a small YAML parser.
   Anchors, aliases, tags, `|` and `>` text inside `[..]` or `{..}`, and tabs in
   the indentation are refused, so such a diagram stays source. Nor are

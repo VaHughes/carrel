@@ -1,8 +1,9 @@
 /// The markup a label may keep: what is left of DOMPurify's rules in
-/// merman-core's `sanitize.rs` and `entities.rs`. Copyright (c) 2026 merman
-/// contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+/// merman-core's `sanitize.rs` and `entities.rs`, and how lol_html reads tags.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0, and (c) 2019
+/// Cloudflare, Inc., BSD-3-Clause; see diagrams/LICENSE-merman.
 ///
-///  Nothing here is shown as a page. It matters because the text of a label is
+/// Nothing here is shown as a page. It matters because the text of a label is
 /// drawn as written, and these rules decide which tags are still in it.
 namespace diagram_art
 

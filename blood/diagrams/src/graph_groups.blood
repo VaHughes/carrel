@@ -59,12 +59,12 @@ priv fn move_all(mut spots: Vec<Spot>, nodes: [u32], dx: i64, dy: i64) {
     }
 }
 
-priv fn adjust_groups(g: Graph, t: Topology, mut spots: Vec<Spot>) {
+priv fn adjust_groups(g: Graph, t: Topology, mut spots: Vec<Spot>) fails { diagram_art.Refused } {
     for i in 0..g.groups.len() {
         if g.groups[i].dir is .Some(d) { turn_group(g, t, i, d, mut spots) }
     }
     stack_sections(g, t, mut spots)
-    clear_groups(g, t, mut spots)
+    clear_groups(g, t, mut spots)?
 }
 
 /// Lays a group with a direction of its own out again, each group inside it
@@ -103,7 +103,9 @@ priv fn turn_group(g: Graph, t: Topology, group: u64, dir: Dir, mut spots: Vec<S
     }
     let inside = t.nodes_in(g, group)
     if inside.len() < 2 { return }
-    if area_of(spots, inside) is .Some(a) { let _ = push_out(g, inside, around(g.groups[group], a), mut spots) }
+    let once: u64 = 0
+    let crowd = Crowd.of(spots)
+    if area_of(spots, inside) is .Some(a) { let _ = push_out(g, inside, around(g.groups[group], a), mut spots, mut crowd, mut once) }
 }
 
 /// Spots for the parts of a group, from the edges between them. Empty if
@@ -169,23 +171,29 @@ priv fn place_parts(g: Graph, parts: Vec<Vec<u32>>, names: Vec<u32>, across: boo
     out
 }
 
-/// Moves every other node out of a group's area. True if any moved.
-priv fn push_out(g: Graph, inside: Vec<u32>, area: Area, mut spots: Vec<Spot>) -> bool {
-    let member: Vec<bool> = Vec.filled(spots.len(), false)
-    for n in inside { member[n.to_u64()] = true }
-    let across = g.dir.across()
-    let moved = false
-    for i in 0..spots.len() {
-        if member[i] || !meet(area, area_at(spots[i])) { continue }
-        while meet(area, area_at(spots[i])) || meets_another(spots, i) {
-            moved = true
-            if across { spots[i].y += 4 } else { spots[i].x += 4 }
-        }
+/// How many nodes there are at each spot. Moves are four grid lines long, so
+/// if all spots lie on lines four apart, two boxes meet only at the same one.
+priv struct Crowd { at: Map<u64, u32> = Map.new(), even: bool = true }
+
+priv fn spot_key(s: Spot) -> u64 { (s.x + 1073741824).to_u64() << 32 | (s.y + 1073741824).to_u64() }
+
+priv fn Crowd.of(spots: Vec<Spot>) -> Crowd {
+    let c = Crowd {}
+    for s in spots {
+        c.count(s, 1)
+        if (s.x - spots[0].x) % 4 != 0 || (s.y - spots[0].y) % 4 != 0 { c.even = false }
     }
-    moved
+    c
 }
 
-priv fn meets_another(spots: Vec<Spot>, i: u64) -> bool {
+priv fn Crowd.count(mut c: Crowd, s: Spot, by: i64) {
+    let n = (c.at.get_cloned(spot_key(s)) ?? 0).to_i64() + by
+    if n == 0 { let _ = c.at.remove(spot_key(s)) } else { c.at.insert(spot_key(s), n.to_u32()) }
+}
+
+/// Does the box of node `i`, which is not counted, meet another?
+priv fn Crowd.meets(c: Crowd, spots: Vec<Spot>, i: u64) -> bool {
+    if c.even { return c.at.contains(spot_key(spots[i])) }
     let a = area_at(spots[i])
     for k in 0..spots.len() {
         if k != i && meet(a, area_at(spots[k])) { return true }
@@ -193,8 +201,33 @@ priv fn meets_another(spots: Vec<Spot>, i: u64) -> bool {
     false
 }
 
+/// Moves every other node out of a group's area. True if any moved. `work` is
+/// what merman-ascii does for it: a look at every node for each step.
+priv fn push_out(g: Graph, inside: Vec<u32>, area: Area, mut spots: Vec<Spot>, mut crowd: Crowd, mut work: u64) -> bool {
+    let member: Vec<bool> = Vec.filled(spots.len(), false)
+    for n in inside { member[n.to_u64()] = true }
+    let across = g.dir.across()
+    let moved = false
+    work += spots.len()
+    for i in 0..spots.len() {
+        if member[i] || !meet(area, area_at(spots[i])) { continue }
+        moved = true
+        crowd.count(spots[i], -1)
+        // Past the area at once, and then on to a place that is free.
+        let steps = (if across { area.bottom - spots[i].y } else { area.right - spots[i].x }) / 4 + 1
+        if across { spots[i].y += steps * 4 } else { spots[i].x += steps * 4 }
+        while crowd.meets(spots, i) {
+            steps += 1
+            if across { spots[i].y += 4 } else { spots[i].x += 4 }
+        }
+        crowd.count(spots[i], 1)
+        work += steps.to_u64() * spots.len()
+    }
+    moved
+}
+
 /// Clears the area of every group an edge ends at.
-priv fn clear_groups(g: Graph, t: Topology, mut spots: Vec<Spot>) {
+priv fn clear_groups(g: Graph, t: Topology, mut spots: Vec<Spot>) fails { diagram_art.Refused } {
     if g.groups.is_empty() || spots.is_empty() { return }
     let ends: Vec<bool> = Vec.filled(g.id_count(), false)
     for e in g.edges {
@@ -207,11 +240,14 @@ priv fn clear_groups(g: Graph, t: Topology, mut spots: Vec<Spot>) {
         let inside = t.nodes_in(g, i)
         if !inside.is_empty() { held.push((i, move inside)) }
     }
+    let work: u64 = 0
+    let crowd = Crowd.of(spots)
     for _ in 0..g.groups.len() * spots.len() {
+        if work > diagram_art.MAX_CLEARING_WORK { fail .TooLarge }
         let moved = false
         for h in held {
             if area_of(spots, h.1) is .Some(a) {
-                if push_out(g, h.1, around(g.groups[h.0], a), mut spots) { moved = true }
+                if push_out(g, h.1, around(g.groups[h.0], a), mut spots, mut crowd, mut work) { moved = true }
             }
         }
         if !moved { break }

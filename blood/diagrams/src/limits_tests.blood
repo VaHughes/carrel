@@ -221,3 +221,24 @@ test "a YAML key may be 1024 characters long" {
         assert drawn(src) == (n == 1024)
     }
 }
+
+/// Groups that hold each other's nodes, tied together at random.
+priv fn tangled_groups(groups: u64, nodes: u64, edges: u64) -> str {
+    let r = Lcg { state: 7 }
+    let s = "graph LR\n"
+    for g in 0..groups {
+        s.push("subgraph S$g\ndirection ${if g % 2 == 0 { "TB" } else { "LR" }}\n")
+        for _k in 0u64..6 { s.push("n${r.below(nodes)}\n") }
+        s.push("end\n")
+    }
+    for _k in 0..edges {
+        if r.below(2) == 0 { s.push("S${r.below(groups)} --> n${r.below(nodes)}\n") } else { s.push("n${r.below(nodes)} --> S${r.below(groups)}\n") }
+    }
+    s
+}
+
+test "groups that keep pushing one another away end in an answer" {
+    assert drawn(tangled_groups(20, 60, 80)) && drawn(tangled_groups(20, 40, 60))
+    // Rust needs more than twelve seconds for either.
+    assert too_large(tangled_groups(40, 120, 160)) && too_large(tangled_groups(40, 60, 100))
+}
