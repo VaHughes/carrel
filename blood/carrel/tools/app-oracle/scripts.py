@@ -52,6 +52,7 @@ FOCUS = {
     "folds": ((0, 1, 2, 4, 7, 11, 15), [["k 0 122", "k 0 97"], ["k 0 122", "k 0 77"], ["k 0 122", "k 0 82"], ["k 0 110"], ["k 1 backtab"], ["k 0 tab"], ["k 0 enter"], ["find"], ["foldat"]]),
     "notes": ((4, 7, 11, 11, 11), [["k 0 tab"], ["k 0 enter"], ["footjump"], ["peekscroll 1"], ["peekscroll 4"], ["resize"], ["k 0 esc"], ["k 0 106"], ["k 2 100"]]),
     "tags": ((0, 4, 16, 16, 16), [["tagopen"], ["tagopen"], ["k 2 111"], ["k 0 122", "k 0 97"], ["k 0 35", "T"]]),
+    "reloads": ((0, 4, 5, 6, 7, 9), [["write"], ["write"], ["write"], ["write"], ["k 0 109"], ["k 2 100"], ["k 0 39"], ["scroll"]]),
     "links": ((0, 4, 7, 7, 13), [["k 0 tab"], ["k 0 enter"], ["k 2 111"], ["k 0 127"], ["linkopen"], ["k 0 76"], ["k 0 100"], ["backto 0"], ["k 0 backspace"]]),
 }
 focus = ""
@@ -123,6 +124,8 @@ def step(cols, rows):
         if s == ["resize"]: return [f"z {R.randint(20, 100)} {R.randint(4, 40)}"]
         if s[0] in ("foldat", "footjump"): return [f"{s[0]} {R.randrange(900)}"]
         if s == ["tagopen"]: return [f"tagopen {R.randrange(3000)}", "T"]
+        if s == ["write"]: return [f"w 0 {R.randrange(9)}", "r"]
+        if s == ["scroll"]: return [f"scrollto {R.randrange(120)}"]
         if s == ["linkopen"]: return [f"linkopen {R.randrange(8)}"]
         return s
     c = R.random()

@@ -1,0 +1,101 @@
+/// Formulas in the reader: how tall the art is, which form is shown at which
+/// width, and that the source is what is searched and printed. From
+/// tests/math.rs.
+namespace carrel.app
+
+/// The first block with a formula drawn.
+priv fn math_block(app: App) -> carrel_core.BlockIdx {
+    for i in 0..app.doc.block_count() {
+        let b = carrel.pointer.block(i)
+        if app.math_art.contains(b) { return b }
+    }
+    assert "a math block" == "drawn"
+    carrel.pointer.block(0)
+}
+priv fn art_of(app: App) -> MathArt {
+    let got = app.math_art.lookup(math_block(app))
+    assert got is .Some(_)
+    let empty = carrel.math_art.MathBox { rows: [], baseline: 0, width: 0 }
+    got ?? MathArt { display: empty.clone(), inline: empty }
+}
+
+/// Printed output adds no control character and no box drawing. That is not
+/// "only ASCII": a document's own text holds curly quotes and more. The check is
+/// all control characters and not ESC alone, as a bell or a NUL helps no screen
+/// reader either.
+priv fn is_plain_safe(out: str) -> bool {
+    for c: u32 in out.chars() {
+        if (c < 0x20 && c != '\n') || (c >= 0x7f && c < 0xa0) || (c >= 0x2500 && c <= 0x257f) { return false }
+    }
+    true
+}
+
+test "a display math block occupies its art height" {
+    let r = carrel.fixture.reader("text\n\n$$$$\\frac{a+b}{c}$$$$\n\ntext\n", 40, 20)
+    // Numerator, rule, denominator.
+    assert art_of(r.app).display.rows.len() == 3
+    // And the gap after the block.
+    assert r.app.layout.height(math_block(r.app)) == 4
+}
+
+test "the art survives a resize unchanged" {
+    let r = carrel.fixture.reader("$$$$\\frac{a+b}{c}$$$$\n", 100, 20)
+    let wide = art_of(r.app).display.rows
+    r.app.on_resize(mut r.words, 40, 20)
+    // The art knows no width.
+    assert art_of(r.app).display.rows == wide
+}
+
+/// The forms are the art, the one-row form and the source, and the first that
+/// fits is shown. Art stacks, so for most formulas it is narrower than one row,
+/// which has to spell `(a+b)/c` out. A wide fraction goes straight from the art
+/// to the source, and that is right.
+test "math falls back by width taking the first form that fits" {
+    let r = carrel.fixture.reader("$$$$\\frac{aaaaaaaaaaaaaaaaaaaa+bbbbbbbbbbbbbbbbbbbb}{c}$$$$\n", 100, 20)
+    let b = math_block(r.app)
+    let art = art_of(r.app)
+    assert r.app.math_form(b, art.display.width) == .Display
+    // Too narrow for either: the LaTeX, wrapped like prose.
+    assert r.app.math_form(b, 2) == .Source
+    assert art.inline.width >= art.display.width
+}
+
+test "the inline rung fires when the one row form is narrower" {
+    let r = carrel.fixture.reader("$$$$x$$$$\n", 40, 20)
+    let b = math_block(r.app)
+    let art = art_of(r.app)
+    // A single letter is the same both ways, so the art wins wherever it fits
+    // and the source takes over below that.
+    assert art.display.width == art.inline.width
+    assert r.app.math_form(b, art.display.width) == .Display
+    assert r.app.math_form(b, 0) == .Source
+}
+
+test "unparseable math renders as its source and never panics" {
+    let r = carrel.fixture.reader("$$$$\\frac{$$$$\n", 40, 20)
+    assert r.app.math_art.is_empty()
+    assert r.app.math_form(carrel.pointer.block(0), 40) == .Source
+    assert r.app.doc.text.contains("\\frac{")
+}
+
+test "math source is searchable because the doc text is the latex" {
+    assert carrel_core.Document.parse("$$$$E = mc^2$$$$\n").search("mc", true).len() == 1
+}
+
+test "plain mode emits latex source not box art" {
+    let out = carrel.plain.render(carrel_core.Document.parse("$$$$\\frac{a}{b}$$$$\n"), 72)
+    // Source that can be read aloud.
+    assert out.contains("\\frac{a}{b}")
+    assert is_plain_safe(out)
+}
+
+/// A formula is printed as its source, copied from the document, so what the
+/// author put between the `$$` is what a pipe would get.
+test "a math block cannot smuggle an escape out through its source" {
+    let doc = carrel_core.Document.parse("$$$$\\text{\x1b]0;PWNED\x07}$$$$\n")
+    assert doc.text.contains("\x1b")
+    let out = carrel.plain.render(doc, 72)
+    assert is_plain_safe(out)
+    // Only the escape goes.
+    assert out.contains("PWNED")
+}

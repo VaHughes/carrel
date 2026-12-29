@@ -1,0 +1,166 @@
+/// A drag that leaves the text still selects up to where it left: on the blank
+/// row under a paragraph, right of a short line, in the margin, on the status
+/// row. Every terminal and every desktop program clamps to the nearest place.
+/// These drive the calls the loop makes. From tests/drag_clamp.rs.
+namespace carrel.app
+
+priv const THREE_BLOCKS: str = "# Head\n\nalpha beta gamma\n\nsecond para\n"
+
+priv fn three() -> carrel.fixture.Rig { carrel.fixture.reader(THREE_BLOCKS, 40, 12) }
+
+/// Press `off` bytes into `word`, drag to the cell, release; what was copied.
+priv fn dragged(mut r: carrel.fixture.Rig, word: str, off: u32, to: (u16, u16)) -> str needs { carrel_state.Disk } {
+    let (c, w) = carrel.pointer.cell_of(mut r, r.byte_of(word) + off)
+    let press = r.app.doc_span_at(mut r.words, c, w) ?? (0, 0)
+    let _ = r.go(.SelectAnchor(press))
+    if r.app.doc_drag_at(mut r.words, to.0, to.1) is .Some(span) { let _ = r.go(.SelectDrag(span)) }
+    let _ = r.go(.SelectRelease)
+    carrel.pointer.copied(mut r) ?? "(nothing copied)"
+}
+
+/// Press at a cell with no text under it, drag to the cluster that starts at
+/// `to`, release; what was copied.
+priv fn dragged_from(mut r: carrel.fixture.Rig, from: (u16, u16), to: u32) -> str needs { carrel_state.Disk } {
+    let press = r.app.doc_press_at(mut r.words, from.0, from.1)
+    // The press starts a selection.
+    assert press is .Some(_)
+    if press is .Some(p) { let _ = r.go(.SelectAnchor(p)) }
+    let (c, w) = carrel.pointer.cell_of(mut r, to)
+    if r.app.doc_span_at(mut r.words, c, w) is .Some(span) { let _ = r.go(.SelectDrag(span)) }
+    let _ = r.go(.SelectRelease)
+    carrel.pointer.copied(mut r) ?? "(nothing copied)"
+}
+
+test "a release right of a row selects to its end" {
+    provide { carrel_state.RealDisk } {
+        let r = three()
+        let (_, row) = carrel.pointer.cell_of(mut r, r.byte_of("alpha"))
+        let col = r.app.cols - 2
+        assert !carrel.pointer.on_text(mut r, col, row)
+        assert dragged(mut r, "alpha", 0, (col, row)).trim_end() == "alpha beta gamma"
+    }
+}
+
+test "a release on the gap row below selects to the end of the block above" {
+    provide { carrel_state.RealDisk } {
+        let r = three()
+        let (col, row) = carrel.pointer.cell_of(mut r, r.byte_of("beta"))
+        assert !carrel.pointer.on_text(mut r, col, row + 1)
+        assert dragged(mut r, "alpha", 0, (col, row + 1)).trim_end() == "alpha beta gamma"
+    }
+}
+
+test "a release in the left margin selects from that row's start" {
+    provide { carrel_state.RealDisk } {
+        let r = three()
+        let (_, row) = carrel.pointer.cell_of(mut r, r.byte_of("alpha"))
+        // Backward, from the end of the line into the margin beside its start.
+        assert dragged(mut r, "gamma", 4, (0, row)) == "alpha beta gamma"
+    }
+}
+
+test "a release on the status row selects to the last visible text" {
+    provide { carrel_state.RealDisk } {
+        let r = three()
+        let last = r.app.rows - 1
+        let got = dragged(mut r, "alpha", 0, (5, last))
+        assert got.starts_with("alpha beta gamma")
+        assert got.trim_end().ends_with("second para")
+    }
+}
+
+test "a release above the text selects from the first visible row" {
+    provide { carrel_state.RealDisk } {
+        let r = three()
+        let top = r.app.text_y()
+        assert top > 0
+        let got = dragged(mut r, "second", 5, (20, top - 1))
+        assert got.starts_with("Head")
+        assert got.ends_with("second")
+    }
+}
+
+test "a press in the margin starts a selection at that row's start" {
+    let r = three()
+    let alpha = r.byte_of("alpha")
+    let (_, row) = carrel.pointer.cell_of(mut r, alpha)
+    assert !carrel.pointer.on_text(mut r, 0, row)
+    assert r.app.doc_press_at(mut r.words, 0, row) == .Some((alpha, alpha))
+}
+
+/// The gap row between two paragraphs is the boundary between them: a drag from
+/// it takes the text it moves into, either way, and none of the blank between.
+test "a drag from a gap row selects toward the pointer from the boundary" {
+    provide { carrel_state.RealDisk } {
+        let r = three()
+        let beta = r.byte_of("beta")
+        let (col, row) = carrel.pointer.cell_of(mut r, beta)
+        assert !carrel.pointer.on_text(mut r, col, row + 1)
+        let last = r.byte_of("para") + 3
+        assert dragged_from(mut r, (col, row + 1), last) == "second para"
+        assert dragged_from(mut r, (col, row + 1), beta) == "beta gamma"
+    }
+}
+
+test "a drag from past the end of a line starts at that line's end" {
+    provide { carrel_state.RealDisk } {
+        let r = three()
+        let (_, row) = carrel.pointer.cell_of(mut r, r.byte_of("alpha"))
+        let right = (r.app.cols - 2, row)
+        assert !carrel.pointer.on_text(mut r, right.0, right.1)
+        let beta = r.byte_of("beta")
+        assert dragged_from(mut r, right, beta) == "beta gamma"
+        let second = r.byte_of("second") + 5
+        let got = dragged_from(mut r, right, second)
+        assert got.trim_start().starts_with("second")
+        assert !got.contains("gamma")
+    }
+}
+
+/// A click on a blank gap row is no click on the heading beside it, above or
+/// below. The gap is named by the next block's start, so a fold check that read
+/// that as a press there would collapse the heading under it.
+test "a click on a gap row beside a heading folds nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Head\n\npara one\n\n# Next\n\nbody\n", 40, 12)
+        for word in ["Head", "para"] {
+            let (col, row) = carrel.pointer.cell_of(mut r, r.byte_of(word))
+            let press = r.app.doc_press_at(mut r.words, col, row + 1)
+            assert press is .Some(_)
+            if press is .Some(p) { let _ = r.go(.SelectAnchor(p)) }
+            let _ = r.go(.SelectRelease)
+            assert r.app.folded.is_empty()
+        }
+    }
+}
+
+/// The status row, the scrollbar, and the empty rows below the document.
+test "a press on chrome or below the document starts nothing" {
+    let r = three()
+    let (col, row) = carrel.pointer.cell_of(mut r, r.byte_of("second"))
+    let (cols, rows, top) = (r.app.cols, r.app.rows, r.app.text_y())
+    assert r.app.doc_press_at(mut r.words, col, rows - 1) is .None
+    assert r.app.doc_press_at(mut r.words, cols - 1, row) is .None
+    assert r.app.doc_press_at(mut r.words, col, row + 3) is .None
+    assert r.app.doc_press_at(mut r.words, col, top - 1) is .None
+}
+
+/// A press on a gap row and a one-cell jitter along it cover nothing: no
+/// selection, so no `Copy selection` row that copies nothing.
+test "a jitter along a gap row selects nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = three()
+        r.app.breadcrumb = false
+        r.app.on_resize(mut r.words, 40, 12)
+        let (col, row) = carrel.pointer.cell_of(mut r, r.byte_of("beta"))
+        let press = r.app.doc_press_at(mut r.words, col, row + 1)
+        assert press is .Some(_)
+        if press is .Some(p) { let _ = r.go(.SelectAnchor(p)) }
+        let to = r.app.doc_drag_at(mut r.words, col + 1, row + 1)
+        assert to is .Some(_)
+        if to is .Some(s) { let _ = r.go(.SelectDrag(s)) }
+        assert r.app.selection is .None
+        let _ = r.go(.SelectRelease)
+        assert r.app.clipboard is .None
+    }
+}

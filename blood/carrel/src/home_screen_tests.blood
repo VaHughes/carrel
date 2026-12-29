@@ -152,16 +152,18 @@ test "canceling the picker returns to the menu it was opened from" {
     }
 }
 
+/// The picker looks for letters in the whole path, and a temporary folder has any
+/// letter in its name but `é`.
 test "typing a word filters and erasing it restores the neighborhood" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
-            for sub in ["zephyrine", "zephyrion", "plain"] { mkdir(d, sub)? }
+            for sub in ["zéphyrine", "zéphyrion", "plain"] { mkdir(d, sub)? }
             let r = chooser(d)
-            typed(mut r, "zeph")
+            typed(mut r, "zéph")
             let roots = r.app.home.picker.roots.clone()
             roots.sort_by({ a, b => carrel_state.path.cmp(a, b) })
-            assert roots == [carrel.temp.at(d, "zephyrine"), carrel.temp.at(d, "zephyrion")]
-            for _ in 0.."zeph".len() { let _ = r.go(.HomeKey(.Backspace)) }
+            assert roots == [carrel.temp.at(d, "zéphyrine"), carrel.temp.at(d, "zéphyrion")]
+            for _ in "zéph".chars() { let _ = r.go(.HomeKey(.Backspace)) }
             assert r.app.home.picker.typed == ""
             assert r.app.home.picker.roots.contains(carrel.temp.at(d, "plain"))
         }?
@@ -222,9 +224,9 @@ test "escape clears the filter before it closes the picker" {
 test "enter follows the highlight not the typed filter" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
-            for sub in ["zephyrine", "zephyrion"] { mkdir(d, sub)? }
+            for sub in ["zéphyrine", "zéphyrion"] { mkdir(d, sub)? }
             let r = chooser(d)
-            typed(mut r, "zeph")
+            typed(mut r, "zéph")
             let _ = r.go(.HomeMove(1))
             let expected = r.app.home.picker.roots[1].clone()
             assert carrel_state.path.starts_with(expected, d)

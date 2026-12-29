@@ -1,0 +1,151 @@
+/// Scrolling a table sideways is only how it is shown: the text and the matches
+/// stay as they are. From tests/table_scroll.rs.
+namespace carrel.app
+
+priv const WIDE_TABLE: str = "| first | middle | last |\n|---|---|---|\n| α界👩‍💻 words in the first column | another long value | [destination](https://example.com) |\n"
+
+priv fn table_reader() -> carrel.fixture.Rig { carrel.fixture.named("table.md", WIDE_TABLE, 32, 14) }
+priv fn pan(mut r: carrel.fixture.Rig, delta: i32) needs { carrel_state.Disk } {
+    let _ = r.go(.TableScroll { block: .Some(carrel.pointer.block(0)), delta: delta })
+}
+/// Whether a row of the first block shows `byte`.
+priv fn is_shown(app: App, rows: [carrel.layout.Row], byte: u32) -> bool {
+    for row in rows { if carrel.pointer.holds(app.visible_row(row).doc, byte) { return true } }
+    false
+}
+
+test "column rows stay whole and pan reaches the last column (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        let first = carrel.pointer.block(0)
+        let r = table_reader()
+        let text = r.app.doc.text.clone()
+        pan(mut r, std.i32.MAX)
+        assert r.app.wrap_tables
+        assert r.app.layout.content_height(r.app.doc, first) == 2
+        assert r.app.table_offset(first) > 0
+        assert r.app.table_offset(first) == r.app.table_max_offset(first)
+        // The last column is in sight.
+        let rows = carrel.pointer.rows_of(mut r, 0)
+        assert carrel.pointer.text_of(r.app, r.app.visible_row(rows[1])).contains("destination")
+        assert r.app.doc.text == text
+        pan(mut r, std.i32.MIN)
+        assert r.app.table_offset(first) == 0
+    }
+}
+
+test "search reveals hidden columns and survives resize and mode changes" {
+    provide { carrel_state.RealDisk } {
+        let first = carrel.pointer.block(0)
+        let r = table_reader()
+        let _ = r.go(.TableToggle)
+        let found = r.app.doc.search("destination", false)
+        found.current = .Some(0)
+        let ranges = found.ranges.clone()
+        let byte = ranges[0].start
+        r.app.matches = .Some(found)
+        let h = r.app.text_h()
+        r.app.reveal_byte(mut r.words, byte, h, .Top)
+        assert r.app.table_offset(first) > 0
+        let rows = carrel.pointer.rows_of(mut r, 0)
+        assert is_shown(r.app, rows, byte)
+        r.app.on_resize(mut r.words, 16, 14)
+        assert is_shown(r.app, rows, byte)
+        r.app.on_resize(mut r.words, 120, 14)
+        assert r.app.table_offset(first) == 0
+        // The wider window showed it all with no offset.
+        r.app.table_offsets = Map.new()
+        r.app.on_resize(mut r.words, 32, 14)
+        assert is_shown(r.app, rows, byte)
+        let _ = r.go(.TableToggle)
+        assert r.app.table_offset(first) == 0
+        assert r.app.matches is .Some(now) && now.ranges == ranges
+    }
+}
+
+test "reload discards table offsets" {
+    provide { carrel_state.RealDisk } {
+        let r = table_reader()
+        pan(mut r, 2)
+        assert !r.app.table_offsets.is_empty()
+        r.app.reload_from(mut r.words, "plain text")
+        assert r.app.table_offsets.is_empty()
+    }
+}
+
+test "context menu pans the clicked table and leaves its neighbor alone" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("tables.md", "$WIDE_TABLE\n$WIDE_TABLE", 32, 20)
+        let _ = r.go(.TableToggle)
+        let second = carrel.pointer.block(1)
+        let byte = r.app.doc.node_for_block(second).doc.start
+        let action: Option<carrel.Action> = .None
+        for item in carrel.menu.context(r.app, byte) { if item.label == "Scroll table right" { action = item.action } }
+        assert action is .Some(_)
+        if action is .Some(a) { let _ = r.act(a) }
+        assert r.app.table_offset(carrel.pointer.block(0)) == 0
+        assert r.app.table_offset(second) > 0
+    }
+}
+
+test "tables wider than u16 are still reachable" {
+    provide { carrel_state.RealDisk } {
+        let cell = "x".repeat(33000)
+        let r = carrel.fixture.named("wide.md", "| a | b | final |\n|---|---|---|\n| $cell | $cell | reached |\n", 32, 14)
+        pan(mut r, std.i32.MAX)
+        assert r.app.table_offset(carrel.pointer.block(0)) > 65535
+        let rows = carrel.pointer.rows_of(mut r, 0)
+        assert carrel.pointer.text_of(r.app, r.app.visible_row(rows[1])).contains("reached")
+    }
+}
+
+test "shift arrows pan with counts and plain arrows keep navigation" {
+    let keys = carrel.keys.Keys.new()
+    assert keys.map(carrel.keys.Press.plain(.Char('3')), false) is .None
+    assert keys.map(carrel.keys.Press.new(.Right, term.SHIFT), false) == .Some(.Do(.TableScroll { block: .None, delta: 3 }))
+    assert keys.map(carrel.keys.Press.new(.Left, term.SHIFT), false) == .Some(.Do(.TableScroll { block: .None, delta: -1 }))
+    assert keys.map(carrel.keys.Press.plain(.Left), false) == .Some(.Do(.Back))
+    assert keys.map(carrel.keys.Press.plain(.Right), false) == .Some(.Do(.LinkFollow))
+}
+
+/// The line of a last row with nothing in its cells starts where the block's
+/// trimmed text ends, and its row must not end before it starts.
+test "a table ending in an empty row paints in both views (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        let srcs = [
+            "| Only |\n|---|\n|  |\n", "| Only |\n|---|\n|  |\n\npara\n", "| Only |\n|---|\n|  |\n|  |\n",
+            "| Only |\n|---|\n| x |\n|  |\n# Head\n", "| a | b |\n|---|---|\n|  |  |\n", "|  |\n|---|\n|  |\n",
+        ]
+        for src in srcs {
+            // Printed tables are in columns with no key pressed.
+            for width in [80u16, 6, 1] {
+                let doc = carrel_core.Document.parse(src)
+                let plain = carrel.plain.render(doc, width)
+                assert carrel.ansi.render_with(doc, width, false) == plain
+                let _ = carrel.ansi.render_with(doc, width, true)
+            }
+            for columns in [false, true] {
+                for width in [80u16, 6, 1] {
+                    let r = carrel.fixture.reader(src, width, 24)
+                    if columns { let _ = r.go(.TableToggle) }
+                    for row in carrel.pointer.rows_of(mut r, 0) { assert row.doc.start <= row.doc.end }
+                }
+            }
+        }
+    }
+}
+
+/// Display math right under a table's last row becomes an empty table of its
+/// own, whose span must not run past the right edge.
+test "focus mode over a degenerate table stays inside the frame (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        for width in [80u16, 102, 104, 120, 131, 300] {
+            let r = carrel.fixture.reader("| m | n |\n|---|---|\n| y | z |\n$$$$x$$$$\n", width, 24)
+            for i in 0..r.app.doc.block_count() {
+                let at = r.app.block_span_x(carrel.pointer.block(i))
+                assert at.x.to_u32() + at.w.to_u32() <= width.to_u32()
+            }
+            let _ = r.go(.FocusToggle)
+            assert r.app.focus
+        }
+    }
+}

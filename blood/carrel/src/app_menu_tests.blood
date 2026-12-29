@@ -69,19 +69,19 @@ test "choosing a row runs its action and closes" {
     }
 }
 
-test "a greyed row and a gap are both inert" {
+test "a grayed row and a gap are both inert" {
     provide { carrel_state.RealDisk } {
         let r = menu_reader()
         open_global_menu(mut r)
         let items = menu_items(r.app)
         let gap: Option<u64> = .None
-        let grey: Option<u64> = .None
+        let gray: Option<u64> = .None
         for i in 0..items.len() {
             if gap is .None && items[i].action is .None { gap = .Some(i) }
-            if grey is .None && items[i].action is .Some(_) && !items[i].enabled { grey = .Some(i) }
+            if gray is .None && items[i].action is .Some(_) && !items[i].enabled { gray = .Some(i) }
         }
-        assert gap is .Some(_) && grey is .Some(_)
-        for i in [gap ?? 0, grey ?? 0, items.len() + 5] {
+        assert gap is .Some(_) && gray is .Some(_)
+        for i in [gap ?? 0, gray ?? 0, items.len() + 5] {
             assert r.act(.MenuPick(i.to_u32())) == .Idle
             // And the menu stays open.
             assert r.app.menu is .Some(_)
