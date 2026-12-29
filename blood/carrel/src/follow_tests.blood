@@ -1,0 +1,147 @@
+/// Following means the same for a watched file and a live pipe. From
+/// tests/follow.rs.
+namespace carrel.app
+
+priv fn numbered(n: u64) -> str {
+    let text = ""
+    for i in 0..n { text.push("Paragraph $i.\n\n") }
+    text
+}
+
+priv fn live() -> carrel.fixture.Rig { carrel.fixture.named("live.md", numbered(60), 40, 8) }
+/// The same, still arriving through a pipe.
+priv fn arriving() -> carrel.fixture.Rig {
+    let r = live()
+    r.app.streaming = true
+    r.app.path = "(stdin)"
+    r.app.piped = .Some(numbered(60))
+    r
+}
+
+test "an open file can follow rewrites and stop when the reader moves back" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "live.md")
+            carrel.temp.put(file, std.bytes.of_str(numbered(60)))?
+            let r = live()
+            r.app.file = .Some(file.clone())
+            // The file is watched, so the menu must offer to follow it.
+            let offered = false
+            for item in carrel.menu.global(r.app) {
+                if item.action == .Some(.Do(.FollowToggle)) { offered = item.enabled }
+            }
+            assert offered
+            let _ = r.go(.FollowToggle)
+            let before = r.app.view.scroll_row
+            carrel.temp.put(file, std.bytes.of_str(numbered(100)))?
+            r.app.reload(mut r.words)?
+            assert r.app.following
+            assert r.app.view.scroll_row > before
+            assert r.app.view.scroll_row == r.app.layout.max_scroll(r.app.text_h())
+            let _ = r.go(.Scroll(.Line, -1))
+            assert !r.app.following
+            let anchor = r.app.view.anchor
+            carrel.temp.put(file, std.bytes.of_str(numbered(140)))?
+            r.app.reload(mut r.words)?
+            // Scrolling back means: stay with this text.
+            assert r.app.view.anchor == anchor
+        }?
+    }
+}
+
+test "direct navigation detaches from a live stream" {
+    provide { carrel_state.RealDisk } {
+        let actions: [carrel.Action; 4] = [.GoToRow(1), .ScrollTo(1), .Do(.BlockStep(-1)), .Do(.SearchOpen(.Forward))]
+        for action in actions {
+            let r = arriving()
+            let _ = r.go(.FollowToggle)
+            assert r.app.following
+            let _ = r.act(action)
+            assert !r.app.following
+            let anchor = r.app.view.anchor
+            r.app.reload_from(mut r.words, numbered(120))
+            assert r.app.view.anchor == anchor
+        }
+    }
+}
+
+test "following and auto read do not compete" {
+    provide { carrel_state.RealDisk } {
+        let r = arriving()
+        let _ = r.go(.AutoToggle)
+        let _ = r.go(.FollowToggle)
+        assert r.app.following && !r.app.auto_read
+        let _ = r.go(.AutoToggle)
+        assert r.app.auto_read && !r.app.following
+    }
+}
+
+test "a finished pathless document cannot claim to follow" {
+    provide { carrel_state.RealDisk } {
+        let r = live()
+        let _ = r.go(.FollowToggle)
+        assert !r.app.following
+        assert r.app.note is .Some(note) && note.contains("nothing")
+    }
+}
+
+test "opening another document stops automatic motion" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "other.md")
+            carrel.temp.put(file, std.bytes.of_str(numbered(80)))?
+            for follow in [false, true] {
+                let r = arriving()
+                let _ = if follow { r.go(.FollowToggle) } else { r.go(.AutoToggle) }
+                r.app.open_path(mut r.words, file)?
+                assert !r.app.following && !r.app.auto_read
+            }
+        }?
+    }
+}
+
+test "jumping to an annotation stops automatic motion" {
+    provide { carrel_state.RealDisk } {
+        for follow in [true, false] {
+            for through_list in [false, true] {
+                let r = arriving()
+                let _ = r.go(.HighlightAdd)
+                assert r.app.notes.entries.len() == 1
+                let _ = if follow { r.go(.FollowToggle) } else { r.go(.AutoToggle) }
+                if through_list {
+                    let _ = r.go(.NotesToggle)
+                    let _ = r.go(.NoteJump)
+                } else {
+                    let _ = r.go(.NoteNext)
+                }
+                assert !r.app.following && !r.app.auto_read
+            }
+        }
+    }
+}
+
+test "a background pipe does not make the current document a live pipe" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let file = carrel.temp.at(d, "other.md")
+            carrel.temp.put(file, std.bytes.of_str(numbered(80)))?
+            for generated in [false, true] {
+                let r = arriving()
+                let _ = r.go(.FollowToggle)
+                if generated { r.app.open_results(mut r.words, d, "missing", [], false) } else { r.app.open_welcome(mut r.words) }
+                assert !r.app.following
+                // The background pipe is not this page.
+                assert !r.app.can_follow()
+                assert carrel.footer.of(r.app, mut r.words).word != "arriving"
+                let _ = r.go(.GoToEnd)
+                assert !r.app.following
+                r.app.open_path(mut r.words, file)?
+                assert r.app.can_follow()
+                assert carrel.footer.of(r.app, mut r.words).word != "arriving"
+                // G follows by itself only in a pipe.
+                let _ = r.go(.GoToEnd)
+                assert !r.app.following
+            }
+        }?
+    }
+}
