@@ -8,6 +8,10 @@
 /// What is laid over it, highlights last, restyles cells and never splits a run.
 namespace carrel.render
 
+/// Where a menu and a footnote's box stand, over all else. `covered_at` with it
+/// is how the loop asks whether a click was inside one.
+pub const Z_MENU: u8 = 4
+
 /// What one frame leaves for the loop. Every `draw` starts it over.
 pub struct Painted {
     /// The links on the screen, as the finished cells show them: what

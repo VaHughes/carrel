@@ -1,0 +1,664 @@
+/// `key_action` with something open: whose key a key is. From the tests in
+/// main.rs.
+namespace carrel.dispatch
+
+priv fn plain(k: term.Key) -> carrel.keys.Press { carrel.keys.Press.plain(k) }
+priv fn ch(c: u32) -> carrel.keys.Press { plain(.Char(c)) }
+priv fn with_ctrl(c: u32) -> carrel.keys.Press { carrel.keys.Press.new(.Char(c), term.CONTROL) }
+priv fn go(i: carrel_state.intent.Intent) -> Option<carrel.Action> { .Some(.Do(i)) }
+
+/// What a run of keys means in the end, from a fresh keymap; nothing is done.
+priv fn meaning(mut r: carrel.fixture.Rig, ks: [carrel.keys.Press]) -> Option<carrel.Action> {
+    let last: Option<carrel.Action> = .None
+    r.keys = carrel.keys.Keys.new()
+    for k in ks { last = r.means(k) }
+    last
+}
+
+priv const PAGE: str = "# Heading\n\nhello\n\n## Two\n"
+
+/// The text of the reader's input that is open, named as below.
+priv fn input_text(app: carrel.app.App, which: str) -> Option<str> {
+    match which {
+        "search" => match app.prompt { .Some(p) => .Some(p.input.clone()), .None => .None },
+        "help" => match app.help { .Some(h) => .Some(h.filter.clone()), .None => .None },
+        "outline" => match app.outline { .Some(o) => .Some(o.filter.clone()), .None => .None },
+        "note" => match app.notes.draft { .Some(d) => .Some(d.text.clone()), .None => .None },
+        "filter" => if app.home.mode is .Filter { .Some(app.home.filter.clone()) } else { .None },
+        "files" => if app.home.mode is .Search { .Some(app.home.query.clone()) } else { .None },
+        _ => if app.home.mode is .Picker { .Some(app.home.picker.typed.clone()) } else { .None },
+    }
+}
+
+/// `^H` is Backspace, and Ctrl+Backspace in many terminals.
+test "ctrl h erases through the real dispatcher" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(PAGE, 80, 24)
+        r.type_in("/hel")
+        let _ = r.press(with_ctrl('h'))
+        assert input_text(r.app, "search") == Option.Some("he")
+        let _ = r.press(plain(.Esc))
+
+        let _ = r.press(plain(.F(1)))
+        r.type_in("ab")
+        let _ = r.press(with_ctrl('h'))
+        assert input_text(r.app, "help") == Option.Some("a")
+        let _ = r.press(plain(.F(1)))
+        assert r.app.help is .None
+
+        r.type_in("otw")
+        let _ = r.press(with_ctrl('h'))
+        assert input_text(r.app, "outline") == Option.Some("t")
+    }
+}
+
+/// Ctrl-W takes the word before the cursor and Ctrl-U the line, in every input.
+/// In an empty one they do nothing at all.
+test "ctrl w and ctrl u erase in all seven inputs through the dispatcher" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for which in ["search", "help", "outline", "note", "filter", "files", "picker"] {
+                let r = if which is "filter" | "files" | "picker" { carrel.fixture.at_home(d, [], 80, 24) } else {
+                    carrel.fixture.reader("# Heading\n\nhello world\n\n## Two\n", 80, 24)
+                }
+                let _ = r.press(match which {
+                    "search" | "files" => ch('/'),
+                    "help" => plain(.F(1)),
+                    "outline" => ch('o'),
+                    "note" => ch('a'),
+                    "filter" => ch('i'),
+                    _ => ch('d'),
+                })
+                assert input_text(r.app, which) == Option.Some("")
+                for c in "wu".chars() {
+                    let _ = r.press(with_ctrl(c))
+                    assert input_text(r.app, which) == Option.Some("")
+                }
+                r.type_in("go 你好 👩\u{200d}💻👍🏽")
+                for want in ["go 你好 ", "go ", ""] {
+                    let _ = r.press(with_ctrl('w'))
+                    assert input_text(r.app, which) == Option.Some(want.clone())
+                }
+                r.type_in("cafe\u{301} 世界")
+                let _ = r.press(with_ctrl('u'))
+                assert input_text(r.app, which) == Option.Some("")
+            }
+        }?
+    }
+}
+
+/// What Backspace does after it erased, they do too: the search runs again, the
+/// lists are filtered again, a content search starts over.
+test "ctrl w and ctrl u run what backspace runs after an erase" {
+    provide { carrel.temp.OnDisk } {
+        let r = carrel.fixture.reader("# Alpha\n\nhello world\n\nhello there\n\n## Beta gamma\n\n## Delta\n", 80, 24)
+        r.type_in("/hello wor")
+        assert r.app.matches is .Some(m) && m.len() == 1
+        let _ = r.press(with_ctrl('w'))
+        assert r.app.matches is .Some(m) && m.len() == 2
+        let _ = r.press(with_ctrl('u'))
+        assert r.app.matches is .None
+        assert r.app.searching()
+        let _ = r.press(plain(.Esc))
+
+        r.type_in("ogamma zzz")
+        assert r.app.outline_matches().is_empty()
+        let _ = r.press(with_ctrl('w'))
+        assert r.app.outline_matches().len() == 1
+        let _ = r.press(with_ctrl('u'))
+        assert r.app.outline_matches().len() >= 3
+        let _ = r.press(plain(.Down))
+        let _ = r.press(plain(.Down))
+        assert r.app.outline is .Some(o) && o.selected == 2
+        r.type_in("delta zz")
+        let _ = r.press(with_ctrl('w'))
+        assert r.app.outline is .Some(o) && o.selected < std.num.max(r.app.outline_matches().len(), 1)
+
+        carrel.temp.in_temp { d =>
+            let now = carrel_state.scan.Time { secs: 1_700_000_000, nanos: 0 }
+            let alpha = carrel.temp.at(d, "alpha.md")
+            let files = [
+                carrel_state.scan.Entry { path: carrel.temp.at(d, "beta.md"), mtime: now },
+                carrel_state.scan.Entry { path: alpha.clone(), mtime: now },
+            ]
+            let h = carrel.fixture.at_home(d, files.to_vec(), 80, 24)
+            h.type_in("ialpha zz")
+            assert h.app.home.filtered.is_empty()
+            let _ = h.press(with_ctrl('w'))
+            assert h.app.home.filtered.len() == 1
+            assert h.app.home.entries[h.app.home.filtered[0]].path == alpha
+            let _ = h.press(with_ctrl('u'))
+            assert h.app.home.filtered.len() == 2
+            let _ = h.press(plain(.Esc))
+
+            h.type_in("/needle more")
+            for c in "wu".chars() {
+                h.app.home.grep_done = true
+                h.app.home.hit_selected = 3
+                let _ = h.press(with_ctrl(c))
+                assert !h.app.home.grep_done
+                assert h.app.home.hit_selected == 0
+                assert h.app.home.hits.is_empty()
+            }
+        }?
+    }
+}
+
+/// In the folder chooser Ctrl-W takes one part of the path, and the list
+/// follows. On an empty input neither climbs, as Backspace does.
+test "in the picker ctrl w takes one folder and neither chord climbs" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let notes = carrel.temp.at(d, "notes")
+            let drafts = carrel.temp.at(notes, "drafts")
+            std.sys.Fs.make_dir_all(std.text.from_utf8_lossy(carrel.temp.at(drafts, "old")))?
+            let r = carrel.fixture.at_home(notes, [], 80, 24)
+            r.app.launch_dir = .Some(notes.clone())
+            let _ = r.press(ch('d'))
+            assert r.app.home.picker.browsing == notes
+
+            let shown = std.text.from_utf8_lossy(d)
+            r.type_in("$shown/notes/drafts/")
+            let _ = r.press(with_ctrl('w'))
+            assert r.app.home.picker.typed == "$shown/notes/"
+            assert r.app.home.picker.roots.contains(drafts)
+            let _ = r.press(with_ctrl('w'))
+            assert r.app.home.picker.typed == "$shown/"
+
+            let _ = r.press(with_ctrl('u'))
+            assert r.app.home.picker.typed == ""
+            let before = r.app.home.picker.selected
+            for c in "wu".chars() {
+                let _ = r.press(with_ctrl(c))
+                assert r.app.home.picker.browsing == notes
+                assert r.app.home.picker.selected == before
+                assert r.app.home.mode is .Picker
+            }
+            // The control: Backspace does climb.
+            let _ = r.press(plain(.Backspace))
+            assert std.bytes.eq(r.app.home.picker.browsing, d)
+        }?
+    }
+}
+
+priv fn draft(r: carrel.fixture.Rig) -> (str, u64) {
+    match r.app.notes.draft { .Some(d) => (d.text.clone(), d.cursor), .None => ("no draft", 0) }
+}
+
+/// In a note of several lines Ctrl-W is the word before the cursor and Ctrl-U
+/// goes back to the start of the cursor's own line.
+test "in a note ctrl w and ctrl u erase before the cursor on its line" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Heading\n\nhello world\n", 80, 24)
+        r.type_in("aone two")
+        let _ = r.press(with_ctrl('j'))
+        r.type_in("three four")
+        let _ = r.press(plain(.Left))
+        let _ = r.press(plain(.Left))
+        let _ = r.press(with_ctrl('w'))
+        assert draft(r) == ("one two\nthree ur", 14)
+        let _ = r.press(with_ctrl('u'))
+        assert draft(r) == ("one two\nur", 8)
+        let _ = r.press(with_ctrl('u'))
+        assert draft(r) == ("one two\nur", 8)
+        // At a line's start Ctrl-W takes the line break and nothing more.
+        let _ = r.press(with_ctrl('w'))
+        assert draft(r) == ("one twour", 7)
+        // A cluster just before the cursor goes whole.
+        let _ = r.press(plain(.End))
+        r.type_in(" 👍🏽x")
+        let _ = r.press(plain(.Left))
+        let _ = r.press(with_ctrl('w'))
+        assert draft(r) == ("one twour x", 10)
+    }
+}
+
+/// A note typed as `keys`: `J` for Ctrl-J, `W` for Ctrl-W, `U` for Ctrl-U.
+priv fn note_of(keys: str) -> str needs { carrel_state.Disk } {
+    let r = carrel.fixture.reader("# Heading\n\nhello world\n", 80, 24)
+    let _ = r.press(ch('a'))
+    for c: u32 in keys.chars() {
+        let _ = r.press(match c { 'J' => with_ctrl('j'), 'W' => with_ctrl('w'), 'U' => with_ctrl('u'), _ => ch(c) })
+    }
+    draft(r).0
+}
+
+test "in a note ctrl w never crosses a line break in one press" {
+    provide { carrel_state.RealDisk } {
+        assert note_of("alpha betaJgammaUWx") == "alpha betax"
+        // Blanks go back to the line's start and no further, then one break at
+        // a time.
+        assert note_of("alpha betaJJ   Wy") == "alpha beta\n\ny"
+        assert note_of("alpha betaJJ   WWy") == "alpha beta\ny"
+        assert note_of("alpha betaJJ   WWWy") == "alpha betay"
+        assert note_of("alpha betaJgammaWz") == "alpha beta\nz"
+        assert note_of("Wq") == "q"
+    }
+}
+
+test "in a note home and end stay on the cursors line" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Heading\n\nhello world\n", 80, 24)
+        r.type_in("aone")
+        let _ = r.press(with_ctrl('j'))
+        r.type_in("two")
+        let _ = r.press(with_ctrl('j'))
+        r.type_in("three")
+        // Onto the middle line, in its word.
+        for _ in 0..7 { let _ = r.press(plain(.Left)) }
+        let _ = r.press(plain(.Home))
+        r.type_in("<")
+        let _ = r.press(plain(.End))
+        r.type_in(">")
+        assert draft(r) == ("one\n<two>\nthree", 9)
+    }
+}
+
+// --- the footnote's box ---
+
+priv fn long_src(lines: u64) -> str {
+    let s = "Body[^n] text.\n\n"
+    for i in 0..60 { s.push("Filler paragraph $i.\n\n") }
+    s.push("[^n]: ")
+    for i in 0..lines {
+        if i > 0 { s.push("\n\n    ") }
+        s.push("note line $i")
+    }
+    s.push("\n")
+    s
+}
+
+/// A document with a footnote of `lines` paragraphs, its box open, and more than
+/// a page of text.
+///
+/// It is opened where there is room and carried by hand to a size that may have
+/// none. No input leaves a box open and undrawn, but the keys have to be right
+/// all the same.
+priv fn long_peek(lines: u64, cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.reader(long_src(lines), 60, 20)
+    let _ = r.act(.FootnotePeek { at: (4, 0), byte: r.byte_of("[^n]") })
+    assert r.app.peek is .Some(_)
+    if cols != 60 || rows != 20 {
+        let peek = std.Option.take(mut r.app.peek)
+        r.app.on_resize(mut r.words, cols, rows)
+        r.app.peek = peek
+    }
+    r
+}
+
+priv fn by(rows: i32) -> Option<carrel.Action> { .Some(.PeekScroll(rows)) }
+priv fn top_of(a: carrel.app.App) -> u32 { match a.peek { .Some(p) => p.top, .None => 0 } }
+
+priv const FAR: i32 = 0x7FFFFFFF
+
+/// While a box says there is more, the keys that scroll the page scroll it, by
+/// its own measure, and stop at its ends. Enter still goes to the footnote, and
+/// any other key closes it and acts.
+test "the scroll keys scroll a long footnote and stop at its ends" {
+    provide { carrel_state.RealDisk } {
+        let r = long_peek(40, 60, 20)
+        let page = (r.app.peek_scrolls(mut r.words) ?? 0).to_i32()
+        assert page > 0
+        assert meaning(mut r, [plain(.Down)]) == by(1)
+        assert meaning(mut r, [ch('j')]) == by(1)
+        assert meaning(mut r, [plain(.Up)]) == by(-1)
+        assert meaning(mut r, [ch('k')]) == by(-1)
+        assert meaning(mut r, [with_ctrl('e')]) == by(1)
+        assert meaning(mut r, [with_ctrl('y')]) == by(-1)
+        assert meaning(mut r, [ch(' ')]) == by(page)
+        assert meaning(mut r, [plain(.PageDown)]) == by(page)
+        assert meaning(mut r, [plain(.PageUp)]) == by(0 - page)
+        assert meaning(mut r, [ch('b')]) == by(0 - page)
+        assert meaning(mut r, [with_ctrl('f')]) == by(page)
+        assert meaning(mut r, [with_ctrl('b')]) == by(0 - page)
+        assert meaning(mut r, [with_ctrl('d')]) == by(page / 2)
+        assert meaning(mut r, [with_ctrl('u')]) == by(0 - page / 2)
+        assert meaning(mut r, [plain(.Home)]) == by(0 - FAR)
+        assert meaning(mut r, [plain(.End)]) == by(FAR)
+        assert meaning(mut r, [ch('G')]) == by(FAR)
+        assert meaning(mut r, [ch('g'), ch('g')]) == by(0 - FAR)
+        assert meaning(mut r, [ch('3'), ch('j')]) == by(3)
+        assert meaning(mut r, [plain(.Enter)]) == Option.Some(carrel.Action.PeekGo)
+        assert meaning(mut r, [ch('4'), ch('2'), ch('G')]) == Option.Some(carrel.Action.GoToRow(41))
+        assert meaning(mut r, [ch('/')]) == go(.SearchOpen(.Forward))
+        assert meaning(mut r, [plain(.Esc)]) == go(.Dismiss)
+
+        // Pressed for real: the box moves and the page does not.
+        r.keys = carrel.keys.Keys.new()
+        let before = (r.app.view.anchor, r.app.view.scroll_row)
+        let def = match r.app.peek { .Some(p) => p.def, .None => 0 }
+        let _ = r.press(plain(.Down))
+        assert r.app.peek is .Some(_)
+        assert top_of(r.app) != def
+        assert (r.app.view.anchor, r.app.view.scroll_row) == before
+
+        // At the bottom it stays, and the page does not take the key over.
+        let _ = r.press(plain(.End))
+        let bottom = top_of(r.app)
+        if r.app.peek is .Some(p) { assert p.view(r.app, mut r.words, r.app.cols, r.app.peek_room()).below == 0 }
+        for _ in 0..3 {
+            let _ = r.press(plain(.Down))
+            let _ = r.press(ch(' '))
+        }
+        assert top_of(r.app) == bottom
+        let _ = r.press(plain(.Home))
+        assert top_of(r.app) == def
+        let _ = r.press(plain(.Up))
+        assert top_of(r.app) == def
+        assert (r.app.view.anchor, r.app.view.scroll_row) == before
+
+        let _ = r.press(ch('/'))
+        assert r.app.peek is .None
+        assert r.app.searching()
+    }
+}
+
+/// A footnote that fits has no use for the scroll keys: they close it and read
+/// on down the page.
+test "a short footnote box takes no scroll key" {
+    provide { carrel_state.RealDisk } {
+        let r = long_peek(1, 60, 20)
+        assert r.app.peek_scrolls(mut r.words) is .None
+        assert r.means(plain(.Down)) == go(.Scroll(.Line, 1))
+        let before = r.app.view.scroll_row
+        let _ = r.press(plain(.Down))
+        assert r.app.peek is .None
+        assert r.app.view.scroll_row != before
+        let r = long_peek(1, 60, 20)
+        assert r.means(plain(.Enter)) == Option.Some(carrel.Action.PeekGo)
+        // A long one in a window too narrow to draw it.
+        let r = long_peek(40, 7, 20)
+        assert r.app.peek is .Some(_)
+        assert r.app.peek_scrolls(mut r.words) is .None
+        assert r.means(plain(.Down)) == go(.Scroll(.Line, 1))
+    }
+}
+
+/// `q` closed the box and then, as on the page, the document.
+test "q closes a footnote box and not the document" {
+    provide { carrel_state.RealDisk } {
+        for lines in [1u64, 40] {
+            let r = long_peek(lines, 60, 20)
+            let row = r.app.view.scroll_row
+            assert r.means(ch('q')) == go(.Dismiss)
+            let _ = r.press(ch('q'))
+            assert r.app.peek is .None
+            assert !r.app.is_home()
+            assert r.app.view.scroll_row == row
+            assert r.means(ch('q')) == go(.CloseFile)
+            let r = long_peek(lines, 60, 20)
+            assert r.means(carrel.keys.Press.new(.Char('Q'), term.SHIFT)) == go(.Quit)
+        }
+    }
+}
+
+test "a scrolled box closes on resize and reload and hands the keys back" {
+    provide { carrel_state.RealDisk } {
+        let r = long_peek(40, 60, 20)
+        let _ = r.act(.PeekScroll(5))
+        assert r.app.peek is .Some(p) && p.top != p.def
+        r.app.on_resize(mut r.words, 50, 14)
+        assert r.app.peek is .None
+        assert r.means(plain(.Down)) == go(.Scroll(.Line, 1))
+
+        let r = long_peek(40, 60, 20)
+        let _ = r.act(.PeekScroll(5))
+        r.app.reload_from(mut r.words, long_src(40))
+        assert r.app.peek is .None
+        assert r.means(plain(.Down)) == go(.Scroll(.Line, 1))
+    }
+}
+
+/// The chips of the footer over a box, each against its key. Returns how many.
+priv fn chips_agree(mut r: carrel.fixture.Rig) -> u64 {
+    let f = carrel.footer.of(r.app, mut r.words)
+    assert f.word == "footnote"
+    let checked: u64 = 0
+    for h in f.hints {
+        let .Some(click) = h.click else { continue }
+        let k: term.Key = match h.key { "↑/↓" => .Down, "enter" => .Enter, "esc" => .Esc, _ => .Other(0) }
+        assert meaning(mut r, [plain(k)]) == Option.Some(click)
+        if h.key == "↑/↓" { assert meaning(mut r, [plain(.Up)]) == carrel.keymap.upward(click) }
+        checked += 1
+    }
+    checked
+}
+
+test "every footer chip over a long footnote does what its key does" {
+    provide { carrel_state.RealDisk } {
+        let r = long_peek(40, 60, 20)
+        assert chips_agree(mut r) == 3
+    }
+}
+
+/// With a link selected under the box, the chip said that Enter followed it.
+test "every footer chip over a short footnote does what its key does" {
+    provide { carrel_state.RealDisk } {
+        for pick_link in [false, true] {
+            let r = carrel.fixture.reader("Body[^n] text and [a link](x.md).\n\n[^n]: short note\n", 60, 20)
+            if pick_link {
+                let _ = r.go(.LinkStep(1))
+                assert r.app.selected_link is .Some(_)
+            }
+            let _ = r.act(.FootnotePeek { at: (4, 0), byte: r.byte_of("[^n]") })
+            assert r.app.peek_drawn(mut r.words) && r.app.peek_scrolls(mut r.words) is .None
+            assert chips_agree(mut r) == 2
+        }
+    }
+}
+
+/// Enter over a box spends a count or a `g` typed before it.
+test "enter over a footnote spends a pending count or prefix" {
+    provide { carrel_state.RealDisk } {
+        for prefix in "3g".chars() {
+            let r = long_peek(1, 60, 20)
+            assert r.means(ch(prefix)) is .None
+            assert r.means(plain(.Enter)) == Option.Some(carrel.Action.PeekGo)
+            let _ = r.act(.PeekGo)
+            assert r.app.peek is .None
+            assert r.means(ch('j')) == go(.Scroll(.Line, 1))
+        }
+    }
+}
+
+test "a footnote box nobody can see takes neither q nor enter" {
+    provide { carrel_state.RealDisk } {
+        let r = long_peek(1, 60, 5)
+        assert r.app.peek is .Some(_) && !r.app.peek_drawn(mut r.words)
+        assert r.means(ch('q')) == go(.CloseFile)
+        assert r.means(plain(.Enter)) != Option.Some(carrel.Action.PeekGo)
+        assert carrel.footer.of(r.app, mut r.words).word == "reading"
+    }
+}
+
+// --- panes ---
+
+/// Select, Ctrl-C: from every other program that is a copy, and it quit.
+test "ctrl c copies a selection and quits only without one" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("hello there", 40, 10)
+        assert r.means(with_ctrl('c')) == go(.Quit)
+        r.app.selection = .Some(carrel_core.Span { start: 0, end: 5 })
+        assert r.means(with_ctrl('c')) == go(.SelectRelease)
+    }
+}
+
+test "an open pane owns j whichever loop is running" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [a](https://example.com/a)\n", 60, 20)
+        assert r.means(ch('j')) is .Some(.Do(.Scroll(_, _)))
+        let _ = r.go(.ForwardToggle)
+        assert r.app.forward is .Some(_)
+        assert r.means(ch('j')) == go(.ForwardMove(1))
+        let _ = r.go(.ForwardToggle)
+        let _ = r.go(.MarkToggle)
+        let _ = r.go(.MarkListToggle)
+        assert r.means(ch('j')) == go(.MarkListMove(1))
+    }
+}
+
+priv const TWO_PARTS: str = "# One\n\nSee [two](two.md).\n\n![alt](pic.png)\n\n## Two\n\nMore.\n"
+
+/// A reader with a file on the disk and a bookmark, and `open` done.
+priv fn opened(dir: [u8], open: carrel.Action) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let file = carrel.temp.at(dir, "one.md")
+    carrel.temp.put(file, std.bytes.of_str(TWO_PARTS))?
+    let r = carrel.fixture.named(std.text.from_utf8_lossy(file), TWO_PARTS, 80, 24)
+    r.app.file = .Some(move file)
+    let _ = r.go(.MarkToggle)
+    let _ = r.act(open)
+    r
+}
+
+priv fn openers() -> Vec<carrel.Action> {
+    [
+        .Do(.HelpToggle), .Do(.SettingsToggle), .Do(.OutlineToggle), .Do(.MarkListToggle), .Do(.BacklinksToggle),
+        .Do(.ForwardToggle), .Do(.InfoToggle), .Do(.NotesToggle), .Do(.ImageOpen(.None)), .Do(.SearchOpen(.Forward)),
+        .MenuOpen { at: (3, 3), byte: .None },
+    ]
+}
+
+/// The notes list's own keys send `NotesToggle`, which was not known for a way
+/// out of a pane that has no room: at four rows nothing but `Q` helped.
+test "a pane with no room still closes on esc" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for open in openers() {
+                for size in [(80u16, 4u16), (10u16, 24u16), (4u16, 2u16), (80u16, 24u16)] {
+                    for k in [ch('q'), plain(.Esc)] {
+                        let r = opened(d, open)?
+                        assert r.app.pane() is .Some(_)
+                        r.app.on_resize(mut r.words, size.0, size.1)
+                        // In a pane that is typed into, `q` is text.
+                        if r.app.pane() is .Some(.Help | .Outline | .Search) && !(k.key is .Esc) { continue }
+                        for _ in 0..2 {
+                            if r.app.pane() is .None { break }
+                            assert !(r.press(k) is .Quit)
+                        }
+                        assert r.app.pane() is .None
+                    }
+                }
+            }
+        }?
+    }
+}
+
+/// `I` and then `h` drew the card over the help sheet. The key of every pane is
+/// pressed with every other up. Its own may close it and another's may take its
+/// place, but nothing joins it; what is typed into keeps its letters; and no
+/// letter quits from under a pane.
+test "with a pane up a key never stacks another and esc closes it" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let presses: Vec<carrel.keys.Press> = [ch(c) for c: u32 in "h,o\"LlIVa/?q".chars()]
+            presses.push(plain(.F(1)))
+            for open in openers() {
+                if open is .MenuOpen { .. } { continue }
+                let name = up(opened(d, open)?.app)
+                assert name.len() == 1
+                let types = name[0] is "help" | "outline" | "search" | "notes"
+                for k in presses {
+                    let r = opened(d, open)?
+                    let out = r.press(k)
+                    let now = up(r.app)
+                    assert now.len() <= 1
+                    assert !(out is .Quit)
+                    if types && now.len() == 1 { assert now[0] == name[0] }
+                }
+                // Twice, where the first Esc clears what was typed.
+                let r = opened(d, open)?
+                for _ in 0..2 { let _ = r.press(plain(.Esc)) }
+                assert up(r.app).is_empty()
+            }
+        }?
+    }
+}
+
+/// What is up, read off the fields: a pane that `App.pane` forgot still counts.
+priv fn up(a: carrel.app.App) -> Vec<str> {
+    let v: Vec<str> = []
+    if a.lightbox is .Some(_) { v.push("lightbox") }
+    if a.notes.pane is .Some(_) || a.notes.draft is .Some(_) { v.push("notes") }
+    if a.menu is .Some(_) { v.push("menu") }
+    if a.help is .Some(_) { v.push("help") }
+    if a.settings is .Some(_) { v.push("settings") }
+    if a.outline is .Some(_) { v.push("outline") }
+    if a.mark_list is .Some(_) { v.push("bookmarks") }
+    if a.backlinks is .Some(_) { v.push("backlinks") }
+    if a.forward is .Some(_) { v.push("forward") }
+    if a.info { v.push("info") }
+    if a.peek is .Some(_) { v.push("peek") }
+    if a.searching() { v.push("search") }
+    v
+}
+
+/// The pane that is up after `open` and then `k`.
+priv fn after(dir: [u8], open: carrel_state.intent.Intent, k: carrel.keys.Press) -> Option<carrel.app.Pane>
+    needs { carrel_state.Disk } fails { carrel_state.Fault }
+{
+    let r = opened(dir, .Do(open))?
+    let _ = r.press(k)
+    r.app.pane()
+}
+
+/// A key that opens a pane replaces one that has no input. Over one that is
+/// typed into, it is text.
+test "a pane key replaces a pane that does not type" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            assert after(d, .InfoToggle, ch('h'))? is .Some(.Help)
+            assert after(d, .InfoToggle, plain(.F(1)))? is .Some(.Help)
+            assert after(d, .BacklinksToggle, ch('l'))? is .Some(.Forward)
+            assert after(d, .ForwardToggle, ch('L'))? is .Some(.Backlinks)
+            assert after(d, .SettingsToggle, ch('o'))? is .Some(.Outline)
+            assert after(d, .MarkListToggle, ch('I'))? is .Some(.Info)
+            assert after(d, .InfoToggle, ch('/'))? is .Some(.Search)
+            // What acts on the page is dead over a pane.
+            assert after(d, .InfoToggle, plain(.Enter))? is .Some(.Info)
+            assert after(d, .InfoToggle, ch('a'))? is .Some(.Info)
+            assert after(d, .OutlineToggle, ch('h'))? is .Some(.Outline)
+            let r = opened(d, .Do(.HelpToggle))?
+            let _ = r.press(ch('I'))
+            assert r.app.pane() is .Some(.Help)
+            assert input_text(r.app, "help") == Option.Some("I")
+
+            let h = carrel.fixture.at_home("/docs", [], 80, 24)
+            let _ = h.go(.SettingsToggle)
+            let _ = h.press(plain(.F(1)))
+            assert h.app.pane() is .Some(.Help)
+        }?
+    }
+}
+
+/// How far the card is scrolled after a key.
+priv fn info_after(mut r: carrel.fixture.Rig, k: carrel.keys.Press) -> u64 needs { carrel_state.Disk } {
+    r.keys = carrel.keys.Keys.new()
+    let _ = r.press(k)
+    r.app.info_scroll
+}
+
+/// The card scrolls with all of the reader's keys, and the document stays.
+test "the info card takes the readers scroll keys and leaves the document" {
+    provide { carrel_state.RealDisk } {
+        let src = ""
+        for _ in 0..20 { src.push("# Heading\n\ntext\n") }
+        // Too short for the card's dozen rows.
+        let r = carrel.fixture.reader(src, 28, 9)
+        let _ = r.go(.InfoToggle)
+        assert r.app.pane() is .Some(.Info)
+        let height = r.app.info_size().rows.to_u64() - 2
+        let max = r.app.info_lines().len() - height
+        assert max > 4 && height >= 4
+        let anchor = r.app.view.anchor
+        assert info_after(mut r, plain(.End)) == max
+        assert info_after(mut r, plain(.Home)) == 0
+        assert info_after(mut r, ch('G')) == max
+        assert info_after(mut r, ch('g')) == 0
+        assert info_after(mut r, with_ctrl('d')) == height / 2
+        assert info_after(mut r, with_ctrl('u')) == 0
+        assert info_after(mut r, with_ctrl('f')) == std.num.min(height, max)
+        assert info_after(mut r, with_ctrl('b')) == 0
+        assert r.app.pane() is .Some(.Info)
+        assert r.app.view.anchor == anchor
+    }
+}
