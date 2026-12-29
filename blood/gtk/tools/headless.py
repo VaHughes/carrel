@@ -9,15 +9,34 @@ being dumped and announced.
 
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
+import time
 
 MARK = "BLOOD_GTK_HEADLESS"
+
+
+def answered():
+    """Wait for the X server: xvfb-run gives it three seconds, and a busy
+    machine may take longer."""
+    path = "/tmp/.X11-unix/X" + os.environ["DISPLAY"].lstrip(":").split(".")[0]
+    end = time.monotonic() + 60
+    while True:
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(path)
+            return
+        except OSError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.1)
 
 
 def enter(folder, seconds, **more):
     """Return inside the private session; outside it, run it and exit."""
     if MARK in os.environ:
+        answered()
         return
     folder = Path(folder).resolve()
     env = {"PATH": "/usr/bin", "LANG": "C.UTF-8", "HOME": str(folder / "home"), MARK: "1",
