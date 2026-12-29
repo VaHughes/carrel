@@ -1,1 +1,1 @@
-Workspace { members: ["core", "hyphen"] }
+Workspace { members: ["core", "hyphen", "latex"] }
