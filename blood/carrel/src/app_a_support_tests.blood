@@ -1,0 +1,66 @@
+/// What the tests of `app.blood` and its neighbors share.
+namespace carrel.app
+
+priv const SMALL: str = "# T\n\nalpha beta gamma delta epsilon zeta eta theta iota kappa\n\n- one\n- two\n"
+
+/// 20 by 6 leaves 19 by 5 for the text: narrow and short enough that this
+/// document scrolls, which several tests stand on.
+priv fn small_reader() -> carrel.fixture.Rig { carrel.fixture.reader(SMALL, 20, 6) }
+
+priv const THREE_HEADINGS: str = "# One\n\nalpha beta gamma delta epsilon zeta\n\n## Two\n\ntext under two here\n\n# Three\n\nmore\n"
+
+priv const TO_FOLD: str = "# Alpha\n\nalpha one\n\nalpha two\n\n## Nested\n\nnested body\n\n# Beta\n\nbeta body with needle\n"
+
+priv fn bytes_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+/// A file list that knows one file.
+priv fn listing_one(root: [u8], file: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let entries: Vec<carrel_state.scan.Entry> = [carrel_state.scan.Entry { path: file.to_vec(), mtime: carrel_state.scan.Time { secs: 1_700_000_000, nanos: 0 } }]
+    carrel.fixture.at_home(root, move entries, cols, rows)
+}
+
+priv fn empty_listing(root: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig { carrel.fixture.at_home(root, [], cols, rows) }
+
+priv fn write_doc(path: [u8], text: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(path, std.bytes.of_str(text))?
+}
+
+/// Run `body` with two new folders.
+priv fn in_two_folders(body: (Vec<u8>, Vec<u8>) -> () fails E) needs { carrel.temp.TestNeeds } fails { carrel_state.Fault, std.sys.IoError, E } {
+    carrel.temp.in_temp { a => carrel.temp.in_temp { b => body(a.clone(), b)? }? }?
+}
+
+/// Each character of `s`, typed into the search prompt.
+priv fn search_for(mut r: carrel.fixture.Rig, s: str) needs { carrel_state.Disk } {
+    for c in s.chars() { let _ = r.go(.SearchKey(.Char(c))) }
+}
+
+priv fn char_of(s: str) -> std.text.Char { std.text.Char(carrel_core.text.scalar_at(s, 0).c) }
+
+priv fn match_count(app: App) -> u64 { if app.matches is .Some(m) { m.len() } else { 0 } }
+priv fn current_match(app: App) -> Option<u64> { if app.matches is .Some(m) { m.current } else { .None } }
+
+/// The block that `byte` is in.
+priv fn block_with(app: App, byte: u32) -> carrel_core.BlockIdx { app.doc.block_at_doc(carrel_core.DocByte { raw: byte }) }
+
+priv fn heading_called(app: App, name: str) -> carrel_core.NodeId {
+    for n in app.doc.nodes {
+        if n.kind is .Heading(_) && app.doc.text[n.doc.start.to_u64()..n.doc.end.to_u64()] == name { return n.id }
+    }
+    assert "a heading" == name
+    carrel_core.NodeId { raw: 0 }
+}
+
+/// What is on the clipboard, which it leaves.
+priv fn take_clip(mut r: carrel.fixture.Rig) -> Option<str> {
+    if std.Option.take(mut r.app.clipboard) is .Some(c) { .Some(c.as_str().to_owned()) } else { .None }
+}
+
+/// Dice that roll the same each time.
+priv struct Dice { state: u64 }
+
+/// A number under `n`.
+priv fn roll(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % n
+}

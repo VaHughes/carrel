@@ -1,0 +1,476 @@
+/// The file list's columns, its order, the preview beside it, and paths pasted
+/// onto it. From tests/home_list.rs.
+///
+/// What needs a drawn frame waits for `render`: "a roomy list says when and how
+/// far and a narrow one only says what", "an empty search prompt does not claim
+/// to be searching", "a search that stopped at its cap says first matching
+/// files", and the parts named at their tests.
+namespace carrel.home
+
+priv fn after(secs: i64) -> carrel_state.scan.Time { carrel_state.scan.Time { secs: secs, nanos: 0 } }
+
+/// A list of three documents, written in the order b, a, c.
+priv fn shelf(dir: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(carrel.temp.at(dir, "sub"))?
+    carrel.temp.put(carrel.temp.at(dir, "b.md"), "# Bee\n\nthe second letter\n")?
+    carrel.temp.put(carrel.temp.at(dir, "a.md"), "# Ay\n\nthe first letter\n")?
+    carrel.temp.put(carrel.temp.at(dir, "sub/c.md"), "# Sea\n\nthe third letter\n")?
+    let r = carrel.fixture.at_home(dir, [], cols, rows)
+    let _ = r.app.home.push_many([
+        carrel_state.scan.Entry { path: carrel.temp.at(dir, "b.md"), mtime: after(100) },
+        carrel_state.scan.Entry { path: carrel.temp.at(dir, "a.md"), mtime: after(200) },
+        carrel_state.scan.Entry { path: carrel.temp.at(dir, "sub/c.md"), mtime: after(300) },
+    ])
+    let _ = r.app.home.finish_scan(0)
+    r
+}
+
+/// The names shown, in their order.
+priv fn shown_names(h: Home) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in h.filtered {
+        let under = carrel_state.path.strip_prefix(h.entries[i].path, h.root) ?? bytes("(outside the root)")
+        out.push(words_of(under))
+    }
+    out
+}
+
+priv fn paste(mut r: carrel.fixture.Rig, text: str) needs { carrel_state.Disk } {
+    let _ = carrel.app.paste_on_home(mut r.app, mut r.words, text)
+}
+
+/// Type `s` into whatever the list takes typing for.
+priv fn typed(mut r: carrel.fixture.Rig, s: str) needs { carrel_state.Disk } {
+    for c in s.chars() { let _ = r.go(.HomeKey(.Char(c))) }
+}
+
+/// What the block at the top of the view says.
+priv fn top_text(r: carrel.fixture.Rig) -> str {
+    r.app.doc.block_text(r.app.layout.block_at_row(r.app.view.scroll_row)).to_owned()
+}
+
+// --- when, and how far ---
+
+test "a time is said the way a person says it" {
+    let now = after(5_000_000_000)
+    let cases: Vec<(i64, str)> = [
+        (0, "just now"), (59, "just now"), (60, "1 min ago"), (3_599, "59 min ago"), (3_600, "1 h ago"),
+        (86_399, "23 h ago"), (86_400, "1 d ago"), (6 * 86_400, "6 d ago"), (7 * 86_400, "1 wk ago"),
+        (60 * 86_400, "1 mo ago"), (800 * 86_400, "2 y ago"),
+    ]
+    for c in cases { assert ago(now, after(5_000_000_000 - c.0)) == c.1 }
+    // A file from the future: a wrong clock, or a copy from another machine.
+    assert ago(after(100), after(5_000)) == "just now"
+    // Every answer fits the column the list has for it.
+    for secs in [0i64, 61, 3_700, 90_000, 700_000, 3_000_000, 40_000_000, 4_000_000_000] {
+        assert ago(now, after(5_000_000_000 - secs)).len() <= 10
+    }
+}
+
+test "progress is a percentage between not started and read" {
+    assert progress_label(0) == ""
+    assert progress_label(9) == "" // opened and not read
+    assert progress_label(10) == "1%"
+    assert progress_label(424) == "42%"
+    assert progress_label(989) == "98%"
+    assert progress_label(990) == "read"
+    assert progress_label(1000) == "read"
+    assert progress_label(65535) == "read"
+}
+
+// --- order ---
+
+test "the list has three orders and keeps its place through each" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            let a = carrel.temp.at(d, "a.md")
+            assert shown_names(r.app.home) == ["sub/c.md", "a.md", "b.md"]
+            // b was read last, c before it, and a never.
+            r.app.home.set_reading([
+                (carrel.temp.at(d, "b.md"), Reading { permille: 500, rank: 0 }),
+                (carrel.temp.at(d, "sub/c.md"), Reading { permille: 100, rank: 1 }),
+            ])
+            r.app.home.select(1)
+
+            let _ = r.go(.HomeSort)
+            assert shown_names(r.app.home) == ["a.md", "b.md", "sub/c.md"]
+            assert r.app.home.selected_path() == Option.Some(a.clone())
+            assert r.app.home.note == Option.Some("sorted by name")
+
+            // Those read, the last one first, and then the unread. The highlight
+            // stays on its file.
+            let _ = r.go(.HomeSort)
+            assert shown_names(r.app.home) == ["b.md", "sub/c.md", "a.md"]
+            assert r.app.home.selected_path() == Option.Some(a.clone())
+
+            let _ = r.go(.HomeSort)
+            assert r.app.home.sort == .Newest
+        }?
+    }
+}
+
+test "the order is remembered and an unknown word is the default" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d => carrel.temp.in_temp { cfg =>
+            let r = shelf(d, 80, 30)?
+            r.app.config_dir = .Some(cfg.clone())
+            let _ = r.go(.HomeSort)
+            assert carrel_state.config.load_all_in(cfg).sort == Option.Some("name")
+        }? }?
+    }
+    assert sort_from_name("name") == Option.Some(Sort.Name)
+    assert sort_from_name(" READ ") == Option.Some(Sort.Read)
+    assert sort_from_name("sideways") is .None
+}
+
+test "typing still ranks by match whatever the order" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            let _ = r.go(.HomeSort) // by name
+            let _ = r.go(.HomeFilterMode)
+            typed(mut r, "c.md")
+            // The best match, and not the first by name.
+            assert shown_names(r.app.home)[0] == "sub/c.md"
+        }?
+    }
+}
+
+// --- the preview ---
+
+test "a wide window splits and a narrow one does not" {
+    assert preview_split(99, true) is .None
+    assert preview_split(200, false) is .None // switched off
+    for cols in [100u16, 120, 160, 300] {
+        let split = preview_split(cols, true)
+        assert split is .Some(_)
+        let (list, px, pw) = split ?? (0, 0, 0)
+        // The list keeps its columns.
+        assert list >= META_MIN_COLS
+        assert px > list && px + pw <= cols
+    }
+}
+
+/// That it is shown, only while its document is highlighted, and what stands
+/// there for a file that cannot be read, wait for `render`.
+test "the preview shows the highlighted document and only that one (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 120, 30)?
+            let want = r.app.home.preview_wanted(120)
+            assert want is .Some(_)
+            if want is .Some(e) { assert e.path == carrel.temp.at(d, "sub/c.md") }
+        }?
+    }
+}
+
+test "nothing is asked for when there is no preview to show" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 120, 30)?
+            // Too narrow, then switched off, then searching.
+            assert r.app.home.preview_wanted(80) is .None
+            r.app.home.show_preview = false
+            assert r.app.home.preview_wanted(120) is .None
+            r.app.home.show_preview = true
+            let _ = r.go(.HomeSearchMode)
+            assert r.app.home.preview_wanted(120) is .None
+        }?
+    }
+}
+
+/// The list's rows are found by row alone, so the preview has to take its own
+/// clicks, or one there selects the file on that row. That it does waits for
+/// `render`; here is why it must.
+test "a click on the preview is not a click on the list (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 120, 30)?
+            assert preview_split(120, true) is .Some(_)
+            let (top, _) = list_geometry(120, 30, r.app.hints, r.app.home.resume_shown())
+            assert r.app.home.row_at(top, 120, 30, r.app.hints) is .Some(_)
+        }?
+    }
+}
+
+test "a head is whole lines and never a pipe" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let line = "a line of exactly forty characters here\n"
+            carrel.temp.put(carrel.temp.at(d, "long.md"), std.bytes.of_str(line.repeat(1000)))?
+            let head = carrel_state.scan.head_of(carrel.temp.at(d, "long.md")) ?? ""
+            assert head.len() > 0
+            assert head.len() <= carrel_state.scan.HEAD_BYTES
+            // Cut at a line, and not inside a word.
+            assert head.ends_with("\n")
+            assert head.len() % line.len() == 0
+
+            carrel.temp.put(carrel.temp.at(d, "short.md"), "no newline at the end")?
+            assert carrel_state.scan.head_of(carrel.temp.at(d, "short.md")) == Option.Some("no newline at the end")
+            assert carrel_state.scan.head_of(carrel.temp.at(d, "missing.md")) is .None
+            // A folder is no document.
+            assert carrel_state.scan.head_of(d) is .None
+        }?
+    }
+}
+
+// --- pasting a path ---
+
+test "a pasted path opens that document" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            let target = carrel.temp.at(d, "sub/c.md")
+            paste(mut r, "${words_of(target)}\n")
+            assert r.app.file == Option.Some(target.clone())
+        }?
+    }
+}
+
+/// Eighty paragraphs. Line 101 of the file is the 51st.
+priv fn eighty() -> str {
+    let out = ""
+    for i in 1..=80u64 { out.push("paragraph $i\n\n") }
+    out
+}
+
+test "a bare name is a name in the folder and a line is honored" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.temp.put(carrel.temp.at(d, "long.md"), std.bytes.of_str(eighty()))?
+            let r = shelf(d, 80, 20)?
+            paste(mut r, "long.md:101")
+            assert r.app.file == Option.Some(carrel.temp.at(d, "long.md"))
+            assert top_text(r) == "paragraph 51"
+        }?
+    }
+}
+
+test "pasted locations preserve literal names" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let body = eighty()
+            body.push("## Destination\n\n")
+            body.push("More text below the heading.\n\n".repeat(30))
+            let places: Vec<(str, str)> = [
+                (":101", "paragraph 51"), (":101:7", "paragraph 51"), ("#L101", "paragraph 51"),
+                ("#destination", "Destination"),
+            ]
+            for name in ["Long Plan.md", "README", "literal\\plan.md", "literal\\ README", "\"quoted plan.md"] {
+                let target = carrel.temp.at(d, std.bytes.of_str(name))
+                carrel.temp.put(target, std.bytes.of_str(body))?
+                if name.contains("\\") {
+                    let decoded = name.replace("\\", "")
+                    carrel.temp.put(carrel.temp.at(d, std.bytes.of_str(decoded)), "Wrong decoded filename.")?
+                }
+                for p in places {
+                    for quoted in [false, true] {
+                        let address = "$name${p.0}"
+                        let r = shelf(d, 80, 20)?
+                        paste(mut r, if quoted { "'$address'" } else { address.clone() })
+                        assert r.app.file == Option.Some(target.clone())
+                        assert top_text(r) == p.1
+                    }
+                }
+            }
+            // A file of that very name is better evidence than the way an
+            // address is written.
+            let literal = carrel.temp.at(d, "Long Plan.md:101")
+            carrel.temp.put(literal, "Literal file, not a line reference.")?
+            let r = shelf(d, 80, 20)?
+            paste(mut r, "Long Plan.md:101")
+            assert r.app.file == Option.Some(literal.clone())
+            assert r.app.doc.text.contains("Literal file")
+        }?
+    }
+}
+
+test "a pasted folder becomes the folder being listed" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            let sub = carrel.temp.at(d, "sub")
+            paste(mut r, "'${words_of(sub)}'")
+            assert r.app.is_home()
+            assert r.app.home.root == sub
+        }?
+    }
+}
+
+test "a paste that is not a path opens nothing and says so" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            paste(mut r, "Some sentence copied by mistake, not a path.")
+            assert r.app.is_home()
+            assert (r.app.home.note ?? "").contains("does not look like")
+
+            paste(mut r, "nowhere/at-all.md")
+            assert r.app.is_home()
+            assert (r.app.home.note ?? "").contains("cannot open")
+        }?
+    }
+}
+
+test "a paste while typing is typing" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            let _ = r.go(.HomeFilterMode)
+            // Where letters are commands, a path would open its file. Here it is
+            // what was typed.
+            paste(mut r, words_of(carrel.temp.at(d, "a.md")))
+            assert r.app.is_home()
+            assert r.app.home.mode == .Filter
+            assert r.app.home.filter.ends_with("a.md")
+        }?
+    }
+}
+
+/// Under "recently read" the document just left moves to the top. The highlight
+/// was kept by row, so it was on whichever file slid into that row, and Enter
+/// opened what nobody chose.
+test "the highlight stays on its file when reading reorders the list" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            while r.app.home.sort != .Read { r.app.home.cycle_sort() }
+            r.app.home.selected = 2
+            let chosen = r.app.home.selected_path() ?? []
+            assert !chosen.is_empty()
+            r.app.home.set_reading([(chosen.clone(), Reading { permille: 400, rank: 0 })])
+            assert r.app.home.selected_path() == Option.Some(chosen.clone())
+            assert r.app.home.selected == 0
+        }?
+    }
+}
+
+test "a pasted parent is the parent and not a path with dots in it" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            let sub = carrel.temp.at(d, "sub")
+            paste(mut r, words_of(sub))
+            assert r.app.home.root == sub
+            paste(mut r, "..")
+            assert r.app.home.root == d
+        }?
+    }
+}
+
+/// A character at a time, each one narrowed the whole list again: a paragraph
+/// froze the screen for a quarter of a minute.
+test "a paragraph pasted into the filter is one edit and not two thousand" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 30)?
+            let more: Vec<carrel_state.scan.Entry> = []
+            for i in 0..6000u64 {
+                let digits = "$i"
+                let name = "notes/section-${"0".repeat(5 - digits.len())}$digits-of-the-long-report.md"
+                more.push(carrel_state.scan.Entry {
+                    path: carrel.temp.at(d, std.bytes.of_str(name)),
+                    mtime: after(1000 + i.to_i64()),
+                })
+            }
+            let _ = r.app.home.push_many(move more)
+            let _ = r.app.home.finish_scan(0)
+            r.app.home.mode = .Filter
+            let prose = "the quick brown fox jumps over the lazy dog and keeps going ".repeat(40)
+            let started = std.sys.Clock.now()
+            paste(mut r, prose)
+            assert std.sys.Clock.now() - started < 5_000_000_000
+            assert prose.starts_with(r.app.home.filter)
+            assert std.text.char_count(r.app.home.filter) == 256
+
+            // The ordinary short paste lands whole.
+            let _ = r.go(.HomeKey(.Cancel))
+            paste(mut r, "section-00042\rsecond line")
+            assert r.app.home.filter == "section-00042"
+            assert shown_names(r.app.home).len() == 1
+        }?
+    }
+}
+
+test "turning the preview off while reading reaches the list behind" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 120, 30)?
+            assert r.app.home.show_preview
+            let _ = r.go(.HomeOpen)
+            assert !r.app.is_home()
+            let _ = r.go(.SettingsToggle)
+            let rows = carrel.app.settings_rows(r.app)
+            let at: Option<u32> = .None
+            for i in 0..rows.len() { if rows[i].key is .Preview { at = .Some(i.to_u32()) } }
+            assert at is .Some(_)
+            let _ = r.act(.SettingsPickAt(at ?? 0))
+            let _ = r.go(.SettingsToggle)
+            let _ = r.go(.CloseFile)
+            assert r.app.is_home()
+            assert !r.app.home.show_preview
+        }?
+    }
+}
+
+// --- a file that cannot be opened is named ---
+
+/// The status row, which shows the note and then the filter again, waits for
+/// `render`.
+test "enter in the filter on a vanished file says it cannot open it (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 12)?
+            let _ = r.go(.HomeFilterMode)
+            typed(mut r, "a.")
+            assert shown_names(r.app.home)[0] == "a.md"
+            carrel_state.remove(carrel.temp.at(d, "a.md"))?
+            let _ = r.go(.HomeOpen)
+            assert r.app.is_home()
+            assert (r.app.home.note ?? "").contains("cannot open a.md")
+            // The next edit is the reader moving on.
+            let _ = r.go(.HomeKey(.Backspace))
+            assert r.app.home.note is .None
+            assert r.app.home.filter == "a"
+        }?
+    }
+}
+
+/// That the name is still there in a row of 60 cells waits for `render`.
+test "the cannot open note keeps the name of the file (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let deep = carrel.temp.at(d, "a-folder-with-a-long-name/and-another-long-one/and-a-third")
+            carrel_state.make_dirs(deep)?
+            let r = shelf(deep, 60, 12)?
+            carrel_state.remove(carrel.temp.at(deep, "sub/c.md"))?
+            // Newest first: c.md is selected.
+            let _ = r.go(.HomeOpen)
+            assert (r.app.home.note ?? "").contains("cannot open sub/c.md")
+        }?
+    }
+}
+
+/// The status row, which shows the note and then the query again, waits for
+/// `render`.
+test "enter on a search hit that vanished says it cannot open it (what is drawn waits)" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = shelf(d, 80, 12)?
+            let _ = r.go(.HomeSearchMode)
+            typed(mut r, "x")
+            r.app.home.grep_done = true
+            r.app.home.hits.push(carrel_state.grep.Hit {
+                path: carrel.temp.at(d, "a.md"), count: 1, first_line: "x", matches: [],
+            })
+            carrel_state.remove(carrel.temp.at(d, "a.md"))?
+            let _ = r.go(.HomeOpen)
+            assert (r.app.home.note ?? "").contains("cannot open a.md")
+            let _ = r.go(.HomeKey(.Backspace))
+            assert r.app.home.note is .None
+            assert r.app.home.mode == .Search
+        }?
+    }
+}

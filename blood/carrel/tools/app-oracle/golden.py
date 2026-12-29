@@ -1,5 +1,7 @@
 """Writes the committed golden tests from the Rust's answers: golden.py WORK,
 after run.sh WORK. Also copies the Rust tests' conformance document."""
+import collections
+import os
 import random
 import struct
 import subprocess
@@ -54,8 +56,61 @@ CASES["random documents"] = random.sample([p for p in archive("made_up") if 8 < 
 
 # The text runner asks the disk and the environment.
 NEEDS = {"layout": "", "text": " needs { TextNeeds }"}
-MODES = sys.argv[2:] or ["layout", "text"]
+MODES = sys.argv[2:] or ["layout", "text", "app"]
+
+
+LONG = 160  # of the folder a script plays in: more than any temporary one
+
+
+def app():
+    """Short scripts with made-up documents. A path is said in many ways, cut
+    short in some, so only those are taken that say the same from another folder
+    of a name as long, and from another working folder. The other name has every
+    letter in it: a temporary folder has any, and the picker looks for them."""
+    subprocess.run([sys.executable, HERE / "scripts.py", WORK, "31", "1500"], check=True)
+    cases = [c for c in archive("app31") if 1200 < len(c) < 3200]
+    (WORK / "golden.arc").write_bytes(b"".join(struct.pack("<II", len(c.encode()), 0) + c.encode() for c in cases))
+    said = []
+    for program, name in [(RUST, "x"), (RUST, ".bt-zyxwvutsrqponm/.carrel-app.blood-tmp-0123456789-abcdefghijklm"), (WORK / "blood-dump", "x")]:
+        root = str(WORK / name)
+        assert len(root) < LONG - 1
+        root += "/" + "x" * (LONG - 1 - len(root))
+        Path(root, "docs").mkdir(parents=True, exist_ok=True)
+        run = subprocess.run([program, "app", WORK / "golden.arc"], check=True, capture_output=True, text=True, env=dict(os.environ, CASE=root), cwd=WORK)
+        said.append(run.stdout.split())
+        assert len(said[-1]) == len(cases)
+    out = f'''{HEAD}///
+/// Each case is a script and a hash of all that oracle_app_tests.blood says
+/// while it plays.
+namespace carrel.oracle
+
+priv fn app_agrees(script: str, want: str) needs {{ carrel.temp.TestNeeds }} fails {{ std.sys.IoError, carrel_state.Fault }} {{
+    carrel.temp.in_temp {{ d =>
+        // As long as the folder was that the Rust played in.
+        let root = "${{std.text.from_utf8_lossy(d)}}/"
+        while root.len() < {LONG} {{ root.push("x") }}
+        let words = hyphen.Hyphenators.new()
+        assert "$script: ${{std.text.fmt_hex_u64(hash(step_hashes(play(script, root, mut words)?)), 16)}}" == "$script: $want"
+    }}?
+}}
+'''
+    good = [(c, fnv(a)) for c, a, b, d in zip(cases, *said) if a == b == d]
+    # Nor one that climbs out of the folder: above it are other folders in a test.
+    good = [g for g in good if "homecrumb" not in g[0]]
+    kinds = lambda c: {"".join(l.split(" ")[: 3 if l[0] == "k" else 1]) for l in c.split("\n") if l}
+    seen = collections.Counter()  # each step is to come in several scripts
+    good = [g for g in good if any(seen[k] < 3 for k in kinds(g[0])) and not seen.update(kinds(g[0]))][:80]
+    for part in range(0, len(good), 10):
+        out += f'\ntest "scripts {part + 1} to {part + len(good[part : part + 10])} play as in the Rust" {{\n    provide {{ carrel.temp.OnDisk }} {{\n'
+        for case, h in good[part : part + 10]: out += f'        app_agrees({literal(case)}, "{h}")?\n'
+        out += "    }\n}\n"
+    (SRC / "golden_app_tests.blood").write_text(out)
+
+
 for mode in MODES:
+    if mode == "app":
+        app()
+        continue
     out = f'''{HEAD}///
 /// Each case is a document and the hash of all that oracle_{mode}_tests.blood says
 /// of it.

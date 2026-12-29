@@ -1,0 +1,279 @@
+/// What the status row says, and which of its parts are buttons.
+///
+/// The left says where you are: the document, and before it those you came
+/// through, each a button back. The right says how far through you are, and has
+/// the few chips that are about this document now. What gives way in a short row
+/// is decided here, and paint decides nothing but the cells.
+namespace carrel.status
+
+/// One piece of the row.
+@derive(Eq, Show)
+pub struct Chip {
+    pub text: str,
+    /// What a click does; none for text that only says something.
+    pub action: Option<carrel.Action>,
+    /// The lowest gives way first.
+    pub rank: u8,
+}
+
+fn says(text: str, rank: u8) -> Chip { Chip { text: text.clone(), action: .None, rank: rank } }
+fn does(text: str, action: carrel.Action, rank: u8) -> Chip {
+    Chip { text: text.clone(), action: .Some(action), rank: rank }
+}
+
+/// Between two chips on the right, and between two clauses of a note.
+pub const SEP: str = " · "
+/// Between two documents on the trail.
+pub const TRAIL_SEP: str = " › "
+/// For the documents there was no room to name.
+pub const ELLIPSIS: str = "…"
+
+/// A name fit for the row.
+priv fn printable(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if !carrel.notes.is_control(c) { out.push_char(c) } }
+    out
+}
+
+/// The cells of some chips and what is between them.
+pub fn width(chips: [Chip], sep: str) -> u16 {
+    let all: u32 = 0
+    for i in 0..chips.len {
+        if i > 0 { all += carrel_core.layout.display_width(sep).to_u32() }
+        all += carrel_core.layout.display_width(chips[i].text).to_u32()
+    }
+    std.num.min(all, 65535).to_u16()
+}
+
+/// The right end in reading order, all of it. A link that is selected or
+/// pointed at replaces it with where it goes, the one thing to know before
+/// following it.
+pub fn right(app: carrel.app.App, mut words: hyphen.Hyphenators) -> Vec<Chip> {
+    let link = if app.selected_link is .Some(id) { Option.Some(id) } else { app.hovered_link(mut words) }
+    if link is .Some(id) && id.raw.to_u64() < app.doc.links.len() {
+        return [says(printable(app.doc.links[id.raw.to_u64()].dest), 9)]
+    }
+    let out: Vec<Chip> = []
+    if app.sibling is .Some(s) {
+        let name = printable(carrel.app.name_or_path(s.path))
+        let more = if s.more == 0 { "" } else { " (+${s.more})" }
+        out.push(does("● $name changed$more", .Do(.SiblingOpen), 4))
+    }
+    if !app.changed.is_empty() { out.push(does("${app.changed.len()} changed", .Do(.ChangeStep(1)), 5)) }
+    let (done, all) = app.task_counts()
+    if all > 0 { out.push(does("$done/$all tasks", .Do(.TaskOpen), 3)) }
+    // Of the rows there are to scroll: the end of a document is 100%.
+    let max = app.layout.max_scroll(app.text_h()).to_u64()
+    let pct = if max == 0 { 100 } else { std.num.min(app.view.scroll_row.to_u64() * 100 / max, 100) }
+    out.push(says("$pct%", 6))
+    if app.minutes_left() is .Some(m) { out.push(says("$m min left", 1)) }
+    // A key nobody sees is a feature nobody has.
+    out.push(does("T theme", .ThemeCycle, 2))
+    out.push(does(if app.has_home { "q home" } else { "q quit" }, .Do(.CloseFile), 7))
+    out
+}
+
+@derive(Eq, Show)
+pub struct StatusRow {
+    /// The `⌂ ‹ ›` at its head are drawn.
+    pub icons: bool,
+    /// The documents behind this one, oldest first, each with `TRAIL_SEP` after
+    /// it. An `ELLIPSIS` may lead.
+    pub trail: Vec<Chip>,
+    /// The document's name, or a note in its place.
+    pub left: str,
+    pub right: Vec<Chip>,
+}
+
+/// The cells the row takes. One is left before the right end.
+pub fn StatusRow.width(r: StatusRow, icons_w: u16) -> u16 {
+    let all: u32 = if r.icons { icons_w.to_u32() } else { 0 }
+    let sep = carrel_core.layout.display_width(TRAIL_SEP).to_u32()
+    for c in r.trail { all += carrel_core.layout.display_width(c.text).to_u32() + sep }
+    all += carrel_core.layout.display_width(r.left).to_u32()
+    if !r.right.is_empty() { all += width(r.right, SEP).to_u32() + 1 }
+    std.num.min(all, 65535).to_u16()
+}
+
+/// The cells of the icons: the house, and the arrows once there is somewhere to
+/// go, each with a blank after it.
+pub fn icons_width(app: carrel.app.App) -> u16 { if app.history.is_empty() && app.future.is_empty() { 2 } else { 6 } }
+
+/// The highest rank that gives way to the last clause of a note: the time left
+/// and `T theme`, which are there all the time.
+pub const NOTE_OUTRANKS: u8 = 2
+
+/// The whole row in `room` cells; `left` is the name or the note.
+///
+/// There is ONE order in which its parts give way, so that a narrower row is
+/// always further along it and nothing that went comes back:
+/// 1. the trail, oldest first, and then the `…` in its place;
+/// 2. while a note is up, the right end's standing parts, `NOTE_OUTRANKS`;
+/// 3. a note's last clauses;
+/// 4. the rest of the right end, the least important first, and its last chip is
+///    shortened before it goes;
+/// 5. the icons;
+/// 6. the name or the note, which is cut.
+pub fn row(app: carrel.app.App, mut words: hyphen.Hyphenators, left: str, room: u16) -> StatusRow {
+    let note = app.note is .Some(_)
+    let behind: Vec<Behind> = if note { [] } else { trail(app) }
+    arrange(left, note, behind, right(app, mut words), icons_width(app), room)
+}
+
+/// `row`, from its parts.
+pub fn arrange(left: str, note: bool, trail: [Behind], move right: Vec<Chip>, icons_w: u16, room: u16) -> StatusRow {
+    let parts: Vec<str> = if note { clauses(left) } else { [left.clone()] }
+    let clause: u64 = 0
+    let keep = trail.len
+    let ellipsis = false
+    let out = StatusRow { icons: true, trail: [], left: "", right: move right }
+    loop {
+        out.left = parts[clause].clone()
+        out.trail = trail_shown(trail, keep, ellipsis)
+        if out.width(icons_w) <= room { return out }
+        let more = clause + 1 < parts.len()
+        if keep > 0 {
+            keep -= 1
+            ellipsis = true
+        } else if ellipsis {
+            ellipsis = false
+        } else if more {
+            let i = weakest(out.right)
+            if i is .Some(at) && out.right[at].rank <= NOTE_OUTRANKS {
+                let _ = try out.right.remove(at)
+            } else {
+                clause += 1
+            }
+        } else if out.right.len() > 1 {
+            let _ = try out.right.remove(weakest(out.right) ?? 0)
+        } else if out.right.len() == 1 {
+            // What the row has left for this chip and the blank before it.
+            let chip = out.right[0].clone()
+            out.right.clear()
+            let spare = carrel.layout.less16(room, out.width(icons_w) + 1)
+            if shortened(chip.text, spare) is .Some(short) {
+                chip.text = short
+                out.right.push(move chip)
+            }
+        } else if out.icons {
+            out.icons = false
+        } else {
+            out.left = shorten(out.left, room)
+            return out
+        }
+    }
+}
+
+/// The first of the lowest rank.
+priv fn weakest(chips: [Chip]) -> Option<u64> {
+    let at: Option<u64> = .None
+    for i in 0..chips.len {
+        if at is .Some(j) && chips[j].rank <= chips[i].rank { continue }
+        at = .Some(i)
+    }
+    at
+}
+
+priv fn trail_shown(trail: [Behind], keep: u64, ellipsis: bool) -> Vec<Chip> {
+    let out: Vec<Chip> = if ellipsis { [says(ELLIPSIS, 0)] } else { [] }
+    for i in trail.len - keep..trail.len { out.push(does(trail[i].label, .Do(.BackTo(trail[i].index)), 0)) }
+    out
+}
+
+/// The ways to shorten a note by whole clauses, the whole of it first: each
+/// ends before a `SEP`, which begins an afterthought. A dash does not: what
+/// follows one belongs to what is before it.
+pub fn clauses(note: str) -> Vec<str> {
+    let out: Vec<str> = [note.clone()]
+    let end = note.len()
+    while (try note[..end].rfind(SEP)) is .Ok(i) {
+        if i > 0 { out.push(note[..i].clone()) }
+        end = i
+    }
+    out
+}
+
+/// `text` in at most `room` cells, with an ellipsis where it was cut.
+///
+/// It is cut after the last word that fits, if that keeps two thirds of what a
+/// cut inside a word would, and inside the word if not. A separator that would
+/// be left hanging goes too.
+pub fn shorten(text: str, room: u16) -> str {
+    if carrel_core.layout.display_width(text) <= room { return text.clone() }
+    if room == 0 { return "" }
+    let budget = room - carrel_core.layout.display_width(ELLIPSIS)
+    let used: u16 = 0
+    let inside: u64 = 0
+    while inside < text.len() {
+        let next = carrel_core.grapheme.next(text, inside)
+        let w = carrel_core.layout.display_width(text[inside..next])
+        if used + w > budget { break }
+        used += w
+        inside = next
+    }
+    let at_word: u64 = 0
+    for i in 0..text.len() {
+        if std.text.byte(text, i) != ' ' { continue }
+        let end = without_tail(text, i)
+        if end > at_word && carrel_core.layout.display_width(text[..end]) <= budget { at_word = end }
+    }
+    let word_w = carrel_core.layout.display_width(text[..at_word]).to_u32()
+    let end = if at_word > 0 && word_w * 3 >= used.to_u32() * 2 { at_word } else { without_tail(text, inside) }
+    "${text[..end]}$ELLIPSIS"
+}
+
+/// `text[..end]` ends here without the blanks and marks at its end.
+priv fn without_tail(text: str, end: u64) -> u64 {
+    let at = end
+    while at > 0 {
+        let from = std.text.floor_char_boundary(text, at - 1)
+        let c = carrel_core.text.scalar_at(text, from).c
+        let mark = c == 0x2014 || c == 0xB7 || c == '-' || c == ':' || c == ';' || c == ','
+        if !mark && !carrel_core.text.is_space(c) { break }
+        at = from
+    }
+    at
+}
+
+/// The head of `text` and an ellipsis, or `None` where that would mean nothing.
+/// Of an address, the head is the part worth reading.
+priv fn shortened(text: str, room: u16) -> Option<str> {
+    if room < 6 { return .None }
+    let end: u64 = 0
+    while end < text.len() {
+        let next = end + carrel_core.text.scalar_at(text, end).len
+        if carrel_core.layout.display_width(text[..next]) + 1 > room { break }
+        end = next
+    }
+    .Some("${text[..end]}$ELLIPSIS")
+}
+
+/// A document on the trail.
+@derive(Eq, Show)
+pub struct Behind {
+    pub label: str,
+    /// Its place in the history.
+    pub index: u32,
+}
+
+/// The documents behind this one, oldest first. Several entries in a row in one
+/// document are one name, which leads to the last of them; those in the document
+/// on the screen are not somewhere else, and are not here.
+pub fn trail(app: carrel.app.App) -> Vec<Behind> {
+    let here = app.location_path()
+    let out: Vec<Behind> = []
+    let last: Option<Vec<u8>> = .None
+    for i in 0..app.history.len() {
+        let path = app.history[i].path.clone()
+        if last == Option.Some(path.clone()) {
+            out[out.len() - 1].index = i.to_u32()
+        } else {
+            let label = app.desk_label(path) ?? carrel.app.name_or_path(path)
+            out.push(Behind { label: label, index: i.to_u32() })
+            last = .Some(move path)
+        }
+    }
+    // Two neighbors differ, so at most one can be this document.
+    if last is .Some(_) && last == here { let _ = try out.pop() }
+    out
+}

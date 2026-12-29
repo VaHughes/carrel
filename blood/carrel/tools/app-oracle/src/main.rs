@@ -3,6 +3,7 @@
 //! `appdump MODE ARCHIVE` prints a hash for each case, `appdump MODE ARCHIVE N`
 //! case N in full. `appdump keys` prints what keys do, and `appdump time FILE`
 //! measures.
+mod app;
 mod keys;
 mod layout;
 mod text;
@@ -48,7 +49,8 @@ fn main() {
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     let data = args.get(2).map(|p| std::fs::read(p).unwrap()).unwrap_or_default();
     if args[1] == "time" {
-        return layout::time(std::str::from_utf8(&data).unwrap());
+        layout::time(std::str::from_utf8(&data).unwrap());
+        return app::time_app(std::str::from_utf8(&data).unwrap());
     }
     if args[1] == "keys" {
         out.write_all(keys::said().as_bytes()).unwrap();
@@ -57,15 +59,25 @@ fn main() {
     let say = match args[1].as_str() {
         "layout" => layout::said,
         "text" => text::said,
+        "app" => app::said,
         m => panic!("no mode {m}"),
     };
     let one: Option<usize> = args.get(3).map(|n| n.parse().unwrap());
-    std::panic::set_hook(Box::new(|_| {}));
+    // What `~` stands for must not be whoever writes the golden tests.
+    // SAFETY: there is one thread.
+    unsafe { std::env::set_var("HOME", "/home/me") };
+    let telling = one.is_some();
+    std::panic::set_hook(Box::new(move |i| if telling { eprintln!("{i}") }));
     for (i, case) in cases(&data).into_iter().enumerate() {
         if one.is_some_and(|n| n != i) { continue }
         let said = std::panic::catch_unwind(|| say(case));
         match (said, one) {
             (Ok(s), Some(_)) => write!(out, "{s}").unwrap(),
+            // For each step of a script, to tell which one.
+            (Ok(s), None) if args[1] == "app" => {
+                let h: Vec<String> = s.split("\n== ").map(|s| format!("{:016x}", hash(s))).collect();
+                writeln!(out, "{}", h.join(",")).unwrap();
+            }
             (Ok(s), None) => writeln!(out, "{:016x}", hash(&s)).unwrap(),
             (Err(_), _) => writeln!(out, "panic").unwrap(),
         }

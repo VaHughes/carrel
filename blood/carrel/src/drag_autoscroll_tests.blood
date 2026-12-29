@@ -1,0 +1,172 @@
+/// A drag held above or below the text scrolls the document. A terminal reports
+/// a drag only when the pointer moves, so a hand held still on the status row
+/// would leave the selection at the last visible row. The loop sends
+/// `DragScroll` on a clock while the pointer is out there, and these drive that
+/// action. From tests/drag_autoscroll.rs.
+namespace carrel.app
+
+/// Forty one-row paragraphs, each with a gap row: far taller than 12 rows.
+priv fn forty(word: str) -> str {
+    let s = ""
+    for i in 0..40u64 { s.push(if i < 10 { "${word}0$i words\n\n" } else { "$word$i words\n\n" }) }
+    s
+}
+priv fn short_window(src: str) -> carrel.fixture.Rig { carrel.fixture.reader(src, 40, 12) }
+
+/// Press on `word`, then drag to `to`: the two calls the loop makes.
+priv fn press_and_drag(mut r: carrel.fixture.Rig, word: str, to: (u16, u16)) needs { carrel_state.Disk } {
+    let (c, w) = carrel.pointer.cell_of(mut r, r.byte_of(word))
+    if r.app.doc_span_at(mut r.words, c, w) is .Some(press) { let _ = r.go(.SelectAnchor(press)) }
+    let span = r.app.doc_drag_at(mut r.words, to.0, to.1)
+    assert span is .Some(_)
+    if span is .Some(s) { let _ = r.go(.SelectDrag(s)) }
+}
+
+priv fn drag_span(mut r: carrel.fixture.Rig, at: (u16, u16)) -> (u32, u32) {
+    let got = r.app.doc_drag_at(mut r.words, at.0, at.1)
+    assert got is .Some(_)
+    got ?? (0, 0)
+}
+
+test "a drag held below scrolls a row a tick and selects to the last row" {
+    provide { carrel_state.RealDisk } {
+        let r = short_window(forty("para"))
+        let below = (5u16, carrel.pointer.status_row(r.app))
+        // The status row is one row out.
+        assert r.app.drag_edge(below.1) == 1
+        press_and_drag(mut r, "para00", below)
+        let before = r.app.view.scroll_row
+        // para08 starts off screen.
+        let eighth = r.byte_of("para08")
+        for row in 0..r.app.rows {
+            for col in 0..r.app.cols {
+                if r.app.doc_span_at(mut r.words, col, row) is .Some(s) { assert s.0 != eighth }
+            }
+        }
+        for _ in 0..11u64 { assert r.act(.DragScroll(below)) is .Redraw }
+        assert r.app.view.scroll_row == before + 11
+        // To the end of the last visible row.
+        let end = drag_span(mut r, below).1
+        assert r.app.selection == .Some(carrel_core.Span { start: r.byte_of("para00"), end: end })
+        let _ = r.go(.SelectRelease)
+        let copied = carrel.pointer.copied(mut r) ?? ""
+        assert copied.starts_with("para00")
+        // Text that was off screen at the press.
+        assert copied.contains("para08")
+    }
+}
+
+test "a drag held above scrolls up and selects from the first row" {
+    provide { carrel_state.RealDisk } {
+        let r = short_window(forty("para"))
+        let _ = r.act(.ScrollTo(30))
+        let above = (5u16, 0u16)
+        // Row 0 is the top margin, one row out.
+        assert r.app.drag_edge(0) == -1
+        let at = r.byte_of("para18")
+        // On screen, below the top.
+        assert carrel.pointer.cell_of(mut r, at).1 > r.app.text_y()
+        press_and_drag(mut r, "para18", above)
+        for _ in 0..5u64 { let _ = r.act(.DragScroll(above)) }
+        assert r.app.view.scroll_row == 25
+        let start = drag_span(mut r, above).0
+        assert r.app.selection is .Some(s) && s.start == start
+        // It reached text above the press.
+        assert start < r.byte_of("para15")
+    }
+}
+
+test "further out scrolls faster" {
+    provide { carrel_state.RealDisk } {
+        let r = short_window(forty("para"))
+        // The footer, below the status row.
+        let far = (5u16, carrel.pointer.status_row(r.app) + 1)
+        assert far.1 < r.app.rows
+        assert r.app.drag_edge(far.1) == 2
+        press_and_drag(mut r, "para00", far)
+        let _ = r.act(.DragScroll(far))
+        assert r.app.view.scroll_row == 2
+    }
+}
+
+test "a tick inside the text or after release does nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = short_window(forty("para"))
+        let below = (5u16, carrel.pointer.status_row(r.app))
+        press_and_drag(mut r, "para00", below)
+        let inside = (5u16, r.app.text_y() + 2)
+        assert r.app.drag_edge(inside.1) == 0
+        assert r.act(.DragScroll(inside)) is .Idle
+        assert r.app.view.scroll_row == 0
+        let _ = r.go(.SelectRelease)
+        let kept = r.app.selection
+        assert r.act(.DragScroll(below)) is .Idle
+        assert r.app.view.scroll_row == 0
+        // And the copied selection stands.
+        assert r.app.selection == kept
+    }
+}
+
+test "esc mid drag stops it" {
+    provide { carrel_state.RealDisk } {
+        let r = short_window(forty("para"))
+        let below = (5u16, carrel.pointer.status_row(r.app))
+        press_and_drag(mut r, "para00", below)
+        let _ = r.go(.Dismiss)
+        assert r.act(.DragScroll(below)) is .Idle
+        assert r.app.view.scroll_row == 0
+    }
+}
+
+test "a pane opened mid drag stops it" {
+    provide { carrel_state.RealDisk } {
+        let r = short_window(forty("para"))
+        let below = (5u16, carrel.pointer.status_row(r.app))
+        press_and_drag(mut r, "para00", below)
+        let _ = r.go(.HelpToggle)
+        assert r.app.help is .Some(_)
+        assert r.act(.DragScroll(below)) is .Idle
+        assert r.app.view.scroll_row == 0
+    }
+}
+
+test "it stops at the end of the document" {
+    provide { carrel_state.RealDisk } {
+        let r = short_window(forty("para"))
+        let max = r.app.layout.max_scroll(r.app.text_h())
+        let _ = r.act(.ScrollTo(max))
+        assert r.app.view.scroll_row == max
+        let below = (5u16, carrel.pointer.status_row(r.app))
+        press_and_drag(mut r, "para38", below)
+        let kept = r.app.selection
+        assert r.act(.DragScroll(below)) is .Idle
+        assert r.app.view.scroll_row == max
+        assert r.app.selection == kept
+    }
+}
+
+test "it stops at the top of the document" {
+    provide { carrel_state.RealDisk } {
+        let r = short_window(forty("para"))
+        press_and_drag(mut r, "para03", (5, 0))
+        assert r.act(.DragScroll((5, 0))) is .Idle
+        assert r.app.view.scroll_row == 0
+    }
+}
+
+test "autoscroll never changes folds" {
+    provide { carrel_state.RealDisk } {
+        // A folded section below the screen stays folded as the drag scrolls
+        // past it: a scroll is no jump, so nothing unfolds its way there.
+        let r = short_window("# Top\n\n${forty("para")}# Folded\n\nhidden words\n\n# After\n\n${forty("late")}")
+        let _ = r.go(.FoldAt(r.byte_of("Folded")))
+        assert r.app.folded.len() == 1
+        let kept = r.app.fold_keys()
+        let below = (5u16, carrel.pointer.status_row(r.app))
+        press_and_drag(mut r, "para00", below)
+        for _ in 0..120u64 { let _ = r.act(.DragScroll(below)) }
+        assert r.app.folded.len() == 1 && r.app.fold_keys() == kept
+        // It did scroll past the fold.
+        assert r.app.view.scroll_row > 80
+    }
+}

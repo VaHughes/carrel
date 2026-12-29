@@ -1,0 +1,333 @@
+/// Links: following them, listing them, and counting them.
+namespace carrel.app
+
+test "following a fragment link jumps to its heading and back returns" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("[go](#target-section)\n\n# Filler\n\npara\n\npara\n\npara\n\n# Target Section\n\nthe destination\n", 40, 6)
+        r.app.file = .Some(bytes_of("/tmp/t.md"))
+        let _ = r.go(.LinkStep(1))
+        assert r.app.selected_link is .Some(_)
+        let _ = r.go(.LinkFollow)
+        let at = r.app.doc.fragment_target("target-section")
+        assert at is .Some(_)
+        // The heading's row is the top of the view.
+        assert r.app.view.scroll_row == r.app.layout.row_start(block_with(r.app, at ?? 0))
+        assert r.app.view.scroll_row > 0
+        let _ = r.go(.Back)
+        assert r.app.view.scroll_row == 0
+    }
+}
+
+test "an unknown fragment says so instead of jumping" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("[go](#nowhere)\n\nbody\n", 40, 6)
+        r.app.file = .Some(bytes_of("/tmp/t.md"))
+        let _ = r.go(.LinkStep(1))
+        let _ = r.go(.LinkFollow)
+        assert r.app.view.scroll_row == 0
+        assert (r.app.note.clone() ?? "").contains("nowhere")
+    }
+}
+
+/// `here.md` in `d`, opened from the list, and its first link followed.
+priv fn followed_first(d: [u8], src: str, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let here = carrel.temp.at(d, "here.md")
+    write_doc(here, src)?
+    let r = listing_one(d, here, 40, rows)
+    let _ = r.go(.HomeOpen)
+    let _ = r.go(.LinkStep(1))
+    let _ = r.go(.LinkFollow)
+    r
+}
+
+test "following a wikilink opens the sibling note" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write_doc(carrel.temp.at(d, "Reflow Layer.md"), "# reflow\n\ncontent\n")?
+            let r = followed_first(d, "see [[Reflow Layer]] for details\n", 10)?
+            assert r.app.path == "Reflow Layer.md"
+            assert r.app.doc.text.contains("content")
+            // History is for wikilinks too.
+            let _ = r.go(.Back)
+            assert r.app.path == "here.md"
+        }?
+    }
+}
+
+test "an unresolved wikilink notes and stays put" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = followed_first(d, "see [[No Such Note]]\n", 10)?
+            assert r.app.path == "here.md"
+            assert r.app.note == Option.Some("no document named 'No Such Note' in this folder")
+        }?
+    }
+}
+
+test "a wikilink fragment jumps after opening" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write_doc(carrel.temp.at(d, "Note.md"), "# Filler\n\npara\n\npara\n\npara\n\n# Target Section\n\ndest\n")?
+            let r = followed_first(d, "see [[Note#Target Section]]\n", 6)?
+            assert r.app.path == "Note.md"
+            let at = r.app.doc.fragment_target("target-section")
+            assert at is .Some(_)
+            assert r.app.view.scroll_row == r.app.layout.row_start(block_with(r.app, at ?? 0))
+        }?
+    }
+}
+
+/// `forward_rows` as it was first written: each link compared with every row
+/// before it, its label found by a walk of the document, a missing wikilink
+/// resolved with a listing of its own. Slow, and plainly the rule.
+priv fn forward_rows_one_link_at_a_time(app: App) -> Vec<ForwardRow> needs { carrel_state.Disk } {
+    let dir = app.doc_dir()
+    let rows: Vec<ForwardRow> = []
+    for i in 0..app.doc.links.len() {
+        let id = carrel_core.LinkId { raw: i.to_u32() }
+        let dest = app.doc.links[i].dest.clone()
+        if dest.starts_with("#") { continue }
+        let target: Option<Vec<u8>> = .None
+        if app.doc.is_wikilink(id) {
+            target = app.wiki.get_cloned(id)
+            if target is .None { target = carrel_state.wiki.resolve(dest, dir, app.known_files()) }
+        } else if !carrel_state.links.has_scheme(dest) {
+            let end: u64 = 0
+            while end < dest.len() && dest.byte(end) != '#' && dest.byte(end) != '?' { end += 1 }
+            if end > 0 { target = .Some(carrel_state.links.resolve_local(dir, dest[..end])) }
+        }
+        let seen = false
+        for r in rows { if r.dest == dest && r.target == target { seen = true } }
+        if seen { continue }
+        // The link's first words are its label, when they are not the
+        // destination itself.
+        let label: Option<str> = .None
+        let found = false
+        for n in app.doc.nodes {
+            for inl in n.inlines {
+                if found || inl.link != Option.Some(id) { continue }
+                found = true
+                let words = app.doc.text[inl.doc.start.to_u64()..inl.doc.end.to_u64()].clone()
+                if !words.is_empty() && words != dest { label = .Some(words) }
+            }
+        }
+        rows.push(ForwardRow { dest: dest, label: label, target: target })
+    }
+    rows
+}
+
+/// The ways a document writes a link, to what is beside it and to what is not.
+priv fn link_forms() -> Vec<str> {
+    [
+        "[one](one.md)", "[again](one.md)", "[one](one.md#part)", "[](one.md)", "[one.md](one.md)", "[two](sub/two.md)",
+        "[gone](gone.md)", "[up](../up.md)", "[spaced](has%20space.md)", "[site](https://example.com/a)",
+        "[site](https://example.com/b)", "[top](#top)", "[[one]]", "[[One]]", "[[one|the first]]", "[[one#part]]",
+        "[[missing]]", "[[missing|named]]", "[[#top]]", "[[far]]", "[ref][r1]", "[other ref][r2]",
+        "<https://example.com/auto>", "![pic](pic.png)", "**[bold *nested*](one.md)**",
+        // The same destination written both ways resolves by two rules.
+        "[plain](one)", "[plain](missing)", "[[https://example.com/a]]",
+    ]
+}
+
+/// Some of what the links above name.
+priv fn make_linked_folder(d: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(carrel.temp.at(d, "sub"))?
+    for name in ["one.md", "has space.md", "sub/two.md"] { write_doc(carrel.temp.at(d, std.bytes.of_str(name)), "x")? }
+}
+
+/// A document of the picked links, opened as a file of `d`, which
+/// `make_linked_folder` has filled.
+priv fn linked_reader(d: [u8], picks: [u64], with_index: bool) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let forms = link_forms()
+    let src = "# Top\n\n"
+    for i in 0..picks.len {
+        src.push(forms[picks[i]])
+        src.push(if i % 3 == 0 { "\n\n" } else { " and " })
+    }
+    src.push("\n\n[r1]: one.md\n[r2]: https://example.com/ref\n")
+    let r = carrel.fixture.named("doc.md", src, 60, 20)
+    r.app.file = .Some(carrel.temp.at(d, "doc.md"))
+    if with_index {
+        let far = carrel_state.scan.Entry { path: carrel.temp.at(d, "deep/Far.md"), mtime: carrel_state.scan.EPOCH }
+        r.app.home = carrel.home.Home.new(d, [far])
+        r.app.has_home = true
+    }
+    r.app.index_links()
+    r
+}
+
+/// The rows of the pane are the same found in one pass or link by link: the same
+/// rows, order, labels and targets.
+test "the forward rows are the same found in one pass or link by link" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            make_linked_folder(d)?
+            let dice = Dice { state: 9923 }
+            let most: u64 = 0
+            for _ in 0..200 {
+                let picks: Vec<u64> = []
+                for _ in 0..roll(mut dice, 40) { picks.push(roll(mut dice, link_forms().len())) }
+                let r = linked_reader(d, picks, roll(mut dice, 2) == 0)
+                let rows = forward_rows(r.app)
+                assert rows == forward_rows_one_link_at_a_time(r.app)
+                most = std.num.max(most, rows.len())
+            }
+            assert most > 10
+        }?
+    }
+}
+
+priv fn links_line(app: App) -> str needs { carrel_state.Disk } {
+    for row in app.info_rows() { if row.label == "links" { return row.value.clone() } }
+    ""
+}
+
+/// The count of local links resolves every one, and the card is painted every
+/// frame it is up: in a folder of thousands of notes, a page of missing
+/// wikilinks froze the reader for as long as it was open. A file that appears
+/// while the card is up is counted the next time it opens, which is how this can
+/// tell that painting did not look.
+test "the info card counts local links when it opens not per frame" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            make_linked_folder(d)?
+            // `one.md`, `sub/two.md` and `[[one]]`; `[[missing]]` is not there.
+            let r = linked_reader(d, [0, 5, 12, 16], false)
+            let _ = r.go(.InfoToggle)
+            assert links_line(r.app) == "3 local · 0 external · 1 unresolved"
+            write_doc(carrel.temp.at(d, "missing.md"), "x")?
+            assert links_line(r.app) == "3 local · 0 external · 1 unresolved"
+            let _ = r.go(.InfoToggle)
+            let _ = r.go(.InfoToggle)
+            // Opened again, it looks again.
+            assert links_line(r.app) == "4 local · 0 external"
+        }?
+    }
+}
+
+/// One row, one link. The card counted every `://` destination, repeats and all,
+/// and nothing for a `mailto:` or a wikilink with no note, so that the two
+/// disagreed about one document.
+test "the info card and the links pane count the same links" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write_doc(carrel.temp.at(d, "one.md"), "x")?
+            let r = carrel.fixture.reader("[a](https://e.com/x) [again](https://e.com/x) <https://e.com/y> [m](mailto:a@e.com) [one](one.md) [one too](one.md#top) [gone](gone.md) [[one]] [[nowhere]] [here](#here)\n", 80, 24)
+            r.app.file = .Some(carrel.temp.at(d, "t.md"))
+            r.app.resolve_wikilinks()
+            let _ = r.go(.ForwardToggle)
+            let rows = if r.app.forward is .Some(f) { f.rows.len() } else { 0 }
+            let _ = r.go(.ForwardToggle)
+            let _ = r.go(.InfoToggle)
+            // `https` x (once) and y, and the `mailto`; `one.md`, `one.md#top`,
+            // `gone.md` and `[[one]]` can be opened, or at least looked for
+            // beside the document; `[[nowhere]]` names no file at all.
+            assert links_line(r.app) == "4 local · 3 external · 1 unresolved"
+            assert rows == 8
+        }?
+    }
+}
+
+/// A wikilink that leads out of the library is not looked for, and so is not
+/// known to be dead, any more than a markdown link out of it is. It is followed
+/// as that one is: asked about first, then opened. In a library that holds it,
+/// it resolves.
+test "a wikilink out of the library asks before it is opened" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let vault = carrel.temp.at(d, "vault")
+            carrel_state.make_dirs(vault)?
+            carrel_state.make_dirs(carrel.temp.at(d, "outside"))?
+            write_doc(carrel.temp.at(d, "outside/secret.md"), "# Secret\n")?
+            write_doc(carrel.temp.at(vault, "in.md"), "x\n")?
+            let file = carrel.temp.at(vault, "links.md")
+            write_doc(file, "[[../outside/secret]] [[/etc/hostname]] [[in]] [[gone]]\n")?
+            let secret = carrel_core.LinkId { raw: 0 }
+            let whole = carrel_core.LinkId { raw: 1 }
+
+            let r = empty_listing(vault, 80, 24)
+            r.app.open_path(mut r.words, file)?
+            assert r.app.wiki.len() == 1 && r.app.wiki.contains(carrel_core.LinkId { raw: 2 })
+            assert !r.app.dead_links.contains(secret) && !r.app.dead_links.contains(whole)
+            // A missing note inside is dead.
+            assert r.app.dead_links.contains(carrel_core.LinkId { raw: 3 })
+            let _ = r.go(.ForwardToggle)
+            let found: Vec<bool> = []
+            if r.app.forward is .Some(f) { for row in f.rows { found.push(row.target is .Some(_)) } }
+            // The pane does not look either.
+            assert found == [false, false, true, false]
+            let _ = r.go(.ForwardToggle)
+
+            // The first time asks, naming where it leads; the second opens.
+            let _ = r.go(.LinkOpen(0))
+            let note = r.app.note.clone() ?? ""
+            assert note.contains("outside this folder")
+            assert note.contains("secret.md")
+            assert r.app.path.ends_with("links.md")
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.path.ends_with("secret.md")
+            let _ = r.go(.Back)
+            // One that is not there asks first all the same: "no such file" at
+            // once would say what exists outside the folder.
+            let _ = r.go(.LinkOpen(1))
+            assert (r.app.note.clone() ?? "").contains("outside this folder")
+            let _ = r.go(.LinkOpen(1))
+            assert (r.app.note.clone() ?? "").contains("cannot open")
+
+            let r2 = empty_listing(d, 80, 24)
+            r2.app.open_path(mut r2.words, file)?
+            // Inside this library it is a note; an absolute path never is.
+            assert r2.app.wiki.contains(secret)
+            assert !r2.app.wiki.contains(whole)
+        }?
+    }
+}
+
+/// The card and the pane compared every link with every row before it and walked
+/// the document for each label, and the card did so twice a frame: minutes for
+/// this many links.
+test "a page of distinct links does not square them" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let src = ""
+            for i in 0..20_000 { src.push("[l$i](dir/file$i.md) and [[page$i]] text\n") }
+            let r = carrel.fixture.named("doc.md", src, 60, 20)
+            r.app.file = .Some(carrel.temp.at(d, "doc.md"))
+            r.app.index_links()
+            let from = std.sys.Clock.now()
+            let _ = r.go(.InfoToggle)
+            for _ in 0..10 { let _ = r.app.info_lines() }
+            let _ = r.go(.InfoToggle)
+            let _ = r.go(.ForwardToggle)
+            let took = std.sys.Clock.now() - from
+            assert r.app.forward is .Some(f) && f.rows.len() == 40_000
+            assert took < 10_000_000_000
+        }?
+    }
+}
+
+/// Six thousand wikilinks that are no exact names, in the wrong case or missing,
+/// in a folder of six thousand notes. A listing for each link, and again for the
+/// card and for the pane, took over a minute.
+test "an index note in a big folder lists it once" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for i in 0..6000 {
+                carrel_state.close(carrel_state.open(carrel.temp.at(d, std.bytes.of_str("note$i.md")), std.os.O_WRONLY | std.os.O_CREAT, 0o644)?)
+            }
+            let src = ""
+            for i in 0..3000 { src.push("- [[Note$i]] and [[gone$i]]\n") }
+            let r = carrel.fixture.named("moc.md", src, 60, 20)
+            r.app.file = .Some(carrel.temp.at(d, "moc.md"))
+            let from = std.sys.Clock.now()
+            r.app.index_links()
+            let _ = r.go(.InfoToggle)
+            let _ = r.go(.InfoToggle)
+            let _ = r.go(.ForwardToggle)
+            let took = std.sys.Clock.now() - from
+            // Every name in the wrong case was found.
+            assert r.app.wiki.len() == 3000
+            assert took < 5_000_000_000
+        }?
+    }
+}

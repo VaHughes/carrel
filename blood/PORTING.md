@@ -249,6 +249,27 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - A closure kept in a `let` or a `fn(T) -> R` parameter captures nothing. Write
   the parameter `f: T -> R` to accept one that does.
 - `==` on an enum needs `@derive(Eq)`; matching needs nothing.
+- `.clone()` of a `view str` is a view still; `.to_owned()` owns its bytes.
+- An `Option`'s payload cannot be changed in place: `std.Option.take(mut x)`,
+  change it, and put it back.
+- A function type forwards `fails E`. It cannot name a failure or `needs`.
+- A tuple is no default for a field: call a function that returns it.
+- `if (try f()) is .Ok(x)` needs its parentheses, and there is no `if let`.
+- A closure whose parameter the callee moves is written `{ move x => .. }`.
+- `priv fn T.method` is seen in its file only; a bare `fn` in its namespace.
+- `x ?? y` on a field borrows it: clone first.
+- std cannot change the working folder of the program itself, only of one that
+  it starts.
+- `provide` refuses a layer that a bundle beside it brings already.
+- `priv` names a file only for methods. A `priv fn`, `const` or `struct` still
+  collides with one of its name in another file of the namespace.
+- `std.bytes.of_str` gives a `Vec<u8>`, not a view.
+- A character literal is not a `std.text.Char` inside an action: write
+  `.Char(std.text.Char('a'))`. One from `s.chars()` is.
+- `app.note ?? ""` cannot be returned as a `str`: write out the two arms.
+- A temporary folder has random letters in its name. A test that types letters
+  where whole paths are searched must type one that no such name holds, as `é`.
+- `Show` prints `Pane.Notes` where Rust's `Debug` prints `Notes`.
 - `std.text.fmt_f64_fixed_ties_even(x, n)` prints as Rust's `{:.n}`.
 
 ## Shared state (`state/`)
@@ -435,9 +456,34 @@ things and lends them down, and nothing below it keeps a view of another's.
   flat enum and two conversions of 110 arms; here the types say the same.
 - `layout.Row` is the core's row with `kind`, which can also be `Decoration`.
 - Seams. A pure file that wants a piece of `App` takes that piece: `setting_lines`
-  takes a label and a value, not a `SettingsRow`. Where that will not do, the
-  type stands in `home_seam.blood` or `app_seam.blood`, which `home.blood` and
-  `app.blood` take over and delete.
+  takes a label and a value, not a `SettingsRow`.
+- `App` is one type in many files: `app.blood` (the type, the constructors),
+  `app_open`, `app_reload`, `app_geometry`, `app_read`, `app_folds`,
+  `app_links`, `app_marks`, `app_panes`, `app_copy`, `app_input`, and `update`
+  in `app_update` (overlays and settings), `app_reader` and `app_home`.
+- `carrel.app.update(mut app, mut words, action) -> Outcome` is all a loop calls
+  to act, and `carrel.dispatch.key_action(mut keys, app, mut words, press)` says
+  what a key means. Both loops call that one dispatcher.
+- What each kind of loop work reads and sets in `App`. After setting anything
+  that has a height, call `App.relayout`.
+
+  | Work | When | Sets |
+  |---|---|---|
+  | start | once | `library_root` (`direct_open_root`), `config_dir`, `state_dir`, `cache_dir`, `launch_dir`, `cwd`, `user_home`, `font_px`, `image_kind`, `theme_name`, and the settings from the config |
+  | outboxes | after each action | takes `clipboard`, `theme_cycle`, `goto_home` |
+  | scan | `home.scanning`; when `home.root` moves; every 2 s | `Home.push_many`, `finish_scan`, `begin_rescan`, `abort_scan` |
+  | grep, backlinks | `home.query`; `backlinks` | `home.hits`; `backlinks.rows` |
+  | tags | `tags` is `.Wanted` | `tags` to `.Ready`, then sends `HomeOpenTags` |
+  | reload | the file's time moves | `App.reload`; a watcher sets `sibling` by `newest_sibling` |
+  | pipe | text arrives | `piped`, then `reload_from`; `streaming`, `pipe_stop`, `announce_pipe_stop` |
+  | images | `carrel.images.sync_key` moves | `image_dims`, `image_errors`, from `plan` or `plan_consented` |
+  | diagrams | `parses` moves | `diagram_art`, `diagram_refused`, from `carrel.diagrams.plan` |
+  | clock | `auto_read`; a drag at an edge (`drag_edge`) | sends `AutoTick`, `DragScroll` |
+
+- Decoding, protocols and threads of images are `blood/images`; `App` knows an
+  image by its size in pixels (`image_dims`) or by why there is none.
+- `App.home` is always there and means nothing unless `has_home`: behind a
+  document it waits as it was left, where the Rust has `home_stash`.
 
 - The program is `program/`, one `main` that calls `carrel.command.run(args)`. It
   can move into `carrel` once the reader calls everything there (see
@@ -452,19 +498,23 @@ things and lends them down, and nothing below it keeps a view of another's.
   `tools/gen_pages.py`, and `--check` says whether it is current;
   `src/quoted_table.blood` comes from `tools/gen_quoted.rs`.
 - `tools/app-oracle/run.sh WORK` compares layouts, keys, printed text and the two
-  programs with the Rust. `against.sh WORK` runs the Rust's own tests of its
-  program (`stdin.rs`, `command_line.rs`, `input_edges.rs`, `terminal_output.rs`,
-  `pty.rs`) on the Blood one: 35 of 83 pass, and the other 48 open the full
-  screen.
-- `tests/places.rs` needs `Place::of`, and so waits for `carrel_state` and not
-  for `App`.
+  programs with the Rust, and plays scripts of keys and clicks to both `App`s.
+  `compare_app.py WORK FILE.arc N` cuts script N down to what still differs.
+- `against.sh WORK` runs the Rust's own tests of its program (`stdin.rs`,
+  `command_line.rs`, `input_edges.rs`, `terminal_output.rs`, `pty.rs`) on the
+  Blood one: 35 of 83 pass, and the other 48 open the full screen.
+- On 1 MB of mixed Markdown (`appdump time FILE`, `blood-dump time FILE`) a
+  resize takes 8 ms to the Rust's 6, a fold 9 to 7, a reload 30 to 30, a letter
+  of a search 0.3 to 0.4, and a move under a microsecond on both.
+- A golden script is one that says the same from two folders with different
+  names, since the picker looks for letters in the whole path.
 
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
 - Nothing checks the list of pure files yet: `check-discipline.sh` reads only
   the Rust.
-- `theme_switching.rs`: its three looks at a drawn frame need `App` and
-  `render`. The rest is ported. `tests/math.rs` needs `App` as well.
+- `theme_switching.rs`: its three looks at a drawn frame need `render`. The rest is
+  ported.
 
 ## Pictures in the terminal (`images/`)
 
@@ -527,6 +577,27 @@ place changes. There is no resize worker, for the Rust has none.
 
 `images/tools/oracle/run.sh WORK [CORPUS...]` compares all of it with the Rust, and
 `golden.py WORK` rewrites `golden_tests.blood`.
+
+### Tests that wait
+
+A test ported but for one part says so in its name: "(what is drawn waits)",
+"(the worker waits)", "(the decoder waits)", "(the pipe's loop waits)". Search for
+`waits)`. These wait whole:
+
+| Rust tests | How many | For |
+|---|---|---|
+| `outline.rs`, `status_row.rs`, `card_legend.rs`, `wide_cells.rs` | all: 6, 4, 5, 1 | a frame |
+| `measure.rs` | 22 of 43 | a frame and its targets |
+| `small_terminals.rs` | 13 of 21 | a frame |
+| `metadata.rs` | 9 of 11 | a frame |
+| `home_list.rs`, `help_sheet.rs` | 3 of 26, 3 of 7 | a frame |
+| `home.rs`, `navigation.rs`, `copying.rs`, `table_scroll.rs`, `outside_images.rs`, `margin_marks.rs` | 2 each | a frame |
+| `marginalia.rs`, `tags.rs`, `footnotes.rs`, `hyphenation.rs`, `lightbox.rs` | 1 each | a frame |
+| `command_line.rs` | 7 of 13 | five a terminal, one a limit on memory, one reads the man page |
+| `pty.rs` | all 52 | a terminal and the loops |
+| `main.rs`: pointer, wheel and clicks | 16 | the pointer's dispatcher |
+| `main.rs`: pipe, pace, diagrams, reloader, images, `came_home` | 16 | the loops |
+| `main.rs`: hyperlinks | 2 | a frame |
 
 ## The grammar engine (`grammars/`)
 
@@ -674,15 +745,18 @@ counts the pixels that differ: run it after a change to anything seen.
 | `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
 | `carrel/layout.rs` | `carrel/src/layout{,_tables,_ui}.blood` | done, all tests |
 | `carrel/view.rs`, `action.rs` | `carrel/src/{view,action}.blood` | done, all tests |
-| `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests; those of `main.rs`'s `key_action` press the same tables with `App` in each state, and wait for it |
+| `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests |
+| `carrel/home.rs`, `app.rs` | `carrel/src/{home,app}*.blood` | done, all 270 tests |
+| `carrel/{annotation_state,breadcrumb,footer,menu,peek,status}.rs` | the same names | done, all tests |
+| `carrel/main.rs`: `key_action`, `pane_key` | `carrel/src/dispatch.blood` | done, with the 28 tests of `main.rs` that press through it |
 | `carrel/plain.rs`, `ansi.rs`, `cli.rs`, `stream.rs` | `carrel/src/{plain,ansi,cli,stream}.blood` | done, all tests |
 | `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported |
-| `carrel/images.rs`, `Images` in `main.rs` | `images/src/{plan,pictures}.blood` | done but for `sync_key`, `plan`, `plan_consented` and their tests `moving_the_file_list_up_replans…` and `narrowing_the_root_refuses…`, which want `App`; so do `tests/outside_images.rs`, `tests/lightbox.rs` and those of `Images` in `main.rs` |
+| `carrel/main.rs`: the loops, the pointer, the reloader | | to do, with 34 tests; see "Tests that wait" |
+| `carrel/images.rs`, `Images` in `main.rs` | `images/src/{plan,pictures}.blood`, `carrel/src/images.blood` | done but for the tests of `Images` in `main.rs`; `sync_key`, `plan` and `plan_consented` are in `carrel` |
 | `image` 0.25.10 (PNG, JPEG, GIF, WebP), `ratatui-image` 11.0.6 | `images/` | done; see "Pictures in the terminal" |
-| `carrel/main.rs`: the loops, `key_action`, the reloader | | to do, with their 62 tests |
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
-| `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood` | the limits and their tests done; `plan`, the worker, the time budget and what one document may ask for wait for the reader |
+| `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood`, `carrel/src/diagrams.blood` | done but for the worker, which is the loop's |
 | `carrel-gtk` | `gtk/`, `carrel_gtk/` | done, all tests, and looked at beside the Rust; see "The desktop reader" |
 | packaging, CI | | to do |
 

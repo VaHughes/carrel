@@ -1,0 +1,672 @@
+/// What a review of the features for reading beside an agent found in moving
+/// between documents and in what is kept for each. Every test is what failed
+/// before its fix. From tests/review_nav.rs.
+namespace carrel.app
+
+priv fn nav_file(dir: [u8], name: str, src: str) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.steps.write(dir, name, src)?
+    let r = carrel.steps.told(dir, name, src, 80, 24)
+    r.app.on_resize(mut r.words, 80, 24)
+    r.app.index_links()
+    r
+}
+
+priv fn nav_long(sections: u64) -> str {
+    let s = ""
+    for i in 0..sections { s.push("## Section $i\n\nparagraph $i alpha beta gamma\n\n") }
+    s
+}
+
+priv fn nav_tags_ready(mut r: carrel.fixture.Rig, dir: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.steps.write(dir, "t.md", "---\ntags: [x]\n---\n# T\n")?
+    let one = carrel_state.tags.Tagged {
+        path: carrel.steps.at(dir, "t.md"),
+        mtime: carrel_state.scan.EPOCH,
+        tags: ["x"],
+        title: .None,
+    }
+    r.app.tags = .Ready { index: carrel_state.tags.Index { tagged: [one], read: 1, capped: false } }
+    let _ = r.go(.HomeOpenTags)
+}
+
+/// A pipe that is still arriving, as the loop feeds it.
+priv fn nav_streaming(dir: [u8]) -> carrel.fixture.Rig {
+    let r = carrel.fixture.named("(stdin — streaming…)", "", 80, 24)
+    r.app.streaming = true
+    r.app.piped = .Some("")
+    r.app.library_root = .Some(dir.to_vec())
+    r.app.on_resize(mut r.words, 80, 24)
+    r
+}
+
+priv fn nav_feed(mut r: carrel.fixture.Rig, chunk: str) needs { carrel_state.Disk } {
+    let all = std.Option.take(mut r.app.piped) ?? ""
+    all.push(chunk)
+    r.app.piped = .Some(all.clone())
+    if r.app.showing_pipe() { r.app.reload_from(mut r.words, all) }
+}
+
+/// The folded nodes, as they read.
+priv fn nav_folded(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in app.doc.nodes { if app.folded.contains(n.id) { out.push(carrel_core.text.cut(app.doc.text, n.doc).to_owned()) } }
+    out
+}
+
+/// `#` opens the tags page from inside a pipe, and the pipe may still be
+/// arriving. Its next chunk used to be parsed over the tags page, which put the
+/// pipe's text under the label "tags". The fold IDs of that parse were then
+/// kept for the page, so coming Forward to it indexed a four-node document with
+/// node fifty-two and the reader died.
+test "a chunk arriving behind the tags page waits for the reader to come back" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = nav_streaming(d)
+            nav_feed(mut r, nav_long(30))
+            nav_tags_ready(mut r, d)?
+            assert r.app.path == "tags"
+            let page = r.app.doc.text.clone()
+
+            nav_feed(mut r, "\n## Late\n\nmore from the pipe\n")
+            // The page is what the reader is looking at.
+            assert r.app.doc.text == page
+
+            let _ = r.go(.FoldAll)
+            let _ = r.go(.Back)
+            // And the pipe has everything that arrived meanwhile.
+            assert r.app.doc.text.contains("more from the pipe")
+            let _ = r.go(.Forward)
+            assert r.app.doc.text == page
+        }?
+    }
+}
+
+test "the welcome page is not the desk it was opened from" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = nav_file(d, "a.md", "# A\n\nhello\n")?
+            nav_tags_ready(mut r, d)?
+            // Both the tags and the guide are pages that are kept.
+            assert r.app.on_desk is .Some(_)
+            let tags = r.app.on_desk
+            let _ = r.go(.WelcomeOpen)
+            assert r.app.on_desk is .Some(_)
+            assert r.app.on_desk != tags
+            assert r.app.desks[r.app.on_desk ?? 0].label == "how carrel works"
+        }?
+    }
+}
+
+test "a pipe's notes survive a trip through a generated page" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let src = "# Piped\n\nsome text to annotate\n"
+            let r = carrel.fixture.named("(stdin)", src, 80, 24)
+            r.app.piped = .Some(src)
+            r.app.library_root = .Some(d.clone())
+            r.app.on_resize(mut r.words, 80, 24)
+            let note = carrel_state.marginalia.Annotation.new(r.app.doc.text, carrel_core.Span { start: 6, end: 10 }, "mine")
+            assert note is .Some(_)
+            if note is .Some(n) { r.app.notes.entries.push(n.clone()) }
+
+            nav_tags_ready(mut r, d)?
+            assert r.app.path == "tags"
+            // On through the page to a document, so the pipe is two steps behind.
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.path == "t.md"
+            let _ = r.go(.Back)
+            let _ = r.go(.Back)
+            assert r.app.path == "(stdin)"
+            assert r.app.notes.entries.len() == 1
+        }?
+    }
+}
+
+/// `%` and a click on the outline in the margin pushed the file's path, which in
+/// a pipe is empty, so Back said that it could not go back to nothing.
+test "a jump inside a pipe can be gone back from" {
+    provide { carrel_state.RealDisk } {
+        let src = "Text with a note[^1].\n\n${nav_long(40)}\n[^1]: the note\n"
+        let r = carrel.fixture.named("(stdin)", src, 80, 24)
+        r.app.piped = .Some(src.clone())
+        r.app.on_resize(mut r.words, 80, 24)
+        let _ = r.go(.FootnoteJump)
+        assert r.app.view.anchor != 0
+        for s in r.app.history { assert !s.path.is_empty() }
+        let _ = r.go(.Back)
+        assert r.app.view.anchor == 0
+    }
+}
+
+test "a generated page does not show the last file's bookmarks" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let r = nav_file(d, "a.md", nav_long(60))?
+            r.app.state_dir = .Some(state.clone())
+            carrel_state.state.save_marks_in(state, carrel.steps.at(d, "a.md"), [.Legacy(2000), .Legacy(2300)])?
+            nav_tags_ready(mut r, d)?
+            assert r.app.marks.is_empty()
+        }?
+    }
+}
+
+/// What the links that lead nowhere point at, sorted.
+priv fn nav_dead(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in app.dead_links.items() { out.push(app.doc.links[id.raw.to_u64()].dest.clone()) }
+    out.sort()
+    out
+}
+
+priv fn nav_link(app: App, dest: str) -> u32 {
+    for i in 0..app.doc.links.len() { if app.doc.links[i].dest == dest { return i.to_u32() } }
+    assert dest == "a link of the document"
+    0
+}
+
+/// Struck through, and every one of them works somewhere: an email address, a
+/// file with a `?query` after it, an anchor written by hand, a heading named
+/// with its accent percent-encoded.
+test "a link that works is not called dead" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.steps.write(d, "b.md", "x")?
+            let src = "<me@example.com> [q](b.md?plain=1) [id](#anchor) [cafe](#caf%C3%A9-au-lait) [gone](c.md?x=1) [no](#nope)\n\n<a id=\"anchor\"></a>\n\n# Café au lait\n"
+            let r = nav_file(d, "a.md", src)?
+            // And the control is still dead.
+            assert nav_dead(r.app) == ["#nope", "c.md?x=1"]
+
+            // Each of them goes where it says.
+            let _ = r.go(.LinkOpen(nav_link(r.app, "#caf%C3%A9-au-lait")))
+            assert r.app.note is .None
+            let _ = r.go(.LinkOpen(nav_link(r.app, "b.md?plain=1")))
+            assert r.app.path == "b.md"
+        }?
+    }
+}
+
+/// A table of contents: every heading used to be walked once per link.
+test "judging a long table of contents is one pass" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let n: u64 = 2000
+            let s = ""
+            for i in 0..n { s.push("- [Section $i](#section-$i)\n") }
+            s.push("\n")
+            s.push(nav_long(n))
+            carrel.steps.write(d, "toc.md", s)?
+            let r = carrel.steps.told(d, "toc.md", s, 80, 24)
+            let from = std.sys.Clock.now()
+            r.app.index_links()
+            assert r.app.dead_links.is_empty()
+            assert std.sys.Clock.now() - from < 1_500_000_000
+        }?
+    }
+}
+
+/// Naming a folded section asked for every slug once per heading, and finding
+/// it again asked once per heading per key: a reload of a fully folded document
+/// took 3.5 s at 400 headings and 27 s at 800.
+test "reloading a fully collapsed document does not freeze" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let base = nav_long(800)
+            let r = nav_file(d, "big.md", base)?
+            let _ = r.go(.FoldAll)
+            let folded = r.app.folded.len()
+            carrel.steps.write(d, "big.md", "$base\nappended\n")?
+            let from = std.sys.Clock.now()
+            r.app.reload(mut r.words)?
+            // They are all still folded.
+            assert r.app.folded.len() == folded
+            assert std.sys.Clock.now() - from < 3_000_000_000
+        }?
+    }
+}
+
+test "a collapsed section is found again by its own name" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let src = "# Setup\n\none\n\n# Setup\n\ntwo\n\n# Setup 1\n\nthree\n"
+            let r = nav_file(d, "a.md", src)?
+            let headings: Vec<carrel_core.NodeId> = []
+            for n in r.app.doc.nodes { if n.kind is .Heading(_) { headings.push(n.id) } }
+            r.app.folded.insert(headings[2])
+            r.app.relayout(mut r.words)
+            carrel.steps.write(d, "a.md", "$src\nmore\n")?
+            r.app.reload(mut r.words)?
+            assert nav_folded(r.app) == ["Setup 1"]
+
+            // And the link copied for it lands on it.
+            r.app.launch_dir = .Some(d.clone())
+            let _ = r.go(.CopySection(r.byte_of("three")))
+            assert carrel.steps.copied(r.app) == Option.Some("a.md#setup-1-1")
+        }?
+    }
+}
+
+/// How many blocks count as changed once `name` says `new`.
+priv fn nav_reloaded(mut r: carrel.fixture.Rig, dir: [u8], name: str, new: str) -> u64
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.steps.write(dir, name, new)?
+    r.app.reload(mut r.words)?
+    r.app.changed.len()
+}
+
+/// The change an agent working down a plan makes most is ticking a task off, and
+/// the mark lives in the item's marker rather than its text: the task chip went
+/// from 0/2 to 1/2 and nothing was marked as changed.
+test "a change a reader can see is marked even when the words are the same" {
+    provide { carrel.temp.OnDisk } {
+        let base = "# Plan\n\n- [ ] step one\n- [ ] step two\n\nSee [the docs](a.md).\n\n1. first\n2. second\n\n```sh\necho hi\n```\n\n## Sub\n\ntail\n"
+        let cases: Vec<(str, str, u64)> = [
+            // A task ticked off.
+            ("- [ ] step one", "- [x] step one", 1),
+            // A link pointed elsewhere.
+            ("(a.md)", "(b.md)", 1),
+            // A heading's level.
+            ("## Sub", "### Sub", 1),
+            // A fence's language.
+            ("```sh", "```py", 1),
+            // A list that starts somewhere else renumbers every item in it.
+            ("1. first", "5. first", 2),
+            // The control: blank lines and trailing blanks are not a change.
+            ("tail\n", "tail   \n\n\n", 0),
+        ]
+        for c in cases {
+            carrel.temp.in_temp { d =>
+                let r = nav_file(d, "PLAN.md", base)?
+                assert nav_reloaded(mut r, d, "PLAN.md", base.replace(c.0, c.1))? == c.2
+            }?
+        }
+    }
+}
+
+/// What each of `n` steps says.
+priv fn nav_says(mut r: carrel.fixture.Rig, step: carrel_state.intent.Intent, n: u64) -> Vec<str> needs { carrel_state.Disk } {
+    let out: Vec<str> = []
+    for _ in 0..n {
+        let _ = r.go(step)
+        out.push(carrel.steps.said(r.app))
+    }
+    out
+}
+
+/// Appended paragraphs all fit in the last screenful, where scrolling to any of
+/// them leaves the same row on top: `c` said "change 1 of 3" forever.
+test "stepping reaches every change in the last screenful and comes round" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let base = nav_long(40)
+            let r = nav_file(d, "PLAN.md", base)?
+            assert nav_reloaded(mut r, d, "PLAN.md", "$base\nnew one\n\nnew two\n\nnew three\n")? == 3
+            assert nav_says(mut r, .ChangeStep(1), 5)
+                == ["change 1 of 3", "change 2 of 3", "change 3 of 3", "change 1 of 3", "change 2 of 3"]
+            // Backwards wraps the same way.
+            assert nav_says(mut r, .ChangeStep(-1), 2) == ["change 1 of 3", "change 3 of 3"]
+        }?
+    }
+}
+
+test "stepping reaches every task in the last screenful" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = nav_file(d, "PLAN.md", "${nav_long(40)}\n- [ ] one\n- [x] two\n- [ ] three\n")?
+            assert nav_says(mut r, .TaskStep(1), 4)
+                == ["task 1 of 3 (open)", "task 2 of 3 (done)", "task 3 of 3 (open)", "task 1 of 3 (open)"]
+        }?
+    }
+}
+
+/// Opening a document restores the sections left folded in it, and Back set its
+/// anchor afterwards without unfolding to it: the reader was returned to the top
+/// of a folded document.
+test "back lands on its place even when the section was left collapsed" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            carrel.steps.write(d, "b.md", "# B\n\n[a](a.md)\n")?
+            let r = nav_file(d, "a.md", "# A\n\n[b](b.md)\n\n${nav_long(40)}")?
+            r.app.state_dir = .Some(state.clone())
+            let target = r.byte_of("paragraph 20")
+            let h = r.app.text_h()
+            r.app.reveal_byte(mut r.words, target, h, .Top)
+            let place = r.app.view.anchor
+
+            // To b, and back to a by its link.
+            let _ = r.go(.LinkOpen(0))
+            let _ = r.go(.LinkOpen(0))
+            let _ = r.go(.FoldAll)
+            // To b, leaving a folded, and then to a, at `place`.
+            let _ = r.go(.Back)
+            let _ = r.go(.Back)
+            assert r.app.path == "a.md"
+
+            let block = r.app.doc.block_at_doc(carrel_core.DocByte { raw: place })
+            // The place is not hidden, and it is on top.
+            assert r.app.layout.height(block) > 0
+            assert r.app.layout.block_at_row(r.app.view.scroll_row) == block
+        }?
+    }
+}
+
+test "back to a document that was rewritten shorter stays inside it" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.steps.write(d, "b.md", "# B\n")?
+            let r = nav_file(d, "a.md", "${nav_long(60)}\n[b](b.md)\n")?
+            let _ = r.act(.ScrollTo(0xFFFFFFFF))
+            let _ = r.go(.LinkOpen(r.app.doc.links.len().to_u32() - 1))
+            assert r.app.path == "b.md"
+            carrel.steps.write(d, "a.md", "# A\n\nshort\n")?
+            let _ = r.go(.Back)
+            assert r.app.view.anchor.to_u64() < r.app.doc.text.len()
+        }?
+    }
+}
+
+test "the task chip reaches every open task in the last screenful" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let src = "${nav_long(40)}\n- [ ] first open\n- [x] done\n- [ ] second open\n- [ ] third open\n"
+            let r = nav_file(d, "PLAN.md", src)?
+            assert nav_says(mut r, .TaskOpen, 4)
+                == ["open task 1 of 3", "open task 2 of 3", "open task 3 of 3", "open task 1 of 3"]
+        }?
+    }
+}
+
+/// Every row of the help sheet that names a key is a button that presses it. `q`
+/// and `Q` lit up like the rest and did nothing: the sheet closed and the reader
+/// stayed, because "quit" was the one outcome that was thrown away.
+test "the help rows for quit quit" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = nav_file(d, "a.md", "# A\n\ntext\n")?
+            let row: Option<u32> = .None
+            for i in 0..carrel.keymap.READER_HELP.len {
+                let keys = carrel.keymap.READER_HELP[i].keys
+                if row is .None && (keys == "Q" || keys.starts_with("Q ")) { row = .Some(i.to_u32()) }
+            }
+            assert row is .Some(_)
+            let _ = r.go(.HelpToggle)
+            assert r.act(.HelpRun(row ?? 0)) == .Quit
+        }?
+    }
+}
+
+test "a peek does not outlive the frame it was placed in" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = nav_file(d, "a.md", "Claim[^n] here.\n\n${nav_long(40)}\n[^n]: the footnote text\n")?
+            let at = r.app.footnote_marks[0].start
+            // Auto-read waits for the footnote to be read, and the page does not
+            // move under the box.
+            let _ = r.act(.FootnotePeek { at: (8, 2), byte: at + 1 })
+            assert r.app.peek is .Some(_)
+            let row = r.app.view.scroll_row
+            let _ = r.act(.AutoTick)
+            assert r.app.peek is .Some(_)
+            assert r.app.view.scroll_row == row
+            // A resize moves the mark; the box goes.
+            r.app.on_resize(mut r.words, 100, 30)
+            assert r.app.peek is .None
+        }?
+    }
+}
+
+/// Bookmarks come back with the document they were set in, by every route that a
+/// document opens, and only with it. The loader ran before the opener said which
+/// file it was opening, so a reopened file came back with no marks, and the next
+/// file opened showed the previous one's, and saved them under its own name on
+/// the first `m`.
+test "bookmarks come back with their own document and no other" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let r = nav_file(d, "a.md", nav_long(60))?
+            r.app.state_dir = .Some(state.clone())
+            let _ = r.go(.Scroll(.Line, 20))
+            let _ = r.go(.MarkToggle)
+            let marks = r.app.marks.clone()
+            assert marks.len() == 1
+
+            // Opened directly, as `carrel a.md` does.
+            let direct = nav_file(d, "a.md", nav_long(60))?
+            direct.app.state_dir = .Some(state.clone())
+            direct.app.restore_position(mut direct.words)
+            assert direct.app.marks == marks
+
+            // Opened from another document, then left for a third.
+            let other = nav_file(d, "b.md", "# b\n\nx\n")?
+            other.app.state_dir = .Some(state.clone())
+            other.app.open_path(mut other.words, carrel.steps.at(d, "a.md"))?
+            assert other.app.marks == marks
+            other.app.open_path(mut other.words, carrel.steps.at(d, "b.md"))?
+            assert other.app.marks.is_empty()
+            let _ = other.go(.MarkToggle)
+            other.app.open_path(mut other.words, carrel.steps.at(d, "a.md"))?
+            // b's mark did not land on a.
+            assert other.app.marks == marks
+        }?
+    }
+}
+
+/// A bookmarked file rewritten to nothing that a block can be made of (empty,
+/// blank, only a link definition, only a comment) opens with no bookmarks,
+/// rather than looking up the block of a mark in a document that has none.
+test "a bookmarked file emptied since opens with no bookmarks" {
+    provide { carrel.temp.OnDisk } {
+        for emptied in ["", "   \n\n", "[a]: /x\n", "<!-- gone -->\n"] {
+            in_two { d, state =>
+                let r = nav_file(d, "a.md", nav_long(20))?
+                r.app.state_dir = .Some(state.clone())
+                let _ = r.go(.Scroll(.Line, 10))
+                let _ = r.go(.MarkToggle)
+                assert r.app.marks.len() == 1
+                carrel.steps.write(d, "a.md", emptied)?
+
+                let again = nav_file(d, "b.md", "# b\n")?
+                again.app.state_dir = .Some(state.clone())
+                again.app.open_path(mut again.words, carrel.steps.at(d, "a.md"))?
+                assert again.app.marks.is_empty()
+                again.app.reload(mut again.words)?
+                assert again.app.marks.is_empty()
+            }?
+        }
+    }
+}
+
+/// The rest of the line from a byte on.
+priv fn nav_line(app: App, at: u32) -> str {
+    let end = at.to_u64()
+    while end < app.doc.text.len() && app.doc.text.byte(end) != '\n' { end += 1 }
+    app.doc.text[at.to_u64()..end].clone()
+}
+
+/// A live reload carries each bookmark to its own block in the new text: a
+/// paragraph inserted above moves every block down, and the marks move with them
+/// instead of staying at bytes that are now in the middle of a paragraph.
+test "bookmarks follow their blocks across a reload" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let src = nav_long(30)
+            let r = nav_file(d, "a.md", src)?
+            r.app.state_dir = .Some(state.clone())
+            let _ = r.go(.Scroll(.Line, 25))
+            let _ = r.go(.MarkToggle)
+            let marked = nav_line(r.app, r.app.marks[0])
+
+            carrel.steps.write(d, "a.md", "# New top\n\nAn inserted paragraph, long enough to move things.\n\n$src")?
+            r.app.reload(mut r.words)?
+            assert r.app.marks.len() == 1
+            let at = r.app.marks[0]
+            let b = r.app.doc.block_at_doc(carrel_core.DocByte { raw: at })
+            // On the start of a block, and of the same block.
+            assert r.app.doc.node_for_block(b).doc.start == at
+            assert nav_line(r.app, at) == marked
+        }?
+    }
+}
+
+/// A position saved with the blank under a long paragraph on top came back at
+/// that paragraph's first row, about a screen too early, because the gap row was
+/// anchored at the paragraph's start. Saved and resumed through the state file,
+/// every such row comes back as itself: for plain paragraphs, and for ones whose
+/// text smart punctuation rewrote, so that their bytes map to the source by run.
+test "a resume with the gap under a long paragraph on top comes back there" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let words = "word ".repeat(120)
+            let src = ""
+            for i in 0..8u64 {
+                if i % 2 == 0 {
+                    src.push("Paragraph $i ${words}end.\n\n")
+                } else {
+                    src.push("\"Quoted\" paragraph $i -- it's ${words}end...\n\n")
+                }
+            }
+            let probe = nav_file(d, "g.md", src)?
+            let h = probe.app.text_h()
+            let checked: u64 = 0
+            for i in 0..probe.app.doc.block_count().to_u32() - 1 {
+                let b = carrel_core.BlockIdx { raw: i }
+                let gap = probe.app.layout.row_start(b) + probe.app.layout.content_height(probe.app.doc, b)
+                if gap > probe.app.layout.max_scroll(h) { continue }
+                let r = nav_file(d, "g.md", src)?
+                r.app.state_dir = .Some(state.clone())
+                let _ = r.act(.ScrollTo(gap))
+                assert r.app.view.scroll_row == gap
+                let _ = r.go(.CloseFile)
+
+                let back = nav_file(d, "g.md", src)?
+                back.app.state_dir = .Some(state.clone())
+                back.app.restore_position(mut back.words)
+                assert back.app.view.scroll_row == gap
+                checked += 1
+            }
+            assert checked >= 4
+        }?
+    }
+}
+
+/// A bookmark or a position saved before the file was edited elsewhere landed
+/// where the edit had moved its bytes, on another paragraph. A live reload
+/// carried bookmarks by content; a cold reopen had no content to match. Now each
+/// saved place keeps its block's content, so the reopen finds it.
+test "a bookmark and a position survive an edit made while carrel was closed" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let words = "word ".repeat(40)
+            let before = ""
+            for i in 0..12u64 { before.push("Paragraph $i ${words}end.\n\n") }
+            let r = nav_file(d, "e.md", before)?
+            r.app.state_dir = .Some(state.clone())
+            let p7 = r.byte_of("Paragraph 7")
+            let p5 = r.byte_of("Paragraph 5")
+            // A bookmark on paragraph 7; the view a row into paragraph 5.
+            let r7 = r.app.layout.row_start(r.app.doc.block_at_doc(carrel_core.DocByte { raw: p7 }))
+            let _ = r.act(.ScrollTo(r7))
+            let _ = r.go(.MarkToggle)
+            assert r.app.marks == [p7]
+            let r5 = r.app.layout.row_start(r.app.doc.block_at_doc(carrel_core.DocByte { raw: p5 })) + 1
+            let _ = r.act(.ScrollTo(r5))
+            let anchor = r.app.view.anchor
+            // In the middle of the paragraph.
+            assert anchor > p5
+            let into = anchor - p5
+            let _ = r.go(.CloseFile)
+
+            // Edited elsewhere: two paragraphs inserted at the top, one above the
+            // marks rewritten, one below them deleted.
+            let after = "# New title\n\n${"Inserted prose. ".repeat(30)}\n\n"
+            for i in 0..12u64 {
+                if i == 3 { after.push("Paragraph 3 was rewritten entirely.\n\n") }
+                else if i != 11 { after.push("Paragraph $i ${words}end.\n\n") }
+            }
+            let back = nav_file(d, "e.md", after)?
+            back.app.state_dir = .Some(state.clone())
+            back.app.restore_position(mut back.words)
+            assert back.app.marks == [back.byte_of("Paragraph 7")]
+            assert back.app.view.anchor == back.byte_of("Paragraph 5") + into
+        }?
+    }
+}
+
+/// A bookmarked paragraph that the edit itself rewrote has no content to find; it
+/// falls back to its saved place and lands on a block.
+test "a bookmark whose paragraph was rewritten still lands on a block" {
+    provide { carrel.temp.OnDisk } {
+        in_two { d, state =>
+            let r = nav_file(d, "r.md", "one\n\ntwo\n\nthree\n")?
+            r.app.state_dir = .Some(state.clone())
+            let _ = r.act(.ScrollTo(2))
+            let _ = r.go(.MarkToggle)
+            let _ = r.go(.CloseFile)
+            let back = nav_file(d, "r.md", "one\n\nTWO, rewritten\n\nthree\n")?
+            back.app.state_dir = .Some(state.clone())
+            back.app.restore_position(mut back.words)
+            assert back.app.marks.len() == 1
+            let m = back.app.marks[0]
+            assert back.app.doc.node_for_block(back.app.doc.block_at_doc(carrel_core.DocByte { raw: m })).doc.start == m
+        }?
+    }
+}
+
+test "returning to a pipe does not borrow the other document's bookmarks or folds" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let src = "[other](other.md)\n\n# Shared heading\n\nShared paragraph\n"
+            carrel.steps.write(dir, "other.md", src)?
+            let r = nav_streaming(dir)
+            nav_feed(mut r, src)
+            // Relative paths in a pipe resolve against the working folder.
+            r.app.doc.links[0].dest = std.text.from_utf8_lossy(carrel.steps.at(dir, "other.md"))
+            let _ = r.go(.LinkOpen(0))
+            assert r.app.file is .Some(_)
+            let _ = r.go(.MarkToggle)
+            let _ = r.go(.FoldAll)
+            assert !r.app.marks.is_empty()
+            assert !r.app.folded.is_empty()
+            let _ = r.go(.Back)
+            assert r.app.showing_pipe()
+            // A file's bookmark must not appear in the pipe, nor its folds
+            // close it.
+            assert r.app.marks.is_empty()
+            assert r.app.folded.is_empty()
+            // The links of a pipe not yet ended are not judged.
+            assert r.app.dead_links.is_empty()
+        }?
+    }
+}
+
+test "back within a pipe keeps its notes and stops automatic motion" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = nav_streaming(dir)
+            nav_feed(mut r, "[later](#later)\n\n${nav_long(30)}\n# Later\n\nend")
+            let _ = r.go(.HighlightAdd)
+            assert r.app.notes.entries.len() == 1
+            let _ = r.go(.LinkOpen(0))
+            assert !r.app.history.is_empty()
+            let _ = r.go(.FollowToggle)
+            let _ = r.go(.Back)
+            // Back must not load another list of notes.
+            assert r.app.notes.entries.len() == 1
+            // The reader chose an earlier place.
+            assert !r.app.following
+        }?
+    }
+}
+
+test "returning to rewritten unicode text never splits a character" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let r = nav_file(dir, "a.md", "abc [other](b.md)\n")?
+            carrel.steps.write(dir, "b.md", "other")?
+            r.app.view.anchor = 1
+            let _ = r.go(.LinkOpen(0))
+            carrel.steps.write(dir, "a.md", "éééééé\n")?
+            let _ = r.go(.Back)
+            assert r.app.doc.text.is_char_boundary(r.app.view.anchor.to_u64())
+        }?
+    }
+}

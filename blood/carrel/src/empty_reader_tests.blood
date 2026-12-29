@@ -1,0 +1,25 @@
+/// A document with nothing in it can still be used. From tests/empty_reader.rs; what is
+/// painted waits for the renderer.
+namespace carrel.app
+
+/// A file that is empty, or is for a moment while it is written again, can still
+/// be used.
+test "document actions are safe without a visible block (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        let first = carrel.pointer.block(0)
+        let actions: [carrel_state.intent.Intent; 19] = [
+            .LinkFollow, .MarkToggle, .FootnoteJump, .SelectBlock(0), .FoldAt(0), .OutlineJumpTo(first), .TagOpen(0), .BlockStep(1),
+            .CodeStep(1), .TaskOpen, .TaskStep(1), .ChangeStep(1), .YankBlock, .FoldToggle, .FoldAll, .UnfoldAll, .MarkNext,
+            .MarkListToggle, .ImageOpen(.None),
+        ]
+        for src in ["", " \n\t", "<!-- only a comment -->", "[ref]: elsewhere.md\n"] {
+            for action in actions {
+                let r = carrel.fixture.named("empty.md", src, 80, 24)
+                assert r.app.doc.block_count() == 0
+                assert !(r.go(action) is .Quit)
+                assert r.app.view.anchor == 0
+                assert r.app.clipboard is .None
+            }
+        }
+    }
+}

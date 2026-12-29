@@ -1,0 +1,453 @@
+/// Highlights and notes: the list of them, and the one being written.
+///
+/// They are saved beside carrel's own state and never in the document.
+namespace carrel.notes
+
+pub struct Notes {
+    pub entries: Vec<carrel_state.marginalia.Annotation> = [],
+    /// The selected one, while the list is open.
+    pub pane: Option<u64> = .None,
+    /// The one `NoteNext` went to last. Several can be on one row, so the
+    /// anchor alone cannot tell which is next.
+    pub current: Option<u64> = .None,
+    /// The anchor that left; any other means the reader moved.
+    pub walk_anchor: Option<u32> = .None,
+    pub draft: Option<Draft> = .None,
+    /// Why they could not be read. Until they are, nothing is saved: what could
+    /// not be read must not be written over.
+    pub load_error: Option<str> = .None,
+    /// They as the file last had them, which a save merges against.
+    pub loaded: Vec<carrel_state.marginalia.Annotation> = [],
+}
+
+/// A note being written.
+@derive(Eq, Show)
+pub struct Draft {
+    /// Which note it changes; none for a new one.
+    pub entry: Option<u64>,
+    pub annotation: carrel_state.marginalia.Annotation,
+    pub text: str,
+    /// A byte of `text`, always between two clusters.
+    pub cursor: u64,
+}
+
+/// The longest note a paste may make.
+priv const MAX_NOTE: u64 = 65536
+
+/// The list's title: how many notes and highlights there are, and how many lost
+/// their place, with the mark those rows have.
+pub fn Notes.title(n: Notes) -> str {
+    let out = "Notes · "
+    let bare: u64 = 0
+    let lost: u64 = 0
+    for a in n.entries {
+        if a.note.is_empty() { bare += 1 }
+        if a.range is .None { lost += 1 }
+    }
+    let notes = n.entries.len() - bare
+    if notes > 0 { out.push("$notes note${plural(notes)} · ") }
+    if bare > 0 { out.push("$bare highlight${plural(bare)} · ") }
+    if lost > 0 { out.push("$lost quote${plural(lost)} not found (marked ?) · ") }
+    out
+}
+
+priv fn plural(n: u64) -> str { if n == 1 { "" } else { "s" } }
+
+/// Read the open file's notes.
+pub fn load(mut app: carrel.app.App) needs { carrel_state.Disk } {
+    app.notes = Notes {}
+    let .Some(dir) = app.state_dir else { return }
+    let .Some(file) = app.file else { return }
+    match try carrel_state.marginalia.load_in(dir, file, app.doc.text) {
+        .Ok(entries) => {
+            app.notes.loaded = entries.clone()
+            app.notes.entries = move entries
+        },
+        .Err(e) => {
+            let why = "Could not read notes: ${e.text}"
+            app.notes.load_error = .Some(why.clone())
+            app.note = .Some(why)
+        },
+    }
+}
+
+/// Find every note's quote again in a new text.
+pub fn reanchor(mut app: carrel.app.App) {
+    app.notes.current = .None
+    app.notes.walk_anchor = .None
+    for i in 0..app.notes.entries.len() { app.notes.entries[i].reanchor(app.doc.text) }
+    if std.Option.take(mut app.notes.draft) is .Some(d) {
+        d.annotation.reanchor(app.doc.text)
+        app.notes.draft = .Some(move d)
+    }
+    if app.notes.pane is .Some(at) { app.notes.pane = .Some(std.num.min(at, app.notes.entries.len().saturating_sub(1))) }
+}
+
+/// What a new note or highlight is about: the selection, else the paragraph at
+/// the top, without the blanks around it.
+priv fn target(app: carrel.app.App) -> Option<carrel_core.Span> {
+    if app.doc.block_count() == 0 { return .None }
+    let range = app.selection
+        ?? app.doc.node_for_block(app.doc.block_at_doc(carrel_core.DocByte { raw: app.view.anchor })).doc
+    if range.end < range.start { return .None }
+    let text = std.text.get_view(app.doc.text, range.start.to_u64(), range.end.to_u64())?
+    let words = carrel_core.text.trimmed(text)
+    if words.is_empty() { return .None }
+    let start = range.start + carrel_core.text.skip_space(text, 0).to_u32()
+    .Some(carrel_core.Span { start: start, end: start + words.len().to_u32() })
+}
+
+/// Which note an action means: the list's, the one last gone to, or the first
+/// that touches the selection or the paragraph at the top.
+priv fn selected_entry(app: carrel.app.App) -> Option<u64> {
+    let n = app.notes.entries.len()
+    if app.notes.pane is .Some(i) { return if i < n { .Some(i) } else { .None } }
+    if app.selection is .None && app.notes.walk_anchor == Option.Some(app.view.anchor) {
+        if app.notes.current is .Some(i) && i < n { return .Some(i) }
+    }
+    let range = target(app)?
+    for i in 0..n {
+        if app.notes.entries[i].range is .Some(r) && r.start < range.end && range.start < r.end { return .Some(i) }
+    }
+    .None
+}
+
+/// Make `entries` the notes, saved if there is a file to save them for. Another
+/// carrel may have this document open with notes of its own, so what is written
+/// is merged with what is on disk. `false`, and nothing changed, when it fails.
+priv fn commit(mut app: carrel.app.App, move entries: Vec<carrel_state.marginalia.Annotation>) -> bool
+    needs { carrel_state.Disk } {
+    if app.notes.load_error is .Some(e) {
+        app.note = .Some(e.clone())
+        return false
+    }
+    let kept = move entries
+    if app.state_dir is .Some(dir) && app.file is .Some(file) {
+        match try carrel_state.marginalia.sync_in(dir, file, app.doc.text, app.notes.loaded, kept) {
+            .Ok(merged) => {
+                app.notes.loaded = merged.clone()
+                kept = move merged
+                app.note = .Some("Notes saved separately from the document.")
+            },
+            .Err(e) => {
+                app.note = .Some("Could not save notes: ${e.text}")
+                return false
+            },
+        }
+    } else {
+        app.note = .Some("Notes kept for this session only — export before leaving.")
+    }
+    app.notes.entries = move kept
+    app.notes.current = .None
+    true
+}
+
+priv fn begin_edit(mut app: carrel.app.App) {
+    if app.notes.load_error is .Some(e) {
+        app.note = .Some(e.clone())
+        return
+    }
+    let entry = selected_entry(app)
+    let found: Option<carrel_state.marginalia.Annotation> = match entry {
+        .Some(i) => app.notes.entries.get_cloned(i),
+        .None => match target(app) {
+            .Some(range) => carrel_state.marginalia.Annotation.new(app.doc.text, range, ""),
+            .None => .None,
+        },
+    }
+    let .Some(a) = found else {
+        app.note = .Some("Select text or scroll to a paragraph to add a note.")
+        return
+    }
+    let text = a.note.clone()
+    let end = text.len()
+    app.notes.draft = .Some(Draft { entry: entry, annotation: move a, text: move text, cursor: end })
+    app.auto_read = false
+}
+
+/// The start of the cluster before byte `at`.
+priv fn cluster_before(text: str, at: u64) -> u64 {
+    let from: u64 = 0
+    while from < at {
+        let next = carrel_core.grapheme.next(text, from)
+        if next >= at { return from }
+        from = next
+    }
+    from
+}
+
+/// The first place between two clusters at or after `at`. Typing can join two
+/// clusters into one, and the cursor must never be inside it.
+priv fn settled(text: str, at: u64) -> u64 {
+    let to: u64 = 0
+    while to < at && to < text.len() { to = carrel_core.grapheme.next(text, to) }
+    to
+}
+
+priv fn splice(text: str, from: u64, to: u64, put: str) -> str { "${text[..from]}$put${text[to..]}" }
+
+/// One key into a note. Every key that erases, and Home and End, keep to the
+/// cursor's own line.
+priv fn edit(mut d: Draft, key: carrel_state.intent.NoteKey) {
+    let at = d.cursor
+    let line_start = match try d.text[..at].rfind("\n") { .Ok(i) => i + 1, .Err(_) => 0 }
+    let line_end = std.text.find_byte_in(d.text, at, d.text.len(), '\n')
+    let left = cluster_before(d.text, at)
+    let right = if at < d.text.len() { at + carrel_core.grapheme.next(d.text[at..], 0) } else { at }
+    let cut_from = at
+    let cut_to = at
+    let put = ""
+    match key {
+        .Char(c) => if !is_control(c) { put.push_char(c) },
+        .Newline => put = "\n",
+        .Backspace => cut_from = left,
+        // At a line's start it takes the break alone, and never the word above.
+        .DeleteWord => {
+            cut_from = if at == line_start { left } else {
+                line_start + carrel.app.rubout_start(d.text[line_start..at], false)
+            }
+        },
+        .DeleteToLineStart => cut_from = line_start,
+        .Delete => cut_to = right,
+        .Left => at = left,
+        .Right => at = right,
+        .Home => at = line_start,
+        .End => at = line_end,
+        .Save | .Cancel => {},
+    }
+    if cut_from < cut_to || !put.is_empty() {
+        d.text = splice(d.text, cut_from, cut_to, put)
+        at = cut_from + put.len()
+    }
+    d.cursor = settled(d.text, at)
+}
+
+fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7F && c < 0xA0) }
+
+/// Text pasted into the note, as text: never as keys.
+pub fn paste(mut app: carrel.app.App, text: str) {
+    if app.blocked_pane() is .Some(_) { return }
+    let clean = ""
+    for c in text.replace("\r\n", "\n").chars() {
+        if c == '\t' { clean.push("    ") } else if c == '\n' || !is_control(c) { clean.push_char(c) }
+    }
+    let .Some(d) = std.Option.take(mut app.notes.draft) else { return }
+    if d.text.len() + clean.len() > MAX_NOTE {
+        app.note = .Some("That paste would make the note too large (64 KiB limit).")
+    } else {
+        d.text = splice(d.text, d.cursor, d.cursor, clean)
+        d.cursor = settled(d.text, d.cursor + clean.len())
+    }
+    app.notes.draft = .Some(move d)
+}
+
+/// Write the notes as markdown into carrel's own folder, never beside the
+/// document, and put the path on the clipboard. Without a file, the markdown
+/// itself goes there.
+priv fn export(mut app: carrel.app.App) needs { carrel_state.Disk } {
+    if app.notes.entries.is_empty() {
+        app.note = .Some("There are no notes or highlights to export.")
+        return
+    }
+    if app.state_dir is .Some(dir) && app.file is .Some(file) {
+        match try carrel_state.marginalia.export_in(dir, file, app.notes.entries) {
+            .Ok(path) => {
+                let shown = std.text.from_utf8_lossy(path)
+                app.note = .Some("Notes exported to $shown (path sent to the terminal clipboard)")
+                app.clipboard = .Some(carrel.app.Clip.line(shown))
+            },
+            .Err(e) => {
+                app.note = .Some("Could not export notes: ${e.text}. Copy all puts them on the clipboard instead.")
+            },
+        }
+        return
+    }
+    let text = carrel_state.marginalia.export_markdown(std.bytes.of_str(app.path), app.notes.entries)
+    if text.len() > carrel.app.CLIPBOARD_MAX {
+        app.note = .Some("Notes are too large for the terminal clipboard.")
+        return
+    }
+    app.clipboard = .Some(carrel.app.Clip.text(text))
+    app.note = .Some("Markdown notes sent to the terminal clipboard (OSC 52).")
+}
+
+/// All of them as markdown on the clipboard.
+priv fn copy_all(mut app: carrel.app.App) {
+    let n = app.notes.entries.len()
+    if n == 0 {
+        app.note = .Some("There are no notes or highlights to copy.")
+        return
+    }
+    let text = carrel_state.marginalia.export_markdown(std.bytes.of_str(app.path), app.notes.entries)
+    if text.len() > carrel.app.CLIPBOARD_MAX {
+        app.note = .Some("Notes are too large for the terminal clipboard — export them instead.")
+        return
+    }
+    app.clipboard = .Some(carrel.app.Clip.text(text))
+    // Sent, not copied: a terminal does not answer.
+    app.note = .Some("$n note${plural(n)} sent to the terminal clipboard")
+}
+
+/// Keys while a note is being written. Nothing else gets past it.
+priv fn draft_update(mut app: carrel.app.App, action: carrel.Action) -> carrel.app.Outcome needs { carrel_state.Disk } {
+    if action == .Do(.Quit) { return .Quit }
+    let leave = action == .Do(.Dismiss) || action == .Do(.NoteInput(.Cancel))
+    if leave {
+        app.notes.draft = .None
+        return .Redraw
+    }
+    let .Do(i) = action else { return .Redraw }
+    let .NoteInput(key) = i else { return .Redraw }
+    let .Some(d) = std.Option.take(mut app.notes.draft) else { return .Redraw }
+    if key is .Save {
+        let entry = d.annotation.clone()
+        entry.note = d.text.clone()
+        let entries = app.notes.entries.clone()
+        match d.entry {
+            .Some(at) => entries[at] = move entry,
+            .None => entries.push(move entry),
+        }
+        if commit(mut app, move entries) { return .Redraw }
+    } else {
+        edit(mut d, key)
+    }
+    app.notes.draft = .Some(move d)
+    .Redraw
+}
+
+/// What an action means to the notes, before the page sees it; `None` hands it
+/// on. While the list or a note is up nothing gets through.
+pub fn update(mut app: carrel.app.App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Option<carrel.app.Outcome>
+    needs { carrel_state.Disk } {
+    if app.notes.draft is .Some(_) { return .Some(draft_update(mut app, action)) }
+    if app.is_home() { return .None }
+    let open = app.notes.pane is .Some(_)
+    let otherwise: Option<carrel.app.Outcome> = if open { .Some(.Idle) } else { .None }
+    let .Do(i) = action else { return otherwise }
+    match i {
+        .HighlightAt(byte) => return .Some(at_byte(mut app, mut words, byte, .HighlightAdd)),
+        .NoteAt(byte) => return .Some(at_byte(mut app, mut words, byte, .NoteEdit)),
+        .HighlightAdd => highlight(mut app),
+        .NoteEdit => begin_edit(mut app),
+        .NotesToggle => {
+            app.notes.pane = if open { .None } else { Option.Some(app.notes.current ?? 0) }
+            app.auto_read = false
+        },
+        .NoteNext => next_note(mut app, mut words),
+        .NotesExport => export(mut app),
+        .NotesCopy => copy_all(mut app),
+        .NoteMove(delta) => {
+            if !open { return .None }
+            app.notes.pane = .Some(carrel.home.stepped(app.notes.pane ?? 0, delta, app.notes.entries.len()))
+        },
+        .NoteSelect(at) => {
+            if !open { return .None }
+            if at.to_u64() < app.notes.entries.len() { app.notes.pane = .Some(at.to_u64()) }
+        },
+        .NoteJump => {
+            if !open { return .None }
+            jump(mut app, mut words)
+        },
+        .NoteDelete => {
+            if !open { return .None }
+            if selected_entry(app) is .Some(at) {
+                let entries = app.notes.entries.clone()
+                let _ = try entries.remove(at)
+                if commit(mut app, move entries) {
+                    app.notes.pane = .Some(std.num.min(at, app.notes.entries.len().saturating_sub(1)))
+                }
+            }
+        },
+        .Dismiss | .CloseFile => {
+            if !open { return .None }
+            app.notes.pane = .None
+        },
+        .Quit => return if open { .Some(.Quit) } else { .None },
+        _ => return otherwise,
+    }
+    .Some(.Redraw)
+}
+
+/// Highlight, or write about, what is at a byte: the selection when it holds the
+/// byte, else its block. The selection stays as it was.
+priv fn at_byte(mut app: carrel.app.App, mut words: hyphen.Hyphenators, byte: u32, does: carrel_state.intent.Intent)
+    -> carrel.app.Outcome needs { carrel_state.Disk } {
+    if app.doc.block_count() == 0 || byte.to_u64() >= app.doc.text.len() { return .Idle }
+    let old = app.selection
+    let held = if old is .Some(r) { byte >= r.start && byte < r.end } else { false }
+    if !held {
+        let b = app.doc.block_at_doc(carrel_core.DocByte { raw: byte })
+        app.selection = .Some(app.doc.node_for_block(b).doc)
+    }
+    let _ = update(mut app, mut words, .Do(does))
+    app.selection = old
+    .Redraw
+}
+
+priv fn highlight(mut app: carrel.app.App) needs { carrel_state.Disk } {
+    let .Some(range) = target(app) else {
+        app.note = .Some("Select text or scroll to a paragraph to highlight it.")
+        return
+    }
+    for a in app.notes.entries {
+        if a.range == Option.Some(range) {
+            app.note = .Some("That text already has a highlight. Use Add note to write about it.")
+            return
+        }
+    }
+    if carrel_state.marginalia.Annotation.new(app.doc.text, range, "") is .Some(a) {
+        let entries = app.notes.entries.clone()
+        entries.push(a.clone())
+        let _ = commit(mut app, move entries)
+    }
+}
+
+priv fn go(mut app: carrel.app.App, mut words: hyphen.Hyphenators, i: u64, byte: u32) {
+    app.following = false
+    app.auto_read = false
+    let h = app.text_h()
+    app.reveal_byte(mut words, byte, h, .Top)
+    app.notes.current = .Some(i)
+    app.notes.walk_anchor = .Some(app.view.anchor)
+}
+
+priv fn jump(mut app: carrel.app.App, mut words: hyphen.Hyphenators) {
+    let .Some(i) = selected_entry(app) else { return }
+    let .Some(range) = app.notes.entries[i].range else {
+        app.note = .Some("This quote is missing or ambiguous after an edit; the note is preserved.")
+        return
+    }
+    app.notes.pane = .None
+    go(mut app, mut words, i, range.start)
+}
+
+/// To the next note in the document, round to the first after the last.
+priv fn next_note(mut app: carrel.app.App, mut words: hyphen.Hyphenators) {
+    let placed: Vec<(u32, u64)> = []
+    for i in 0..app.notes.entries.len() {
+        if app.notes.entries[i].range is .Some(r) { placed.push((r.start, i)) }
+    }
+    placed.sort_by({ a, b => std.Ord.cmp(a.0, b.0) })
+    let n = placed.len()
+    if n == 0 {
+        app.note = .Some("No attached notes or highlights in this document.")
+        return
+    }
+    let next: Option<u64> = .None
+    if app.notes.walk_anchor == Option.Some(app.view.anchor) && app.notes.current is .Some(was) {
+        for k in 0..n { if placed[k].1 == was { next = .Some((k + 1) % n) } }
+    }
+    if next is .None {
+        for k in 0..n {
+            if placed[k].0 > app.view.anchor {
+                next = .Some(k)
+                break
+            }
+        }
+    }
+    let k = next ?? 0
+    let (byte, i) = placed[k]
+    go(mut app, mut words, i, byte)
+    let said = if app.notes.entries[i].note.is_empty() { "highlight" } else { app.notes.entries[i].note.clone() }
+    app.note = .Some("Note ${k + 1}/$n — $said")
+}

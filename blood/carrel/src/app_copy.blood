@@ -1,0 +1,184 @@
+/// What goes to the clipboard. The loop sends it, and a terminal does not
+/// answer, so a note says what was sent.
+namespace carrel.app
+
+priv const NO_FILE: str = "this document has no file to point at"
+
+fn App.copy_selection(mut app: App) {
+    let .Some(sel) = app.selection else { return }
+    if sel.is_empty() { return }
+    if (sel.end - sel.start).to_u64() > CLIPBOARD_MAX {
+        app.note = .Some("selection too large to copy")
+        return
+    }
+    // As the author wrote it, where the page shows a card aligned.
+    let .Some(text) = app.doc.copy_text(sel) else { return }
+    let clip = Clip.text(text)
+    app.note = .Some("copied ${std.text.char_count(clip.as_str())} characters")
+    app.clipboard = .Some(move clip)
+}
+
+/// The code block at the cursor, or the next one.
+fn App.copy_code(mut app: App) {
+    let found = if app.code_focus is .Some(b) { Option.Some(b) } else { app.next_code_block(0) }
+    let .Some(b) = found else {
+        app.note = .Some("no code block here to copy")
+        return
+    }
+    app.code_focus = .Some(b)
+    let text = app.doc.block_text(b).to_owned()
+    if text.len() > CLIPBOARD_MAX {
+        app.note = .Some("code block too large to copy")
+        return
+    }
+    let n = carrel_state.record.text_lines(text).len()
+    app.clipboard = .Some(Clip.text(text))
+    app.note = .Some("copied $n line${if n == 1 { "" } else { "s" }}")
+}
+
+/// The `n`th code block from the cursor, or from the top of the page. For 0 it is
+/// the one there, or the first after it.
+pub fn App.next_code_block(app: App, n: i32) -> Option<carrel_core.BlockIdx> {
+    let count = app.doc.block_count().to_i64()
+    if count == 0 { return .None }
+    let at = if app.code_focus is .Some(b) { b.raw.to_i64() } else { app.top_block().raw.to_i64() }
+    let step: i64 = if n < 0 { -1 } else { 1 }
+    let left = std.num.max(if n < 0 { 0 - n.to_i64() } else { n.to_i64() }, 1)
+    if n != 0 { at += step }
+    while at >= 0 && at < count {
+        let b = carrel_core.BlockIdx { raw: at.to_u32() }
+        if app.doc.node_for_block(b).kind is .CodeBlock(_) {
+            left -= 1
+            if left == 0 { return .Some(b) }
+        }
+        at += step
+    }
+    .None
+}
+
+/// The open file, as someone in this session would name it: from the folder
+/// carrel was started in, where the agent that is told about it is too, or else
+/// whole.
+pub fn App.reference_path(app: App) -> Option<str> {
+    let file = app.file?
+    let whole = carrel_state.path.join(app.cwd, file)
+    if app.launch_dir is .Some(here) && carrel_state.path.strip_prefix(whole, here) is .Some(near) && !near.is_empty() {
+        return .Some(std.text.from_utf8_lossy(near))
+    }
+    .Some(std.text.from_utf8_lossy(whole))
+}
+
+/// `PLAN.md:42`. The lines of a document made of a diff are not the file's, and
+/// have no number.
+fn App.reference_at(app: App, byte: u32) -> Option<str> {
+    let path = app.reference_path()?
+    if app.diff_ok { return .Some(path) }
+    .Some("$path:${app.doc.line_of(carrel_core.DocByte { raw: byte })}")
+}
+
+/// Put one line on the clipboard: it is pasted into a prompt or a shell.
+fn App.copy_line(mut app: App, text: str) {
+    let clip = Clip.line(text)
+    app.note = .Some("copied ${clip.as_str()}")
+    app.clipboard = .Some(move clip)
+}
+
+fn App.copy_reference(mut app: App, byte: u32) {
+    if app.reference_at(byte) is .Some(r) { app.copy_line(r) } else { app.note = .Some(NO_FILE) }
+}
+
+fn App.copy_section_link(mut app: App, byte: u32) {
+    let .Some(path) = app.reference_path() else {
+        app.note = .Some(NO_FILE)
+        return
+    }
+    let sections = app.doc.section_path(byte)
+    if !sections.is_empty() && app.doc.fragment_for(sections[sections.len() - 1]) is .Some(f) && !f.is_empty() {
+        app.copy_line("$path#$f")
+        return
+    }
+    app.note = .Some("there is no heading above this to link to")
+}
+
+/// The selection as a quote, signed with where it is from:
+///
+///     > the selected text,
+///     > line for line
+///
+///     — PLAN.md:42 (Rollout › Step 3)
+fn App.copy_quote(mut app: App) -> Outcome {
+    let sel = app.selection ?? carrel_core.Span { start: 0, end: 0 }
+    if sel.is_empty() {
+        app.note = .Some("select some text first")
+        return .Redraw
+    }
+    let .Some(text) = app.doc.copy_text(sel) else { return .Idle }
+    let out = ""
+    let quoted = carrel.trim_end(text).to_owned()
+    for line in carrel_state.record.text_lines(quoted) {
+        let words = carrel.trim_end(line)
+        out.push(if words.is_empty() { ">\n" } else { "> $words\n" })
+    }
+    // On one line, however the file and its headings are named: a line break in
+    // a name would end the quote, and put a line of the file's choosing after
+    // it.
+    let source = Clip.line(app.reference_at(sel.start) ?? app.path)
+    let names: Vec<str> = []
+    for id in app.doc.section_path(sel.start) {
+        names.push(carrel_core.text.trimmed(carrel_core.text.cut(app.doc.text, app.doc.node(id).doc)).to_owned())
+    }
+    let sections = Clip.line(std.text.join(names, " › "))
+    out.push("\n— ${source.as_str()}")
+    if !sections.as_str().is_empty() { out.push(" (${sections.as_str()})") }
+    out.push("\n")
+    if out.len() > CLIPBOARD_MAX {
+        app.note = .Some("selection too large to copy")
+        return .Redraw
+    }
+    app.note = .Some("copied a quote from ${source.as_str()}")
+    app.clipboard = .Some(Clip.text(out))
+    .Redraw
+}
+
+/// The word at a byte: letters, digits, `_`, `-` and the soft hyphen, which only
+/// shows where a row ends at it. Whole clusters, so that an accent goes with its
+/// letter.
+pub fn word_range_at(text: str, byte: u32) -> Option<carrel_core.Span> {
+    if byte.to_u64() >= text.len() { return .None }
+    let at = std.text.floor_char_boundary(text, byte.to_u64())
+    let here = carrel_core.text.scalar_at(text, at)
+    if carrel_core.text.is_space(here.c) { return .None }
+    // No word crosses a blank, so only this much is looked at.
+    let from = at
+    while from > 0 {
+        let before = std.text.floor_char_boundary(text, from - 1)
+        if carrel_core.text.is_space(carrel_core.text.scalar_at(text, before).c) { break }
+        from = before
+    }
+    let to = at
+    while to < text.len() {
+        let c = carrel_core.text.scalar_at(text, to)
+        if carrel_core.text.is_space(c.c) { break }
+        to += c.len
+    }
+    let part = text[from..to].clone()
+    let start: Option<u64> = .None
+    let i: u64 = 0
+    while i < part.len() {
+        let next = carrel_core.grapheme.next(part, i)
+        let c = carrel_core.text.scalar_at(part, i).c
+        if std.text.is_alphanumeric(std.text.Char(c)) || c == '_' || c == '-' || c == 0xAD {
+            if start is .None { start = .Some(i) }
+        } else {
+            if at < from + i { return span(from + start?, from + i) }
+            if at < from + next { return .None }
+            start = .None
+        }
+        i = next
+    }
+    span(from + start?, to)
+}
+
+priv fn span(start: u64, end: u64) -> Option<carrel_core.Span> {
+    .Some(carrel_core.Span { start: start.to_u32(), end: end.to_u32() })
+}

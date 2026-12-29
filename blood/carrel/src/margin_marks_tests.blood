@@ -1,0 +1,29 @@
+/// What stands in the margin beside the text. From tests/margin_marks.rs; what is
+/// painted waits for the renderer.
+namespace carrel.app
+
+priv const MARKED: str = "# Plan\n\nShort line.\n\nA paragraph long enough to wrap onto several rows at every width this test uses, narrow ones included, so it goes on for a while longer still and then a little more.\n\n```\ncode one\ncode two\n```\n\n## Tail\n"
+
+test "the margins these widths give are the ones named" {
+    let margins: Vec<u16> = []
+    for cols in [19u16, 40, 80, 100] {
+        let r = no_bar(cols, 70, MARKED)
+        margins.push(r.app.block_span_x(r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("Short") })).x)
+    }
+    assert margins == [0, 1, 2, 4]
+}
+
+test "clicking the fold marker in a one cell margin still unfolds a changed heading (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        let r = no_bar(40, 70, MARKED)
+        let at = r.byte_of("Tail")
+        let head = r.app.doc.block_at_doc(carrel_core.DocByte { raw: at })
+        let id = r.app.doc.node_for_block(head).id
+        r.app.changed.push(head)
+        let _ = r.go(.FoldAt(at))
+        assert r.app.folded.contains(id)
+        // What the marker does when it is clicked.
+        let _ = r.go(.FoldAt(at))
+        assert !r.app.folded.contains(id)
+    }
+}

@@ -1,0 +1,231 @@
+/// Folding, and the one way to a byte.
+namespace carrel.app
+
+/// Show byte `byte`. **Every jump comes through here**, because what it goes to
+/// may be folded away or scrolled out of a table, and a fold must never make a
+/// place unreachable.
+pub fn App.reveal_byte(mut app: App, mut words: hyphen.Hyphenators, byte: u32, h: u16, at: carrel_state.intent.Where) {
+    if app.unfold_to(byte) { app.relayout(mut words) }
+    app.reveal_table_byte(mut words, byte)
+    app.view.reveal(app.doc, app.layout, mut words, byte, h, at)
+}
+
+/// Scroll a table sideways until `byte` shows. The page does not move.
+fn App.reveal_table_byte(mut app: App, mut words: hyphen.Hyphenators, byte: u32) {
+    if !app.wrap_tables || app.doc.block_count() == 0 { return }
+    let b = app.doc.block_at_doc(carrel_core.DocByte { raw: byte })
+    if app.table_max_offset(b) == 0 { return }
+    let rows: Vec<carrel.layout.Row> = []
+    app.layout.rows_for(app.doc, mut words, b, mut rows)
+    for r in rows {
+        if byte < r.doc.start || byte >= r.doc.end { continue }
+        let col = carrel.layout.table_columns(app.doc.text[r.doc.start.to_u64()..byte.to_u64()])
+        let width = std.num.max(carrel.layout.less16(app.block_span_x(b).w, r.indent), 1).to_u32()
+        let at = app.table_offset(b)
+        if col < at || col >= at + width - 1 { app.table_offsets.insert(b, col.saturating_sub(width / 2)) }
+        return
+    }
+}
+
+/// The blocks that folds hide: all in a folded section but its heading, and all
+/// in a folded `<details>` but its summary. Worked out each time, in one pass
+/// however many folds there are.
+fn App.hidden_blocks(app: App) -> Set<carrel_core.BlockIdx> {
+    let out: Set<carrel_core.BlockIdx> = Set.new()
+    if app.folded.is_empty() && app.folded_details.is_empty() { return out }
+    // What is hidden begins after `start` and before `end`.
+    let spans: Vec<carrel_core.Span> = []
+    if !app.folded.is_empty() {
+        for s in app.doc.section_ends() {
+            if app.folded.contains(s.heading) {
+                spans.push(carrel_core.Span { start: app.doc.node(s.heading).doc.end, end: s.end })
+            }
+        }
+    }
+    for i in app.folded_details.to_vec_cloned() {
+        if i.to_u64() < app.doc.details.len() {
+            let d = app.doc.details[i.to_u64()]
+            spans.push(carrel_core.Span { start: d.summary.end, end: d.end })
+        }
+    }
+    spans.sort_by({ a, b => std.Ord.cmp(a.start, b.start) })
+    // Blocks are in order too, so the furthest end of the spans that have begun
+    // is all there is to know.
+    let next: u64 = 0
+    let until: u32 = 0
+    for i in 0..app.doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        let start = app.doc.node_for_block(b).doc.start
+        while next < spans.len() && spans[next].start < start {
+            until = std.num.max(until, spans[next].end)
+            next += 1
+        }
+        if start < until { out.insert(b) }
+    }
+    out
+}
+
+/// Unfold all that hides `byte`, and say whether anything did.
+fn App.unfold_to(mut app: App, byte: u32) -> bool {
+    let changed = false
+    if !app.folded.is_empty() {
+        for id in app.doc.section_path(byte) {
+            // A folded heading's own text shows.
+            if byte > app.doc.node(id).doc.end && app.folded.remove(id) { changed = true }
+        }
+    }
+    let open: Vec<u32> = []
+    for i in app.folded_details.to_vec_cloned() {
+        if i.to_u64() >= app.doc.details.len() { continue }
+        let d = app.doc.details[i.to_u64()]
+        if byte > d.summary.end && byte < d.end { open.push(i) }
+    }
+    for i in open {
+        let _ = app.folded_details.remove(i)
+        changed = true
+    }
+    changed
+}
+
+/// Lay the page out after a fold.
+fn App.after_fold_change(mut app: App, mut words: hyphen.Hyphenators) {
+    app.relayout(mut words)
+    app.pull_out_of_folds(mut words)
+}
+
+/// If the place being read is folded away, go to the heading it is folded under:
+/// the outermost, for one inside that is hidden too.
+fn App.pull_out_of_folds(mut app: App, mut words: hyphen.Hyphenators) {
+    if app.doc.block_count() == 0 { return }
+    let at = app.view.anchor
+    let b = carrel.view.anchor_block(app.doc, at)
+    // The byte of a blank row is the one after its block, and the row is the
+    // block's.
+    if b.raw > 0 && at < app.doc.node_for_block(b).doc.start { b = carrel_core.BlockIdx { raw: b.raw - 1 } }
+    if app.layout.height(b) != 0 { return }
+    for id in app.doc.section_path(at) {
+        if app.folded.contains(id) {
+            app.view.set_anchor(app.doc.node(id).doc.start)
+            break
+        }
+    }
+    app.restore_view(mut words)
+}
+
+/// What `za` folds: a heading or a summary at the top of the view, else the
+/// innermost section or `<details>` around the top, whichever begins later.
+fn App.fold_target(app: App) -> Option<FoldTarget> {
+    let b = app.top_block()
+    if b.raw.to_u64() >= app.doc.block_count() { return .None }
+    let node = app.doc.node_for_block(b)
+    if node.kind is .Heading(_) { return .Some(.Section(node.id)) }
+    if app.summary_in(node.doc) is .Some(i) { return .Some(.Details(i)) }
+    let byte = node.doc.start
+    let path = app.doc.section_path(byte)
+    for i in 0..app.doc.details.len() {
+        let d = app.doc.details[i]
+        if d.summary.end >= byte || byte >= d.end { continue }
+        if !path.is_empty() && app.doc.node(path[path.len() - 1]).doc.start >= d.summary.start { break }
+        return .Some(.Details(i.to_u32()))
+    }
+    if path.is_empty() { .None } else { .Some(.Section(path[path.len() - 1])) }
+}
+
+/// The `<details>` whose summary begins in `r`.
+fn App.summary_in(app: App, r: carrel_core.Span) -> Option<u32> {
+    for i in 0..app.doc.details.len() {
+        let at = app.doc.details[i].summary.start
+        if at >= r.start && at < r.end { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+fn App.fold_toggle(mut app: App, mut words: hyphen.Hyphenators) {
+    let .Some(target) = app.fold_target() else {
+        app.note = .Some("no section here to collapse")
+        return
+    }
+    app.flip(target)
+    app.after_fold_change(mut words)
+}
+
+fn App.flip(mut app: App, target: FoldTarget) {
+    match target {
+        .Section(id) => if !app.folded.remove(id) { let _ = app.folded.insert(id) },
+        .Details(i) => if !app.folded_details.remove(i) { let _ = app.folded_details.insert(i) },
+    }
+}
+
+fn App.fold_all(mut app: App, mut words: hyphen.Hyphenators) {
+    app.folded.clear()
+    for n in app.doc.nodes { if n.kind is .Heading(_) { app.folded.insert(n.id) } }
+    app.folded_details.clear()
+    for i in 0..app.doc.details.len() { app.folded_details.insert(i.to_u32()) }
+    app.after_fold_change(mut words)
+}
+
+fn App.unfold_all(mut app: App, mut words: hyphen.Hyphenators) {
+    app.folded.clear()
+    app.folded_details.clear()
+    app.after_fold_change(mut words)
+}
+
+/// What is folded, by names that outlive the parse: a heading by the `#fragment`
+/// that leads to it, a `<details>` by its place and its summary. One that was
+/// renamed is not found again, and comes back open.
+fn App.fold_keys(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    // Asked for once: once for each heading took seconds.
+    if !app.folded.is_empty() {
+        for s in app.doc.heading_slugs() { if app.folded.contains(s.heading) { out.push("h:${s.slug}") } }
+    }
+    for i in app.folded_details.to_vec_cloned() {
+        if i.to_u64() < app.doc.details.len() { out.push("d:$i:${app.summary_text(i)}") }
+    }
+    out
+}
+
+fn App.summary_text(app: App, i: u32) -> str {
+    carrel_core.text.trimmed(carrel_core.text.cut(app.doc.text, app.doc.details[i.to_u64()].summary)).clone()
+}
+
+/// Fold what `keys` name, where it is still there, and say whether that changed
+/// anything. The caller lays out.
+fn App.apply_fold_keys(mut app: App, keys: [str]) -> bool {
+    if keys.len == 0 { return false }
+    let changed = false
+    let by_slug: Map<str, carrel_core.NodeId> = Map.new()
+    for s in app.doc.heading_slugs() { by_slug.insert(s.slug.clone(), s.heading) }
+    for key in keys {
+        if key.starts_with("h:") {
+            if by_slug.lookup(key[2..]) is .Some(id) && app.folded.insert(id) { changed = true }
+        } else if key.starts_with("d:") && (try std.text.split_once(key[2..], ":")) is .Ok(parts) {
+            let .Some(i) = carrel_state.record.parse_unsigned(parts.before, 0xFFFFFFFF) else { continue }
+            if i >= app.doc.details.len() || app.summary_text(i.to_u32()) != parts.after { continue }
+            if app.folded_details.insert(i.to_u32()) { changed = true }
+        }
+    }
+    changed
+}
+
+/// Fold what a click at `byte` is on, a heading or a summary, and say whether it
+/// was on one.
+fn App.fold_at(mut app: App, mut words: hyphen.Hyphenators, byte: u32) -> bool {
+    if app.doc.block_count() == 0 { return false }
+    let target: Option<FoldTarget> = .None
+    for i in 0..app.doc.details.len() {
+        let r = app.doc.details[i].summary
+        if byte >= r.start && byte < r.end {
+            target = .Some(.Details(i.to_u32()))
+            break
+        }
+    }
+    if target is .None {
+        let node = app.doc.node_for_block(app.doc.block_at_doc(carrel_core.DocByte { raw: byte }))
+        if node.kind is .Heading(_) { target = .Some(.Section(node.id)) }
+    }
+    let .Some(t) = target else { return false }
+    app.flip(t)
+    app.after_fold_change(mut words)
+    true
+}

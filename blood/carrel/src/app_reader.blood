@@ -1,0 +1,466 @@
+/// What an action does to the page.
+namespace carrel.app
+
+/// Whether an action is the reader taking the page back, so that it no longer
+/// moves by itself. Scrolling is not here, nor is going to the end: those say so
+/// themselves.
+priv fn takes_the_page(a: carrel.Action) -> bool {
+    match a {
+        .GoToRow(_) | .ScrollTo(_) => true,
+        .Do(i) => i is .GoToStart | .BlockStep(_) | .Recenter(_) | .SearchOpen(_) | .MatchStep(_) | .LinkStep(_)
+            | .CrumbJump(_) | .OutlineJumpTo(_) | .MarkNext | .MarkListJump | .FootnoteJump | .FootnoteJumpAt(_)
+            | .CodeStep(_) | .ChangeStep(_) | .TaskOpen | .TaskStep(_) | .SelectAnchor(_) | .SelectWord(_)
+            | .SelectBlock(_),
+        _ => false,
+    }
+}
+
+fn App.reader_update(mut app: App, mut words: hyphen.Hyphenators, action: carrel.Action) -> Outcome needs { carrel_state.Disk } {
+    if carrel.notes.update(mut app, mut words, action) is .Some(out) { return out }
+    if takes_the_page(action) {
+        app.following = false
+        app.auto_read = false
+    }
+    // A note is for one action.
+    app.note = .None
+    match action {
+        .Do(i) => return app.reader_intent(mut words, i),
+        .ScrollTo(row) | .GoToRow(row) => {
+            app.scroll_to_row(mut words, row)
+            .Redraw
+        },
+        .AutoTick => app.auto_tick(mut words),
+        .DragScroll(at) => app.drag_scroll(mut words, at.0, at.1),
+        // The rest were answered in `update`, or mean something only to what is
+        // no longer open.
+        .ThemeCycle | .HintsToggle | .BreadcrumbToggle | .FootnotePeek { .. } | .PeekGo | .PeekScroll(_) | .HelpKey(_)
+        | .HelpRun(_) | .Hover(_) | .MenuOpen { .. } | .MenuMove(_) | .MenuHover(_) | .MenuChoose | .MenuPick(_)
+        | .MenuClose | .Absorb | .PaneClose | .MeasureStep(_) | .SettingsMove(_) | .SettingsAdjust(_)
+        | .SettingsPickAt(_) => .Idle,
+    }
+}
+
+fn App.reader_intent(mut app: App, mut words: hyphen.Hyphenators, i: carrel_state.intent.Intent) -> Outcome
+    needs { carrel_state.Disk } {
+    let h = app.text_h()
+    match i {
+        .Quit => {
+            app.save_position()
+            return .Quit
+        },
+        .CloseFile => return app.close_file(),
+        .GoHome => {
+            // The house is the file list, and never the way out of the program:
+            // where there is no list behind, the loop makes one.
+            if app.has_home { return app.close_file() }
+            app.save_position()
+            let dir = app.doc_dir()
+            app.goto_home = .Some(if dir.is_empty() { std.bytes.of_str(".") } else { dir })
+        },
+
+        // --- moving ---
+        .Scroll(span, n) => {
+            app.auto_read = false
+            if n < 0 { app.following = false }
+            let step: i64 = match span {
+                .Line => 1,
+                .HalfPage => std.num.max(h / 2, 1).to_i64(),
+                .Page => std.num.max(h, 1).to_i64(),
+            }
+            app.scroll_rows(mut words, std.num.clamp(n.to_i64() * step, 0 - 0x80000000, 0x7FFFFFFF).to_i32())
+        },
+        .GoToStart => app.scroll_to_row(mut words, 0),
+        .GoToEnd => {
+            app.auto_read = false
+            // At the end of what is still being written it means to stay there.
+            if app.is_live_pipe() { app.following = true }
+            app.scroll_to_row(mut words, std.u32.MAX)
+        },
+        .BlockStep(n) => {
+            let last = app.doc.block_count().saturating_sub(1).to_i64()
+            let to = std.num.clamp(app.top_block().raw.to_i64() + n.to_i64(), 0, last)
+            app.scroll_to_row(mut words, app.layout.row_start(carrel_core.BlockIdx { raw: to.to_u32() }))
+        },
+        .Recenter(at) => {
+            // About the current match: a reader has no cursor.
+            let .Some(byte) = app.match_byte() else { return .Idle }
+            app.reveal_byte(mut words, byte, h, at)
+        },
+        .FollowToggle => {
+            if !app.following && !app.can_follow() {
+                app.note = .Some("nothing is still arriving")
+                return .Redraw
+            }
+            app.following = !app.following
+            if app.following {
+                app.auto_read = false
+                app.scroll_to_row(mut words, std.u32.MAX)
+            }
+            app.note = .Some(if app.following { "keeping up with the end" } else { "stopped keeping up" })
+        },
+
+        // --- searching ---
+        .SearchOpen(dir) => {
+            app.search_history.stop_browsing()
+            app.prompt = .Some(Prompt { input: "", dir: dir, saved: app.view.anchor })
+        },
+        .SearchKey(k) => return app.search_key(mut words, k),
+        .MatchStep(n) => return app.match_step(mut words, n),
+
+        // --- folds, sections ---
+        .FoldToggle => app.fold_toggle(mut words),
+        .FoldAll => app.fold_all(mut words),
+        .UnfoldAll => app.unfold_all(mut words),
+        .FoldAt(byte) => if !app.fold_at(mut words, byte) { return .Idle },
+        .CrumbJump(id) => {
+            // The bar was painted from a parse that a reload may have replaced.
+            if id.raw.to_u64() >= app.doc.nodes.len() || !(app.doc.node(id).kind is .Heading(_)) { return .Idle }
+            app.jump(mut words, app.doc.node(id).doc.start)
+        },
+        .OutlineJumpTo(b) => {
+            if b.raw.to_u64() >= app.doc.block_count() || !(app.doc.node_for_block(b).kind is .Heading(_)) { return .Idle }
+            app.jump(mut words, app.doc.node_for_block(b).doc.start)
+        },
+        .OutlineToggle => {
+            let heads = app.headings()
+            if heads.is_empty() {
+                app.note = .Some("no headings in this document")
+                return .Redraw
+            }
+            // On the section being read, which the top row says.
+            let top = app.top_block()
+            let n = heads[..].partition_point({ b => b <= top })
+            app.outline = .Some(Outline { selected: n.saturating_sub(1) })
+        },
+        .HelpToggle => app.help = .Some(Help {}),
+
+        // --- selecting, copying ---
+        .SelectAnchor(at) => {
+            app.selection = .None
+            app.sel_anchor = .Some(at)
+        },
+        .SelectDrag(at) => {
+            let .Some(anchor) = app.sel_anchor else { return .Idle }
+            let start = std.num.min(anchor.0, at.0)
+            let end = std.num.max(anchor.1, at.1)
+            // One that covers nothing yet is none.
+            app.selection = if start < end { .Some(carrel_core.Span { start: start, end: end }) } else { .None }
+        },
+        .SelectRelease => {
+            let pressed = std.Option.take(mut app.sel_anchor)
+            // A click, with nothing dragged over, folds what it is on. An
+            // inverted anchor was a press beside the text.
+            if app.selection is .None && pressed is .Some(at) && at.0 <= at.1 && app.fold_at(mut words, at.0) {
+                app.click_fold = .Some(at.0)
+                return .Redraw
+            }
+            app.copy_selection()
+        },
+        .SelectWord(byte) => {
+            // The first press of a double click on a heading has folded it. That
+            // is undone, for to make every click wait would be worse, and the
+            // word is the one that press was on: the fold may have moved it.
+            let at = byte
+            if std.Option.take(mut app.click_fold) is .Some(first) {
+                let _ = app.fold_at(mut words, first)
+                at = first
+            }
+            app.selection = word_range_at(app.doc.text, at)
+        },
+        .SelectBlock(byte) => {
+            if app.doc.block_count() == 0 { return .Idle }
+            let r = app.doc.node_for_block(app.doc.block_at_doc(carrel_core.DocByte { raw: byte })).doc
+            app.selection = if r.is_empty() { .None } else { .Some(r) }
+        },
+        .YankBlock => app.copy_code(),
+        .YankBlockAt(b) => {
+            if b.raw.to_u64() >= app.doc.block_count() || !(app.doc.node_for_block(b).kind is .CodeBlock(_)) { return .Idle }
+            app.code_focus = .Some(b)
+            app.copy_code()
+        },
+        .CodeStep(n) => {
+            let .Some(b) = app.next_code_block(n) else {
+                app.note = .Some("no code block that way")
+                return .Redraw
+            }
+            app.code_focus = .Some(b)
+            app.reveal_byte(mut words, app.doc.node_for_block(b).doc.start, h, .Top)
+        },
+        .CopyRef(byte) => app.copy_reference(byte),
+        .CopySection(byte) => app.copy_section_link(byte),
+        .CopyQuote => return app.copy_quote(),
+        // Escape: the highlights of a search too, but not the place it led to,
+        // and the news in the status row.
+        .Dismiss => {
+            app.selected_link = .None
+            app.selection = .None
+            app.sel_anchor = .None
+            app.matches = .None
+            app.changed = []
+            app.change_base = .None
+            app.sibling = .None
+        },
+
+        // --- links ---
+        .LinkStep(n) => return app.link_step(mut words, n),
+        .LinkFollow => {
+            let b = app.top_block()
+            if app.selected_link is .None && b.raw.to_u64() < app.doc.block_count()
+                && app.doc.node_for_block(b).kind is .Image(_) {
+                app.open_image(.Some(b))
+                return .Redraw
+            }
+            app.following = false
+            return app.link_follow(mut words)
+        },
+        .LinkOpen(id) => {
+            if id.to_u64() >= app.doc.links.len() { return .Idle }
+            app.following = false
+            app.selected_link = .Some(carrel_core.LinkId { raw: id })
+            return app.link_follow(mut words)
+        },
+        .LinkCopy => {
+            let .Some(id) = app.selected_link else { return .Idle }
+            let dest = app.doc.links[id.raw.to_u64()].dest.clone()
+            app.copy_link(dest)
+        },
+        .Back => return app.go_back(mut words),
+        .Forward => return app.go_forward(mut words),
+        .BackTo(at) => return app.go_back_to(mut words, at.to_u64()),
+        .FootnoteJump => return app.footnote_jump(mut words),
+        .FootnoteJumpAt(byte) => return app.footnote_jump_at(mut words, byte),
+        .SiblingOpen => {
+            let .Some(s) = std.Option.take(mut app.sibling) else { return .Idle }
+            let _ = app.go_open(mut words, s.path)
+        },
+        .BacklinksToggle => {
+            if app.backlinks is .Some(_) {
+                app.backlinks = .None
+            } else if app.file is .None {
+                app.note = .Some("a document read from a pipe has no folder to link from")
+            } else {
+                app.backlinks = .Some(Backlinks {})
+            }
+        },
+        .BacklinksMove(n) => if std.Option.take(mut app.backlinks) is .Some(b) {
+            b.selected = carrel.home.stepped(b.selected, n, b.rows.len())
+            app.backlinks = .Some(move b)
+        },
+        .BacklinksOpen => return app.open_backlink(mut words, .None),
+        .BacklinksOpenAt(at) => return app.open_backlink(mut words, .Some(at.to_u64())),
+        .ForwardToggle => app.forward = if app.forward is .Some(_) { .None } else {
+            Option.Some(Forward { rows: forward_rows(app) })
+        },
+        .ForwardMove(n) => if std.Option.take(mut app.forward) is .Some(f) {
+            f.selected = carrel.home.stepped(f.selected, n, f.rows.len())
+            app.forward = .Some(move f)
+        },
+        .ForwardOpen => return app.open_forward(mut words, .None),
+        .ForwardOpenAt(at) => return app.open_forward(mut words, .Some(at.to_u64())),
+
+        // --- bookmarks, tasks, changes ---
+        .MarkToggle => app.toggle_mark(),
+        .MarkNext => app.next_mark(mut words),
+        .MarkListToggle => app.toggle_mark_list(),
+        .MarkListMove(n) => if app.mark_list is .Some(at) {
+            app.mark_list = .Some(carrel.home.stepped(at, n, app.marks.len()))
+        },
+        .MarkListJump => return app.jump_to_mark(mut words, app.mark_list ?? app.marks.len()),
+        .MarkListJumpAt(at) => {
+            if app.mark_list is .None || at.to_u64() >= app.marks.len() { return .Idle }
+            // This comes as a click and so was not one of those above.
+            app.following = false
+            app.auto_read = false
+            return app.jump_to_mark(mut words, at.to_u64())
+        },
+        .ChangeStep(n) => {
+            if app.changed.is_empty() {
+                app.note = .Some("nothing has changed since this was opened")
+                return .Redraw
+            }
+            let at: Vec<u32> = []
+            for b in app.changed { at.push(app.doc.node_for_block(b).doc.start) }
+            let k = app.step_to(mut words, .Change, n, at)
+            app.note = .Some("change ${k + 1} of ${at.len()}")
+        },
+        .TaskStep(n) => {
+            let tasks = app.doc.tasks()
+            if tasks.is_empty() {
+                app.note = .Some(NO_TASKS)
+                return .Redraw
+            }
+            let at: Vec<u32> = []
+            for t in tasks { at.push(t.at) }
+            let k = app.step_to(mut words, .Task, n, at)
+            app.note = .Some("task ${k + 1} of ${at.len()} (${if tasks[k].done { "done" } else { "open" }})")
+        },
+        .TaskOpen => {
+            let tasks = app.doc.tasks()
+            let at: Vec<u32> = []
+            for t in tasks { if !t.done { at.push(t.at) } }
+            if at.is_empty() {
+                let n = tasks.len()
+                app.note = .Some(
+                    if n == 0 { NO_TASKS } else if n == 1 { "the one task here is done" } else { "all $n tasks are done" },
+                )
+                return .Redraw
+            }
+            let k = app.step_to(mut words, .OpenTask, 1, at)
+            app.note = .Some("open task ${k + 1} of ${at.len()}")
+        },
+
+        // --- images, drawings, tables ---
+        .ImageOpen(b) => app.open_image(b),
+        .RenderedToggle => {
+            app.show_rendered = !app.show_rendered
+            // One that a limit keeps as text does not change, and would look
+            // like a key that is broken.
+            let kept = app.diagram_refused.len()
+            app.note = .Some(if !app.show_rendered { "diagrams: as text" } else if kept == 0 { "diagrams: drawn" } else {
+                "diagrams: drawn · $kept too large, shown as text"
+            })
+            app.relayout(mut words)
+        },
+        .TableToggle => {
+            app.wrap_tables = !app.wrap_tables
+            app.note = .Some(if app.wrap_tables { "tables: columns" } else { "tables: cards" })
+            app.relayout(mut words)
+        },
+        .TableScroll { block, delta } => return app.scroll_table(mut words, block, delta),
+
+        // Answered in `update`, or for a pane that is not open.
+        .AutoToggle | .FocusToggle | .InfoToggle | .SettingsToggle | .OutlineMove(_) | .OutlineKey(_) | .OutlineJump
+        | .OutlineJumpAt(_) | .ImageStep(_) | .ImageAllow(_, _) | .HomeTags | .HomeOpenTags | .TagOpen(_) | .WelcomeOpen
+        // Answered by the notes.
+        | .HighlightAdd | .HighlightAt(_) | .NoteAt(_) | .NoteEdit | .NotesToggle | .NoteMove(_) | .NoteSelect(_)
+        | .NoteJump | .NoteNext | .NoteDelete | .NotesExport | .NotesCopy | .NoteInput(_)
+        // For the file list.
+        | .HomeMove(_) | .HomePage(_) | .HomeSelect(_) | .HomeGo(_) | .HomeOpen | .HomeKey(_) | .HomeNormalMode
+        | .HomeFilterMode | .HomeSearchMode | .HomeOpenResults | .HomeSort | .HomeUp | .HomeCrumb(_) | .HomeResume(_)
+        | .PickerOpen | .PickerSelect(_) | .PickerChoose | .PickerCancel | .PickerDescend | .PickerUp => return .Idle,
+    }
+    .Redraw
+}
+
+priv const NO_TASKS: str = "no task lists in this document"
+
+/// The heartbeat. It acts only while the page moves by itself, and not under a
+/// pane, where nobody reads.
+fn App.auto_tick(mut app: App, mut words: hyphen.Hyphenators) -> Outcome {
+    if !app.auto_read || app.pane() is .Some(_) { return .Idle }
+    let before = app.view.scroll_row
+    app.scroll_rows(mut words, 1)
+    if app.view.scroll_row == before {
+        app.auto_read = false
+        app.note = .Some("the end — auto-read stopped")
+    }
+    .Redraw
+}
+
+/// The pointer is held outside the text while it drags: scroll toward it, and
+/// select as far as what then shows at the edge.
+fn App.drag_scroll(mut app: App, mut words: hyphen.Hyphenators, col: u16, row: u16) -> Outcome needs { carrel_state.Disk } {
+    if app.sel_anchor is .None || app.pane() is .Some(_) { return .Idle }
+    let edge = app.drag_edge(row)
+    if edge == 0 { return .Idle }
+    let before = app.view.scroll_row
+    app.scroll_rows(mut words, std.num.clamp(edge, 0 - DRAG_SCROLL_MAX, DRAG_SCROLL_MAX))
+    if app.view.scroll_row == before { return .Idle }
+    if edge < 0 { app.following = false }
+    let .Some(at) = app.doc_drag_at(mut words, col, row) else { return .Redraw }
+    app.reader_update(mut words, .Do(.SelectDrag(at)))
+}
+
+/// Step through places in the document that are in order, `n` of them, round the
+/// end; go to one, and return which.
+///
+/// From the top of the page the first is the one after it. But on the last
+/// screenful several have the same top, and that would lead to the first of them
+/// forever: while the page is where the last step left it, the step is from
+/// there.
+fn App.step_to(mut app: App, mut words: hyphen.Hyphenators, kind: StepKind, n: i32, places: [u32]) -> u64 {
+    let here = app.top_byte()
+    let len = places.len.to_i64()
+    let from: Option<i64> = .None
+    if app.step_cursor is .Some(c) && c.kind == kind && c.index < places.len && c.row == app.view.scroll_row {
+        from = .Some(c.index.to_i64())
+    }
+    let to = if n >= 0 {
+        let next = if from is .Some(i) { i + 1 } else { places.partition_point({ p => p <= here }).to_i64() }
+        next + std.num.max(n.to_i64(), 1) - 1
+    } else {
+        (from ?? places.partition_point({ p => p < here }).to_i64()) + n.to_i64()
+    }
+    let k = wrapped(to, len).to_u64()
+    let h = app.text_h()
+    app.reveal_byte(mut words, places[k], h, .Top)
+    app.step_cursor = .Some(StepCursor { kind: kind, index: k, row: app.view.scroll_row })
+    k
+}
+
+/// Close the list of bookmarks and go to one.
+fn App.jump_to_mark(mut app: App, mut words: hyphen.Hyphenators, at: u64) -> Outcome {
+    if app.mark_list is .None || at >= app.marks.len() { return .Idle }
+    app.mark_list = .None
+    app.jump(mut words, app.marks[at])
+    .Redraw
+}
+
+/// Open the document of a row, the selected one or the one that was clicked.
+fn App.open_backlink(mut app: App, mut words: hyphen.Hyphenators, at: Option<u64>) -> Outcome needs { carrel_state.Disk } {
+    let .Some(b) = app.backlinks.clone() else { return .Idle }
+    let i = at ?? b.selected
+    if i >= b.rows.len() { return .Idle }
+    app.backlinks = .None
+    let _ = app.go_open(mut words, b.rows[i].path)
+    .Redraw
+}
+
+/// Open or copy where a row leads.
+fn App.open_forward(mut app: App, mut words: hyphen.Hyphenators, at: Option<u64>) -> Outcome needs { carrel_state.Disk } {
+    let .Some(f) = std.Option.take(mut app.forward) else { return .Idle }
+    let i = at ?? f.selected
+    if i < f.rows.len() {
+        f.selected = i
+        if f.rows[i].target is .Some(path) {
+            let _ = app.go_open(mut words, path)
+            return .Redraw
+        }
+        app.copy_link(f.rows[i].dest)
+        app.forward = .Some(move f)
+        return .Redraw
+    }
+    app.forward = .Some(move f)
+    .Idle
+}
+
+/// Scroll a table sideways: the one named, or the first that shows and is too
+/// wide. A table that is shown as cards is made columns first.
+fn App.scroll_table(mut app: App, mut words: hyphen.Hyphenators, block: Option<carrel_core.BlockIdx>, delta: i32) -> Outcome {
+    let found = block
+    if found is .None {
+        let top = app.view.scroll_row
+        let end = top + app.text_h().to_u32()
+        for i in 0..app.doc.block_count() {
+            let b = carrel_core.BlockIdx { raw: i.to_u32() }
+            let start = app.layout.row_start(b)
+            if start >= end { break }
+            if app.layout.height(b) == 0 || start + app.layout.height(b) <= top || app.table_max_offset(b) == 0 { continue }
+            if start + app.layout.content_height(app.doc, b) > top {
+                found = .Some(b)
+                break
+            }
+        }
+    }
+    let .Some(b) = found else { return .Idle }
+    if app.table_max_offset(b) == 0 { return .Idle }
+    if !app.wrap_tables {
+        app.wrap_tables = true
+        app.relayout(mut words)
+        let h = app.text_h()
+        app.view.reveal(app.doc, app.layout, mut words, app.doc.node_for_block(b).doc.start, h, .Top)
+    }
+    let to = app.table_offset(b).to_i64() + delta.to_i64() * 8
+    app.table_offsets.insert(b, std.num.clamp(to, 0, app.table_max_offset(b).to_i64()).to_u32())
+    .Redraw
+}

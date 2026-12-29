@@ -1,0 +1,121 @@
+/// Reloads under folds and bookmarks. A fuzzer of random sequences found these;
+/// each is the shortest sequence of a class of failures. From
+/// tests/reload_marks.rs.
+namespace carrel.app
+
+priv fn rewrite_go_to(mut r: carrel.fixture.Rig, needle: str) {
+    r.app.view.anchor = r.byte_of(needle)
+    r.app.relayout(mut r.words)
+}
+
+priv fn rewrite_shown(app: App) -> bool { app.layout.height(carrel.view.anchor_block(app.doc, app.view.anchor)) > 0 }
+
+priv fn rewrite_block(app: App) -> str { app.doc.block_text(carrel.view.anchor_block(app.doc, app.view.anchor)).to_owned() }
+
+priv const REWRITE_STEPS: str = "# Plan\n\nstep one\n\nstep two\n"
+
+test "a bookmark survives the file being emptied twice and rewritten" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(REWRITE_STEPS, 40, 12)
+        let _ = r.go(.MarkToggle)
+        assert r.app.marks == [0]
+        // `cmd > PLAN.md` truncates, a second look still finds it empty, and the
+        // same text comes back.
+        r.app.reload_from(mut r.words, "")
+        r.app.reload_from(mut r.words, "")
+        r.app.reload_from(mut r.words, REWRITE_STEPS)
+        // The reader never moved.
+        assert r.app.marks == [0]
+    }
+}
+
+test "control: the reading place survives two empty writes" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(REWRITE_STEPS, 40, 12)
+        rewrite_go_to(mut r, "step two")
+        r.app.reload_from(mut r.words, "")
+        r.app.reload_from(mut r.words, "")
+        r.app.reload_from(mut r.words, REWRITE_STEPS)
+        assert rewrite_block(r.app) == "step two"
+    }
+}
+
+test "a bookmark survives one empty write" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(REWRITE_STEPS, 40, 12)
+        let _ = r.go(.MarkToggle)
+        r.app.reload_from(mut r.words, "")
+        r.app.reload_from(mut r.words, REWRITE_STEPS)
+        assert r.app.marks == [0]
+    }
+}
+
+test "clearing the last bookmark with the list open leaves no cursor past the end" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# A\n\npara\n", 40, 12)
+        let _ = r.go(.MarkToggle)
+        let _ = r.go(.MarkListToggle)
+        assert r.app.mark_list == Option.Some(0)
+        // `m` again clears the only mark.
+        let _ = r.go(.MarkToggle)
+        assert r.app.marks.is_empty()
+        if r.app.mark_list is .Some(i) { assert i < r.app.marks.len() }
+    }
+}
+
+test "a reload that removes the heading you are on does not drop you into a fold" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# A\n\na body\n\n# B\n\nb body\n", 40, 12)
+        rewrite_go_to(mut r, "B")
+        let _ = r.go(.FoldAll)
+        // Folding everything keeps the anchor shown.
+        assert rewrite_shown(r.app)
+        // The heading the reader is on is deleted.
+        r.app.reload_from(mut r.words, "# A\n\na body\n\nb body\n")
+        assert rewrite_shown(r.app)
+    }
+}
+
+test "undoing a delete returns a reader who never moved to the paragraph they were on" {
+    provide { carrel_state.RealDisk } {
+        let edited = "# Title\n\nalpha edited para\n\nbeta para\n"
+        let r = carrel.fixture.reader("# Title\n\nalpha para\n\nbeta para\n", 40, 12)
+        rewrite_go_to(mut r, "alpha")
+        // The edit keeps the reader on the edited paragraph.
+        r.app.reload_from(mut r.words, edited)
+        assert rewrite_block(r.app) == "alpha edited para"
+        // It is deleted, and that is undone; the reader has not moved since.
+        r.app.reload_from(mut r.words, "# Title\n\nbeta para\n")
+        r.app.reload_from(mut r.words, edited)
+        assert rewrite_block(r.app) == "alpha edited para"
+    }
+}
+
+/// The same, undone all the way: the original paragraph comes back.
+test "undoing every edit returns a reader who never moved to the original" {
+    provide { carrel_state.RealDisk } {
+        let v0 = "# Title\n\nalpha para\n\nbeta para\n"
+        let v1 = "# Title\n\nalpha edited para\n\nbeta para\n"
+        let v2 = "# Title\n\nbeta para\n"
+        let r = carrel.fixture.reader(v0, 40, 12)
+        rewrite_go_to(mut r, "alpha")
+        for v in [v1.clone(), v2, v1, v0] { r.app.reload_from(mut r.words, v) }
+        assert rewrite_block(r.app) == "alpha para"
+    }
+}
+
+/// The paragraph being read is edited where it stands, and its old text later
+/// reappears elsewhere: the reader who never moved stays on the edit.
+test "an edited paragraph stays the reader's when its old text reappears elsewhere" {
+    provide { carrel_state.RealDisk } {
+        let v0 = "# Title\n\nalpha para\n\n"
+        for i in 0..30u64 { v0.push("filler $i\n\n") }
+        let v1 = v0.replace("alpha para", "alpha edited para")
+        let r = carrel.fixture.reader(v0, 40, 12)
+        rewrite_go_to(mut r, "alpha")
+        r.app.reload_from(mut r.words, v1)
+        assert rewrite_block(r.app) == "alpha edited para"
+        r.app.reload_from(mut r.words, "${v1}alpha para\n")
+        assert rewrite_block(r.app) == "alpha edited para"
+    }
+}

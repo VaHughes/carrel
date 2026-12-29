@@ -99,8 +99,8 @@ pub struct Layout {
 
 priv fn plus(a: u32, b: u32) -> u32 { if a > std.u32.MAX - b { std.u32.MAX } else { a + b } }
 priv fn less(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
-priv fn plus16(a: u16, b: u16) -> u16 { if a > std.u16.MAX - b { std.u16.MAX } else { a + b } }
-priv fn less16(a: u16, b: u16) -> u16 { if a > b { a - b } else { 0 } }
+fn plus16(a: u16, b: u16) -> u16 { if a > std.u16.MAX - b { std.u16.MAX } else { a + b } }
+fn less16(a: u16, b: u16) -> u16 { if a > b { a - b } else { 0 } }
 
 /// Lay every block out at `width`, with nothing folded, drawn or divided.
 pub fn Layout.new(doc: carrel_core.Document, mut words: hyphen.Hyphenators, width: u16) -> Layout {
@@ -203,6 +203,24 @@ priv fn table_rows(doc: carrel_core.Document, page: Page, b: carrel_core.BlockId
         return .None
     }
     .Some(out)
+}
+
+/// The rows of a block in a box `width` wide, without a gap: cards for a table
+/// that is too wide, as on a page of that width.
+fn rows_in_box(
+    doc: carrel_core.Document,
+    h: hyphen.Hyphenator,
+    b: carrel_core.BlockIdx,
+    width: u16,
+    mut out: Vec<Row>,
+) {
+    if table_overflows(doc.node_for_block(b), width) {
+        card_rows(doc, b, width, mut out)
+        return
+    }
+    let _ = carrel_core.layout.wrap_with(
+        doc, b, width, { g => carrel_core.layout.cluster_width(g) }, .Some(h), { r => out.push(text_row(r)) },
+    )
 }
 
 /// The width a block is wrapped at. Nesting deeper than the column allows is

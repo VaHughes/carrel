@@ -1,0 +1,61 @@
+/// The hint row: which lamp, which word, which hints. The tables are in
+/// `carrel.keymap`, and a test presses each of their keys.
+namespace carrel.footer
+
+pub struct Footer {
+    /// `●` steady, `◉` typing or moving, `◎` something is over the page.
+    pub bulb: str,
+    pub word: str,
+    pub hints: Vec<carrel.keymap.Hint>,
+}
+
+priv fn f(bulb: str, word: str, hints: [carrel.keymap.Hint]) -> Footer {
+    Footer { bulb: bulb.clone(), word: word.clone(), hints: hints.to_vec() }
+}
+
+/// The row for what is on the screen. The more specific state wins.
+pub fn of(app: carrel.app.App, mut words: hyphen.Hyphenators) -> Footer {
+    // A pane owns the row too: its hints are its own buttons, and never the
+    // page's. No catch-all, so that a new pane must be given some.
+    if app.pane() is .Some(pane) {
+        return match pane {
+            .Help => f("◎", "help", carrel.keymap.HINT_HELP[..]),
+            .Settings => f("◎", "settings", carrel.keymap.HINT_SETTINGS[..]),
+            .Marks => f("◎", "bookmarks", carrel.keymap.HINT_MARKS[..]),
+            .Backlinks => f("◎", "links here", carrel.keymap.HINT_BACKLINKS[..]),
+            .Forward => f("◎", "links", carrel.keymap.HINT_FORWARD[..]),
+            .Info => f("◎", "document", carrel.keymap.HINT_INFO[..]),
+            .Outline => f("◎", "outline", carrel.keymap.HINT_OUTLINE[..]),
+            .Search => f("◉", "searching", carrel.keymap.HINT_SEARCH_TYPING[..]),
+            .Picker => f("◎", "choose", carrel.keymap.HINT_HOME_PICKER[..]),
+            .Menu => f("◎", "menu", carrel.keymap.HINT_MENU[..]),
+            .Lightbox => f("◎", "image", carrel.keymap.HINT_LIGHTBOX[..]),
+            .Notes => if app.notes.draft is .Some(_) {
+                f("◉", "writing", carrel.keymap.HINT_NOTE_DRAFT[..])
+            } else {
+                f("◎", "notes", carrel.keymap.HINT_NOTES[..])
+            },
+        }
+    }
+    if app.is_home() {
+        return match app.home.mode {
+            .Picker => f("◎", "choose", carrel.keymap.HINT_HOME_PICKER[..]),
+            .Filter => f("◉", "filter", carrel.keymap.HINT_HOME_FILTER[..]),
+            .Search => f("◉", "search", carrel.keymap.HINT_HOME_SEARCH[..]),
+            // An invitation, where a bare `carrel` opens for the first time.
+            .Normal => f("●", "browse", if app.first_run { carrel.keymap.HINT_FIRST_RUN[..] } else { carrel.keymap.HINT_HOME_BROWSE[..] }),
+        }
+    }
+    // The box takes Enter, and the arrows when it scrolls, so the page's hints
+    // for them would do another thing by a click than by the key.
+    if app.peek_scrolls(mut words) is .Some(_) { return f("◎", "footnote", carrel.keymap.HINT_PEEK[..]) }
+    if app.peek_drawn(mut words) { return f("◎", "footnote", carrel.keymap.HINT_PEEK_FITS[..]) }
+    if app.selected_link is .Some(_) { return f("●", "link picked", carrel.keymap.HINT_LINK[..]) }
+    if app.matches is .Some(_) { return f("●", "found", carrel.keymap.HINT_MATCHES[..]) }
+    // What the reader chose outranks what merely happens.
+    if app.following { return f("◉", "keeping up", carrel.keymap.HINT_FOLLOWING[..]) }
+    if app.auto_read { return f("◉", "auto-reading", carrel.keymap.HINT_AUTO[..]) }
+    if app.is_live_pipe() { return f("◉", "arriving", carrel.keymap.HINT_STREAMING[..]) }
+    if app.first_run { return f("●", "reading", carrel.keymap.HINT_FIRST_RUN[..]) }
+    f("●", "reading", carrel.keymap.HINT_READING[..])
+}

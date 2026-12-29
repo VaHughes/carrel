@@ -1,0 +1,105 @@
+/// The code block that is copied, and what a new document forgets. From the
+/// tests of `app.rs`.
+namespace carrel.app
+
+/// The block the code cursor is on, which must be code.
+priv fn b_code_at(app: App) -> carrel_core.BlockIdx {
+    assert app.code_focus is .Some(_)
+    let b = app.code_focus ?? carrel_core.BlockIdx { raw: 0 }
+    assert app.doc.node_for_block(b).kind is .CodeBlock(_)
+    b
+}
+
+test "the code cursor steps code blocks only and yank copies one" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("intro\n\n```sh\nfirst cmd\n```\n\nprose between\n\n```sh\nsecond cmd\n```\n", 40, 20)
+        let _ = r.go(.CodeStep(1))
+        let one = b_code_at(r.app)
+        let _ = r.go(.CodeStep(1))
+        let two = b_code_at(r.app)
+        assert one != two
+
+        // The block's text, without its fence.
+        let _ = r.go(.YankBlock)
+        assert b_take_copied(mut r.app) == Option.Some("second cmd\n")
+        assert r.app.note == Option.Some("copied 1 line")
+
+        // Past the last one it says so and does not move.
+        let _ = r.go(.CodeStep(1))
+        assert r.app.code_focus == Option.Some(two)
+        assert r.app.note is .Some(_)
+    }
+}
+
+/// Both are indexes into the old parse. A code cursor that outlived its
+/// document ended the program: step to a late block, follow a link to a shorter
+/// document, press `y`. The selection was quieter: it copied bytes of the new
+/// document at the old offsets.
+test "a document change forgets the block cursor and the selection" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let small = carrel.temp.at(d, "small.md")
+            carrel.temp.put(small, "# Small\n")?
+            let src = "intro\n\n```sh\none\n```\n\nmid\n\n```sh\ntwo\n```\n\nmore\n\n```sh\nthree\n```\n"
+            for step in 1..=3u64 {
+                let r = carrel.fixture.reader(src, 40, 20)
+                for _ in 0..step { let _ = r.go(.CodeStep(1)) }
+                let focused = b_code_at(r.app)
+                // It was a real block of the old document.
+                assert focused.raw < 12
+                r.app.selection = .Some(carrel_core.Span { start: 0, end: 5 })
+                r.app.sel_anchor = .Some((0, 5))
+
+                r.app.open_path(mut r.words, small)?
+                assert r.app.code_focus is .None
+                assert r.app.selection is .None
+                assert r.app.sel_anchor is .None
+                // The crash itself: `y` with a cursor from before.
+                let _ = r.go(.YankBlock)
+            }
+        }?
+    }
+}
+
+test "a reload forgets the block cursor too" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("a\n\n```sh\none\n```\n\nb\n\n```sh\ntwo\n```\n", 40, 20)
+        let _ = r.go(.CodeStep(1))
+        let _ = r.go(.CodeStep(1))
+        assert r.app.code_focus is .Some(_)
+        r.app.reload_from(mut r.words, "# tiny\n")
+        assert r.app.code_focus is .None
+        // This must not end the program.
+        let _ = r.go(.YankBlock)
+    }
+}
+
+test "yank with no cursor takes the block in front of you" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("intro\n\n```sh\nthe one\n```\n", 40, 20)
+        assert r.app.code_focus is .None
+        let _ = r.go(.YankBlock)
+        assert b_take_copied(mut r.app) == Option.Some("the one\n")
+    }
+}
+
+test "a document with no code says so instead of copying prose" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("just prose\n", 40, 10)
+        let _ = r.go(.YankBlock)
+        assert r.app.clipboard is .None
+        assert r.app.note is .Some(_)
+    }
+}
+
+/// A folded section must not make a code block unreachable: the rule for every
+/// jump to a byte.
+test "stepping to a code block inside a fold unfolds it" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Head\n\n```sh\nhidden cmd\n```\n", 40, 20)
+        let _ = r.go(.FoldAll)
+        assert !r.app.folded.is_empty()
+        let _ = r.go(.CodeStep(1))
+        assert r.app.layout.height(b_code_at(r.app)) > 0
+    }
+}

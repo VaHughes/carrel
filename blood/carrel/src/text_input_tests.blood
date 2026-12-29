@@ -1,0 +1,66 @@
+/// Backspace erases one visible character in every single-line input. From
+/// tests/text_input.rs.
+namespace carrel.app
+
+/// Characters of more than one code point, and a wide one.
+priv const CLUSTERS: [str; 5] = ["e\u{301}", "👩‍💻", "🇨🇦", "👍🏽", "界"]
+
+priv fn into_input(at: u64, k: carrel_state.intent.SearchKey) -> carrel.Action {
+    match at { 0 => .Do(.SearchKey(k)), 1 => .HelpKey(k), _ => .Do(.OutlineKey(k)) }
+}
+
+test "reader inputs erase complete graphemes" {
+    provide { carrel_state.RealDisk } {
+        for ending in CLUSTERS {
+            // The search, the help sheet, the outline.
+            for at in 0..3u64 {
+                let r = carrel.fixture.named("input.md", "# x\n\nx", 80, 24)
+                let _ = match at {
+                    0 => r.go(.SearchOpen(.Forward)),
+                    1 => r.go(.HelpToggle),
+                    _ => r.go(.OutlineToggle),
+                }
+                for c in "x$ending".chars() { let _ = r.act(into_input(at, .Char(c))) }
+                let _ = r.act(into_input(at, .Backspace))
+                let input: Option<str> = match at {
+                    0 => match r.app.prompt { .Some(p) => .Some(p.input.clone()), .None => .None },
+                    1 => match r.app.help { .Some(h) => .Some(h.filter.clone()), .None => .None },
+                    _ => match r.app.outline { .Some(o) => .Some(o.filter.clone()), .None => .None },
+                }
+                assert input == Option.Some("x")
+                assert r.app.searching() == (at == 0)
+                if at == 0 {
+                    assert r.app.matches is .Some(_)
+                    if r.app.matches is .Some(m) { assert m.len() == 2 }
+                }
+            }
+        }
+    }
+}
+
+test "home inputs erase complete graphemes" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for ending in CLUSTERS {
+                let text = "x$ending"
+                let r = carrel.fixture.at_home(d, [], 80, 24)
+                r.app.home.mode = .Filter
+                r.app.home.filter = text.clone()
+                let _ = r.go(.HomeKey(.Backspace))
+                assert r.app.home.filter == "x"
+
+                let r = carrel.fixture.at_home(d, [], 80, 24)
+                r.app.home.mode = .Search
+                r.app.home.query = text.clone()
+                let _ = r.go(.HomeKey(.Backspace))
+                assert r.app.home.query == "x"
+
+                let r = carrel.fixture.at_home(d, [], 80, 24)
+                r.app.home.mode = .Picker
+                r.app.home.picker.typed = text.clone()
+                let _ = r.go(.HomeKey(.Backspace))
+                assert r.app.home.picker.typed == "x"
+            }
+        }?
+    }
+}

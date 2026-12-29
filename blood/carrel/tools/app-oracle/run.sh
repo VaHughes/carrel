@@ -1,7 +1,8 @@
 #!/bin/sh
 # Compares the terminal app's pure layers and its command line with the Rust:
 # run.sh WORK [SEEDS], a scratch folder and how many times 20,000 random
-# documents to lay out (default 2). Needs cargo, blood and python3 on PATH.
+# documents to lay out (default 2); ten times as often, 700 scripts of keys and
+# clicks to play. Needs cargo, blood and python3 on PATH.
 # Leaves both programs, the cases and the answers in WORK; `python3 -I
 # golden.py WORK` then rewrites the committed golden tests.
 #
@@ -34,6 +35,10 @@ for seed in $(seq "$seeds"); do
     [ -f "fuzz$seed.arc" ] || python3 -I "$corpus" "$work" "$repo" fuzz "$seed" 20000
     compare layout "fuzz$seed"
     compare text "fuzz$seed"
+done
+for seed in $(seq "$((seeds * 10))"); do
+    python3 -I "$here/scripts.py" "$work" "$seed" 700 suite.arc docs.arc
+    python3 -B "$here/compare_app.py" "$work" "app$seed.arc" && rm "app$seed.arc" || failed=1
 done
 python3 -I "$here/compare_cli.py" "$work" || failed=1
 exit $failed

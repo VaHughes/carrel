@@ -1,0 +1,35 @@
+/// A README that opens with a `<div>` opens on its first words. From tests/blank_html.rs; what is
+/// painted waits for the renderer.
+namespace carrel.app
+
+/// The `<div>` that centers a README takes no rows.
+priv const README_HEAD: str = "<div align=\"center\">\n\n<img src=\"logo.png\" alt=\"Carrel\" width=\"220\">\n\n# carrel\n\n**A quiet place to read your markdown.**\n\n</div>\n\n> **carrel** *(n.)* — a small enclosure with a desk.\n\none\n\ntwo\n\nthree\n\nfour\n\nfive\n\nsix\n\nseven\n\neight\n\nnine\n\nten\n"
+
+test "the top is the same by opening and by gg (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        for src in [README_HEAD, "-\n\nx\n\n- a\n- b\n- c\n- d\n- e\n- f\n- g\n- h\n"] {
+            let r = no_bar(40, 10, src)
+            let (row, top) = (r.app.view.scroll_row, r.app.top_block())
+            let _ = r.go(.GoToEnd)
+            // There is something to scroll.
+            assert r.app.view.scroll_row != 0
+            let _ = r.go(.GoToStart)
+            assert r.app.view.scroll_row == row && r.app.top_block() == top
+            // A resize at the top keeps it there.
+            r.app.on_resize(mut r.words, 36, 10)
+            assert r.app.view.scroll_row == 0
+        }
+    }
+}
+
+test "a readme opens on its first words not on blank rows (what is drawn waits)" {
+    provide { carrel_state.RealDisk } {
+        let r = no_bar(40, 10, README_HEAD)
+        let _ = r.go(.GoToEnd)
+        let _ = r.go(.GoToStart)
+        assert r.app.view.scroll_row == 0
+        assert r.app.doc.block_text(r.app.top_block()).trim() == "Carrel"
+        // They are on the first row of the text.
+        assert carrel.pointer.cell_of(mut r, r.byte_of("Carrel")).1 == r.app.text_y()
+    }
+}

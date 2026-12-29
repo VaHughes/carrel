@@ -1,0 +1,243 @@
+/// Links: following one, and the list of where this document leads. From the
+/// tests of `app.rs`.
+namespace carrel.app
+
+priv fn b_opened(src: str, cols: u16, rows: u16) -> carrel.fixture.Rig { carrel.fixture.named("f.md", src, cols, rows) }
+
+/// What was copied, which is then gone from the outbox.
+priv fn b_take_copied(mut app: App) -> Option<str> {
+    let c = std.mem.replace(mut app.clipboard, .None)
+    if c is .Some(t) { .Some(t.as_str().to_owned()) } else { .None }
+}
+priv fn b_rows_of(app: App) -> Vec<ForwardRow> { if app.forward is .Some(f) { f.rows.clone() } else { [] } }
+
+test "the forward pane lists local and external and skips fragments" {
+    provide { carrel_state.RealDisk } {
+        let r = b_opened("a [local](neighbour.md), a [wiki]([[Neighbour]]), an [outside](https://example.com/x), and [here](#section).\n", 40, 10)
+        let _ = r.go(.ForwardToggle)
+        assert r.app.forward is .Some(_)
+        let rows = b_rows_of(r.app)
+        // A fragment is not a destination.
+        assert rows.len() == 3
+        assert std.text.from_utf8_lossy(rows[0].target ?? []) == "./neighbour.md"
+        assert rows[1].dest.contains("Neighbour")
+        // What is outside is never opened.
+        assert rows[2].target is .None
+        assert rows[0].label == Option.Some("local")
+    }
+}
+
+/// Carrel fetches nothing and starts nothing: the destination is copied.
+test "opening an external forward link copies it and fetches nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = b_opened("see [that](https://example.com/elsewhere)\n", 40, 10)
+        let _ = r.go(.ForwardToggle)
+        assert r.go(.ForwardOpen) == .Redraw
+        assert b_take_copied(mut r.app) == Option.Some("https://example.com/elsewhere")
+        assert r.app.note == Option.Some("copied the link")
+        // The pane stays open.
+        assert r.app.forward is .Some(_)
+    }
+}
+
+test "following an external link copies it and says so" {
+    provide { carrel_state.RealDisk } {
+        let r = b_opened("see [that](https://example.com/x)\n", 40, 10)
+        let _ = r.go(.LinkStep(1))
+        assert r.go(.LinkFollow) == .Redraw
+        assert b_take_copied(mut r.app) == Option.Some("https://example.com/x")
+        assert r.app.note == Option.Some("copied the link")
+        // And the reader has not moved.
+        assert r.app.doc.text.contains("that")
+    }
+}
+
+/// Every scheme is copied, because copying decides nothing: there is no program
+/// at the other end to protect. What must not happen is that a destination with
+/// a scheme is taken for a file name.
+test "a destination with any scheme is copied not treated as a path" {
+    provide { carrel_state.RealDisk } {
+        for dest in ["https://example.com/a", "mailto:someone@example.com", "ssh://host/repo.git", "javascript:alert(1)"] {
+            let r = b_opened("see [that]($dest)\n", 40, 10)
+            let _ = r.go(.LinkStep(1))
+            let _ = r.go(.LinkFollow)
+            assert b_take_copied(mut r.app) == Option.Some(dest.clone())
+            assert r.app.note == Option.Some("copied the link")
+        }
+    }
+}
+
+/// The clipboard is pasted into a shell as often as into a browser. The copier
+/// is called by itself: markdown lets no raw escape byte into a destination,
+/// but a document is not all that reaches it.
+test "a url carrying control characters is stripped before it is copied" {
+    let r = b_opened("x\n", 40, 10)
+    r.app.copy_link("https://example.com/\u{1b}[31m\u{7}")
+    let copied = b_take_copied(mut r.app) ?? "nothing"
+    for c in copied.chars() { assert c >= 0x20 && (c < 0x7f || c > 0x9f) }
+    assert copied == "https://example.com/[31m"
+    assert r.app.note == Option.Some("copied the link")
+}
+
+test "an absurd url is refused rather than copied" {
+    let r = b_opened("x\n", 40, 10)
+    let long = "a".repeat(carrel_state.links.MAX_URL)
+    r.app.copy_link("https://example.com/$long")
+    assert r.app.clipboard is .None
+    assert r.app.note == Option.Some("that link is too long to copy")
+}
+
+test "clicking a link opens it without selecting it first" {
+    provide { carrel_state.RealDisk } {
+        let r = b_opened("one [a](https://example.com/a) two [b](https://example.com/b)\n", 60, 10)
+        assert r.app.selected_link is .None
+        assert r.go(.LinkOpen(1)) == .Redraw
+        assert b_take_copied(mut r.app) == Option.Some("https://example.com/b")
+    }
+}
+
+/// A target of a frame that no longer describes the document does nothing.
+test "link open past the end is inert" {
+    provide { carrel_state.RealDisk } {
+        let r = b_opened("one [a](https://example.com/a)\n", 40, 10)
+        assert r.go(.LinkOpen(99)) == .Idle
+        assert r.app.clipboard is .None
+    }
+}
+
+test "clicking a forward link row opens that row" {
+    provide { carrel_state.RealDisk } {
+        let r = b_opened("see [a](https://example.com/a) and [b](https://example.com/b)\n", 60, 20)
+        let _ = r.go(.ForwardToggle)
+        assert b_rows_of(r.app).len() == 2
+        assert r.go(.ForwardOpenAt(1)) == .Redraw
+        assert b_take_copied(mut r.app) == Option.Some("https://example.com/b")
+    }
+}
+
+test "duplicate destinations collapse to one row" {
+    provide { carrel_state.RealDisk } {
+        let r = b_opened("one [x](dup.md), two [y](dup.md)\n", 40, 10)
+        let _ = r.go(.ForwardToggle)
+        assert b_rows_of(r.app).len() == 1
+    }
+}
+
+/// A document in `inside`, which is the library.
+priv fn b_library_doc(inside: [u8], src: str) -> carrel.fixture.Rig {
+    let r = carrel.fixture.named("doc.md", src, 60, 20)
+    r.app.file = .Some(carrel.temp.at(inside, "doc.md"))
+    r.app.library_root = .Some(inside.to_vec())
+    r
+}
+
+/// Joining an absolute path drops what it is joined to, so a link needed no
+/// `..` at all to name any file there is.
+test "a link out of the library asks before it opens" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { inside => carrel.temp.in_temp { outside =>
+            let secret = carrel.temp.at(outside, "secret.md")
+            carrel.temp.put(secret, "# Secret\n\nnot yours\n")?
+            carrel.temp.put(carrel.temp.at(inside, "neighbour.md"), "# Neighbour\n\nfine\n")?
+            let to = std.text.from_utf8_lossy(secret)
+            let src = "# Doc\n\n[out]($to)\n\n[in](neighbour.md)\n"
+            let r = b_library_doc(inside, src)
+
+            // The first Enter: a note, and nothing opened.
+            let _ = r.go(.LinkStep(1))
+            let _ = r.go(.LinkFollow)
+            assert (r.app.note ?? "").contains("outside this folder")
+            assert !r.app.doc.text.contains("not yours")
+
+            // The second opens it: this slows a reader down and is no wall.
+            let _ = r.go(.LinkFollow)
+            assert r.app.doc.text.contains("not yours")
+
+            // A link that stays inside never asks.
+            let r = b_library_doc(inside, src)
+            let _ = r.go(.LinkStep(1))
+            let _ = r.go(.LinkStep(1))
+            let _ = r.go(.LinkFollow)
+            assert r.app.doc.text.contains("fine")
+        }? }?
+    }
+}
+
+/// The question does not outlive a trip through another link.
+test "stepping to another link abandons a pending escape" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { inside => carrel.temp.in_temp { outside =>
+            let secret = carrel.temp.at(outside, "secret.md")
+            carrel.temp.put(secret, "# Secret\n")?
+            let to = std.text.from_utf8_lossy(secret)
+            let r = b_library_doc(inside, "# D\n\n[a]($to)\n\n[b](x.md)\n")
+            let _ = r.go(.LinkStep(1))
+            // This asks,
+            let _ = r.go(.LinkFollow)
+            // and these go away and come back.
+            let _ = r.go(.LinkStep(1))
+            let _ = r.go(.LinkStep(-1))
+            let _ = r.go(.LinkFollow)
+            assert (r.app.note ?? "").contains("outside this folder")
+        }? }?
+    }
+}
+
+/// The library is the root of the file list, read when it is asked for: a copy
+/// taken at the start still named the child after the list moved to its parent,
+/// and an image beside a document in a sibling folder was refused.
+test "the library follows the file list when it moves" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { px =>
+            let a = carrel.temp.at(px, "A")
+            let b = carrel.temp.at(px, "B")
+            carrel_state.make_dirs(a)?
+            carrel_state.make_dirs(b)?
+            carrel.temp.put(carrel.temp.at(a, "a.md"), "# a\n")?
+            carrel.temp.put(carrel.temp.at(b, "b.md"), "![pic](pic.png)\n")?
+            carrel.temp.put(carrel.temp.at(b, "pic.png"), "png")?
+            let r = carrel.fixture.at_home(a, [], 80, 24)
+            assert r.app.root() == Option.Some(a.clone())
+            let _ = r.go(.HomeUp)
+            assert r.app.root() == Option.Some(px.clone())
+            // Reading from the list keeps the list's root behind the document.
+            r.app.open_path(mut r.words, carrel.temp.at(b, "b.md"))?
+            assert r.app.root() == Option.Some(px.clone())
+            assert !r.app.escapes_library(carrel.temp.at(b, "pic.png"))
+            assert r.app.escapes_library(carrel_state.path.parent(px) ?? [])
+        }?
+    }
+}
+
+test "a file opened directly is rooted at the cwd it lies inside" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let repo = carrel.temp.at(d, "repo")
+            let other = carrel.temp.at(d, "other")
+            let docs = carrel.temp.at(repo, "docs")
+            carrel_state.make_dirs(docs)?
+            carrel_state.make_dirs(carrel.temp.at(repo, "assets"))?
+            carrel_state.make_dirs(other)?
+            let guide = carrel.temp.at(docs, "guide.md")
+            carrel.temp.put(guide, "![x](../assets/x.png)\n")?
+            let picture = carrel.temp.at(repo, "assets/x.png")
+            carrel.temp.put(picture, "png")?
+            let far = carrel.temp.at(other, "doc.md")
+            carrel.temp.put(far, "x\n")?
+
+            // `carrel docs/guide.md` from the repository: ../assets is inside.
+            let root = direct_open_root(guide, .Some(repo.clone()))
+            assert root == repo
+            assert !carrel_state.links.escapes_root(root, carrel.temp.at(repo, "docs/../assets/x.png"))
+            // `carrel ../other/doc.md` from there: its own folder only, so the
+            // repository it was opened from is outside.
+            let root = direct_open_root(far, .Some(repo.clone()))
+            assert root == other
+            assert carrel_state.links.escapes_root(root, picture)
+            // No working folder, or a file that does not resolve: its own.
+            assert direct_open_root(guide, .None) == docs
+            assert direct_open_root(carrel.temp.at(docs, "ghost.md"), .Some(repo.clone())) == docs
+            assert std.text.from_utf8_lossy(direct_open_root("doc.md", .None)) == "."
+        }?
+    }
+}

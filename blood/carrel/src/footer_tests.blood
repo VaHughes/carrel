@@ -1,0 +1,270 @@
+/// The tests of `footer.rs`: which lamp, word and hints a state gets.
+namespace carrel.footer
+
+priv fn reader() -> carrel.fixture.Rig { carrel.fixture.reader("# T\n\nneedle body", 40, 12) }
+
+/// The hint row now.
+priv fn foot(mut r: carrel.fixture.Rig) -> Footer { of(r.app, mut r.words) }
+/// The lamp and the word.
+priv fn lamp(mut r: carrel.fixture.Rig) -> str {
+    let f = foot(mut r)
+    "${f.bulb} ${f.word}"
+}
+priv fn hints(mut r: carrel.fixture.Rig) -> Vec<carrel.keymap.Hint> { foot(mut r).hints }
+
+priv fn offers(hints: [carrel.keymap.Hint], key: str) -> bool {
+    for h in hints { if h.key == key { return true } }
+    false
+}
+
+/// A pipe that is still arriving.
+priv fn stream(mut r: carrel.fixture.Rig) {
+    r.app.streaming = true
+    r.app.path = "(stdin)"
+    r.app.piped = .Some("")
+}
+
+test "a streaming document says so until eof" {
+    provide { carrel_state.RealDisk } {
+        let r = reader()
+        stream(mut r)
+        assert lamp(mut r) == "◉ arriving"
+        // Its own hints, so that the arriving text teaches `F` where it is of use.
+        assert hints(mut r) == carrel.keymap.HINT_STREAMING.to_vec()
+        assert offers(hints(mut r), "F")
+
+        // A mode still outranks the stream.
+        let _ = r.go(.SearchOpen(.Forward))
+        assert foot(mut r).word == "searching"
+        let _ = r.go(.SearchKey(.Cancel))
+
+        // And so does following, a mode the reader chose.
+        let _ = r.go(.FollowToggle)
+        assert lamp(mut r) == "◉ keeping up"
+        let _ = r.go(.FollowToggle)
+
+        // The end of it hands the lamp back to reading.
+        r.app.streaming = false
+        assert foot(mut r).word == "reading"
+    }
+}
+
+/// While the text moves by itself the lamp says so and names the key that stops
+/// it. The note that announced it fades, and after that nothing on the screen
+/// said why the page was moving.
+test "auto read has a lamp and waits under a pane" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("word ".repeat(4000), 60, 12)
+        let _ = r.go(.AutoToggle)
+        assert r.app.auto_read
+        assert lamp(mut r) == "◉ auto-reading"
+        assert offers(hints(mut r), "A")
+        let row = r.app.view.scroll_row
+        let _ = r.act(.AutoTick)
+        assert r.app.view.scroll_row == row + 1
+        // The page waits under a pane, and goes on when it closes.
+        let _ = r.go(.SettingsToggle)
+        let row = r.app.view.scroll_row
+        let _ = r.act(.AutoTick)
+        assert r.app.view.scroll_row == row
+        assert r.app.auto_read
+        let _ = r.go(.SettingsToggle)
+        let _ = r.act(.AutoTick)
+        assert r.app.view.scroll_row == row + 1
+    }
+}
+
+test "reader states pick the right lamp word and hints" {
+    provide { carrel_state.RealDisk } {
+        let r = reader()
+        assert lamp(mut r) == "● reading"
+        assert hints(mut r) == carrel.keymap.HINT_READING.to_vec()
+
+        let _ = r.go(.SearchOpen(.Forward))
+        assert lamp(mut r) == "◉ searching"
+
+        for c in "needle".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+        let _ = r.go(.SearchKey(.Accept))
+        assert lamp(mut r) == "● found"
+
+        // Help outranks everything.
+        let _ = r.go(.HelpToggle)
+        assert lamp(mut r) == "◎ help"
+    }
+}
+
+test "the first run invitation shows once and goes when you act" {
+    provide { carrel_state.RealDisk } {
+        let r = reader()
+        r.app.first_run = true
+        assert hints(mut r) == carrel.keymap.HINT_FIRST_RUN.to_vec()
+        // The lamp still says where you are.
+        assert foot(mut r).word == "reading"
+
+        // To move the pointer is not to act: the invitation is what says that
+        // moving it is worth anything.
+        let _ = r.act(.Hover((3, 4)))
+        assert hints(mut r) == carrel.keymap.HINT_FIRST_RUN.to_vec()
+
+        let _ = r.go(.Scroll(.Line, 1))
+        assert hints(mut r) == carrel.keymap.HINT_READING.to_vec()
+    }
+}
+
+test "the invitation reaches the home screen a bare carrel opens on" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = carrel.fixture.at_home(d, [], 60, 16)
+            r.app.first_run = true
+            assert hints(mut r) == carrel.keymap.HINT_FIRST_RUN.to_vec()
+            // Never over a mode that has something more specific to say.
+            let _ = r.go(.HomeFilterMode)
+            assert hints(mut r) == carrel.keymap.HINT_HOME_FILTER.to_vec()
+        }?
+    }
+}
+
+test "every mode outranks the invitation" {
+    let r = reader()
+    stream(mut r)
+    r.app.first_run = true
+    // `F` is of use only while a document grows; the invitation can wait.
+    assert hints(mut r) == carrel.keymap.HINT_STREAMING.to_vec()
+}
+
+test "link selection outranks matches" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [x](https://e.com) needle", 40, 12)
+        let _ = r.go(.SearchOpen(.Forward))
+        let _ = r.go(.SearchKey(.Char(std.text.Char('n'))))
+        let _ = r.go(.SearchKey(.Accept))
+        let _ = r.go(.LinkStep(1))
+        assert foot(mut r).word == "link picked"
+    }
+}
+
+test "home states pick the right lamp word and hints" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = carrel.fixture.at_home(d, [], 60, 16)
+            assert lamp(mut r) == "● browse"
+            let _ = r.go(.HomeFilterMode)
+            assert lamp(mut r) == "◉ filter"
+            let _ = r.go(.HomeKey(.Cancel))
+            let _ = r.go(.HomeSearchMode)
+            assert lamp(mut r) == "◉ search"
+            let _ = r.go(.HomeNormalMode)
+            let _ = r.go(.PickerOpen)
+            assert lamp(mut r) == "◎ choose"
+            assert hints(mut r) == carrel.keymap.HINT_HOME_PICKER.to_vec()
+            // The folder chooser is an input, and its hints must say so wherever
+            // the highlight is: `j` types there and does not move.
+            let _ = r.go(.HomeMove(r.app.home.picker.roots.len().to_i32()))
+            assert hints(mut r) == carrel.keymap.HINT_HOME_PICKER.to_vec()
+        }?
+    }
+}
+
+/// One state with a pane up.
+pub struct Face { pub pane: carrel.app.Pane, pub name: str, pub rig: carrel.fixture.Rig }
+
+/// Every pane, one after the other. No catch-all, so that a new one does not
+/// compile until it has a way to open below.
+priv fn next_pane(p: Option<carrel.app.Pane>) -> Option<carrel.app.Pane> {
+    let .Some(now) = p else { return .Some(.Lightbox) }
+    match now {
+        .Lightbox => .Some(.Notes),
+        .Notes => .Some(.Menu),
+        .Menu => .Some(.Help),
+        .Help => .Some(.Settings),
+        .Settings => .Some(.Outline),
+        .Outline => .Some(.Marks),
+        .Marks => .Some(.Backlinks),
+        .Backlinks => .Some(.Forward),
+        .Forward => .Some(.Info),
+        .Info => .Some(.Search),
+        .Search => .Some(.Picker),
+        .Picker => .None,
+    }
+}
+
+priv const FACE_SRC: str = "Some prose to annotate.\n\n# One\n\nSee [two](two.md).\n\n![alt](pic.png)\n\n## Two\n"
+
+/// A reader of `dir/one.md` with a bookmark, and then `open`.
+priv fn over_page(dir: [u8], open: carrel.Action) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.named("one.md", FACE_SRC, 60, 20)
+    r.app.file = .Some(carrel.temp.at(dir, "one.md"))
+    let _ = r.go(.MarkToggle)
+    let _ = r.act(open)
+    r
+}
+priv fn over_list(dir: [u8], open: carrel.Action) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.at_home(dir, [], 60, 20)
+    let _ = r.act(open)
+    r
+}
+
+/// Every face of every pane that `App.pane` can answer, each in the state that
+/// puts it up. `dir` is an empty folder.
+pub fn every_pane_face(dir: [u8]) -> Vec<Face> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(carrel.temp.at(dir, "one.md"), std.bytes.of_str(FACE_SRC))?
+    let menu: carrel.Action = .MenuOpen { at: (2, 2), byte: .None }
+    let faces: Vec<Face> = []
+    let at = next_pane(.None)
+    while at is .Some(p) {
+        match p {
+            .Lightbox => faces.push(Face { pane: p, name: "lightbox", rig: over_page(dir, .Do(.ImageOpen(.None))) }),
+            .Notes => {
+                faces.push(Face { pane: p, name: "notes list", rig: over_page(dir, .Do(.NotesToggle)) })
+                faces.push(Face { pane: p, name: "note draft", rig: over_page(dir, .Do(.NoteEdit)) })
+            },
+            .Menu => {
+                faces.push(Face { pane: p, name: "menu", rig: over_page(dir, menu) })
+                faces.push(Face { pane: p, name: "home menu", rig: over_list(dir, menu) })
+            },
+            .Help => {
+                faces.push(Face { pane: p, name: "help", rig: over_page(dir, .Do(.HelpToggle)) })
+                faces.push(Face { pane: p, name: "home help", rig: over_list(dir, .Do(.HelpToggle)) })
+            },
+            .Settings => {
+                faces.push(Face { pane: p, name: "settings", rig: over_page(dir, .Do(.SettingsToggle)) })
+                faces.push(Face { pane: p, name: "home settings", rig: over_list(dir, .Do(.SettingsToggle)) })
+            },
+            .Outline => faces.push(Face { pane: p, name: "outline", rig: over_page(dir, .Do(.OutlineToggle)) }),
+            .Marks => faces.push(Face { pane: p, name: "bookmarks", rig: over_page(dir, .Do(.MarkListToggle)) }),
+            .Backlinks => faces.push(Face { pane: p, name: "backlinks", rig: over_page(dir, .Do(.BacklinksToggle)) }),
+            .Forward => faces.push(Face { pane: p, name: "forward", rig: over_page(dir, .Do(.ForwardToggle)) }),
+            .Info => faces.push(Face { pane: p, name: "info", rig: over_page(dir, .Do(.InfoToggle)) }),
+            .Search => faces.push(Face { pane: p, name: "search", rig: over_page(dir, .Do(.SearchOpen(.Forward))) }),
+            .Picker => faces.push(Face { pane: p, name: "picker", rig: over_list(dir, .Do(.PickerOpen)) }),
+        }
+        at = next_pane(.Some(p))
+    }
+    faces
+}
+
+/// With a pane up its footer's hints are the pane's own buttons. One that offered
+/// the opener of another pane, as `/ search` and `o outline` of the page do,
+/// would act on the page from a row that names the pane, or be refused. Every
+/// pane is walked, and no list of them that could leave one out.
+test "no footer chip offers what the open pane refuses" {
+    provide { carrel.temp.OnDisk } {
+        let checked: u64 = 0
+        carrel.temp.in_temp { dir =>
+            let faces = every_pane_face(dir)?
+            for face in mut faces {
+                assert "${face.name}: ${face.rig.app.pane()}" == "${face.name}: ${Option.Some(face.pane)}"
+                for h in hints(mut face.rig) {
+                    let .Some(click) = h.click else { continue }
+                    let opens = carrel.app.opened_by(click)
+                    let own = opens is .None || opens == .Some(.Pane(face.pane))
+                    let offer = "${face.name}: ${h.key} ${h.label}"
+                    assert own || offer == "an offer the pane takes"
+                    checked += 1
+                }
+            }
+        }?
+        // The footers must be walked.
+        assert checked > 20
+    }
+}
