@@ -11,11 +11,16 @@ pub fn trim(s: str) -> view str {
         if !std.text.is_whitespace(std.text.Char(d.c)) { break }
         from += d.len
     }
+    trim_end(s[from..])
+}
+
+/// `s` without the whitespace after it, Unicode's included.
+pub fn trim_end(s: view str) -> view str {
     let to = s.len()
-    while to > from {
+    while to > 0 {
         let before = std.text.char_start_before(s, to)
         if !std.text.is_whitespace(std.text.Char(std.text.decode_char(s, before).c)) { break }
         to = before
     }
-    s[from..to]
+    s[..to]
 }

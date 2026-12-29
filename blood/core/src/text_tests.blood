@@ -1,0 +1,23 @@
+namespace carrel_core.text
+
+test "a character read without a check is the one std reads" {
+    let s = ""
+    let from = 0u32
+    let seen = 0u32
+    while from < 0x110000 {
+        s.clear()
+        for c in from..from + 0x1000 {
+            if c < 0xD800 || c > 0xDFFF { std.text.push_scalar(mut s, c) }
+        }
+        let at: u64 = 0
+        while at < s.len() {
+            let d = std.text.decode_char(s, at)
+            let c: u32 = d.c
+            assert scalar_at(s, at) == Scalar { c: c, len: d.len }
+            at += d.len
+            seen += 1
+        }
+        from += 0x1000
+    }
+    assert seen == 0x110000 - 0x800
+}

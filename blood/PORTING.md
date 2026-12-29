@@ -135,6 +135,31 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - A search loop is `let x = for .. { if .. { break true } } else { false }`.
 - Regexes over text a document supplies: `regex`'s `pcre` and a port of
   fancy-regex do not agree on nested classes, `&&`, or where to give up.
+- There is no `if let`: `if x is .Some(v) && ..`. A closure of no arguments is
+  `{ => expr }`, and `return` in a closure leaves the closure.
+- A closure parameter may forward a failure (`() -> T fails E`) but not name one.
+  Have it return a `Result`.
+- A `catch` arm is one expression. For more, `match try f() { .Ok(x) => .., .Err(e) => .. }`.
+- After `errdefer close(move x)`, `x` cannot be moved again. Write
+  `let .Ok(p) = try f() else { close; return }`.
+- `for x in list` lends `x`: a `str` element takes `.clone()` to go in an array.
+- `provide` of a layer that needs C stands only in `main` or a test, so a test
+  helper `needs` the service and the test provides it. A layer that needs another
+  cannot share a `provide` with it, and one service may not come twice:
+  `RealDisk` brings a clock, so it cannot stand beside `std.sys.Host`.
+- An `extern` C symbol must be listed in the package's `ffi`, and a test that
+  starts a thread asks for `test_caps: [.Scheduler]`.
+- `std.sys.IoError` keeps a kind and loses `errno`. `carrel_state.os_fault` has
+  the words.
+- `"""` strings start after the newline and lose the closing line's indentation
+  and the last newline. They still need `\\` and `$$`.
+- Beside a `main`, lint `unwired_export` fires for every `pub` function that only
+  tests call, whether or not the package names an `entry`.
+- `std.sys.Stdio.Capture` and `std.sys.Env.Test` let a test run a whole command.
+- `blood profile` wants `perf`. `blood build --symbols` keeps the names for any
+  other sampler.
+- A `str` is always valid UTF-8, so `core.text.scalar_at` skips the check of
+  `decode_char`, a quarter of the time of laying out text that is not ASCII.
 - `blood test NAME` runs what matches; with no name it runs the workspace. A
   case stops at 30 s of wall time, which a busy machine can use up.
 - A `std.sync.Channel` closes for good when its last `Sink` goes, and a later
@@ -330,11 +355,67 @@ out gives the terminal back.
 
 ## The terminal app (`carrel/`)
 
+Who owns what. Everything is a plain value; the event loop, `main`, owns three
+things and lends them down, and nothing below it keeps a view of another's.
+
+| Value | Owner | Lives for |
+|---|---|---|
+| `App`: `Document`, `Layout`, `ViewState`, `Matches`, panes, notes, outboxes | the loop | a session |
+| `Hyphenators`, `Highlighter` | the loop, beside `App` | the program; both start cold |
+| `Tokens` | the loop, beside `App` | one parse: `App.parses` counts them, and the loop starts a new `Tokens` when it moves |
+| `Theme`, `term.Screen`, `term.Session` | the loop | a session |
+
+- A change: `update(mut app, mut words, action) -> Outcome`. `words` is
+  `Hyphenators`, wanted wherever text is laid out; a `Layout` keeps only the
+  language it was made for and takes the patterns from `words` itself, so no
+  caller can lay out one way and draw another.
+- A frame: `draw(app, theme, mut words, mut tokens, mut highlighter, mut frame,
+  mut painted)`. `App` is lent to be read, so paint cannot change state. What it
+  finds out goes into `Painted` (links and `Targets`), which the loop hands back
+  as actions.
+- Effects show in signatures, so rule 6 is `needs` and a list of names. A pure
+  file (`action app layout view home keymap menu footer breadcrumb status peek
+  cli plain ansi images diagrams math_art annotation_state`) may need
+  `carrel_state.Disk`, where the Rust reads or saves a file, and nothing else:
+  no `Stdio`, no `Env`, no thread, no name from `term`. What is read once at the
+  start (the environment, the config, the working folder) the loop puts into
+  `App`, as in the Rust, and every constructor leaves it out. What takes a
+  thread (a scan, grep, backlinks, tags, images, the pipe) the loop runs, and
+  hands its results over as data. What only a terminal can do leaves through an
+  outbox field: `clipboard`, `theme_cycle`, `goto_home`.
+- `keys`, `theme`, `render` and `main` may name `term`.
+- `Action` is `.Do(Intent)` or an action of the terminal's own. The Rust has one
+  flat enum and two conversions of 110 arms; here the types say the same.
+- `layout.Row` is the core's row with `kind`, which can also be `Decoration`.
+- Seams. A pure file that wants a piece of `App` takes that piece: `setting_lines`
+  takes a label and a value, not a `SettingsRow`. Where that will not do, the
+  type stands in `home_seam.blood` or `app_seam.blood`, which `home.blood` and
+  `app.blood` take over and delete.
+
+- The program is `program/`, one `main` that calls `carrel.command.run(args)`. It
+  can move into `carrel` once the reader calls everything there (see
+  `unwired_export` above). `command.blood` is `main.rs` without its screens.
+- What opens a full screen refuses by name, exit code 1: `not_ported` in
+  `command.blood`, called for the reader (`carrel FILE`), the home screen
+  (`carrel`, `carrel DIR`), a pipe at a terminal, and `--tutorial`. Replace those
+  four calls. `Options.no_mouse` is read and not used yet.
+- `carrel.stream.spawn` reads a pipe on a thread for the reader. A thread cannot
+  be detached here, so it polls every 50 ms to see whether the reader has left.
+- `src/pages.blood` (the usage text, the tutorial, the version) comes from
+  `tools/gen_pages.py`, and `--check` says whether it is current;
+  `src/quoted_table.blood` comes from `tools/gen_quoted.rs`.
+- `tools/app-oracle/run.sh WORK` compares layouts, keys, printed text and the two
+  programs with the Rust. `against.sh WORK` runs the Rust's own tests of its
+  program (`stdin.rs`, `command_line.rs`, `input_edges.rs`, `terminal_output.rs`,
+  `pty.rs`) on the Blood one: 35 of 83 pass, and the other 48 open the full
+  screen.
+- `tests/places.rs` needs `Place::of`, and so waits for `carrel_state` and not
+  for `App`.
+
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
-- `math_art`, `omarchy` and `trim` must not name `term`, which is rule 6 of
-  docs/ARCHITECTURE.md. Nothing checks that yet: `check-discipline.sh` reads
-  only the Rust.
+- Nothing checks the list of pure files yet: `check-discipline.sh` reads only
+  the Rust.
 - `theme_switching.rs`: its three looks at a drawn frame need `App` and
   `render`. The rest is ported. `tests/math.rs` needs `App` as well.
 
@@ -458,6 +539,12 @@ reload, find, the drawer, a link and the clipboard work; no pointer was tried.
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
 | `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |
 | `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
+| `carrel/layout.rs` | `carrel/src/layout{,_tables,_ui}.blood` | done, all tests |
+| `carrel/view.rs`, `action.rs` | `carrel/src/{view,action}.blood` | done, all tests |
+| `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests; those of `main.rs`'s `key_action` press the same tables with `App` in each state, and wait for it |
+| `carrel/plain.rs`, `ansi.rs`, `cli.rs`, `stream.rs` | `carrel/src/{plain,ansi,cli,stream}.blood` | done, all tests |
+| `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported |
+| `carrel/main.rs`: the loops, `key_action`, images, the reloader | | to do, with their 62 tests |
 | `carrel` (terminal), the rest | | to do |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
 | `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood` | the limits and their tests done; `plan`, the worker, the time budget and what one document may ask for wait for the reader |

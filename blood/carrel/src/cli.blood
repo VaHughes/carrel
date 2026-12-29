@@ -1,0 +1,269 @@
+/// What the command line meant, where that takes more than reading it: an
+/// operand that names a place in a file, a typo with an obvious correction, a
+/// path as it is pasted, and the newest document.
+namespace carrel.cli
+
+/// Where in a document to open it.
+@derive(Eq, Show)
+pub enum Start {
+    /// A line of the file, from 1.
+    Line(u32),
+    /// A heading's `#fragment`.
+    Fragment(str),
+}
+
+/// An operand: the file it names and, perhaps, the place in it.
+@derive(Eq, Show)
+pub struct Target { pub path: Vec<u8>, pub start: Option<Start> }
+
+/// Read an operand as agents and compilers write places: `PLAN.md:42`,
+/// `notes.md:42:7`, `README.md#install`.
+///
+/// - A path that exists is that path: nothing is split off a file really called
+///   `a:42`.
+/// - Otherwise `:LINE` or `:LINE:COL` is a line, if what is left names a file.
+///   The column is ignored, as a reader has no cursor, and line 0 is the top.
+/// - Otherwise `#fragment` is a section, if what is left names a file; `#L42`,
+///   as GitHub writes it, is a line.
+/// - Anything else is whole, for the ordinary "no such file".
+pub fn split_target(arg: [u8]) -> Target needs { carrel_state.Disk } {
+    let whole = Target { path: arg.to_vec(), start: .None }
+    if (try carrel_state.lstat(arg)).is_ok() { return whole }
+    if line_suffix(arg) is .Some(s) && carrel_state.is_file(arg[..s.len]) {
+        return Target { path: arg[..s.len].to_vec(), start: .Some(.Line(s.line)) }
+    }
+    let hash = last(arg, '#')
+    if hash + 1 >= arg.len { return whole }
+    let frag = arg[hash + 1..]
+    if !std.bytes.is_valid_utf8(frag) || !carrel_state.is_file(arg[..hash]) { return whole }
+    let start: Start = if frag[0] == 'L' && carrel_state.record.parse_unsigned(text_of(frag[1..]), std.u32.MAX.to_u64()) is .Some(n) {
+        .Line(std.num.max(n, 1).to_u32())
+    } else {
+        .Fragment(text_of(frag))
+    }
+    Target { path: arg[..hash].to_vec(), start: .Some(start) }
+}
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// Where `c` last stands in `b`; its length if nowhere.
+priv fn last(b: [u8], c: u8) -> u64 {
+    let i = b.len
+    while i > 0 {
+        i -= 1
+        if b[i] == c { return i }
+    }
+    b.len
+}
+
+@derive(Copy)
+priv struct Suffix { len: u64, line: u32 }
+
+/// `path:LINE` or `path:LINE:COL`: how long the path is, and the line.
+priv fn line_suffix(arg: [u8]) -> Option<Suffix> {
+    let colon = last(arg, ':')
+    if colon == arg.len { return .None }
+    let line = number(arg[colon + 1..])?
+    // Of two numbers the first is the line.
+    let inner = last(arg[..colon], ':')
+    if inner < colon && number(arg[inner + 1..colon]) is .Some(first) { return .Some(Suffix { len: inner, line: first }) }
+    .Some(Suffix { len: colon, line: line })
+}
+
+/// Nine digits at most, and never less than 1.
+priv fn number(s: [u8]) -> Option<u32> {
+    if s.len == 0 || s.len > 9 { return .None }
+    let n: u32 = 0
+    for c in s {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u32()
+    }
+    .Some(std.num.max(n, 1))
+}
+
+priv const LONGEST_PASTE: u64 = 4096
+
+/// A path as it arrives when a file is pasted or dropped on the window: bare,
+/// quoted, with its spaces backslashed, or as a `file://` address. The first
+/// line only, and `None` for what is not plausibly a path, so that a paragraph
+/// pasted by accident is not a missing file.
+///
+/// `dir` is the folder on show: a bare name is a path when it names something
+/// there. What exists as it was pasted wins over every decoding of it, because
+/// quotes, backslashes and outer spaces are legal in a name, and taking them
+/// off may open another document.
+pub fn pasted_path(text: str, dir: [u8]) -> Option<str> needs { carrel_state.Disk, std.sys.Env } {
+    let first = first_line(text)
+    let line = carrel.trim(first).to_owned()
+    if line.is_empty() { return .None }
+    if first.len() <= LONGEST_PASTE && is_there(dir, first) { return if has_control(first) { .None } else { .Some(first) } }
+    if line.len() > LONGEST_PASTE || has_control(line) { return .None }
+    if is_there(dir, line) { return .Some(line) }
+    let path = unquoted(line)?
+    if path.starts_with("file://") {
+        // `file://localhost/x` is `/x`; any other host is another machine.
+        let rest = path[7..].clone()
+        if rest.starts_with("localhost/") { rest = rest[9..].clone() }
+        if !rest.starts_with("/") { return .None }
+        path = carrel_state.links.percent_decoded(rest) ?? rest
+    }
+    // Again now that it is decoded, for `%0a`.
+    if path.is_empty() || has_control(path) { return .None }
+    if path == "~" || path.starts_with("~/") { path = text_of(carrel.home.expand_typed(path)) }
+    // Prose has spaces and no separators.
+    if path.contains("/") || (path.contains(".") && !path.contains(" ")) || is_there(dir, path) { .Some(path) } else { .None }
+}
+
+/// The first line that is not blank. A terminal sends a bare carriage return
+/// between pasted lines.
+priv fn first_line(text: str) -> str {
+    let from: u64 = 0
+    while from < text.len() {
+        let to = from
+        while to < text.len() && text.byte(to) != '\n' && text.byte(to) != '\r' { to += 1 }
+        if !carrel.trim(text[from..to]).is_empty() { return text[from..to].clone() }
+        from = to + 1
+    }
+    ""
+}
+
+priv fn has_control(s: str) -> bool {
+    for c in s.chars() {
+        if c < 0x20 || (c >= 0x7F && c <= 0x9F) { return true }
+    }
+    false
+}
+
+/// Does `name`, from `dir`, name something as it stands, or a place in a file?
+priv fn is_there(dir: [u8], name: str) -> bool needs { carrel_state.Disk } {
+    let path = carrel_state.path.join(dir, name)
+    // A folder's own name may be no text, and then no place is looked for.
+    (try carrel_state.lstat(path)).is_ok() || (std.bytes.is_valid_utf8(path) && split_target(path).start is .Some(_))
+}
+
+/// Undo the quoting of a dropped path, without a shell's expansions; `None` for
+/// a quote left open. Only a leading quote starts quoting: elsewhere an
+/// apostrophe is a character of the name.
+priv fn unquoted(line: str) -> Option<str> {
+    if line.starts_with("file://") { return .Some(line.clone()) }
+    let quotes = line.starts_with("'") || line.starts_with("\"")
+    // The quote that is open, or zero.
+    let open: u8 = 0
+    let out = std.text.with_capacity(line.len())
+    let at: u64 = 0
+    while at < line.len() {
+        let c = line.byte(at)
+        let end = at + std.text.decode_char(line, at).len
+        if open != 0 && c == open {
+            open = 0
+        } else if open == 0 && quotes && (c == '\'' || c == '"') {
+            open = c
+        } else if c == '\\' && open != '\'' && end < line.len() {
+            let next = line.byte(end)
+            if open == '"' && next != '$' && next != '`' && next != '"' && next != '\\' { out.push("\\") }
+            at = end + std.text.decode_char(line, end).len
+            out.push(line[end..at])
+            continue
+        } else {
+            // A last backslash too: without it this names another file.
+            out.push(line[at..end])
+        }
+        at = end
+    }
+    if open == 0 { .Some(out) } else { .None }
+}
+
+/// How many edits of one character part two strings, a swap of neighbors being
+/// one: optimal string alignment.
+pub fn distance(a: str, b: str) -> u64 {
+    let x = [c for c: u32 in a.chars()]
+    let y = [c for c: u32 in b.chars()]
+    let w = y.len() + 1
+    let d: Vec<u64> = []
+    for i in 0..x.len() + 1 {
+        for j in 0..w {
+            if i == 0 || j == 0 {
+                d.push(i + j)
+                continue
+            }
+            let up = d[(i - 1) * w + j] + 1
+            let left = d[i * w + j - 1] + 1
+            let over = d[(i - 1) * w + j - 1] + (if x[i - 1] == y[j - 1] { 0 } else { 1 })
+            let least = std.num.min(std.num.min(up, left), over)
+            if i > 1 && j > 1 && x[i - 1] == y[j - 2] && x[i - 2] == y[j - 1] {
+                least = std.num.min(least, d[(i - 2) * w + j - 2] + 1)
+            }
+            d.push(least)
+        }
+    }
+    d[d.len() - 1]
+}
+
+/// May one be a typo of the other? Two edits, and never as many as half the
+/// word: `-x` is no misspelling of `-h`.
+priv fn is_near(typed: str, other: str) -> bool {
+    let d = distance(typed, other)
+    d > 0 && d <= 2 && d * 2 < std.num.max(typed.char_count(), other.char_count())
+}
+
+/// The long option of `known` a mistyped one most plausibly meant.
+pub fn suggest_flag(typed: str, known: [str]) -> Option<str> {
+    let best: Option<str> = .None
+    let least = std.u64.MAX
+    for k in known {
+        if !k.starts_with("--") || !is_near(typed, k) { continue }
+        let d = distance(typed, k)
+        if d < least {
+            least = d
+            best = .Some(k.clone())
+        }
+    }
+    best
+}
+
+/// The file beside a missing one that its name most plausibly meant: the same
+/// in another case, without its markdown extension, or an edit or two away.
+/// When two are as near there is no answer.
+pub fn suggest_file(missing: [u8]) -> Option<Vec<u8>> needs { carrel_state.Disk } {
+    let name = carrel_state.path.file_name(missing)?
+    if !std.bytes.is_valid_utf8(name) { return .None }
+    let lower = carrel_state.cased.lower(text_of(name))
+    let listed: Vec<carrel_state.Listed> = []
+    if (try carrel_state.list_dir(carrel.app.folder_of(missing), mut listed)).is_err() && listed.is_empty() { return .None }
+    let best: Option<str> = .None
+    let least = std.u64.MAX
+    let tied = false
+    for e in listed {
+        if !(e.kind is .File) || !std.bytes.is_valid_utf8(e.name) { continue }
+        let there = carrel_state.cased.lower(text_of(e.name))
+        let score: u64 = if there == lower { 0 } else if there == "$lower.md" || there == "$lower.markdown" { 1 } else if is_near(lower, there) {
+            1 + distance(lower, there)
+        } else {
+            continue
+        }
+        if score < least {
+            least = score
+            best = .Some(text_of(e.name))
+            tied = false
+        } else if score == least {
+            tied = true
+        }
+    }
+    let found = best?
+    if tied { return .None }
+    .Some(carrel_state.path.join(carrel_state.path.parent(missing) ?? [], found))
+}
+
+/// The newest of `entries`, which is what `--latest` opens. Of two as new, the
+/// earlier path, whatever order the walk found them in.
+pub fn latest(entries: [carrel_state.scan.Entry]) -> Option<Vec<u8>> {
+    let best: Option<u64> = .None
+    for i in 0..entries.len {
+        if best is .Some(b) {
+            let when = entries[i].mtime.cmp(entries[b].mtime)
+            if when is .Less || (when is .Equal && !(carrel_state.path.cmp(entries[i].path, entries[b].path) is .Less)) { continue }
+        }
+        best = .Some(i)
+    }
+    .Some(entries[best?].path.clone())
+}

@@ -1,0 +1,111 @@
+/// Lines of the interface itself: cards, notes, paths and labels.
+namespace carrel.layout
+
+@derive(Copy, Eq, Show)
+pub struct Size { pub cols: u16, pub rows: u16 }
+
+/// A card takes the whole of a small window, and is centered in a large one.
+pub fn panel_size(cols: u16, rows: u16, width: u16, height: u16) -> Size {
+    if cols < 60 || rows < 16 { return Size { cols: cols, rows: rows } }
+    Size { cols: std.num.min(width, less16(cols, 4)), rows: std.num.min(height, less16(rows, 2)) }
+}
+
+/// Plain text wrapped by words. Only a word wider than the row is cut, and
+/// between clusters.
+pub fn wrap_ui_text(text: str, width: u16) -> Vec<str> {
+    let room = std.num.max(width, 1)
+    let rows: Vec<str> = []
+    let row = ""
+    let used: u16 = 0
+    let at = carrel_core.text.skip_space(text, 0)
+    while at < text.len() {
+        let end = word_end(text, at)
+        let w = carrel_core.layout.display_width(text[at..end])
+        if used > 0 && plus16(plus16(used, 1), w) > room {
+            rows.push(std.mem.take(mut row))
+            used = 0
+        }
+        if used > 0 {
+            row.push(" ")
+            used += 1
+        }
+        while at < end {
+            let next = std.num.min(carrel_core.grapheme.next(text, at), end)
+            let cells = carrel_core.layout.display_width(text[at..next])
+            if used > 0 && plus16(used, cells) > room {
+                rows.push(std.mem.take(mut row))
+                used = 0
+            }
+            row.push(text[at..next])
+            used = plus16(used, cells)
+            at = next
+        }
+        at = carrel_core.text.skip_space(text, end)
+    }
+    if !row.is_empty() { rows.push(move row) }
+    rows
+}
+
+priv fn word_end(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if carrel_core.text.is_space(d.c) { break }
+        at += d.len
+    }
+    at
+}
+
+/// The end of `text` that fits `width`, after `…` when that is not all: the
+/// live end of a query, or the end that tells one path from another.
+pub fn tail_text(text: str, width: u16) -> str {
+    if carrel_core.layout.display_width(text) <= width { return text.clone() }
+    if width == 0 { return "" }
+    // The clusters from the front, as they can only be found; then as many of
+    // the last as fit.
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        starts.push(at)
+        at = carrel_core.grapheme.next(text, at)
+    }
+    let used: u16 = 1
+    let from = text.len()
+    let i = starts.len()
+    while i > 0 {
+        let size = carrel_core.layout.display_width(text[starts[i - 1]..from])
+        if plus16(used, size) > width { break }
+        used += size
+        from = starts[i - 1]
+        i -= 1
+    }
+    "…${text[from..]}"
+}
+
+/// The start of `text` that fits `width`, before `…` when that is not all: for
+/// a heading or a paragraph, which its beginning names.
+pub fn head_text(text: str, width: u16) -> str {
+    if carrel_core.layout.display_width(text) <= width { return text.clone() }
+    if width == 0 { return "" }
+    let used: u16 = 1
+    let end: u64 = 0
+    while end < text.len() {
+        let next = carrel_core.grapheme.next(text, end)
+        let size = carrel_core.layout.display_width(text[end..next])
+        if plus16(used, size) > width { break }
+        used += size
+        end = next
+    }
+    "${text[..carrel_core.text.space_tail(text[..end], 0)]}…"
+}
+
+/// A setting's label and value on one row, or on more when they would touch.
+pub fn setting_lines(label: str, value: str, width: u16) -> Vec<str> {
+    let both = plus16(carrel_core.layout.display_width(label), carrel_core.layout.display_width(value))
+    if plus16(both, 2) <= width {
+        return [ "$label${std.text.repeat(" ", (width - both).to_u64())}$value" ].to_vec()
+    }
+    let lines = wrap_ui_text(label, width)
+    for v in wrap_ui_text(value, less16(width, 2)) { lines.push("  $v") }
+    lines
+}

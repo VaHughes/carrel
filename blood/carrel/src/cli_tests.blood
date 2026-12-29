@@ -1,0 +1,275 @@
+/// The tests of `cli.rs`.
+namespace carrel.cli
+
+priv fn touch(dir: [u8], name: [u8]) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let p = carrel.temp.at(dir, name)
+    carrel.temp.put(p, "x\n")?
+    p
+}
+
+/// What `split_target` makes of `file` followed by `tail`.
+priv fn of(file: [u8], tail: [u8]) -> Target needs { carrel_state.Disk } { split_target(carrel.temp.both(file, tail)) }
+priv fn target(path: [u8], start: Option<Start>) -> Target { Target { path: path.to_vec(), start: start.clone() } }
+priv fn whole(path: [u8]) -> Target { target(path, .None) }
+
+test "a line or a section is split off a file that exists" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = touch(d, "PLAN.md")?
+            assert of(f, ":42") == target(f, .Some(.Line(42)))
+            // A column is accepted and ignored.
+            assert of(f, ":42:7") == target(f, .Some(.Line(42)))
+            assert of(f, "#step-3") == target(f, .Some(.Fragment("step-3")))
+            assert of(f, "#L12") == target(f, .Some(.Line(12)))
+            // Rust's `parse` takes a plus, and a number too large is a name.
+            assert of(f, "#L+12") == target(f, .Some(.Line(12)))
+            assert of(f, "#L++1") == target(f, .Some(.Fragment("L++1")))
+            assert of(f, "#L4294967296") == target(f, .Some(.Fragment("L4294967296")))
+            assert of(f, "#Lines") == target(f, .Some(.Fragment("Lines")))
+            assert of(f, "") == whole(f)
+        }?
+    }
+}
+
+test "line zero opens at the top" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = touch(d, "PLAN.md")?
+            for tail in [":0", ":0:0", "#L0"] { assert of(f, std.bytes.of_str(tail)) == target(f, .Some(.Line(1))) }
+        }?
+    }
+}
+
+test "a name that exists is never split" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for name in ["notes:42", "a#b", "report:2026:09"] {
+                let f = touch(d, std.bytes.of_str(name))?
+                assert split_target(f) == whole(f)
+            }
+        }?
+    }
+}
+
+test "what is not a place in a file is left whole" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = touch(d, "PLAN.md")?
+            for tail in [":", ":abc", ":-3", "#", ":99999999999999999999"] {
+                let arg = carrel.temp.both(f, std.bytes.of_str(tail))
+                assert split_target(arg) == whole(arg)
+            }
+            for arg in [carrel.temp.both(d, "/missing.md:42"), carrel.temp.both(d, ":42")] { assert split_target(arg) == whole(arg) }
+        }?
+    }
+}
+
+test "a name that is not utf8 is a file and may carry a place" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = touch(d, carrel.plain.raw("caf~.md", 0xe9))?
+            assert split_target(f) == whole(f)
+            assert of(f, ":42") == target(f, .Some(.Line(42)))
+            assert of(f, ":42:7") == target(f, .Some(.Line(42)))
+            assert of(f, "#L9") == target(f, .Some(.Line(9)))
+            assert of(f, "#install") == target(f, .Some(.Fragment("install")))
+            // A fragment that is not text names nothing.
+            let odd = carrel.temp.both(f, carrel.plain.raw("#~", 0xff))
+            assert split_target(odd) == whole(odd)
+        }?
+    }
+}
+
+test "a broken symlink name is not reinterpreted as another file" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.temp.put(carrel.temp.at(d, "notes.md"), "the wrong document")?
+            for name in ["notes.md:42", "notes.md#heading", "'notes.md'"] {
+                let link = carrel.temp.at(d, name)
+                carrel.temp.link("missing.md", link)?
+                assert split_target(link) == whole(link)
+                let text = std.text.from_utf8_lossy(link)
+                assert pasted_path(text, d) == .Some(text)
+                assert pasted_path(name, d) == .Some(name.clone())
+            }
+        }?
+    }
+}
+
+priv fn pasted(text: str) -> str needs { carrel_state.Disk, std.sys.Env } { pasted_path(text, "/nowhere") ?? "(none)" }
+
+test "a pasted path is read however it was handed over" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        for (given, wanted) in [
+            ("/w/notes/PLAN.md", "/w/notes/PLAN.md"),
+            ("  /w/PLAN.md \n", "/w/PLAN.md"),
+            ("'/w/my notes/a.md'", "/w/my notes/a.md"),
+            ("\"/w/my notes/a.md\"", "/w/my notes/a.md"),
+            ("/w/my\\ notes/a.md", "/w/my notes/a.md"),
+            ("file:///w/my%20notes/a.md", "/w/my notes/a.md"),
+            ("file://localhost/w/a.md", "/w/a.md"),
+            ("PLAN.md:42", "PLAN.md:42"),
+            ("docs/PLAN.md\nsecond line", "docs/PLAN.md"),
+            // What a terminal sends between pasted lines.
+            ("docs/PLAN.md\rsecond line", "docs/PLAN.md"),
+        ] {
+            assert pasted(given) == wanted
+        }
+    }
+}
+
+test "pasted shell quotes and quoted file urls are decoded without evaluation" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        for (given, wanted) in [
+            ("'/w/it'\\''s notes.md'", "/w/it's notes.md"),
+            ("\"/w/a\\\"b.md\"", "/w/a\"b.md"),
+            ("\"/w/a\\\\b.md\"", "/w/a\\b.md"),
+            ("\"/w/a\\b.md\"", "/w/a\\b.md"),
+            ("\"/w/\\$$HOME.md\"", "/w/$$HOME.md"),
+            ("'file:///w/my%20notes/a.md'", "/w/my notes/a.md"),
+            ("\"file://localhost/w/a.md\"", "/w/a.md"),
+            ("'file://remote/w/a.md'", "(none)"),
+            ("'file:///w/%0a.md'", "(none)"),
+            ("'/w/open.md", "(none)"),
+        ] {
+            assert pasted(given) == wanted
+        }
+    }
+}
+
+test "shell quoted unicode paths round trip" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        let r = std.rand.seeded(1)
+        let alphabet = ["a", "z", "é", "界", " ", "'", "\"", "\\", "$$", "`", "m"]
+        for _ in 0..400u64 {
+            let path = "/nowhere/"
+            for _ in 0..1 + r.below(40) { path.push(alphabet[r.below(11)]) }
+            path.push(".md")
+            let double = "\""
+            for c: u32 in path.chars() {
+                if c == '$' || c == '`' || c == '"' || c == '\\' { double.push("\\") }
+                std.text.push_scalar(mut double, c)
+            }
+            double.push("\"")
+            assert pasted("'${path.replace("'", "'\\''")}'") == path
+            assert pasted(double) == path
+        }
+    }
+}
+
+test "a file url for another machine is not a path on this one" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        for not in ["file://host/etc/x.md", "file://localhostess/x.md", "file:///x/%0a.md"] { assert pasted(not) == "(none)" }
+    }
+}
+
+test "a bare name is a path when it is in the folder being listed" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let _ = touch(d, "LICENSE")?
+            assert pasted_path("LICENSE", d) == .Some("LICENSE")
+            assert pasted_path("NOTICE", d) is .None
+        }?
+    }
+}
+
+/// Pasted alone and with its folder, `name` is itself.
+priv fn is_itself(name: str, dir: [u8]) needs { carrel.temp.TestNeeds } {
+    assert pasted_path(name, dir) == .Some(name.clone())
+    let text = std.text.from_utf8_lossy(carrel.temp.at(dir, name))
+    assert pasted_path(text, dir) == .Some(text)
+}
+
+test "a pasted existing name keeps literal backslashes and quotes" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for name in ["notes\\draft.md", "'notes.md'", "notes\\"] {
+                let _ = touch(d, std.bytes.of_str(name))?
+                is_itself(name, d)
+            }
+            // When both are there, never the other one in silence.
+            let _ = touch(d, "notesdraft.md")?
+            is_itself("notes\\draft.md", d)
+        }?
+    }
+}
+
+test "literal spaces at the ends of existing names are not discarded" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            for name in [" leading.md", "trailing.md ", " padded.md "] {
+                let _ = touch(d, std.bytes.of_str(name))?
+                let _ = touch(d, std.bytes.of_str(std.text.trim(name)))?
+                is_itself(name, d)
+            }
+            let _ = touch(d, "plain.md")?
+            assert pasted_path("  plain.md  ", d) == .Some("plain.md")
+        }?
+    }
+}
+
+test "a paste that is not a path is not treated as one" {
+    provide { carrel_state.RealDisk, std.sys.SystemEnv } {
+        for not in ["", "   \n  ", "This is a sentence someone copied by mistake.", "hello", "a\x07b.md"] { assert pasted(not) == "(none)" }
+        assert pasted("x/".repeat(5000)) == "(none)"
+    }
+}
+
+test "a pasted tilde is the home folder" {
+    assert carrel.home.expand_typed_in("~/a.md", "/home/me") == std.bytes.of_str("/home/me/a.md")
+    for same in ["~", "~/"] { assert carrel.home.expand_typed_in(same, "/home/me") == std.bytes.of_str("/home/me") }
+    for typed in ["~you/a.md", "a~"] { assert carrel.home.expand_typed_in(typed, "/home/me") == std.bytes.of_str(typed) }
+    assert carrel.home.expand_typed_in("~/a.md", "") == std.bytes.of_str("~/a.md")
+}
+
+test "a swap of neighbors is one edit" {
+    assert distance("--plian", "--plain") == 1
+    assert distance("--plain", "--plain") == 0
+    assert distance("--tutoral", "--tutorial") == 1
+    assert distance("abc", "") == 3
+    assert distance("PLAM.md", "PLAN.md") == 1
+}
+
+test "a mistyped option suggests the one it is near" {
+    let known = ["-h", "--help", "--plain", "--render", "--tasks", "--latest"]
+    assert suggest_flag("--plian", known) == .Some("--plain")
+    assert suggest_flag("--rendr", known) == .Some("--render")
+    assert suggest_flag("--lates", known) == .Some("--latest")
+    // Nothing near, too short to be a typo, and no typo at all.
+    for typed in ["--verbose", "-x", "--plain"] { assert suggest_flag(typed, known) is .None }
+}
+
+test "a missing file suggests its neighbor" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let plan = touch(d, "PLAN.md")?
+            let _ = touch(d, "CHANGELOG.md")?
+            let readme = touch(d, "README.md")?
+            for near in ["PLAM.md", "plan.md", "PLAN"] { assert suggest_file(carrel.temp.at(d, near)) == .Some(plan.clone()) }
+            assert suggest_file(carrel.temp.at(d, "readme")) == .Some(readme)
+            for far in ["budget.md", "nowhere/PLAN.md"] { assert suggest_file(carrel.temp.at(d, far)) is .None }
+        }?
+    }
+}
+
+test "two equally near files are not guessed between" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let _ = touch(d, "note1.md")?
+            let _ = touch(d, "note2.md")?
+            assert suggest_file(carrel.temp.at(d, "note3.md")) is .None
+            // A folder is no document.
+            carrel_state.make_dirs(carrel.temp.at(d, "plans"))?
+            assert suggest_file(carrel.temp.at(d, "plan")) is .None
+        }?
+    }
+}
+
+priv fn entry(p: str, s: i64) -> carrel_state.scan.Entry {
+    carrel_state.scan.Entry { path: std.bytes.of_str(p), mtime: carrel_state.scan.Time { secs: s, nanos: 0 } }
+}
+
+test "the latest document is the one written last" {
+    assert latest([entry("a.md", 5), entry("c.md", 9), entry("b.md", 9)]) == .Some(std.bytes.of_str("b.md"))
+    assert latest([]) is .None
+}

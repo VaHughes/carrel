@@ -85,10 +85,14 @@ test "nobody listening ends it" {
     }
 }
 
-/// Sets the switch at the fifty-first file, and never finds anything.
+/// Sets the switch at the fifty-first file, and never finds anything. A file
+/// taken after that one is still being read when the switch is set: these take
+/// no time to read, and a busy machine may pause a thread just before it does.
 priv fn leaves(move w: Worker<Bench, u64>) {
     let b = serve(move w, { b, _e =>
-        if b.count() == 50 { b.switch.with({ s => s.store(true, .Relaxed) }) }
+        let n = b.count()
+        if n == 50 { b.switch.with({ s => s.store(true, .Relaxed) }) }
+        while n > 50 && !is_set(b.switch) {}
         Option.None
     })
     b.release()

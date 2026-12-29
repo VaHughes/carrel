@@ -1,0 +1,298 @@
+/// The tests of `layout.rs`.
+namespace carrel.layout
+
+priv const SRC: str = "# Title\n\nalpha beta gamma delta epsilon\n\n- one\n- two\n"
+priv const SECTIONS: str = "# A\n\nalpha body one\n\nalpha body two\n\n# B\n\nbeta body\n"
+priv const WIDE: str = "| name | description |\n|---|---|\n| alpha | a value easily long enough to overflow |\n| beta | another long value in the second row |\n"
+
+fn blk(i: u32) -> carrel_core.BlockIdx { carrel_core.BlockIdx { raw: i } }
+fn page(width: u16) -> Page { Page { width: width, measure: width } }
+
+/// The rows of block `b` at `width`.
+fn rows_at(doc: carrel_core.Document, b: u32, width: u16, wrap_tables: bool) -> Vec<Row> {
+    let words = hyphen.Hyphenators.new()
+    let l = Layout.build(doc, mut words, Page { wrap_tables: wrap_tables, ..page(width) }, Map.new(), Set.new())
+    let out: Vec<Row> = []
+    l.rows_for(doc, mut words, blk(b), mut out)
+    assert out.len() == l.height(blk(b))
+    out
+}
+
+fn folded(doc: carrel_core.Document, mut words: hyphen.Hyphenators, ids: [u32]) -> Layout {
+    let hidden: Set<carrel_core.BlockIdx> = Set.new()
+    for i in ids { let _ = hidden.insert(blk(i)) }
+    Layout.build(doc, mut words, page(40), Map.new(), hidden)
+}
+
+/// One paragraph several chunks long, of words that hyphenate, so that
+/// windows start inside it and rows are divided.
+priv fn huge_paragraph() -> carrel_core.Document {
+    let words = ["alpha", "beta", "extraordinarily", "gamma", "漢字", "delta", "👍"]
+    let src = ""
+    let i: u64 = 0
+    while src.len() < 2 * carrel_core.layout.CHUNK_BYTES.to_u64() + 777 {
+        src.push(words[i % 7])
+        src.push(" ")
+        i = (i * 31 + 7) % 1009
+    }
+    src.push("\n\nafter\n")
+    carrel_core.Document.parse(src)
+}
+
+/// The Rust asks the document for its language, which finds too few English
+/// words and divides nothing.
+priv fn huge_pages() -> [Page; 2] { [Page { language: .English, ..page(17) }, page(60)] }
+
+test "a window over a huge paragraph is the slice of its rows" {
+    let doc = huge_paragraph()
+    let b = blk(0)
+    assert carrel_core.layout.chunk_count(doc, b) > 2
+    let words = hyphen.Hyphenators.new()
+    for p in huge_pages() {
+        let l = Layout.build(doc, mut words, p, Map.new(), Set.new())
+        let all: Vec<Row> = []
+        l.rows_for(doc, mut words, b, mut all)
+        assert all.len() == l.height(b)
+        // Each chunk's first row and its neighbors, where a window starts,
+        // then a sample, and the block's end.
+        let n = all.len().to_u32()
+        let asked: Vec<u32> = [n - 3, n - 1]
+        let .Some(c) = l.chunked.get_view(b) else {
+            assert false
+            return
+        }
+        for at in c.rows_before {
+            asked.push(less(at, 1))
+            asked.push(at)
+            asked.push(at + 1)
+        }
+        for k in 0..n / 1009 { asked.push(k * 1009) }
+        let window: Vec<Row> = []
+        for from in asked {
+            let base = l.rows_window(doc, mut words, b, from, 30, mut window)
+            assert base <= from
+            for i in from..std.num.min(from + 30, n) { assert window[(i - base).to_u64()] == all[i.to_u64()] }
+        }
+    }
+}
+
+test "the row of an anchor in a huge paragraph matches the whole block" {
+    let doc = huge_paragraph()
+    let b = blk(0)
+    let words = hyphen.Hyphenators.new()
+    for p in huge_pages() {
+        let l = Layout.build(doc, mut words, p, Map.new(), Set.new())
+        let all: Vec<Row> = []
+        l.rows_for(doc, mut words, b, mut all)
+        let start = doc.node_for_block(b).doc.start
+        let .Some(c) = l.chunked.get_view(b) else {
+            assert false
+            return
+        }
+        for i in 0..all.len() {
+            let r = all[i]
+            let rel = r.doc.start - start
+            let near = i % 1009 == 0
+            for s in c.starts { if less(s, rel) < 40 && less(rel, s) < 40 { near = true } }
+            if !near { continue }
+            for at in [r.doc.start, r.doc.start + 1, less(r.doc.end, 1)] {
+                // The definition, over the whole block: the first row ending
+                // after the anchor, or the one before for an END on a wrap.
+                let at_row = all[..].partition_point({ x => !(x.is_decoration()) && x.doc.end <= at })
+                if at_row == all.len() { at_row -= 1 }
+                assert l.visual_row_of(doc, mut words, b, at, .Right) == at_row
+                let left = if at_row > 0 && at <= all[at_row].doc.start { at_row - 1 } else { at_row }
+                assert l.visual_row_of(doc, mut words, b, at, .Left) == left
+            }
+        }
+    }
+}
+
+test "a hidden block costs zero rows and zero gap" {
+    let doc = carrel_core.Document.parse(SECTIONS)
+    let words = hyphen.Hyphenators.new()
+    let all = Layout.new(doc, mut words, 40)
+    let l = folded(doc, mut words, [1, 2])
+    assert l.height(blk(1)) == 0 && l.height(blk(2)) == 0
+    // A height has its gap in it, so exactly the heights must be saved.
+    assert all.total_rows() - l.total_rows() == all.height(blk(1)) + all.height(blk(2))
+}
+
+test "block at row never returns a hidden block" {
+    let doc = carrel_core.Document.parse(SECTIONS)
+    let words = hyphen.Hyphenators.new()
+    let l = folded(doc, mut words, [1, 2])
+    for row in 0..l.total_rows() { assert l.height(l.block_at_row(row)) > 0 }
+}
+
+test "row starts are a prefix sum and the total agrees" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let l = Layout.new(doc, mut words, 80)
+    let sum: u32 = 0
+    for i in 0..doc.block_count() { sum += l.height(blk(i.to_u32())) }
+    assert sum == l.total_rows()
+}
+
+test "block at row finds the block containing each row" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let l = Layout.new(doc, mut words, 20)
+    for row in 0..l.total_rows() {
+        let b = l.block_at_row(row)
+        assert row >= l.row_start(b) && row < l.row_start(b) + l.height(b)
+    }
+}
+
+test "a narrow width produces more rows than a wide one" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let narrow = Layout.new(doc, mut words, 12)
+    assert narrow.total_rows() > Layout.new(doc, mut words, 80).total_rows()
+}
+
+test "visual row of locates an anchor inside a wrapped block" {
+    let doc = carrel_core.Document.parse("alpha beta gamma delta epsilon zeta")
+    let words = hyphen.Hyphenators.new()
+    let l = Layout.new(doc, mut words, 12)
+    let rows = rows_at(doc, 0, 12, false)
+    assert rows.len() > 2
+    assert l.visual_row_of(doc, mut words, blk(0), rows[2].doc.start, .Right) == 2
+}
+
+test "rows for reuses the caller's buffer" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let l = Layout.new(doc, mut words, 80)
+    let buf: Vec<Row> = []
+    l.rows_for(doc, mut words, blk(0), mut buf)
+    let first = buf.len()
+    l.rows_for(doc, mut words, blk(0), mut buf)
+    assert buf.len() == first
+}
+
+test "an image height override replaces the alt text rows" {
+    let doc = carrel_core.Document.parse("before\n\n![tall alt text that would wrap](p.png)\n\nafter\n")
+    let img = blk(1)
+    assert doc.node_for_block(img).kind is .Image(_)
+    let words = hyphen.Hyphenators.new()
+    let plain = Layout.new(doc, mut words, 80)
+    let drawn: Map<carrel_core.BlockIdx, u32> = Map.new()
+    drawn.insert(img, 5)
+    let l = Layout.build(doc, mut words, page(80), move drawn, Set.new())
+    assert l.content_height(doc, img) == 5
+    assert l.height(img) == 5 + BLOCK_GAP
+    assert l.total_rows() == plain.total_rows() - plain.height(img) + 5 + BLOCK_GAP
+    let rows: Vec<Row> = []
+    l.rows_for(doc, mut words, img, mut rows)
+    assert rows.len() == 5 + BLOCK_GAP
+    for r in rows { assert r.is_decoration() && r.doc.is_empty() && r.doc.start == doc.node_for_block(img).doc.start }
+}
+
+test "without an override an image block falls back to its alt text" {
+    let doc = carrel_core.Document.parse("![alt words here](p.png)\n")
+    let rows = rows_at(doc, 0, 80, false)
+    assert !rows[0].is_decoration()
+    assert rows.len() == 1 + BOTTOM_MARGIN
+    assert rows[1].is_decoration() && rows[2].is_decoration()
+}
+
+test "blocks are separated and the document ends with a margin" {
+    let doc = carrel_core.Document.parse("one\n\ntwo\n\nthree\n")
+    let words = hyphen.Hyphenators.new()
+    assert Layout.new(doc, mut words, 80).total_rows() == 3 + 2 * BLOCK_GAP + BOTTOM_MARGIN
+    let rows = rows_at(doc, 0, 80, false)
+    assert rows.len() == 2 && rows[1].is_decoration()
+    let last = rows_at(doc, 2, 80, false)
+    assert last.len() == 1 + BOTTOM_MARGIN
+    assert last[1].is_decoration() && last[2].is_decoration()
+}
+
+test "max scroll never scrolls past the last screenful" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let l = Layout.new(doc, mut words, 80)
+    assert l.max_scroll(1000) == 0
+    assert l.max_scroll(3) == l.total_rows() - 3
+}
+
+test "an overflowing table becomes cards and a fitting one does not" {
+    let doc = carrel_core.Document.parse(WIDE)
+    let node = doc.node_for_block(blk(0))
+    let .Table { cols, .. } = node.kind else {
+        assert false
+        return
+    }
+    let fit = aligned_width(cols).to_u16()
+    assert !table_overflows(node, fit)
+    assert table_overflows(node, fit - 1)
+    assert rows_at(doc, 0, fit - 1, false).len() > rows_at(doc, 0, fit, false).len()
+}
+
+test "card rows cover every content byte in order" {
+    let doc = carrel_core.Document.parse(WIDE)
+    let node = doc.node_for_block(blk(0))
+    let at = node.doc.start
+    for r in rows_at(doc, 0, 30, false) {
+        if r.is_decoration() { continue }
+        assert at <= r.doc.start
+        assert carrel_core.text.is_blank(carrel_core.text.cut(doc.text, carrel_core.Span { start: at, end: r.doc.start }))
+        at = r.doc.end
+    }
+    assert carrel_core.text.is_blank(carrel_core.text.cut(doc.text, carrel_core.Span { start: at, end: node.doc.end }))
+}
+
+test "cards put rules between body rows and values behind a gutter" {
+    let doc = carrel_core.Document.parse(WIDE)
+    let node = doc.node_for_block(blk(0))
+    let rows = rows_at(doc, 0, 30, false)
+    let .Table { cols, cell_starts } = node.kind else {
+        assert false
+        return
+    }
+    // One a body row and one after the last, named by the line break ending
+    // the card above, which no row holds and the table does.
+    let rules: Vec<u32> = []
+    for r in rows { if r.is_decoration() && r.doc.start != node.doc.start { rules.push(r.doc.start) } }
+    let last = std.text.find_byte_in(doc.text, cell_starts[4].to_u64(), doc.text.len(), '\n').to_u32()
+    assert rules == [cell_starts[2] - 1, cell_starts[4] - 1, last]
+    for at in rules {
+        assert at < node.doc.end && doc.text.byte(at.to_u64()) == '\n'
+        assert !any_holds(rows, at)
+    }
+    // "description" and two is more than a third of 30.
+    for r in rows {
+        if !r.is_decoration() && r.doc.start >= cell_starts[cols.len()] { assert r.indent == node.indent + 10 }
+    }
+}
+
+test "the gutter clamps to a third of the viewport" {
+    let doc = carrel_core.Document.parse("| an unreasonably verbose header name | x |\n|---|---|\n| v | w |\n")
+    let widest: u16 = 0
+    for r in rows_at(doc, 0, 24, false) { widest = std.num.max(widest, r.indent) }
+    assert widest == 8
+}
+
+test "column mode preserves logical rows without card rules" {
+    let doc = carrel_core.Document.parse(WIDE)
+    let rows = rows_at(doc, 0, 30, true)
+    for r in rows { assert !r.is_decoration() || r.doc.start == doc.node_for_block(blk(0)).doc.start }
+    assert rows.len() == 3 + BOTTOM_MARGIN
+    assert rows.len() != rows_at(doc, 0, 30, false).len()
+}
+
+test "interface text wraps by words and shortens by clusters" {
+    assert wrap_ui_text("one two\u{a0}three", 7) == ["one two", "three"]
+    assert wrap_ui_text("abcdefgh", 3) == ["abc", "def", "gh"]
+    assert wrap_ui_text("👍🏽👍🏽 x", 0) == ["👍🏽", "👍🏽", "x"]
+    assert wrap_ui_text("  ", 5).is_empty()
+    assert tail_text("/home/reader/notes.md", 9) == "…notes.md"
+    assert tail_text("ab👍🏽", 3) == "…👍🏽"
+    assert tail_text("abc", 3) == "abc" && tail_text("abc", 0) == ""
+    assert head_text("a heading that goes on", 11) == "a heading…"
+    assert head_text("👍🏽ab", 3) == "👍🏽…"
+    assert setting_lines("Text width", "90", 20) == ["Text width        90"]
+    assert setting_lines("Text width", "the whole window", 20) == ["Text width", "  the whole window"]
+    assert panel_size(59, 40, 30, 10) == Size { cols: 59, rows: 40 }
+    assert panel_size(60, 16, 90, 90) == Size { cols: 56, rows: 14 }
+}

@@ -1,0 +1,443 @@
+/// What the keys are called and what each does, as data: the help sheet, the
+/// footer's hints, the key a menu row shows, the keys an open menu keeps.
+///
+/// The dispatcher is `keys.blood`, which knows key events. Here is only text and
+/// `Action`s, so `App`, the footer and the menus need no terminal to read it.
+/// The tests of `keys.blood` press every key named here through the dispatcher.
+namespace carrel.keymap
+
+/// One row of a help sheet: the keys as printed, what they do, and what a click
+/// on the row does, which is what the first of them that does anything does.
+/// `None` for a group's title, whose key is `§`, and for a row that is a
+/// sentence.
+@derive(Eq, Show)
+pub struct HelpRow { pub keys: str, pub what: str, pub runs: Option<carrel.Action> }
+
+priv fn row(move keys: str, move what: str, runs: carrel.Action) -> HelpRow { HelpRow { keys: keys, what: what, runs: .Some(runs) } }
+priv fn note(move keys: str, move what: str) -> HelpRow { HelpRow { keys: keys, what: what, runs: .None } }
+priv fn group(move name: str) -> HelpRow { HelpRow { keys: "§", what: name, runs: .None } }
+
+/// The keys that do an action, as the help sheet prints them, or `None` when
+/// no key does. A menu row shows the first.
+///
+/// No catch-all: a new action does not compile until someone decides which key
+/// it is taught by. A wrong key beside a menu item is worse than none. Where
+/// several reach an action the forward one comes first.
+pub fn accel(a: carrel.Action) -> Option<str> {
+    match a {
+        .Do(i) => intent_keys(i),
+        .GoToRow(_) => .Some("42G"),
+        .ThemeCycle => .Some("T"),
+        .HintsToggle => .Some("H"),
+        .BreadcrumbToggle => .Some("B"),
+        .MeasureStep(_) => .Some("+ -"),
+        .SettingsMove(_) => .Some("j k"),
+        .SettingsAdjust(_) | .SettingsPickAt(_) => .Some("↵"),
+        .FootnotePeek { .. } | .PeekGo | .PeekScroll(_) | .AutoTick | .DragScroll(_)
+        | .HelpKey(_) | .HelpRun(_) | .ScrollTo(_) | .Hover(_)
+        | .MenuOpen { .. } | .MenuMove(_) | .MenuHover(_) | .MenuChoose | .MenuPick(_) | .MenuClose
+        | .Absorb | .PaneClose => .None,
+    }
+}
+
+priv fn intent_keys(i: carrel_state.intent.Intent) -> Option<str> {
+    .Some(match i {
+        .Scroll(_, _) | .HomeMove(_) => "j k",
+        .GoToStart | .HomeGo(_) => "gg",
+        .GoToEnd => "G",
+        .BlockStep(_) => "{ }",
+        .Recenter(_) => "zz",
+        .AutoToggle => "A",
+        .FollowToggle => "F",
+        .FocusToggle => "S",
+        .InfoToggle => "I",
+        .TableToggle => "t",
+        .TableScroll { delta, .. } => if delta < 0 { "Shift-←" } else { "Shift-→" },
+        .RenderedToggle => "r",
+        .HelpToggle => "h F1",
+        .SettingsToggle => ",",
+        .SearchOpen(_) => "/ ?",
+        .MatchStep(_) => "n N",
+        .FoldToggle => "za",
+        .FoldAll => "zM",
+        .UnfoldAll => "zR",
+        .OutlineToggle => "o",
+        .OutlineJumpTo(_) => "click",
+        .LinkStep(_) => "Tab",
+        .LinkFollow | .HomeOpen => "Enter",
+        .Back => "Ctrl-O",
+        .BacklinksToggle | .BacklinksMove(_) | .BacklinksOpen => "L",
+        .ForwardToggle | .ForwardMove(_) | .ForwardOpen => "l",
+        .FootnoteJump => "%",
+        .YankBlock => "y",
+        .CodeStep(_) => "] [",
+        .TaskStep(_) => "X",
+        .ChangeStep(_) => "c",
+        .MarkToggle => "m",
+        .MarkNext => "'",
+        .MarkListToggle | .MarkListMove(_) | .MarkListJump => "\"",
+        .HighlightAdd | .HighlightAt(_) => "v",
+        .NoteEdit | .NoteAt(_) => "a",
+        .NotesToggle => "V",
+        .NoteNext => "M",
+        .Dismiss => "Esc",
+        .CloseFile => "q",
+        .Quit => "Q",
+        .HomePage(_) => "PgDn PgUp",
+        .HomeFilterMode => "i",
+        .HomeSearchMode => "/",
+        .HomeTags => "#",
+        .HomeSort => "s",
+        .HomeResume(_) => "1 2 3",
+        .HomeUp => "Backspace",
+        .PickerOpen => "d",
+        // Enter in the image viewer allows an image, but on the page, where a
+        // menu row is read, it opens the viewer first.
+        .ImageAllow(_, _)
+        // The rest are typed, pointed at, or named in words by a menu.
+        | .SearchKey(_) | .FoldAt(_) | .OutlineMove(_) | .OutlineKey(_) | .OutlineJump | .OutlineJumpAt(_)
+        | .CrumbJump(_) | .LinkOpen(_) | .LinkCopy | .Forward | .BackTo(_) | .BacklinksOpenAt(_)
+        | .ForwardOpenAt(_) | .FootnoteJumpAt(_) | .SiblingOpen | .ImageOpen(_) | .ImageStep(_)
+        | .SelectAnchor(_) | .SelectDrag(_) | .SelectRelease | .SelectWord(_) | .SelectBlock(_)
+        | .YankBlockAt(_) | .CopyRef(_) | .CopySection(_) | .CopyQuote | .TaskOpen | .MarkListJumpAt(_)
+        | .NoteMove(_) | .NoteSelect(_) | .NoteJump | .NoteDelete | .NotesExport | .NotesCopy | .NoteInput(_)
+        | .GoHome | .HomeSelect(_) | .HomeKey(_) | .HomeNormalMode | .HomeOpenResults | .HomeOpenTags
+        | .TagOpen(_) | .HomeCrumb(_) | .WelcomeOpen | .PickerSelect(_) | .PickerChoose | .PickerCancel
+        | .PickerDescend | .PickerUp => return .None,
+    })
+}
+
+/// The printable keys an open menu keeps for itself: `q` closes it, as it closes
+/// every pane.
+pub const MENU_KEYS: str = "q"
+
+/// Whether an open menu takes this printed key. Its rows must not print one.
+pub fn menu_takes(key: str) -> bool {
+    key.len() == 1 && MENU_KEYS.contains(key)
+}
+
+/// The one key a menu prints of an `accel`.
+pub fn first(keys: str) -> str {
+    for word in std.text.split_whitespace(keys) { return word.clone() }
+    keys.clone()
+}
+
+/// The help sheet in the reader.
+pub const READER_HELP: [HelpRow; 70] = [
+    group("moving"),
+    row("↓ ↑ j k", "line down / up", .Do(.Scroll(.Line, 1))),
+    row("Ctrl-E Ctrl-Y", "line down / up", .Do(.Scroll(.Line, 1))),
+    row("Ctrl-D Ctrl-U", "half page", .Do(.Scroll(.HalfPage, 1))),
+    row("Space PgDn PgUp b", "page down / up", .Do(.Scroll(.Page, 1))),
+    row("Ctrl-F Ctrl-B", "page", .Do(.Scroll(.Page, 1))),
+    row("{ }", "previous / next paragraph", .Do(.BlockStep(-1))),
+    row("gg G Home End", "start / end", .Do(.GoToStart)),
+    note("42G", "go to row 42"),
+    group("search"),
+    row("/ ?", "find text; ↑/↓ past searches", .Do(.SearchOpen(.Forward))),
+    // Every text input's, the filters' and a note's too. No button: on the page
+    // Ctrl-U is half a page up.
+    note("Ctrl-W", "erase a word; Ctrl-U the line"),
+    row("n N F3", "next / previous match", .Do(.MatchStep(1))),
+    row("zz zt zb", "match to middle/top/bottom", .Do(.Recenter(.Middle))),
+    group("links"),
+    row("Tab Shift-Tab", "select next / previous link", .Do(.LinkStep(1))),
+    row("Enter", "follow a link, open an image", .Do(.LinkFollow)),
+    row("Ctrl-O Backspace ←", "back to the previous document", .Do(.Back)),
+    row("+ -", "text width: wider / narrower", .MeasureStep(1)),
+    row("Esc", "clear selection and search", .Do(.Dismiss)),
+    group("view"),
+    row("o", "outline: jump to a section", .Do(.OutlineToggle)),
+    row("za", "collapse this section", .Do(.FoldToggle)),
+    row("zM zR", "collapse all / expand all", .Do(.FoldAll)),
+    row("v", "highlight selection/paragraph", .Do(.HighlightAdd)),
+    row("a", "add or edit a note", .Do(.NoteEdit)),
+    row("V", "notes and highlights", .Do(.NotesToggle)),
+    row("M", "next note or highlight", .Do(.NoteNext)),
+    row("t", "wide tables: cards or columns", .Do(.TableToggle)),
+    row("Shift-← Shift-→", "scroll a wide table sideways", .Do(.TableScroll { block: .None, delta: -1 })),
+    row("r", "diagrams, math: drawn or text", .Do(.RenderedToggle)),
+    row("T", "next theme", .ThemeCycle),
+    row(",", "settings", .Do(.SettingsToggle)),
+    row("h F1", "this help", .Do(.HelpToggle)),
+    row("H", "hide / show the hint row", .HintsToggle),
+    row("B", "hide / show the heading bar", .BreadcrumbToggle),
+    row("I", "document info", .Do(.InfoToggle)),
+    row("S", "dim all but this paragraph", .Do(.FocusToggle)),
+    row("q", "close file (or quit)", .Do(.CloseFile)),
+    row("Q Ctrl-C", "quit", .Do(.Quit)),
+    row("m '", "bookmark here / go to next", .Do(.MarkToggle)),
+    row("\"", "list bookmarks — enter jumps", .Do(.MarkListToggle)),
+    row("%", "footnote ↔ its text", .Do(.FootnoteJump)),
+    row("#", "tags, and their documents", .Do(.HomeTags)),
+    row("c", "next change after a reload", .Do(.ChangeStep(1))),
+    row("L", "what links here", .Do(.BacklinksToggle)),
+    row("l", "what this points at", .Do(.ForwardToggle)),
+    row("] [", "next / previous code block", .Do(.CodeStep(1))),
+    row("X", "jump to the next task", .Do(.TaskStep(1))),
+    row("y", "copy the code block", .Do(.YankBlock)),
+    note("click copy", "under a code block: copy it"),
+    row("F", "keep up as it arrives", .Do(.FollowToggle)),
+    row("A", "scroll slowly on its own", .Do(.AutoToggle)),
+    group("mouse"),
+    note("drag", "select — copies on release"),
+    note("2× click", "select word, 3× the block"),
+    note("wheel", "scroll; drag the bar to jump"),
+    note("right-click", "a menu for what is under it"),
+    note("menu button", "the ≡ on the status row"),
+    note("hover", "the thing under it lights"),
+    note("click a section", "of the heading bar: go there"),
+    note("click a name", "on the status row: go back"),
+    note("click a [^mark]", "its footnote, in place"),
+    note("in a footnote box", "scroll keys scroll a long one"),
+    note("click a tag", "on the card: the tags page"),
+    note("click a row", "of this sheet: do it"),
+    note("click beside", "an open pane: close it"),
+    // Carrel copies by asking the terminal, which never answers, so it cannot
+    // know whether the terminal took it. These rows say so.
+    group("copying"),
+    note("how it works", "carrel asks the terminal"),
+    note("if nothing pastes", "your terminal refused it"),
+]
+
+/// The help sheet on the file list.
+pub const HOME_HELP: [HelpRow; 27] = [
+    group("moving"),
+    row("j k ↓ ↑", "move", .Do(.HomeMove(1))),
+    row("Ctrl-N/P Ctrl-J/K", "move while typing", .Do(.HomeMove(1))),
+    row("gg G Home End", "first / last", .Do(.HomeGo(.First))),
+    row("Enter", "open", .Do(.HomeOpen)),
+    note("click", "select a file"),
+    note("double-click", "open it"),
+    row("1 2 3", "continue reading", .Do(.HomeResume(0))),
+    group("finding"),
+    row("i", "filter by name: just type", .Do(.HomeFilterMode)),
+    row("/", "search inside files", .Do(.HomeSearchMode)),
+    note("Tab", "open the results as a page"),
+    row("#", "tags, and their documents", .Do(.HomeTags)),
+    row("s", "sort: newest, name, read", .Do(.HomeSort)),
+    note("Esc", "clear the filter, then close"),
+    note("Ctrl-W", "erase a word; Ctrl-U the line"),
+    group("other"),
+    row("d", "choose another folder", .Do(.PickerOpen)),
+    note("Tab →", "go into the folder"),
+    row("← Backspace", "up one folder", .Do(.HomeUp)),
+    note("click a segment", "of the path row: go there"),
+    note("right-click", "a menu, anywhere"),
+    row("T", "next theme", .ThemeCycle),
+    row(",", "settings", .Do(.SettingsToggle)),
+    row("h F1", "this help (F1 while typing)", .Do(.HelpToggle)),
+    row("H", "hide / show the hint row", .HintsToggle),
+    row("q Q Ctrl-C", "quit", .Do(.Quit)),
+]
+
+/// The rows of a help table that `filter` leaves, by index: a fuzzy match over
+/// keys and description, best first. Titles never match. An empty filter leaves
+/// every row, titles too.
+pub fn help_matching(table: [HelpRow], filter: str) -> Vec<u64> {
+    let needle = carrel_state.cased.lower(filter.trim())
+    let out: Vec<u64> = []
+    if needle.is_empty() {
+        for i in 0..table.len { out.push(i) }
+        return out
+    }
+    let scored: Vec<(i32, u64)> = []
+    for i in 0..table.len {
+        if table[i].keys == "§" { continue }
+        if carrel_state.fuzzy.score("${table[i].keys} ${table[i].what}", needle) is .Some(s) { scored.push((s, i)) }
+    }
+    scored.sort_by({ a, b => std.Ord.cmp(b.0, a.0) })
+    for s in scored { out.push(s.1) }
+    out
+}
+
+/// One hint of the footer: the key, what it does, and what a click on it does,
+/// which is what its FIRST key does. `None` for a hint that is a sentence.
+@derive(Eq, Show)
+pub struct Hint { pub key: str, pub label: str, pub click: Option<carrel.Action> }
+
+priv fn hint(move key: str, move label: str, click: carrel.Action) -> Hint { Hint { key: key, label: label, click: .Some(click) } }
+priv fn says(move key: str, move label: str) -> Hint { Hint { key: key, label: label, click: .None } }
+
+/// The `↑` half of a `↑/↓` hint, whose click is the `↓` half: a pane's border
+/// paints two buttons. `None` for an action without a direction.
+pub fn upward(a: carrel.Action) -> Option<carrel.Action> {
+    match a {
+        .Do(.Scroll(span, n)) => .Some(.Do(.Scroll(span, -n))),
+        .Do(.NoteMove(n)) => .Some(.Do(.NoteMove(-n))),
+        .Do(.BacklinksMove(n)) => .Some(.Do(.BacklinksMove(-n))),
+        .Do(.ForwardMove(n)) => .Some(.Do(.ForwardMove(-n))),
+        .Do(.MarkListMove(n)) => .Some(.Do(.MarkListMove(-n))),
+        .Do(.HomeMove(n)) => .Some(.Do(.HomeMove(-n))),
+        .SettingsMove(n) => .Some(.SettingsMove(-n)),
+        .PeekScroll(n) => .Some(.PeekScroll(-n)),
+        _ => .None,
+    }
+}
+
+pub const HINT_READING: [Hint; 5] = [
+    hint("↑/↓", "scroll", .Do(.Scroll(.Line, 1))),
+    hint("spc", "page", .Do(.Scroll(.Page, 1))),
+    hint("/", "search", .Do(.SearchOpen(.Forward))),
+    hint("o", "outline", .Do(.OutlineToggle)),
+    hint("h", "help", .Do(.HelpToggle)),
+]
+
+pub const HINT_SEARCH_TYPING: [Hint; 4] = [
+    hint("enter", "jump", .Do(.SearchKey(.Accept))),
+    hint("esc", "cancel", .Do(.SearchKey(.Cancel))),
+    hint("↑", "older search", .Do(.SearchKey(.Recall(.Backward)))),
+    hint("↓", "newer search", .Do(.SearchKey(.Recall(.Forward)))),
+]
+
+pub const HINT_STREAMING: [Hint; 4] = [
+    hint("↑/↓", "scroll", .Do(.Scroll(.Line, 1))),
+    hint("F", "keep up", .Do(.FollowToggle)),
+    hint("y", "copy code", .Do(.YankBlock)),
+    hint("h", "help", .Do(.HelpToggle)),
+]
+
+pub const HINT_FOLLOWING: [Hint; 4] = [
+    hint("F", "stop", .Do(.FollowToggle)),
+    hint("↑", "step back", .Do(.Scroll(.Line, -1))),
+    hint("y", "copy code", .Do(.YankBlock)),
+    hint("h", "help", .Do(.HelpToggle)),
+]
+
+pub const HINT_AUTO: [Hint; 3] = [
+    hint("A", "stop", .Do(.AutoToggle)),
+    hint("↑", "step back", .Do(.Scroll(.Line, -1))),
+    hint("h", "help", .Do(.HelpToggle)),
+]
+
+pub const HINT_MATCHES: [Hint; 3] = [
+    hint("n/N", "next / previous", .Do(.MatchStep(1))),
+    hint("zz", "center", .Do(.Recenter(.Middle))),
+    hint("esc", "clear", .Do(.Dismiss)),
+]
+
+pub const HINT_LINK: [Hint; 3] = [
+    hint("tab", "next", .Do(.LinkStep(1))),
+    hint("enter", "follow", .Do(.LinkFollow)),
+    hint("esc", "clear", .Do(.Dismiss)),
+]
+
+pub const HINT_OUTLINE: [Hint; 3] = [
+    says("type", "to filter"),
+    hint("enter", "go", .Do(.OutlineJump)),
+    hint("esc", "close", .Do(.OutlineKey(.Cancel))),
+]
+
+pub const HINT_SETTINGS: [Hint; 3] = [
+    hint("↑/↓", "move", .SettingsMove(1)),
+    hint("enter", "change", .SettingsAdjust(1)),
+    hint("esc", "close", .Do(.SettingsToggle)),
+]
+
+pub const HINT_MARKS: [Hint; 3] = [
+    hint("↑/↓", "move", .Do(.MarkListMove(1))),
+    hint("enter", "go", .Do(.MarkListJump)),
+    hint("esc", "close", .Do(.MarkListToggle)),
+]
+
+pub const HINT_BACKLINKS: [Hint; 3] = [
+    hint("↑/↓", "move", .Do(.BacklinksMove(1))),
+    hint("enter", "open", .Do(.BacklinksOpen)),
+    hint("esc", "close", .Do(.BacklinksToggle)),
+]
+
+pub const HINT_FORWARD: [Hint; 3] = [
+    hint("↑/↓", "move", .Do(.ForwardMove(1))),
+    hint("enter", "open", .Do(.ForwardOpen)),
+    hint("esc", "close", .Do(.ForwardToggle)),
+]
+
+pub const HINT_INFO: [Hint; 2] = [
+    hint("↑/↓", "scroll", .Do(.Scroll(.Line, 1))),
+    hint("esc", "close", .Do(.InfoToggle)),
+]
+
+pub const HINT_NOTES: [Hint; 4] = [
+    hint("↑/↓", "move", .Do(.NoteMove(1))),
+    hint("enter", "go", .Do(.NoteJump)),
+    hint("e", "edit", .Do(.NoteEdit)),
+    hint("esc", "close", .Do(.NotesToggle)),
+]
+
+pub const HINT_NOTE_DRAFT: [Hint; 3] = [
+    says("type", "the note"),
+    hint("enter", "save", .Do(.NoteInput(.Save))),
+    hint("esc", "cancel", .Do(.NoteInput(.Cancel))),
+]
+
+/// A footnote box too long for itself takes the scroll keys while it is up. One
+/// that fits takes none, and the footer's reading row stays true.
+pub const HINT_PEEK: [Hint; 3] = [
+    hint("↑/↓", "scroll", .PeekScroll(1)),
+    hint("enter", "go to it", .PeekGo),
+    hint("esc", "close", .Do(.Dismiss)),
+]
+
+pub const HINT_PEEK_FITS: [Hint; 2] = [
+    hint("enter", "go to it", .PeekGo),
+    hint("esc", "close", .Do(.Dismiss)),
+]
+
+/// The image viewer covers the screen and paints no footer, but the answer
+/// should be true all the same.
+pub const HINT_LIGHTBOX: [Hint; 2] = [
+    hint("→", "next image", .Do(.ImageStep(1))),
+    hint("esc", "close", .Do(.Dismiss)),
+]
+
+/// A click outside an open menu closes it, so a button under one can only close
+/// it. Moving and choosing are said, not offered.
+pub const HINT_MENU: [Hint; 2] = [
+    says("click", "a row"),
+    hint("esc", "close", .MenuClose),
+]
+
+pub const HINT_HELP: [Hint; 3] = [
+    says("type", "to filter"),
+    hint("↑/↓", "scroll", .Do(.Scroll(.Line, 1))),
+    hint("esc", "close", .HelpKey(.Cancel)),
+]
+
+pub const HINT_HOME_BROWSE: [Hint; 6] = [
+    hint("↑/↓", "move", .Do(.HomeMove(1))),
+    hint("enter", "open", .Do(.HomeOpen)),
+    hint("d", "folder", .Do(.PickerOpen)),
+    hint("i", "filter", .Do(.HomeFilterMode)),
+    hint("/", "search", .Do(.HomeSearchMode)),
+    hint("h", "help", .Do(.HelpToggle)),
+]
+
+pub const HINT_HOME_FILTER: [Hint; 3] = [
+    says("type", "to filter"),
+    hint("enter", "open", .Do(.HomeOpen)),
+    hint("esc", "close", .Do(.HomeKey(.Cancel))),
+]
+
+pub const HINT_HOME_SEARCH: [Hint; 4] = [
+    says("type", "to search"),
+    hint("enter", "open first", .Do(.HomeOpen)),
+    hint("tab", "results", .Do(.HomeOpenResults)),
+    hint("esc", "close", .Do(.HomeKey(.Cancel))),
+]
+
+/// Shown until the first thing the reader does on the first launch: someone new
+/// to terminals has no reason to think a terminal program has menus.
+pub const HINT_FIRST_RUN: [Hint; 2] = [
+    says("click", "anything"),
+    says("right-click", "for a menu"),
+]
+
+pub const HINT_HOME_PICKER: [Hint; 5] = [
+    says("type", "to filter"),
+    // The arrows and not Ctrl-J, though that is the harder one to guess: whoever
+    // reads the footer does not know what to do.
+    hint("↑/↓", "move", .Do(.HomeMove(1))),
+    hint("→", "go in", .Do(.PickerDescend)),
+    hint("enter", "open", .Do(.PickerChoose)),
+    hint("esc", "close", .Do(.HomeKey(.Cancel))),
+]

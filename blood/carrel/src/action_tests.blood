@@ -1,0 +1,212 @@
+/// The tests of `action.rs`.
+namespace carrel
+
+priv fn acts(t: Targets, col: u16, row: u16) -> Option<Action> {
+    match t.hit(col, row) { .Some(h) => .Some(h.action), .None => .None }
+}
+
+test "a zone is half open on both axes" {
+    let z = Zone.new(2, 3, 4, 2)
+    assert z.contains(2, 3) && z.contains(5, 4)
+    assert !z.contains(6, 4) && !z.contains(5, 5) && !z.contains(1, 3)
+}
+
+test "an empty zone is never pushed" {
+    let t = Targets.new()
+    t.push(.Do(.Quit), Zone.new(0, 0, 0, 1), 0)
+    t.push(.Do(.Quit), Zone.new(0, 0, 1, 0), 0)
+    assert t.is_empty()
+}
+
+test "the topmost target wins and later breaks a tie" {
+    let t = Targets.new()
+    t.push(.Do(.Quit), Zone.new(0, 0, 10, 1), 0)
+    t.push(.Do(.HelpToggle), Zone.new(0, 0, 10, 1), 0)
+    assert acts(t, 1, 0) == .Some(.Do(.HelpToggle))
+    t.push(.ThemeCycle, Zone.new(0, 0, 10, 1), 9)
+    assert acts(t, 1, 0) == .Some(.ThemeCycle)
+    // And what comes later but lower does not cover it.
+    t.push(.Do(.Quit), Zone.new(0, 0, 10, 1), 3)
+    assert acts(t, 1, 0) == .Some(.ThemeCycle)
+}
+
+test "a hit carries zone relative coordinates" {
+    let t = Targets.new()
+    t.push(.Do(.Quit), Zone.new(4, 2, 6, 3), 0)
+    let .Some(h) = t.hit(7, 3) else { assert false; return }
+    assert h.dx == 3 && h.dy == 1
+    assert t.hit(3, 3) is .None
+}
+
+test "clearing makes last frame's targets unclickable" {
+    let t = Targets.new()
+    t.push(.Do(.Quit), Zone.new(0, 0, 4, 1), 0)
+    t.clear()
+    assert t.hit(1, 0) is .None
+}
+
+test "a hover never lights a pane's whole rectangle" {
+    let t = Targets.new()
+    // A pane: its own area, then one row inside it.
+    t.push(.Absorb, Zone.new(0, 0, 20, 6), 2)
+    t.push(.Do(.OutlineJumpAt(0)), Zone.new(1, 1, 18, 1), 2)
+    assert t.hoverable(5, 1) == .Some(Zone.new(1, 1, 18, 1))
+    assert t.hoverable(5, 4) is .None
+    assert acts(t, 5, 4) == .Some(.Absorb)
+}
+
+test "a hover never lights what is under a pane" {
+    let t = Targets.new()
+    let link = Zone.new(2, 3, 10, 1)
+    t.push(.Do(.LinkOpen(0)), link, 0)
+    t.push(.Absorb, Zone.new(6, 0, 14, 6), 2)
+    assert t.hoverable(8, 3) is .None
+    assert t.hoverable(3, 3) == .Some(link)
+    // The link is lit only where it shows.
+    assert t.shows(link, 5, 3) && !t.shows(link, 6, 3)
+}
+
+test "covered at answers the modal question" {
+    let t = Targets.new()
+    t.push(.Do(.Quit), Zone.new(0, 0, 20, 6), 5)
+    assert t.covered_at(3, 3, 5)
+    assert !t.covered_at(3, 3, 6)
+    assert !t.covered_at(30, 3, 5)
+}
+
+/// A number for every intent. An intent added to the enum does not compile
+/// here until it has one, and then the test below fails until
+/// `one_of_each` carries it too.
+fn witness(i: carrel_state.intent.Intent) -> u64 {
+    match i {
+        .Scroll(_, _) => 0,
+        .GoToStart => 1,
+        .GoToEnd => 2,
+        .BlockStep(_) => 3,
+        .Recenter(_) => 4,
+        .AutoToggle => 5,
+        .FollowToggle => 6,
+        .FocusToggle => 7,
+        .InfoToggle => 8,
+        .TableToggle => 9,
+        .TableScroll { .. } => 10,
+        .RenderedToggle => 11,
+        .HelpToggle => 12,
+        .SettingsToggle => 13,
+        .SearchOpen(_) => 14,
+        .SearchKey(_) => 15,
+        .MatchStep(_) => 16,
+        .FoldToggle => 17,
+        .FoldAll => 18,
+        .UnfoldAll => 19,
+        .FoldAt(_) => 20,
+        .OutlineToggle => 21,
+        .OutlineMove(_) => 22,
+        .OutlineKey(_) => 23,
+        .OutlineJump => 24,
+        .OutlineJumpAt(_) => 25,
+        .OutlineJumpTo(_) => 26,
+        .CrumbJump(_) => 27,
+        .LinkStep(_) => 28,
+        .LinkFollow => 29,
+        .LinkOpen(_) => 30,
+        .LinkCopy => 31,
+        .Back => 32,
+        .Forward => 33,
+        .BackTo(_) => 34,
+        .BacklinksToggle => 35,
+        .BacklinksMove(_) => 36,
+        .BacklinksOpen => 37,
+        .BacklinksOpenAt(_) => 38,
+        .ForwardToggle => 39,
+        .ForwardMove(_) => 40,
+        .ForwardOpen => 41,
+        .ForwardOpenAt(_) => 42,
+        .FootnoteJump => 43,
+        .FootnoteJumpAt(_) => 44,
+        .SiblingOpen => 45,
+        .ImageOpen(_) => 46,
+        .ImageStep(_) => 47,
+        .SelectAnchor(_) => 48,
+        .SelectDrag(_) => 49,
+        .SelectRelease => 50,
+        .SelectWord(_) => 51,
+        .SelectBlock(_) => 52,
+        .YankBlock => 53,
+        .YankBlockAt(_) => 54,
+        .CodeStep(_) => 55,
+        .CopyRef(_) => 56,
+        .CopySection(_) => 57,
+        .CopyQuote => 58,
+        .TaskStep(_) => 59,
+        .TaskOpen => 60,
+        .ChangeStep(_) => 61,
+        .MarkToggle => 62,
+        .MarkNext => 63,
+        .MarkListToggle => 64,
+        .MarkListMove(_) => 65,
+        .MarkListJump => 66,
+        .MarkListJumpAt(_) => 67,
+        .HighlightAdd => 68,
+        .HighlightAt(_) => 69,
+        .NoteAt(_) => 70,
+        .NoteEdit => 71,
+        .NotesToggle => 72,
+        .NoteMove(_) => 73,
+        .NoteSelect(_) => 74,
+        .NoteJump => 75,
+        .NoteNext => 76,
+        .NoteDelete => 77,
+        .NotesExport => 78,
+        .NotesCopy => 79,
+        .NoteInput(_) => 80,
+        .Dismiss => 81,
+        .CloseFile => 82,
+        .GoHome => 83,
+        .Quit => 84,
+        .HomeMove(_) => 85,
+        .HomePage(_) => 86,
+        .HomeSelect(_) => 87,
+        .HomeGo(_) => 88,
+        .HomeOpen => 89,
+        .HomeKey(_) => 90,
+        .HomeNormalMode => 91,
+        .HomeFilterMode => 92,
+        .HomeSearchMode => 93,
+        .HomeOpenResults => 94,
+        .HomeTags => 95,
+        .HomeOpenTags => 96,
+        .TagOpen(_) => 97,
+        .HomeSort => 98,
+        .HomeUp => 99,
+        .HomeCrumb(_) => 100,
+        .HomeResume(_) => 101,
+        .WelcomeOpen => 102,
+        .PickerOpen => 103,
+        .PickerSelect(_) => 104,
+        .PickerChoose => 105,
+        .PickerCancel => 106,
+        .PickerDescend => 107,
+        .PickerUp => 108,
+        .ImageAllow(_, _) => 109,
+    }
+}
+
+test "every intent round trips through action" {
+    let all = carrel.oracle.one_of_each()
+    let seen: Vec<u64> = []
+    for i in all { seen.push(witness(i)) }
+    seen.sort()
+    for k in 0..seen.len() { assert seen[k] == k }
+    assert witness(all[all.len() - 1]) == all.len() - 1
+    for i in all { assert Action.Do(i).intent() == .Some(i) }
+}
+
+test "terminal chrome is no intent" {
+    let own: [Action] = [
+        .Hover((1, 2)), .MenuOpen { at: (1, 2), byte: .Some(3) }, .FootnotePeek { at: (1, 2), byte: 3 },
+        .GoToRow(9), .ScrollTo(9), .PeekScroll(1), .AutoTick, .DragScroll((1, 2)), .Absorb, .PaneClose,
+        .MenuPick(0), .ThemeCycle, .MeasureStep(1), .HintsToggle, .BreadcrumbToggle, .SettingsAdjust(1), .HelpRun(0),
+    ]
+    for a in own { assert a.intent() is .None }
+}

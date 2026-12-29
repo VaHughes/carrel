@@ -1,0 +1,229 @@
+/// The tests of `view.rs`.
+namespace carrel.view
+
+priv const SRC: str = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"
+priv const LONG: str = "a value easily long enough to overflow any narrow terminal"
+
+fn blk(i: u32) -> carrel_core.BlockIdx { carrel_core.BlockIdx { raw: i } }
+priv fn lay(doc: carrel_core.Document, mut words: hyphen.Hyphenators, width: u16) -> carrel.layout.Layout {
+    carrel.layout.Layout.new(doc, mut words, width)
+}
+
+test "scrolling re-anchors so the anchor always matches the top row" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let l = lay(doc, mut words, 12)
+    let v = ViewState.new()
+    v.scroll_to(doc, l, mut words, 2, 4)
+    let b = l.block_at_row(v.scroll_row)
+    let rows: Vec<carrel.layout.Row> = []
+    l.rows_for(doc, mut words, b, mut rows)
+    assert v.scroll_row == 2
+    assert v.anchor == rows[(v.scroll_row - l.row_start(b)).to_u64()].doc.start
+}
+
+test "scroll is clamped at both ends" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let l = lay(doc, mut words, 12)
+    let v = ViewState.new()
+    v.scroll_by(doc, l, mut words, -100, 4)
+    assert v.scroll_row == 0
+    v.scroll_by(doc, l, mut words, 10_000, 4)
+    assert v.scroll_row == l.max_scroll(4) && v.scroll_row > 0
+}
+
+test "the top doc byte survives a width change" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let wide = lay(doc, mut words, 40)
+    let v = ViewState.new()
+    v.scroll_to(doc, wide, mut words, 1, 3)
+    let before = v.anchor
+    let narrow = lay(doc, mut words, 11)
+    v.restore(doc, narrow, mut words, 3)
+    assert v.anchor == before && before > 0
+    let b = narrow.block_at_row(v.scroll_row)
+    assert v.scroll_row == narrow.row_start(b) + narrow.visual_row_of(doc, mut words, b, v.anchor, v.affinity)
+}
+
+test "an empty block's row restores to itself" {
+    // An empty item, whose bullet shows, and an empty heading.
+    let doc = carrel_core.Document.parse("-\n\nx\n\n#\n\ny\n")
+    let words = hyphen.Hyphenators.new()
+    let l = lay(doc, mut words, 20)
+    let v = ViewState.new()
+    v.restore(doc, l, mut words, 3)
+    assert v.scroll_row == 0
+    for b in [0u32, 2] {
+        let row = l.row_start(blk(b))
+        v.scroll_to(doc, l, mut words, row, 3)
+        assert v.scroll_row == row
+        v.restore(doc, l, mut words, 3)
+        assert v.scroll_row == row
+        v.reveal(doc, l, mut words, v.anchor, 3, .Top)
+        assert v.scroll_row == row
+    }
+}
+
+test "every top row restores to itself" {
+    let doc = carrel_core.Document.parse(carrel.CONFORMANCE)
+    let words = hyphen.Hyphenators.new()
+    let rules: u64 = 0
+    for width in [20u16, 40, 72, 120] {
+        let l = lay(doc, mut words, width)
+        for row in 0..l.max_scroll(5) + 1 {
+            let v = ViewState.new()
+            v.scroll_to(doc, l, mut words, row, 5)
+            v.restore(doc, l, mut words, 5)
+            let restored = v.scroll_row
+            v.reveal(doc, l, mut words, v.anchor, 5, .Top)
+            // The one exception: the gap under an EMPTY block, a rule, shares
+            // the block's only byte with its row and comes back as that.
+            let b = l.block_at_row(row)
+            let under = doc.node_for_block(b).doc.is_empty() && row > l.row_start(b)
+            let want = if under { row - 1 } else { row }
+            if under { rules += 1 }
+            assert restored == want
+            assert v.scroll_row == want
+        }
+    }
+    assert rules > 0
+}
+
+/// Wide tables in the shapes that give a card's rows trouble: an empty last
+/// cell, a row missing cells, a single column, a quote around the table, a
+/// table that ends the document with and without a line break, an empty header.
+priv fn wide_tables() -> Vec<str> {
+    let out = [
+        "| name | description |\n|---|---|\n| alpha | $LONG |\n| beta | short |\n\nafter\n",
+        "| a | b | c |\n|---|---|---|\n| x | $LONG | |\n| y | | |\n| z |\n\nafter\n",
+        "| only |\n|---|\n| $LONG |\n| |\n| $LONG |\n\nafter\n",
+        "> | k | v |\n> |---|---|\n> | one | $LONG |\n> | two | |\n\nafter\n",
+        "intro\n\n| k | v |\n|---|---|\n| one | $LONG |\n| two | $LONG |\n",
+        "intro\n\n| k | v |\n|---|---|\n| one | $LONG |\n| two | |",
+        "|  | v |\n|---|---|\n| one | $LONG |\n|  | $LONG |\n\n# next\n",
+        "- item\n\n  | k | v |\n  |---|---|\n  | one | $LONG |\n  | two | $LONG |\n",
+    ].to_vec()
+    // Rows and columns of varying width, some cells empty.
+    for seed in 0..12u64 {
+        let ncols = 2 + seed % 3
+        let s = "lead\n\n|"
+        for c in 0..ncols { s.push(" h$c |") }
+        s.push("\n|${std.text.repeat("---|", ncols)}")
+        for r in 0..2 + seed % 4 {
+            s.push("\n|")
+            for c in 0..ncols {
+                let k = (seed * 7 + r * 3 + c * 5) % 6
+                let cell = if k == 0 { "" } else if k == 1 { "w" } else { LONG[..std.num.min(k * 9, LONG.len())].clone() }
+                s.push(" $cell |")
+            }
+        }
+        s.push(if seed % 2 == 0 { "\n\ntail\n" } else { "\n" })
+        out.push(s)
+    }
+    out
+}
+
+/// The rows of block 0 that hold no byte.
+priv fn empty_rows(doc: carrel_core.Document, l: carrel.layout.Layout, mut words: hyphen.Hyphenators) -> Vec<u32> {
+    let rows: Vec<carrel.layout.Row> = []
+    l.rows_for(doc, mut words, blk(0), mut rows)
+    let out: Vec<u32> = []
+    for i in 0..l.content_height(doc, blk(0)) { if rows[i.to_u64()].doc.is_empty() { out.push(i) } }
+    out
+}
+
+test "single column empty card rows survive a resize" {
+    let doc = carrel_core.Document.parse(
+        "| |\n|---|\n| |\n| a value wide enough to force cards at both widths |\n| |\n| |\n\nend",
+    )
+    let words = hyphen.Hyphenators.new()
+    let narrow = lay(doc, mut words, 14)
+    let wide = lay(doc, mut words, 19)
+    let from = empty_rows(doc, narrow, mut words)
+    let to = empty_rows(doc, wide, mut words)
+    assert from.len() >= 6
+    assert from.len() == to.len()
+    for row in 0..narrow.content_height(doc, blk(0)) {
+        let v = ViewState.new()
+        v.scroll_to(doc, narrow, mut words, row, 1)
+        v.restore(doc, wide, mut words, 1)
+        for i in 0..from.len() { if from[i] == row { assert v.scroll_row == to[i] } }
+        v.restore(doc, narrow, mut words, 1)
+        assert v.scroll_row == row
+    }
+}
+
+/// Checks every row of every table in `src`, and returns how many were rules.
+priv fn check_cards(src: str, mut words: hyphen.Hyphenators, width: u16, columns: bool) -> u64 {
+    let doc = carrel_core.Document.parse(src)
+    let rules: u64 = 0
+    let page = carrel.layout.Page { width: width, measure: width, wrap_tables: columns }
+    let l = carrel.layout.Layout.build(doc, mut words, page, Map.new(), Set.new())
+    for row in 0..l.max_scroll(5) + 1 {
+        let b = l.block_at_row(row)
+        let node = doc.node_for_block(b)
+        let .Table { cols, .. } = node.kind else { continue }
+        let v = ViewState.new()
+        v.scroll_to(doc, l, mut words, row, 5)
+        let rows: Vec<carrel.layout.Row> = []
+        l.rows_for(doc, mut words, b, mut rows)
+        let sub = (row - l.row_start(b)).to_u64()
+        if rows[sub].is_decoration() && rows[sub].doc.start != node.doc.start {
+            rules += 1
+            // The one exception: under an EMPTY cell of a single column, a
+            // blank row on its line's only byte, the rule has none of its own.
+            if cols.len() == 1 && sub > 0 && rows[sub - 1].doc.is_empty() && !rows[sub - 1].is_decoration() { continue }
+            // Its byte is the table's, and no row of text holds it.
+            assert doc.text.is_char_boundary(v.anchor.to_u64())
+            assert anchor_block(doc, v.anchor) == b
+            for r in rows { assert !(r.doc.start <= v.anchor && v.anchor < r.doc.end) }
+        }
+        v.restore(doc, l, mut words, 5)
+        assert v.scroll_row == row
+        v.reveal(doc, l, mut words, v.anchor, 5, .Top)
+        assert v.scroll_row == row
+    }
+    // Every byte of a table, its padding and line ends too, names a row of the
+    // table and never the gap below it.
+    for i in 0..doc.block_count() {
+        let b = blk(i.to_u32())
+        let node = doc.node_for_block(b)
+        if !(node.kind is .Table { .. }) { continue }
+        for at in node.doc.start..node.doc.end {
+            if !doc.text.is_char_boundary(at.to_u64()) || anchor_block(doc, at) != b { continue }
+            assert l.visual_row_of(doc, mut words, b, at, .Right) < l.content_height(doc, b)
+        }
+    }
+    rules
+}
+
+test "every card row restores to itself" {
+    let words = hyphen.Hyphenators.new()
+    let rules: u64 = 0
+    let all = wide_tables()
+    all.push(carrel.CONFORMANCE.clone())
+    for src in all {
+        for width in [12u16, 16, 20, 24, 30, 40, 56, 72, 120] {
+            rules += check_cards(src, mut words, width, false)
+            assert check_cards(src, mut words, width, true) == 0
+        }
+    }
+    assert rules > 100
+}
+
+test "reveal centers a byte in the viewport" {
+    let doc = carrel_core.Document.parse(SRC)
+    let words = hyphen.Hyphenators.new()
+    let l = lay(doc, mut words, 12)
+    let v = ViewState.new()
+    let target = (doc.text.len() / 2).to_u32()
+    v.reveal(doc, l, mut words, target, 5, .Middle)
+    let row = l.visual_row_of(doc, mut words, blk(0), target, .Right)
+    assert row >= v.scroll_row && row < v.scroll_row + 5
+    v.reveal(doc, l, mut words, target, 5, .Bottom)
+    assert row == v.scroll_row + 4 || v.scroll_row == 0 && row < 4
+    v.reveal(doc, l, mut words, target, 5, .Top)
+    assert row == v.scroll_row || v.scroll_row == l.max_scroll(5)
+}

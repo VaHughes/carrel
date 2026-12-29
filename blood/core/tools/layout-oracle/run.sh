@@ -16,11 +16,11 @@ cp -r "$here/src" "$here/Cargo.toml" "$work/rust/dump/"
 python3 -I "$here/expose.py" "$work/rust"
 (cd "$work/rust" && CARGO_TARGET_DIR="$work/target" cargo build --release --offline -p dump)
 
-for member in core cmark latex hyphen; do cp -r "$repo/blood/$member" "$work/blood/"; done
+for member in core cmark grammars latex hyphen; do cp -r "$repo/blood/$member" "$work/blood/"; done
 rm -rf "$work/blood/core/tools" "$work/blood/core/src/"*_tests.blood
 cp -r "$here/blood-dump" "$work/blood/dump"
 cp "$repo/blood/package.lock" "$work/blood/"
-echo 'Workspace { members: ["core", "cmark", "latex", "hyphen", "dump"] }' > "$work/blood/workspace.blood"
+echo 'Workspace { members: ["core", "cmark", "grammars", "latex", "hyphen", "dump"] }' > "$work/blood/workspace.blood"
 (cd "$work/blood" && blood check && blood build dump.main -o "$work/blood-dump")
 
 cd "$work"
