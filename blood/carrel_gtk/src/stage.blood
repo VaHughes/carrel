@@ -1,0 +1,257 @@
+/// What plays over the window while it changes: a card growing into its page,
+/// a page going back to its card, one page leaving for another, and light
+/// spreading from the lamp.
+///
+/// All of it is a picture of what was there, drawn over the window, so the
+/// widgets below can change at once and take as long as they need. The rest of
+/// the time nothing is drawn over them, and it costs nothing.
+namespace carrel_gtk
+
+/// The colors a drawn page takes.
+@derive(Copy)
+pub struct Inks { pub paper: gtk.Rgba, pub line: gtk.Rgba, pub plate: gtk.Rgba }
+pub fn page_inks(lit: bool) -> Inks { Inks { paper: ink("paper", lit), line: ink("line", lit), plate: ink("ochre", lit) } }
+
+/// Which way a page leaves.
+@derive(Copy, Eq, Show)
+pub enum Turn {
+    Onward,
+    Back,
+    /// It is the same document, read again: no movement, only no flash.
+    Stay,
+}
+
+/// Pictures by number: the first is of what was there, the second of the card.
+@derive(Copy)
+pub enum Act {
+    /// A card at `from` grows until it fills `area`, over a picture of what was
+    /// there, then gives way to the page.
+    Open { area: gtk.Rect, from: gtk.Rect, inks: Inks },
+    /// The page, which filled `area`, shrinks into the card at `to`.
+    Close { area: gtk.Rect, to: gtk.Rect, inks: Inks },
+    /// The page leaves `area`, over the next one.
+    Turn { area: gtk.Rect, turn: Turn },
+    /// What was is eaten away by a circle growing from here.
+    Light { x: f64, y: f64 },
+}
+
+priv fn within_one(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+priv fn at_least_one(v: f64) -> f32 { (if v < 1.0 { 1.0 } else { v }).to_f32() }
+
+pub fn rect_between(a: gtk.Rect, b: gtk.Rect, t: f64) -> gtk.Rect {
+    gtk.Rect {
+        x: mix(a.x.to_f64(), b.x.to_f64(), t).to_f32(),
+        y: mix(a.y.to_f64(), b.y.to_f64(), t).to_f32(),
+        w: at_least_one(mix(a.w.to_f64(), b.w.to_f64(), t)),
+        h: at_least_one(mix(a.h.to_f64(), b.h.to_f64(), t)),
+    }
+}
+
+/// The sheet itself, off its plate and outlined while it is small.
+priv fn sheet(mut out: Vec<gtk.Layer>, at: gtk.Rect, t: f64, inks: Inks) {
+    let small = within_one(1.0 - t)
+    let round = (10.0 * small).to_f32()
+    let lift = (small * (1.0 - small) * 40.0 + 4.0 * small).to_f32()
+    out.push(.Shadow { at, round, ink: inks.plate, dx: lift, dy: lift })
+    out.push(.Clip { at, round })
+    out.push(.Flat { at, ink: inks.paper })
+    out.push(.End)
+    if small > 0.02 { out.push(.Frame { at, round, ink: inks.line, width: (2.0 * std.f64.sqrt(small)).to_f32() }) }
+}
+
+/// What is drawn at `t` of the movement, 0 to 1, when what is played is still
+/// `veil` solid, 1 to 0, in a stage of `w` by `h`.
+pub fn layers(act: Option<Act>, t: f64, veil: f64, w: f64, h: f64) -> Vec<gtk.Layer> {
+    let out: Vec<gtk.Layer> = [.Child { n: 0 }]
+    let veil = within_one(veil)
+    match act {
+        .None => {}
+        .Some(.Open { area, from, inks }) => {
+            out.push(.Fade { opacity: veil })
+            out.push(.Picture { n: 0, at: area, w: area.w, h: area.h })
+            let at = rect_between(from, area, t)
+            sheet(mut out, at, t, inks)
+            // The card's own face goes as the page comes.
+            let face = within_one(1.0 - t * 2.2)
+            if face > 0.0 {
+                out.push(.Fade { opacity: face })
+                out.push(.Picture { n: 1, at, w: from.w, h: from.h })
+                out.push(.End)
+            }
+            out.push(.End)
+        }
+        .Some(.Close { area, to, inks }) => {
+            let at = rect_between(area, to, t)
+            out.push(.Fade { opacity: 1.0 - within_one((t - 0.55) / 0.45) })
+            sheet(mut out, at, 1.0 - t, inks)
+            out.push(.Picture { n: 0, at, w: area.w, h: area.h })
+            out.push(.End)
+        }
+        .Some(.Turn { area, turn }) => {
+            let by: f64 = match turn { .Onward => -36.0, .Back => 36.0, .Stay => 0.0 }
+            out.push(.Fade { opacity: veil })
+            out.push(.Clip { at: area, round: 0.0 })
+            out.push(.Picture { n: 0, at: gtk.Rect { x: area.x + (by * (1.0 - veil)).to_f32(), y: area.y, w: area.w, h: area.h }, w: area.w, h: area.h })
+            out.push(.End)
+            out.push(.End)
+        }
+        .Some(.Light { x, y }) => {
+            let across = if x > w - x { x } else { w - x }
+            let down = if y > h - y { y } else { h - y }
+            let reach = std.f64.sqrt(across * across + down * down) + 2.0
+            let r = (if t < 0.0 { 0.0 } else { t }) * reach
+            out.push(.Hole { x: x.to_f32(), y: y.to_f32(), r: r.to_f32() })
+            out.push(.Picture { n: 0, at: gtk.Rect { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() }, w: w.to_f32(), h: h.to_f32() })
+            out.push(.End)
+        }
+    }
+    out
+}
+
+/// How long a page may keep the stage waiting before it is shown as it is.
+priv const PATIENCE: u32 = 2500
+
+/// The stage of one window. `floor` is what it draws, and what it takes its
+/// pictures of; places are told in it, which fills the stage.
+pub struct Stage {
+    priv scope: gtk.Scope,
+    priv base: gtk.Id<gtk.Stage>,
+    priv floor: gtk.Id<gtk.Box>,
+    priv act: Option<Act> = .None,
+    priv pictures: Vec<gtk.Id<gtk.Picture>> = [],
+    /// The movement, 0 to 1, and how solid the stage still is, 1 to 0.
+    priv go: Mover = Mover.new(0.0),
+    priv veil: Mover = Mover.new(1.0),
+    /// The page below is painted, so the stage may clear.
+    priv ready: bool = false,
+    /// A movement that ends with nothing on the stage.
+    priv clears: bool = false,
+    priv tag_go: u32,
+    priv tag_veil: u32,
+    priv tag_wait: u32,
+}
+
+/// The tags are of the movement's frames, the veil's, and the wait's timer.
+pub fn Stage.new(ui: gtk.Ui, scope: gtk.Scope, base: gtk.Id<gtk.Stage>, floor: gtk.Id<gtk.Box>, tag_go: u32, tag_veil: u32, tag_wait: u32) -> Stage needs { gtk.Toolkit } {
+    let st = Stage { scope, base, floor, tag_go, tag_veil, tag_wait }
+    st.draw(ui)
+    st
+}
+priv fn Stage.draw(st: Stage, ui: gtk.Ui) needs { gtk.Toolkit } {
+    let all = layers(st.act, st.go.value(), st.veil.value(), ui.width(st.base).to_f64(), ui.height(st.base).to_f64())
+    ui.set_scene(st.base, all, st.pictures)
+}
+priv fn Stage.set(mut st: Stage, mut ui: gtk.Ui, act: Act, pictures: Vec<gtk.Id<gtk.Picture>>) needs { gtk.Toolkit } {
+    st.clear(mut ui)
+    st.act = .Some(act)
+    st.pictures = pictures.clone()
+    st.ready = false
+    st.clears = false
+    st.draw(ui)
+}
+priv fn Stage.clear(mut st: Stage, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    ui.stop(st.scope, st.tag_wait)
+    st.go.rest(mut ui, st.base, 0.0)
+    st.veil.rest(mut ui, st.base, 1.0)
+    if st.act.is_none() { return }
+    st.act = .None
+    let old = std.mem.replace(mut st.pictures, [])
+    st.draw(ui)
+    for p in old { ui.let_go(p) }
+}
+/// Whether anything is played.
+pub fn Stage.is_empty(st: Stage) -> bool { st.act.is_none() }
+priv fn Stage.lift(mut st: Stage, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    if st.veil.go(mut ui, st.base, st.tag_veil, 0.0, QUICK) { st.clear(mut ui) }
+}
+priv fn Stage.run(mut st: Stage, mut ui: gtk.Ui, to: f64, feel: Feel) needs { gtk.Toolkit } {
+    if st.go.go(mut ui, st.base, st.tag_go, to, feel) { st.arrived(mut ui) }
+}
+priv fn Stage.arrived(mut st: Stage, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    if st.clears { st.clear(mut ui) } else if st.ready { st.lift(mut ui) }
+}
+
+pub fn Stage.frame(mut st: Stage, mut ui: gtk.Ui, tag: u32, at: i64) needs { gtk.Toolkit } {
+    if st.act.is_none() { return }
+    if tag == st.tag_go {
+        let done = st.go.frame(mut ui, st.base, at)
+        st.draw(ui)
+        if done { st.arrived(mut ui) }
+    }
+    if tag == st.tag_veil {
+        let done = st.veil.frame(mut ui, st.base, at)
+        if done { st.clear(mut ui) } else { st.draw(ui) }
+    }
+}
+
+/// Where a widget is on the stage.
+priv fn Stage.place_of<T: gtk.Widget>(st: Stage, ui: gtk.Ui, id: gtk.Id<T>) -> Option<gtk.Rect> needs { gtk.Toolkit } { ui.bounds(id, st.floor) }
+
+/// Grow `card` into a page filling `page`, on top of a picture of `page` as it
+/// is now. It stays until `page_ready`.
+pub fn Stage.open_from<T: gtk.Widget, U: gtk.Widget>(mut st: Stage, mut ui: gtk.Ui, card: gtk.Id<T>, page: gtk.Id<U>, inks: Inks) needs { gtk.Toolkit } {
+    let .Some(from) = st.place_of(ui, card) else { return }
+    let .Some(area) = st.place_of(ui, page) else { return }
+    if !wanted(ui, page) {
+        // Still something to cover: WebKit paints blank frames while a page
+        // loads.
+        st.hold(mut ui, page, .Stay)
+        return
+    }
+    let behind = ui.picture(st.scope, page)
+    let face = ui.picture(st.scope, card)
+    st.set(mut ui, .Open { area, from, inks }, [behind, face])
+    ui.after(st.scope, PATIENCE, st.tag_wait)
+    st.run(mut ui, 1.0, PAGE)
+}
+/// The page would not open: put the card back.
+pub fn Stage.cancel(mut st: Stage, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    if !(st.act is .Some(.Open { .. })) {
+        st.page_ready(mut ui)
+        return
+    }
+    ui.stop(st.scope, st.tag_wait)
+    st.clears = true
+    st.run(mut ui, 0.0, PAGE)
+}
+/// Keep a picture of `page` up until the next page is ready, then let it go in
+/// the direction of `turn`.
+pub fn Stage.hold<T: gtk.Widget>(mut st: Stage, mut ui: gtk.Ui, page: gtk.Id<T>, turn: Turn) needs { gtk.Toolkit } {
+    if !ui.is_mapped(page) { return }
+    let .Some(area) = st.place_of(ui, page) else { return }
+    let picture = ui.picture(st.scope, page)
+    st.set(mut ui, .Turn { area, turn }, [picture])
+    // A page that never says it was drawn must not leave the picture up.
+    ui.after(st.scope, PATIENCE, st.tag_wait)
+}
+/// The page below is painted: whatever is over it may go.
+pub fn Stage.page_ready(mut st: Stage, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    match st.act { .Some(.Open { .. }) => {}, .Some(.Turn { .. }) => {}, _ => { return } }
+    if st.clears { return }
+    ui.stop(st.scope, st.tag_wait)
+    // Said twice (a reload while the first page fades) it lifts once.
+    if st.ready { return }
+    st.ready = true
+    if !st.go.running() { st.lift(mut ui) }
+}
+/// Send `page`, a picture of what filled `room`, into the card at `to`.
+pub fn Stage.close_into<T: gtk.Widget>(mut st: Stage, mut ui: gtk.Ui, page: gtk.Id<gtk.Picture>, room: gtk.Id<T>, to: gtk.Rect, inks: Inks) needs { gtk.Toolkit } {
+    let area = st.place_of(ui, room)
+    if area is .Some(area) && wanted(ui, room) {
+        st.set(mut ui, .Close { area, to, inks }, [page])
+        st.clears = true
+        st.run(mut ui, 1.0, PAGE)
+    } else { ui.let_go(page) }
+}
+/// Let the light in from here, over a picture of how it was before.
+pub fn Stage.light(mut st: Stage, mut ui: gtk.Ui, before: gtk.Id<gtk.Picture>, x: f64, y: f64) needs { gtk.Toolkit } {
+    if !wanted(ui, st.base) {
+        ui.let_go(before)
+        return
+    }
+    st.set(mut ui, .Light { x, y }, [before])
+    st.clears = true
+    st.run(mut ui, 1.0, LIGHT)
+}
+/// A picture of the whole floor as it is now.
+pub fn Stage.picture(st: Stage, mut ui: gtk.Ui) -> gtk.Id<gtk.Picture> needs { gtk.Toolkit } { ui.picture(st.scope, st.floor) }

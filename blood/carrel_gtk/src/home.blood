@@ -1,0 +1,285 @@
+/// The home page and the drawer of a window: which page is up, whether the
+/// drawer is out and what is on it, and the folder that is read in.
+namespace carrel_gtk
+
+const LEAST: i32 = 210
+const MOST: i32 = 560
+/// A window narrower than this has the drawer over the page.
+const NARROW: i32 = 780
+
+fn split_plan(width: i32, share: f64, shown: bool) -> gtk.Plan { .Split { width, share, shown, narrow: NARROW, handle: 8, least: LEAST } }
+
+// ---- the two pages
+
+/// Bring the reader up in place of the home page.
+fn Reader.go_reading(mut r: Reader, mut a: App) needs { Desktop } {
+    // The drawer stays as it was, so the page opens beside it.
+    if r.home && !r.is_narrow(a) { r.drawer_reading = .Some(r.shown) }
+    r.home = false
+    a.ui.show_page(r.w.pages, "reader")
+    r.sync_chrome(mut a)
+}
+
+/// Put the document away and go to the home page. It shrinks back into the card
+/// it will be found on.
+pub fn Reader.go_home(mut r: Reader, mut a: App) needs { Desktop } {
+    if r.closing { return }
+    if r.home {
+        r.look(mut a)
+        return
+    }
+    let page: Option<gtk.Id<gtk.Picture>> = if r.opened.is_some() { .Some(a.ui.picture(r.scope, r.w.pages)) } else { .None }
+    if r.opening { r.give_up(mut a) }
+    a.ui.search_mode(r.w.bar, false)
+    // Until the page has loaded, how far it was read is not known here, and
+    // what was saved stands.
+    if r.mapped { r.queue_position(mut a) }
+    a.save_now()
+    r.home = true
+    r.peek = false
+    // Nobody is reading the file now: opening it again reads it again, and
+    // until then its changes are not news.
+    if r.watch is .Some(w) { a.ui.unwatch(w) }
+    r.watch = .None
+    a.ui.stop(r.scope, T_RELOAD)
+    a.ui.show_page(r.w.pages, "home")
+    a.ui.title(r.w.window, "Carrel")
+    a.ui.say(r.w.name, "Carrel")
+    a.ui.show(r.w.inside, false)
+    r.tree.set_current(a.ui, .None)
+    r.sync_chrome(mut a)
+    if r.walk > 0 { r.look(mut a) } else { r.enter(mut a, a.saved_root()) }
+    r.side(mut a, true)
+    if page is .Some(p) {
+        let to = r.landing(a)
+        r.stage.close_into(mut a.ui, p, r.w.pages, to, page_inks(a.lit))
+    }
+    a.ui.step_in(r.desk.root)
+}
+priv fn App.saved_root(a: App) -> Option<Vec<u8>> needs { Desktop } {
+    match a.config { .Some(d) => carrel_state.config.load_all_in(d).root, .None => .None }
+}
+
+/// Where on the stage a closing page goes: the big card, or, when that is out
+/// of sight, the middle of the window.
+priv fn Reader.landing(r: Reader, a: App) -> gtk.Rect needs { Desktop } {
+    let w = a.ui.width(r.w.floor).to_f32()
+    let h = a.ui.height(r.w.floor).to_f32()
+    if r.desk.reading_card(a.ui) is .Some(c) && a.ui.bounds(c, r.w.floor) is .Some(b) && b.w > 40.0 && b.y + b.h > 0.0 && b.y < h { return b }
+    gtk.Rect { x: w * 0.3, y: h * 0.3, w: w * 0.4, h: h * 0.4 }
+}
+
+/// Open `path` from the home page or the drawer, out of the widget that was
+/// pressed.
+fn Reader.open_from<T: gtk.Widget>(mut r: Reader, mut a: App, path: [u8], from: gtk.Id<T>) needs { Desktop } {
+    let already = match r.opened { .Some(o) => carrel_state.path.eq(o.path, path), .None => false }
+    if already && !r.home {
+        if r.opening {
+            // Another was on its way in: this click takes that back.
+            r.give_up(mut a)
+            r.stage.cancel(mut a.ui)
+            r.idle_status(mut a)
+        }
+        a.ui.focus(r.w.web)
+        return
+    }
+    if r.home { r.stage.open_from(mut a.ui, from, r.w.pages, page_inks(a.lit)) }
+    if r.shown && r.is_narrow(a) { r.choose_drawer(mut a, false) }
+    r.open(mut a, path, .Choose)
+}
+
+fn Reader.asked_for(mut r: Reader, mut a: App, move ask: Ask) needs { Desktop } {
+    match move ask {
+        .Open { path, from } => r.open_from(mut a, path, from),
+        .ChooseFolder => r.act(mut a, "folder"),
+        .ChooseFile => r.act(mut a, "open"),
+        .Folder { path } => r.choose_root(mut a, path),
+        .Reveal { folder } => {
+            r.choose_drawer(mut a, true)
+            r.side(mut a, true)
+            r.tree.reveal(mut a.ui, folder)
+        }
+        .Lamp => r.act(mut a, "lamp"),
+    }
+}
+
+// ---- the drawer
+
+fn Reader.is_narrow(r: Reader, a: App) -> bool needs { Desktop } {
+    let w = a.ui.width(r.w.split)
+    w > 0 && w < NARROW
+}
+fn Reader.lay(r: Reader, a: App) needs { Desktop } { a.ui.lay(r.w.split, split_plan(r.drawer_wide, r.slide.value(), r.shown)) }
+priv fn Reader.show_drawer(mut r: Reader, mut a: App, out: bool) needs { Desktop } {
+    if r.shown == out { return }
+    r.shown = out
+    let _ = r.slide.go(mut a.ui, r.w.split, T_FRAME_DRAWER, if out { 1.0 } else { 0.0 }, QUICK)
+    r.lay(a)
+}
+
+/// Everything around the page that depends on which page it is.
+fn Reader.sync_chrome(mut r: Reader, mut a: App) needs { Desktop } {
+    let headings = match r.opened { .Some(o) => o.headings.len() >= 2, .None => false }
+    let out = if r.is_narrow(a) { r.peek } else if r.home { r.drawer_home ?? true } else { r.drawer_reading ?? headings }
+    for b in r.w.reading_only { a.ui.show(b, !r.home) }
+    a.ui.show(r.w.headings_tab, !r.home)
+    a.ui.enable(r.w.headings_tab, headings)
+    // The button follows its action, so the action is what gets switched.
+    a.ui.enable_action(r.w.window, "back", !r.home)
+    r.show_drawer(mut a, out)
+    a.ui.set_on(r.w.toggle, out)
+}
+
+/// Show or hide the drawer because someone asked.
+fn Reader.choose_drawer(mut r: Reader, mut a: App, out: bool) needs { Desktop } {
+    if r.is_narrow(a) { r.peek = out } else if r.home { r.drawer_home = .Some(out) } else { r.drawer_reading = .Some(out) }
+    if out && a.ui.shown_page(r.w.sides) == "folder" { r.side(mut a, true) }
+    r.sync_chrome(mut a)
+}
+
+/// Turn the drawer to its folder side or its headings. This is the only way to
+/// the folder side, because the folder may not have been walked yet: a window
+/// opened on one file has no need to.
+fn Reader.side(mut r: Reader, mut a: App, folder: bool) needs { Desktop } {
+    a.ui.show_page(r.w.sides, if folder { "folder" } else { "headings" })
+    a.ui.set_on(r.w.folder_tab, folder)
+    a.ui.set_on(r.w.headings_tab, !folder)
+    if !folder || r.walk > 0 { return }
+    let saved = a.saved_root()
+    let own: Option<Vec<u8>> = match r.opened { .Some(o) => own_folder(o.path, o.root, saved), .None => .None }
+    r.enter(mut a, if own is .Some(_) { own } else { saved })
+}
+/// The folder of a document that is outside the `saved` one: the folder it is
+/// read in.
+fn own_folder(path: [u8], root: [u8], saved: Option<Vec<u8>>) -> Option<Vec<u8>> needs { carrel_state.Disk } {
+    if saved is .Some(s) && carrel_state.path.starts_with(path, carrel_state.canonicalize(s) ?? s.clone()) { return .None }
+    if carrel_state.is_dir(root) { .Some(root.to_vec()) } else { carrel_state.path.parent(path) }
+}
+
+/// Turn the drawer for a document with so many headings.
+fn Reader.turn_drawer(mut r: Reader, mut a: App, headings: u64) needs { Desktop } {
+    // Coming from the folder, its side of the drawer stays: someone reading
+    // through a folder is in the middle of it.
+    let folder = headings < 2 || r.home && r.shown
+    if !folder && a.ui.shown_page(r.w.sides) == "folder" && r.walk > 0 { return }
+    // Behind a closed drawer there is nobody to walk a folder for; opening the
+    // drawer comes here again.
+    if folder && !r.shown {
+        a.ui.show_page(r.w.sides, "folder")
+        a.ui.set_on(r.w.folder_tab, true)
+    } else { r.side(mut a, folder) }
+}
+
+/// Put the keyboard in the drawer's filter.
+fn Reader.filter(mut r: Reader, mut a: App) needs { Desktop } {
+    r.choose_drawer(mut a, true)
+    r.side(mut a, true)
+    a.ui.focus(r.tree.filter)
+}
+
+// ---- the folder
+
+/// Read in `root` from now on, here and in the terminal reader.
+fn Reader.choose_root(mut r: Reader, mut a: App, root: Vec<u8>) needs { Desktop } {
+    r.enter(mut a, .Some(root.clone()))
+    r.side(mut a, true)
+    a.crew.begin(r.scope, 0, .Writing, .Root { dir: a.config.clone(), root: root.clone() })
+}
+
+/// Read in `root` from now on.
+pub fn Reader.enter(mut r: Reader, mut a: App, root: Option<Vec<u8>>) needs { Desktop } {
+    a.crew.call_off(r.scope, .Folder)
+    r.root = root.clone()
+    r.tree.set_library(mut a.ui, .None)
+    a.ui.say(r.w.place_name, match r.root { .Some(d) => place_name(d, a.home), .None => "No folder yet" })
+    a.ui.say(r.w.place_path, match r.root { .Some(d) => place_path(d, a.home), .None => "Open one to see its documents" })
+    r.fill_places(mut a, false)
+    r.busy = false
+    r.look(mut a)
+    // Said only if the walk is slow enough to be waited for. What was read does
+    // not depend on the folder, and does not wait for it.
+    r.slow = r.walk
+    a.ui.after(r.scope, 120, T_WALK_SLOW)
+}
+priv fn App.dirs(a: App) -> Dirs { Dirs { state: a.state.clone(), config: a.config.clone(), home: a.home.clone(), git: a.git.clone() } }
+
+/// Walk the folder again, unless a walk is under way.
+fn Reader.look(mut r: Reader, mut a: App) needs { Desktop } {
+    if r.busy || r.closing { return }
+    r.busy = true
+    a.ui.stop(r.scope, T_WALK_AGAIN)
+    r.walk += 1
+    let known = std.mem.replace(mut r.known, Map.new())
+    a.crew.begin(r.scope, r.walk, .Folder, .Walk { root: r.root.clone(), dirs: a.dirs(), known })
+}
+fn Reader.say_slow(mut r: Reader, mut a: App) needs { Desktop } {
+    if !r.busy || r.walk != r.slow || r.root.is_none() { return }
+    r.tree.set_busy(mut a.ui)
+    a.crew.begin(r.scope, r.walk, .Past, .Look { dirs: a.dirs() })
+}
+/// What was read before, while the folder is still being walked.
+fn Reader.waited(mut r: Reader, mut a: App, walk: u32, move past: Past) needs { Desktop } {
+    if !r.busy || r.walk != walk || r.closing { return }
+    r.set_places(mut a, past.places)
+    r.show_desk(mut a, View { shelf: .Looking, root: r.root.clone(), empty: false, overview: .None, visits: past.cards, fresh: [], start: .None, places: past.places, now: now_secs() })
+}
+
+fn Reader.walked(mut r: Reader, mut a: App, walk: u32, move found: Option<Survey>, move known: std.Map<Vec<u8>, Known>, took: u64) needs { Desktop } {
+    if r.known.is_empty() { r.known = move known }
+    if walk != r.walk || r.closing { return }
+    r.busy = false
+    if move found is .Some(f) {
+        let empty = match f.library { .Some(l) => l.is_empty(), .None => false }
+        // The same folder, unchanged: keep the one the tree already holds.
+        if f.library != r.tree.library { r.tree.set_library(mut a.ui, f.library) }
+        r.tree.set_read(a.ui, f.past.visits)
+        r.set_places(mut a, f.past.places)
+        r.show_desk(mut a, View {
+            shelf: f.shelf, root: r.root.clone(), empty, overview: f.overview, visits: f.past.cards, fresh: f.fresh, start: f.start, places: f.past.places, now: now_secs(),
+        })
+        a.debug("walked in ${took} ms")
+    }
+    // Look again in a while, and only while someone is looking at the window.
+    r.again = again_after(took)
+    a.ui.after(r.scope, r.again, T_WALK_AGAIN)
+}
+fn Reader.look_again(mut r: Reader, mut a: App) needs { Desktop } {
+    if a.ui.is_active(r.w.window) && (a.ui.is_mapped(r.tree.root) || a.ui.is_mapped(r.desk.root)) { r.look(mut a) } else { a.ui.after(r.scope, r.again, T_WALK_AGAIN) }
+}
+priv fn now_secs() -> u64 needs { Desktop } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { (ns / 1_000_000_000).to_u64() }
+}
+/// The hour of the day where the reader is; noon when that is not known.
+priv fn hour_here() -> i32 needs { Desktop } {
+    let t = std.sys.Clock.wall()
+    match try std.sys.Clock.zone_offset(t) {
+        .Ok(off) => ((t.ns / 1_000_000_000 + off) % 86_400 / 3600).to_i32(),
+        .Err(_) => 12,
+    }
+}
+priv fn Reader.show_desk(mut r: Reader, mut a: App, move view: View) needs { Desktop } { r.desk.show(mut a.ui, view, hour_here()) }
+
+// ---- the list of other folders
+
+priv fn Reader.set_places(mut r: Reader, mut a: App, places: Vec<Vec<u8>>) needs { Desktop } {
+    r.places = places.clone()
+    r.fill_places(mut a, false)
+}
+/// The folders read in before, and the way to another. The list is made ahead,
+/// so that it is there when its button is pressed; one that is the same is left.
+fn Reader.fill_places(mut r: Reader, mut a: App, first: bool) needs { Desktop } {
+    let others = others_than(r.places, r.root)
+    if !first && others == r.others { return }
+    r.others = others
+    a.ui.end(r.menu)
+    r.menu = a.ui.scope()
+    let list = a.ui.column(r.menu, 2)
+    for i in 0..r.others.len() {
+        let l = menu_line(mut a.ui, r.menu, list, place_path(r.others[i], a.home), i.to_u32())
+        a.ui.set_text_place(l, 0.0, .Start)
+        a.ui.most_chars(l, 40)
+    }
+    let _ = menu_line(mut a.ui, r.menu, list, "Open a folder…", r.others.len().to_u32())
+    a.ui.fill_popover(r.w.place_menu, list)
+}

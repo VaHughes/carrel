@@ -1,0 +1,254 @@
+/// The list of a tree: a row for each line there is to show, of which GTK makes
+/// widgets only for those in view.
+///
+/// GTK asks for a row while it lays the window out, when the program cannot be
+/// spoken to. So each line carries what its row is to show, a `Face`, and the
+/// callbacks here dress the row from that alone.
+namespace gtk
+
+@derive(Copy) pub struct Listing {}
+impl Widget for Listing {}
+
+/// What a row shows.
+@derive(Eq, Show)
+pub struct Face {
+    pub icon: str,
+    pub name: str,
+    /// Beside the name.
+    pub note: str,
+    pub tip: str,
+    /// What a screen reader calls the row.
+    pub says: str,
+    pub depth: i32,
+    pub folder: bool = false,
+    pub open: bool = false,
+    pub started: bool = false,
+    pub current: bool = false,
+    pub flash: bool = false,
+}
+
+/// What a line of the model carries.
+priv struct Held {
+    face: Face,
+    /// How much of the row's height is let show.
+    share: f64,
+    /// The row that shows it now, on which a reference is held.
+    row: Option<Obj>,
+}
+/// What all rows share: the ink of the guide lines, and how far apart they are.
+@derive(Copy)
+priv struct Guides { ink: Rgba, step: i32 }
+
+const TYPE_OBJECT: u64 = 80
+
+/// An empty list. `step` is how far each folder indents what is in it.
+pub fn Ui.listing(mut ui: Ui, s: Scope, says: str, step: i32, ink: Rgba) -> Id<Listing> needs { Toolkit } {
+    let data = std.hot.box_new<Guides>(Guides { ink, step })
+    let factory = C.gtk_signal_list_item_factory_new()
+    let _ = C.g_signal_connect_data(factory, c"setup", Own.row_new().raw(), data, Own.unhook_none(), CONNECT_FLAGS_DEFAULT)
+    let _ = C.g_signal_connect_data(factory, c"bind", Own.row_bind().raw(), data, Own.unhook_none(), CONNECT_FLAGS_DEFAULT)
+    let _ = C.g_signal_connect_data(factory, c"unbind", Own.row_free().raw(), data, Own.unhook_none(), CONNECT_FLAGS_DEFAULT)
+    let store = C.g_list_store_new(TYPE_OBJECT)
+    // Each takes over what it is given.
+    let o = C.gtk_list_view_new(.Some(C.gtk_no_selection_new(.Some(store))), .Some(factory))
+    C.g_object_set_data_full(o, c"blood-guides", data, Own.unlist())
+    C.g_object_set_data_full(o, c"blood-store", store.raw, Own.forget())
+    C.gtk_list_view_set_single_click_activate(o, 1)
+    // Tab goes past the list, and the arrows move in it. By name, since the
+    // property is newer than the oldest GTK this runs on.
+    if C.gtk_get_minor_version() >= 12 {
+        let v = Value {}
+        let _ = C.g_value_init(mut v, C.g_type_from_name(c"GtkListTabBehavior"))
+        C.g_value_set_enum(mut v, 1)
+        C.g_object_set_property(o, c"tab-behavior", v)
+        C.g_value_unset(mut v)
+    }
+    let id: Id<Listing> = ui.keep(s, o)
+    ui.name(id, says)
+    id
+}
+/// Have `Row` when a line is chosen with Enter or a click.
+pub fn Ui.on_pick(mut ui: Ui, id: Id<Listing>, tag: u32) needs { Toolkit } { ui.hear(id, c"activate", Own.picked().raw(), tag) }
+
+priv fn store_of(list: Obj) -> Obj needs { Toolkit } { Obj { raw: C.g_object_get_data(list, c"blood-store") } }
+pub fn Ui.line_count(ui: Ui, id: Id<Listing>) -> u64 needs { Toolkit } { C.g_list_model_get_n_items(store_of(ui.of(id))).to_u64() }
+/// The box of line `at`, or 0.
+priv fn line_at(list: Obj, at: u64) -> u64 needs { Toolkit } {
+    let .Some(item) = C.g_list_model_get_object(store_of(list), at.to_u32()) else { return 0 }
+    // The model holds it too, and the program changes the model only between
+    // calls.
+    C.g_object_unref(item)
+    face_box(item)
+}
+priv fn face_box(item: Obj) -> u64 needs { Toolkit } { C.g_object_get_data(item, c"blood-face") }
+priv fn row_of(data: u64) -> Option<Obj> { std.hot.try_with_box<Held, Option<Obj>>(data, { l => l.row }) ?? .None }
+
+/// Put lines showing `faces` in the place of `gone` lines from `at` on, with
+/// `share` of their height.
+pub fn Ui.splice(ui: Ui, id: Id<Listing>, at: u64, gone: u64, faces: [Face], share: f64) needs { Toolkit } {
+    let items: Vec<Obj> = []
+    for f in faces {
+        let item = C.g_object_new_with_properties(TYPE_OBJECT, 0, [], [])
+        C.g_object_set_data_full(item, c"blood-face", std.hot.box_new<Held>(Held { face: f.clone(), share, row: .None }), Own.unface())
+        items.push(item)
+    }
+    C.g_list_store_splice(store_of(ui.of(id)), at.to_u32(), gone.to_u32(), items, items.len().to_u32())
+    for i in items { C.g_object_unref(i) }
+}
+/// Have line `at` show `face`.
+pub fn Ui.reface(ui: Ui, id: Id<Listing>, at: u64, face: Face) needs { Toolkit } {
+    let data = line_at(ui.of(id), at)
+    let changed = std.hot.try_with_box_mut<Held, bool>(data, { l =>
+        let changed = l.face != face
+        if changed { l.face = face.clone() }
+        changed
+    }) ?? false
+    if !changed { return }
+    if row_of(data) is .Some(row) { dress(row, face, guides_of(ui.of(id))) }
+}
+/// Let `share` of the height of line `at` show.
+pub fn Ui.unroll(ui: Ui, id: Id<Listing>, at: u64, share: f64) needs { Toolkit } {
+    let data = line_at(ui.of(id), at)
+    let _ = std.hot.try_with_box_mut<Held, ()>(data, { l => l.share = share })
+    if row_of(data) is .Some(row) { lay_so(row, .Fold { share }) }
+}
+/// Draw the guide lines in `ink` from now on.
+pub fn Ui.guide_ink(ui: Ui, id: Id<Listing>, ink: Rgba) needs { Toolkit } {
+    let list = ui.of(id)
+    let _ = std.hot.try_with_box_mut<Guides, ()>(C.g_object_get_data(list, c"blood-guides"), { g => g.ink = ink })
+    for i in 0..ui.line_count(id) {
+        let data = line_at(list, i)
+        let .Some(row) = row_of(data) else { continue }
+        if std.hot.try_with_box<Held, Face>(data, { l => l.face.clone() }) is .Some(f) { dress(row, f, guides_of(list)) }
+    }
+}
+
+/// The widget of line `at`, while there is one.
+pub fn Ui.line_widget(mut ui: Ui, s: Scope, id: Id<Listing>, at: u64) -> Option<Id<Box>> needs { Toolkit } {
+    let row = row_of(line_at(ui.of(id), at))?
+    .Some(ui.adopt(s, C.g_object_ref(row)))
+}
+/// The line the keyboard is on.
+pub fn Ui.focused_line(ui: Ui, id: Id<Listing>) -> Option<u64> needs { Toolkit } {
+    let cell = C.gtk_widget_get_focus_child(ui.of(id))?
+    let row = C.gtk_widget_get_first_child(cell)?
+    for i in 0..ui.line_count(id) { if row_of(line_at(ui.of(id), i)) == .Some(row) { return .Some(i) } }
+    .None
+}
+/// Scroll to a line and put the keyboard on it.
+pub fn Ui.focus_line(ui: Ui, id: Id<Listing>, at: u64) needs { Toolkit } {
+    let list = ui.of(id)
+    let _ = C.gtk_widget_activate_action_variant(list, c"list.scroll-to-item", .Some(C.g_variant_new_uint32(at.to_u32())))
+    let .Some(row) = row_of(line_at(list, at)) else { return }
+    if C.gtk_widget_get_parent(row) is .Some(cell) { let _ = C.gtk_widget_grab_focus(cell) }
+}
+/// Put the keyboard on the line below.
+pub fn Ui.next_line(ui: Ui, id: Id<Listing>) needs { Toolkit } { let _ = C.gtk_widget_child_focus(ui.of(id), DIRECTION_TYPE_DOWN) }
+
+priv fn guides_of(list: Obj) -> Guides needs { Toolkit } { guides_in(C.g_object_get_data(list, c"blood-guides")) }
+priv fn guides_in(data: u64) -> Guides {
+    std.hot.try_with_box<Guides, Guides>(data, { g => g }) ?? Guides { ink: Rgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }, step: 0 }
+}
+
+/// Have `row` show `f`.
+priv fn dress(row: Obj, f: Face, guides: Guides) needs { Toolkit } {
+    let .Some(line) = C.gtk_widget_get_first_child(row) else { return }
+    let parts = children_of(line)
+    if parts.len() < 5 { return }
+    let deep = if f.depth > 24 { 24 } else { f.depth }
+    // The guides are as wide as they are deep.
+    C.gtk_drawing_area_set_content_width(parts[0], deep * guides.step)
+    let strokes: Vec<Stroke> = [.Begin, .Ink(guides.ink)]
+    for i in 0..deep { strokes.push(.Box { x: px((i * guides.step).to_f64() + 9.0), y: px(0.0), w: px(1.5), h: Len { h: 1.0 } }) }
+    strokes.push(.Fill)
+    paint_on(parts[0], strokes)
+    C.gtk_widget_set_opacity(parts[1], if f.folder { 1.0 } else { 0.0 })
+    set_class(parts[1], c"open", f.open)
+    provide { std.mem.Arena } {
+        C.gtk_image_set_from_icon_name(parts[2], .Some(cstr(f.icon)))
+        C.gtk_label_set_label(parts[3], cstr(f.name))
+        C.gtk_label_set_label(parts[4], cstr(f.note))
+        C.gtk_widget_set_tooltip_text(row, .Some(cstr(f.tip)))
+    }
+    C.gtk_widget_set_visible(parts[4], flag(!f.note.is_empty()))
+    set_class(line, c"folder", f.folder)
+    set_class(line, c"started", f.started)
+    set_class(line, c"current", f.current)
+    set_class(line, c"flash", f.flash)
+    name_it(row, f.says)
+}
+priv fn set_class(w: Obj, class: std.ffi.CStr, on: bool) needs { Toolkit } {
+    if on { C.gtk_widget_add_css_class(w, class) } else { C.gtk_widget_remove_css_class(w, class) }
+}
+
+// ---- what GTK calls
+
+@c_fn("blood_gtk_unhook_none")
+pub fn on_unhook_none(_data: u64, _closure: Obj) {}
+@c_fn("blood_gtk_unlist")
+pub fn on_unlist(data: u64) { let _ = std.hot.try_box_drop<Guides>(data) }
+@c_fn("blood_gtk_unface")
+pub fn on_unface(data: u64) {
+    let .Some(l) = std.hot.try_box_into_inner<Held>(data) else { return }
+    provide { Linked } { if l.row is .Some(row) { C.g_object_unref(row) } }
+}
+
+@c_fn("blood_gtk_row_new")
+pub fn on_row_new(_factory: Obj, item: Obj, _data: u64) {
+    provide { Linked } {
+        let row = new_laid_out(.Fold { share: 1.0 })
+        let line = C.gtk_box_new(ORIENTATION_HORIZONTAL, 0)
+        C.gtk_widget_add_css_class(line, c"row")
+        C.gtk_box_append(line, new_canvas(0, 0))
+        let chevron = C.gtk_image_new_from_icon_name(.Some(c"carrel-chevron-symbolic"))
+        C.gtk_widget_add_css_class(chevron, c"chevron")
+        C.gtk_box_append(line, chevron)
+        let kind = C.gtk_image_new_from_icon_name(.None)
+        C.gtk_widget_add_css_class(kind, c"kind")
+        C.gtk_box_append(line, kind)
+        let name = C.gtk_label_new(.None)
+        C.gtk_label_set_xalign(name, 0.0)
+        C.gtk_label_set_ellipsize(name, ELLIPSIZE_MODE_MIDDLE)
+        C.gtk_widget_add_css_class(name, c"name")
+        C.gtk_box_append(line, name)
+        let note = C.gtk_label_new(.None)
+        C.gtk_label_set_xalign(note, 1.0)
+        C.gtk_widget_set_hexpand(note, 1)
+        C.gtk_label_set_ellipsize(note, ELLIPSIZE_MODE_START)
+        C.gtk_widget_add_css_class(note, c"note")
+        C.gtk_box_append(line, note)
+        C.gtk_box_append(row, line)
+        C.gtk_list_item_set_child(item, .Some(row))
+    }
+}
+
+@c_fn("blood_gtk_row_bind")
+pub fn on_row_bind(_factory: Obj, item: Obj, data: u64) {
+    provide { Linked } {
+        let .Some(row) = C.gtk_list_item_get_child(item) else { return }
+        let .Some(line) = C.gtk_list_item_get_item(item) else { return }
+        let held = C.g_object_ref(row)
+        let told = std.hot.try_with_box_mut<Held, (Face, f64, Option<Obj>)>(face_box(line), { l =>
+            let old = l.row
+            l.row = .Some(held)
+            (l.face.clone(), l.share, old)
+        })
+        let .Some((face, share, old)) = told else { C.g_object_unref(held); return }
+        if old is .Some(o) { C.g_object_unref(o) }
+        lay_so(row, .Fold { share })
+        dress(row, face, guides_in(data))
+    }
+}
+
+@c_fn("blood_gtk_row_free")
+pub fn on_row_free(_factory: Obj, item: Obj, _data: u64) {
+    provide { Linked } {
+        let .Some(line) = C.gtk_list_item_get_item(item) else { return }
+        let old = std.hot.try_with_box_mut<Held, Option<Obj>>(face_box(line), { l =>
+            let old = l.row
+            l.row = .None
+            old
+        }) ?? .None
+        if old is .Some(o) { C.g_object_unref(o) }
+    }
+}

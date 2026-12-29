@@ -21,12 +21,24 @@ pub enum Job {
     Viewed { dir: Vec<u8>, path: Vec<u8> },
     /// Keep a setting of the desktop reader in `dir`.
     Setting { dir: Vec<u8>, name: str, value: str },
+    /// Walk the folder `root`. What cards said before comes back with the
+    /// answer, for the next walk.
+    Walk { root: Option<Vec<u8>>, dirs: Dirs, known: std.Map<Vec<u8>, Known> },
+    /// Only what was read before, wherever it is.
+    Look { dirs: Dirs },
+    /// Read in `root` from now on, here and in the terminal reader.
+    Root { dir: Option<Vec<u8>>, root: Vec<u8> },
     /// Keep a reading place in `dir`.
     Position { dir: Option<Vec<u8>>, what: Snapshot },
 }
 
 pub enum Done {
     Opened { path: Vec<u8>, result: Result<Read, carrel_state.Fault> },
+    /// `found` is nothing when the walk was called off.
+    Walked { found: Option<Survey>, known: std.Map<Vec<u8>, Known>, took: u64 },
+    Looked { past: Past },
+    /// The folder that will not be remembered, and why.
+    Forgotten { why: str },
     /// A place was written, or why not.
     Placed { path: Vec<u8>, failed: Option<str> },
     /// Something could not be written down.
@@ -36,10 +48,10 @@ pub enum Done {
 /// A document, and the byte to open it at.
 pub struct Read { pub opened: Opened, pub land: u32 }
 
-/// What a job is one of. A window has at most one of the first two that
+/// What a job is one of. A window has at most one of each but the last that
 /// counts: another of the same kind calls off the one before.
 @derive(Copy, Eq, Show)
-pub enum Lane { Document, Folder, Writing }
+pub enum Lane { Document, Folder, Past, Writing }
 
 /// An answer, and for which window and request it is.
 pub struct Answer {
@@ -116,6 +128,12 @@ priv fn kept(what: str, r: Result<(), carrel_state.Fault>) -> Done {
     match r { .Ok(_) => .Kept, .Err(e) => .Unkept { why: "could not $what: ${e.text}" } }
 }
 
+priv fn remember_root(dir: Option<Vec<u8>>, root: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let .Some(dir) = dir else { fail carrel_state.fault(.Other, "there is no config folder") }
+    carrel_state.config.save_root_in(dir, root)?
+    carrel_state.config.add_place_in(dir, root)?
+}
+
 priv fn do_job(move job: Job, mut pens: Option<carrel_core.highlight.Highlighter>, left: std.sync.Shared<std.sync.Atomic<bool>>) -> Done needs { carrel_state.Disk } {
     match move job {
         .Open { path, root, home, land, pens: lent } => {
@@ -126,6 +144,16 @@ priv fn do_job(move job: Job, mut pens: Option<carrel_core.highlight.Highlighter
         }
         .Viewed { dir, path } => kept("note the document as viewed", try carrel_state.state.note_viewed_in(dir, path)),
         .Setting { dir, name, value } => kept("remember the $name", try carrel_state.config.save_gtk_in(dir, name, value)),
+        .Walk { root, dirs, known } => {
+            let from = std.sys.Clock.now()
+            let found = survey(root, dirs, mut known, left)
+            .Walked { found, known, took: (std.sys.Clock.now() - from) / 1_000_000 }
+        }
+        .Look { dirs } => {
+            let known: std.Map<Vec<u8>, Known> = Map.new()
+            .Looked { past: past(dirs, mut known) }
+        }
+        .Root { dir, root } => match try remember_root(dir, root) { .Ok(_) => .Kept, .Err(e) => .Forgotten { why: e.text } },
         .Position { dir, what } => {
             let failed: Option<str> = match dir {
                 .Some(d) => match try carrel_state.state.save_position_in(d, what.path, what.place, what.permille, what.words) {

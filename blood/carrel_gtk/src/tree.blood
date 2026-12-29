@@ -1,0 +1,413 @@
+/// The drawer's list of a folder: every document in it and below it, each
+/// folder's own a step further in, and a box to filter them.
+namespace carrel_gtk
+
+/// Rows past this many appear and go at once: they are below the fold.
+priv const UNROLLED: u64 = 40
+/// The most results a filter lists.
+priv const MOST_HITS: u64 = 300
+
+/// What a row stands for. Kept apart from the library, so a row on its way out
+/// still says what it was after the library is replaced.
+@derive(Eq, Show)
+priv struct Line {
+    path: Vec<u8>,
+    name: str,
+    /// Beside the name: a folder's count, or where a found document is.
+    note: str,
+    depth: u64,
+    folder: bool,
+    open: bool,
+}
+
+/// A folder opening or closing: the first rows under it, unrolling.
+@derive(Copy)
+priv struct Unroll {
+    first: u64,
+    count: u64,
+    /// The rows go away when it ends, for a folder closing.
+    closing: bool,
+}
+
+/// A document chosen, and the row it was chosen from, which is the caller's to
+/// let go. Without one it is the list.
+pub struct Chosen { pub path: Vec<u8>, pub row: Option<gtk.Id<gtk.Box>> }
+
+/// What the tree's events are about; the tags are of the window's scope.
+pub const T_TREE_PICK: u32 = 60
+pub const T_TREE_FILTER: u32 = 61
+pub const T_TREE_BEST: u32 = 62
+pub const T_TREE_CLEAR: u32 = 63
+pub const T_TREE_DOWN: u32 = 64
+pub const T_TREE_KEY: u32 = 65
+pub const T_TREE_FOLDS: u32 = 66
+pub const T_TREE_FRAME: u32 = 67
+pub const T_TREE_FLASH: u32 = 68
+
+pub struct Tree {
+    pub root: gtk.Id<gtk.Box>,
+    pub filter: gtk.Id<gtk.SearchEntry>,
+    pub list: gtk.Id<gtk.Listing>,
+    pub library: Option<Library>,
+    priv scope: gtk.Scope,
+    priv empty: gtk.Id<gtk.Label>,
+    /// The filter and the fold-all button.
+    priv bar: gtk.Id<gtk.Box>,
+    priv folds: gtk.Id<gtk.Button>,
+    priv home: Option<Vec<u8>>,
+    /// The first walk of the folder is taking a while.
+    priv busy: bool = false,
+    /// The folder last shown.
+    priv shown: Option<Vec<u8>> = .None,
+    priv open: std.Set<Vec<u8>> = std.Set.new(),
+    priv current: Option<Vec<u8>> = .None,
+    priv read: std.Map<Vec<u8>, u16> = Map.new(),
+    priv flash: Option<Vec<u8>> = .None,
+    /// What the list's lines stand for, one for one.
+    priv lines: Vec<Line> = [],
+    priv unroll: Option<Unroll> = .None,
+    priv motion: Mover = Mover.new(0.0),
+}
+
+pub fn Tree.new(mut ui: gtk.Ui, s: gtk.Scope, home: Option<Vec<u8>>, lit: bool) -> Tree needs { gtk.Toolkit } {
+    let filter = ui.search_entry(s, "Find a document", -1)
+    ui.grow(filter, .Across)
+    ui.tooltip(filter, "Find a document in this folder by its name or path (Ctrl+P)")
+    let folds = ui.icon_button(s, "carrel-folds-symbolic", "Open every folder")
+    ui.add_class(folds, "quiet")
+    let bar = ui.row(s, 6)
+    ui.add_class(bar, "tree-bar")
+    ui.show(bar, false)
+    ui.append(bar, filter)
+    ui.append(bar, folds)
+    let list = ui.listing(s, "Documents in this folder", STEP, ink("rule", lit))
+    ui.add_class(list, "tree")
+    let scroll = ui.scroll(s, list)
+    ui.grow(scroll, .Down)
+    let empty = ui.label(s, "")
+    ui.add_class(empty, "tree-empty")
+    ui.wrap(empty)
+    ui.center_text(empty)
+    ui.show(empty, false)
+    let root = ui.column(s, 0)
+    ui.append(root, bar)
+    ui.append(root, empty)
+    ui.append(root, scroll)
+
+    ui.on_pick(list, T_TREE_PICK)
+    ui.on_search(filter, T_TREE_FILTER)
+    ui.on_enter(filter, T_TREE_BEST)
+    ui.on_give_up(filter, T_TREE_CLEAR)
+    ui.on_key(filter, [gtk.KeyRule { key: gtk.KEY_DOWN }], false, T_TREE_DOWN)
+    ui.on_key(list, [gtk.KeyRule { key: gtk.KEY_LEFT }, gtk.KeyRule { key: gtk.KEY_RIGHT }], false, T_TREE_KEY)
+    ui.on_click(folds, T_TREE_FOLDS)
+    Tree { root, filter, list, library: .None, scope: s, empty, bar, folds, home: home.clone() }
+}
+
+/// Take one event. What it gives is a document that was chosen.
+pub fn Tree.hear(mut t: Tree, mut ui: gtk.Ui, e: gtk.Event) -> Option<Chosen> needs { gtk.Toolkit } {
+    match e.tag {
+        T_TREE_PICK => { if e.what is .Row { at } && at >= 0 { return t.activate(mut ui, at.to_u64()) } }
+        T_TREE_FILTER => t.refill(mut ui),
+        // Enter in the box opens the best match. The box waits for a pause in
+        // typing before it filters, and Enter does not wait.
+        T_TREE_BEST => {
+            if t.filtering(ui) {
+                t.refill(mut ui)
+                return t.activate(mut ui, 0)
+            }
+        }
+        T_TREE_CLEAR => {
+            ui.type_in(t.filter, "")
+            t.refill(mut ui)
+        }
+        T_TREE_DOWN => ui.step_in(t.list),
+        T_TREE_KEY => { if e.what is .Key { key } { t.key(mut ui, key) } }
+        T_TREE_FOLDS => t.fold_all(mut ui),
+        T_TREE_FRAME => { if e.what is .Frame { at } { t.frame(mut ui, at) } }
+        T_TREE_FLASH => {
+            t.flash = .None
+            t.redress(ui)
+        }
+        _ => {}
+    }
+    .None
+}
+
+/// How far a document was read, in words: nothing for one hardly begun.
+pub fn far_of(permille: u16) -> str { if permille >= READ { "read" } else if permille >= 10 { "${permille / 10}%" } else { "" } }
+
+priv fn is_path(a: Option<Vec<u8>>, b: [u8]) -> bool { match a { .Some(a) => carrel_state.path.eq(a, b), .None => false } }
+
+priv fn Tree.face(t: Tree, line: Line) -> gtk.Face {
+    let far = if line.folder { "" } else { match t.read.lookup(line.path) { .Some(p) => far_of(p), .None => "" } }
+    let filtered = !line.folder && !line.note.is_empty()
+    gtk.Face {
+        icon: if line.folder { "carrel-folder-symbolic" } else { "carrel-page-symbolic" },
+        name: line.name.clone(),
+        note: if far.is_empty() || filtered { line.note.clone() } else { far.clone() },
+        tip: place_path(line.path, t.home),
+        says: if line.folder { "${line.name}, folder, ${line.note}, ${if line.open { "open" } else { "closed" }}" } else if far.is_empty() { line.name.clone() } else { "${line.name}, $far" },
+        depth: line.depth.to_i32(),
+        folder: line.folder,
+        open: line.open,
+        started: !far.is_empty() && !filtered,
+        current: !line.folder && is_path(t.current, line.path),
+        flash: is_path(t.flash, line.path),
+    }
+}
+priv fn Tree.redress(t: Tree, ui: gtk.Ui) needs { gtk.Toolkit } { for i in 0..t.lines.len() { ui.reface(t.list, i, t.face(t.lines[i])) } }
+priv fn Tree.redress_line(t: Tree, ui: gtk.Ui, at: u64) needs { gtk.Toolkit } { ui.reface(t.list, at, t.face(t.lines[at])) }
+
+/// Put `fresh` in the place of `gone` lines from `at` on, here and in the list.
+priv fn Tree.splice(mut t: Tree, ui: gtk.Ui, at: u64, gone: u64, move fresh: Vec<Line>, share: f64) needs { gtk.Toolkit } {
+    let faces: Vec<gtk.Face> = Vec.with_capacity(fresh.len())
+    for l in fresh { faces.push(t.face(l)) }
+    ui.splice(t.list, at, gone, faces, share)
+    let old = std.mem.replace(mut t.lines, Vec.with_capacity(t.lines.len() + fresh.len()))
+    let i: u64 = 0
+    let all: Vec<Line> = Vec.with_capacity(old.len() + fresh.len())
+    let new = std.mem.replace(mut fresh, [])
+    for l in move old {
+        if i == at { for f in move std.mem.replace(mut new, []) { all.push(f) } }
+        if i < at || i >= at + gone { all.push(l) }
+        i += 1
+    }
+    for f in move new { all.push(f) }
+    t.lines = all
+}
+
+priv fn Tree.position(t: Tree, path: [u8]) -> Option<u64> { t.lines.find_index({ l => carrel_state.path.eq(l.path, path) }) }
+
+priv fn Tree.activate(mut t: Tree, mut ui: gtk.Ui, at: u64) -> Option<Chosen> needs { gtk.Toolkit } {
+    if at >= t.lines.len() { return .None }
+    // A row half unrolled is in the way of the numbering; end it first.
+    let path = t.lines[at].path.clone()
+    t.settle(mut ui)
+    let at = t.position(path)?
+    if t.lines[at].folder {
+        t.toggle(mut ui, at, !t.lines[at].open)
+        return .None
+    }
+    .Some(Chosen { path, row: ui.line_widget(t.scope, t.list, at) })
+}
+
+/// Right opens a folder and Left closes it, or goes up to the folder a row is
+/// in: the way every tree has worked for forty years.
+priv fn Tree.key(mut t: Tree, mut ui: gtk.Ui, key: u32) needs { gtk.Toolkit } {
+    let .Some(at) = ui.focused_line(t.list) else { return }
+    if at >= t.lines.len() { return }
+    let path = t.lines[at].path.clone()
+    let folder = t.lines[at].folder
+    let open = t.lines[at].open
+    if key == gtk.KEY_RIGHT && folder && open {
+        ui.next_line(t.list)
+        return
+    }
+    if folder && open == (key == gtk.KEY_LEFT) {
+        t.settle(mut ui)
+        if t.position(path) is .Some(at) { t.toggle(mut ui, at, !open) }
+        return
+    }
+    if key != gtk.KEY_LEFT { return }
+    let depth = t.lines[at].depth
+    for i in 0..at {
+        let up = at - 1 - i
+        if t.lines[up].depth < depth {
+            ui.focus_line(t.list, up)
+            return
+        }
+    }
+}
+
+fn Tree.filtering(t: Tree, ui: gtk.Ui) -> bool needs { gtk.Toolkit } { !carrel_core.text.is_blank(ui.typed(t.filter)) }
+
+priv fn line_for(lib: Library, open: std.Set<Vec<u8>>, row: Row) -> Line {
+    match row {
+        .Folder { folder, depth } => {
+            let f = lib.folders[folder]
+            Line { path: f.path.clone(), name: f.name.clone(), note: "${f.total}", depth, folder: true, open: open.contains(f.path) }
+        }
+        .Doc { doc, depth } => Line { path: lib.docs[doc].path.clone(), name: lib.docs[doc].name.clone(), note: "", depth, folder: false, open: false },
+    }
+}
+
+/// What the list should show now, with `query` in the filter.
+priv fn lines_of(lib: Option<Library>, open: std.Set<Vec<u8>>, query: str) -> Vec<Line> {
+    let .Some(lib) = lib else { return [] }
+    let out: Vec<Line> = []
+    if carrel_core.text.is_blank(query) {
+        for r in lib.rows_under(0, open) { out.push(line_for(lib, open, r)) }
+        return out
+    }
+    for i in lib.matching(query, MOST_HITS) {
+        let d = lib.docs[i]
+        // The folder it is in, without the slash.
+        let inside = if d.rel.len() > d.name.len() { d.rel[..d.rel.len() - d.name.len() - 1].clone() } else { "" }
+        out.push(Line { path: d.path.clone(), name: d.name.clone(), note: inside, depth: 0, folder: false, open: false })
+    }
+    out
+}
+
+/// What is said in place of rows.
+fn said_for(lib: Option<Library>, busy: bool, query: str, hits: u64) -> str {
+    let asked = carrel_core.text.trimmed(query)
+    match lib {
+        .Some(l) => if !l.is_empty() && !asked.is_empty() && hits == 0 { "Nothing here is called “$asked”. Esc clears the filter." } else { "" },
+        .None => if busy { "Looking for documents…" } else { "" },
+    }
+}
+
+/// Bring the list to what it should show, replacing only the stretch that
+/// differs, so the view stays where it is.
+priv fn Tree.refill(mut t: Tree, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    t.settle(mut ui)
+    let query = ui.typed(t.filter)
+    let new = lines_of(t.library, t.open, query)
+    let (keep, gone, come) = changed(t.lines, new)
+    if gone > 0 || come > 0 { t.splice(ui, keep, gone, new[keep..keep + come].to_vec(), 1.0) }
+    let say = said_for(t.library, t.busy, query, new.len())
+    ui.show(t.empty, !say.is_empty())
+    ui.say(t.empty, say)
+    let folders = match t.library { .Some(l) => l.folders.len() > 1, .None => false }
+    ui.show(t.folds, folders && carrel_core.text.is_blank(query))
+    t.name_folds(ui)
+}
+
+/// Say what the fold button will do.
+priv fn Tree.name_folds(t: Tree, ui: gtk.Ui) needs { gtk.Toolkit } {
+    let says = if t.open.is_empty() { "Open every folder" } else { "Close every folder" }
+    ui.tooltip(t.folds, says)
+    ui.name(t.folds, says)
+}
+
+/// Say that the folder is being read, until a library comes.
+pub fn Tree.set_busy(mut t: Tree, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    t.busy = t.library.is_none()
+    t.refill(mut ui)
+}
+
+priv fn Tree.fold_all(mut t: Tree, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    let all: std.Set<Vec<u8>> = std.Set.new()
+    if t.open.is_empty() && t.library is .Some(l) { all = l.every_folder() }
+    t.open = all
+    t.refill(mut ui)
+}
+
+/// End a folder's movement now, as it would have ended.
+priv fn Tree.settle(mut t: Tree, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    let .Some(u) = std.mem.replace(mut t.unroll, Option<Unroll>.None) else { return }
+    t.motion.rest(mut ui, t.list, 1.0)
+    if u.closing { t.splice(ui, u.first, u.count, [], 1.0) } else { for i in 0..u.count { ui.unroll(t.list, u.first + i, 1.0) } }
+}
+
+priv fn Tree.frame(mut t: Tree, mut ui: gtk.Ui, at: i64) needs { gtk.Toolkit } {
+    let .Some(u) = t.unroll else { return }
+    if t.motion.frame(mut ui, t.list, at) {
+        t.settle(mut ui)
+        return
+    }
+    let edge = (if u.closing { 1.0 - t.motion.value() } else { t.motion.value() }) * u.count.to_f64()
+    for i in 0..u.count {
+        let share = edge - i.to_f64()
+        ui.unroll(t.list, u.first + i, if share < 0.0 { 0.0 } else if share > 1.0 { 1.0 } else { share })
+    }
+}
+
+/// Open or close the folder at row `at`, unrolling what is in it.
+priv fn Tree.toggle(mut t: Tree, mut ui: gtk.Ui, at: u64, open: bool) needs { gtk.Toolkit } {
+    t.settle(mut ui)
+    if at >= t.lines.len() { return }
+    let path = t.lines[at].path.clone()
+    let depth = t.lines[at].depth
+    t.lines[at].open = open
+    if open { let _ = t.open.insert(path.clone()) } else { let _ = t.open.remove(path) }
+    t.name_folds(ui)
+    t.redress_line(ui, at)
+    let count: u64 = 0
+    if open {
+        let new: Vec<Line> = []
+        if t.library is .Some(lib) && lib.folder_at(path) is .Some(f) {
+            for r in lib.rows_under(f, t.open) { new.push(line_for(lib, t.open, r)) }
+        }
+        count = std.num.min(new.len(), UNROLLED)
+        let below = new[count..].to_vec()
+        new.truncate(count)
+        t.splice(ui, at + 1, 0, new, 0.0)
+        if !below.is_empty() { t.splice(ui, at + 1 + count, 0, below, 1.0) }
+    } else {
+        let under: u64 = 0
+        while at + 1 + under < t.lines.len() && t.lines[at + 1 + under].depth > depth { under += 1 }
+        count = std.num.min(under, UNROLLED)
+        if under > count { t.splice(ui, at + 1 + count, under - count, [], 1.0) }
+    }
+    if count == 0 { return }
+    t.unroll = .Some(Unroll { first: at + 1, count, closing: !open })
+    t.motion.rest(mut ui, t.list, 0.0)
+    if t.motion.go(mut ui, t.list, T_TREE_FRAME, 1.0, QUICK) { t.settle(mut ui) }
+}
+
+/// Show `library`; `.None` while there is none to show.
+pub fn Tree.set_library(mut t: Tree, mut ui: gtk.Ui, move library: Option<Library>) needs { gtk.Toolkit } {
+    let some = false
+    // Against the last folder shown, not the last library: a folder that is
+    // gone for a moment comes back as it was.
+    if library is .Some(new) {
+        some = !new.is_empty()
+        if !is_path(t.shown, new.root) {
+            t.shown = .Some(new.root.clone())
+            t.open = new.first_open()
+            ui.type_in(t.filter, "")
+        }
+    }
+    // Nothing to filter: a folder with nothing in it, or none chosen.
+    ui.show(t.bar, some)
+    t.library = move library
+    t.busy = false
+    t.refill(mut ui)
+}
+
+/// How far each document was read, in thousandths.
+pub fn Tree.set_read(mut t: Tree, ui: gtk.Ui, seen: [Visit]) needs { gtk.Toolkit } {
+    let read: std.Map<Vec<u8>, u16> = Map.new()
+    for v in seen { if v.permille is .Some(p) { read.insert(v.path.clone(), p) } }
+    t.read = read
+    // Rows that show the same are left alone.
+    t.redress(ui)
+}
+
+/// Mark the document on screen.
+pub fn Tree.set_current(mut t: Tree, ui: gtk.Ui, path: Option<Vec<u8>>) needs { gtk.Toolkit } {
+    if t.current == path { return }
+    t.current = path.clone()
+    t.redress(ui)
+}
+
+/// Open the way to `folder` and light it up.
+pub fn Tree.reveal(mut t: Tree, mut ui: gtk.Ui, folder: u64) needs { gtk.Toolkit } {
+    t.settle(mut ui)
+    let target: Option<Vec<u8>> = .None
+    let above: Vec<Vec<u8>> = []
+    if t.library is .Some(lib) && folder < lib.folders.len() {
+        // The spine for documents in no subfolder is the root, whose documents
+        // come last.
+        if folder > 0 { target = .Some(lib.folders[folder].path.clone()) } else if !lib.folders[0].docs.is_empty() {
+            target = .Some(lib.docs[lib.folders[0].docs[0]].path.clone())
+        }
+        above = lib.above(folder)
+    }
+    let .Some(target) = target else { return }
+    if !ui.typed(t.filter).is_empty() { ui.type_in(t.filter, "") }
+    for p in move above { let _ = t.open.insert(p) }
+    t.flash = .Some(target.clone())
+    t.refill(mut ui)
+    t.redress(ui)
+    if t.position(target) is .Some(at) {
+        if t.lines[at].folder && !t.lines[at].open { t.toggle(mut ui, at, true) }
+        ui.focus_line(t.list, at)
+    }
+    ui.after(t.scope, 900, T_TREE_FLASH)
+}
+
+/// The lamp was turned.
+pub fn Tree.relight(t: Tree, ui: gtk.Ui, lit: bool) needs { gtk.Toolkit } { ui.guide_ink(t.list, ink("rule", lit)) }

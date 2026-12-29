@@ -15,6 +15,7 @@ g_main_context_wakeup
 g_source_remove
 g_timeout_add_full
 g_get_monotonic_time
+g_variant_new_uint32
 
 [GObject]
 g_object_ref
@@ -39,6 +40,8 @@ g_value_init value
 g_value_set_string value
 g_value_unset value
 const GObject.ConnectFlags.default
+g_value_set_enum value
+g_type_from_name
 
 [Gio]
 g_application_register
@@ -59,6 +62,10 @@ const Gio.ApplicationFlags.non_unique
 const Gio.FileMonitorFlags.watch_moves
 const Gio.FileMonitorEvent.deleted
 const Gio.FileMonitorEvent.moved_out
+g_list_model_get_object
+g_list_model_get_n_items
+g_list_store_splice
+g_file_new_for_commandline_arg
 
 [Gdk]
 gdk_display_get_default
@@ -80,10 +87,13 @@ const Gdk.KEY_Return
 const Gdk.KEY_KP_Enter
 const Gdk.KEY_Escape
 const Gdk.KEY_Down
+const Gdk.KEY_Left
+const Gdk.KEY_Right
 
 [Gsk]
 gsk_transform_new
 gsk_transform_translate
+const Gsk.MaskMode.inverted_alpha
 
 [Gtk]
 gtk_init_check
@@ -137,6 +147,10 @@ gtk_file_filter_set_name
 gtk_file_filter_add_pattern
 gtk_file_filter_add_mime_type
 gtk_gesture_drag_new
+gtk_gesture_click_new
+gtk_gesture_set_state
+gtk_event_controller_get_widget
+const Gtk.EventSequenceState.claimed
 gtk_gesture_drag_get_start_point
 gtk_grid_new
 gtk_grid_attach
@@ -276,11 +290,85 @@ const Gtk.SizeRequestMode.constant_size
 const Gtk.DialogError.cancelled
 const Gtk.DialogError.dismissed
 slot Gtk.WidgetClass.snapshot
+gtk_accessible_role_get_type
+gtk_box_remove
+gtk_button_new
+gtk_button_set_child
+gtk_file_dialog_set_accept_label
+gtk_flow_box_new
+gtk_flow_box_append
+gtk_flow_box_child_new
+gtk_flow_box_child_set_child
+gtk_flow_box_set_column_spacing
+gtk_flow_box_set_homogeneous
+gtk_flow_box_set_max_children_per_line
+gtk_flow_box_set_min_children_per_line
+gtk_flow_box_set_row_spacing
+gtk_flow_box_set_selection_mode
+gtk_image_new_from_icon_name
+gtk_image_set_from_icon_name
+gtk_label_new_with_mnemonic
+gtk_label_set_justify
+gtk_label_set_lines
+gtk_label_set_mnemonic_widget
+gtk_label_set_wrap_mode
+gtk_list_item_get_child
+gtk_list_item_get_item
+gtk_list_item_set_child
+gtk_list_view_new
+gtk_list_view_set_single_click_activate
+gtk_menu_button_new
+gtk_menu_button_set_child
+gtk_menu_button_set_label
+gtk_menu_button_set_popover
+gtk_no_selection_new
+gtk_popover_new
+gtk_popover_popdown
+gtk_popover_set_child
+gtk_popover_set_has_arrow
+gtk_revealer_get_child_revealed
+gtk_revealer_get_reveal_child
+gtk_root_get_focus
+gtk_scrolled_window_set_propagate_natural_height
+gtk_settings_reset_property
+gtk_signal_list_item_factory_new
+gtk_stack_set_transition_duration
+gtk_toggle_button_new_with_label
+gtk_toggle_button_set_group
+gtk_widget_child_focus
+gtk_widget_create_pango_layout
+gtk_widget_get_focus_child
+gtk_widget_get_focusable
+gtk_widget_get_name
+gtk_widget_get_parent
+gtk_widget_get_root
+gtk_widget_get_visible
+gtk_widget_is_ancestor
+gtk_widget_set_focusable
+gtk_widget_set_opacity
+gtk_window_is_active
+const Gtk.AccessibleRole.heading
+const Gtk.DirectionType.tab_forward
+const Gtk.DirectionType.down
+const Gtk.Justification.center
+const Gtk.SelectionMode.none
+const Gtk.StackTransitionType.slide_left_right
 
 [Pango]
 const Pango.EllipsizeMode.start
 const Pango.EllipsizeMode.middle
 const Pango.EllipsizeMode.end
+pango_font_description_free
+pango_font_description_from_string
+pango_font_description_set_absolute_size
+pango_font_description_set_weight
+pango_layout_get_pixel_size
+pango_layout_set_ellipsize
+pango_layout_set_font_description
+pango_layout_set_width
+const Pango.Weight.bold
+const Pango.SCALE
+const Pango.WrapMode.word_char
 
 [WebKit]
 webkit_context_menu_get_n_items

@@ -20,6 +20,10 @@ pub trait Editable {}
 @derive(Copy) pub struct SearchBar {}
 @derive(Copy) pub struct SearchEntry {}
 @derive(Copy) pub struct Grid {}
+@derive(Copy) pub struct Image {}
+@derive(Copy) pub struct Flow {}
+@derive(Copy) pub struct Menu {}
+@derive(Copy) pub struct Popover {}
 
 impl Widget for Window {}
 impl Widget for Box {}
@@ -35,6 +39,10 @@ impl Widget for Revealer {}
 impl Widget for SearchBar {}
 impl Widget for SearchEntry {}
 impl Widget for Grid {}
+impl Widget for Image {}
+impl Widget for Flow {}
+impl Widget for Menu {}
+impl Widget for Popover {}
 impl Editable for SearchEntry {}
 
 @derive(Copy, Eq) pub enum Align { Fill, Start, End, Center }
@@ -58,6 +66,47 @@ pub fn Ui.enable<T: Widget>(ui: Ui, id: Id<T>, on: bool) needs { Toolkit } {
     C.gtk_widget_set_sensitive(ui.of(id), flag(on))
 }
 pub fn Ui.focus<T: Widget>(ui: Ui, id: Id<T>) needs { Toolkit } { let _ = C.gtk_widget_grab_focus(ui.of(id)) }
+/// Put the keyboard on the first thing in `id` that takes it.
+pub fn Ui.step_in<T: Widget>(ui: Ui, id: Id<T>) needs { Toolkit } { let _ = C.gtk_widget_child_focus(ui.of(id), DIRECTION_TYPE_TAB_FORWARD) }
+priv fn focus_of(widget: Obj) -> Option<Obj> needs { Toolkit } { C.gtk_root_get_focus(C.gtk_widget_get_root(widget)?) }
+/// The name of what the keyboard is on, when that is inside `id`.
+pub fn Ui.focus_within<T: Widget>(ui: Ui, id: Id<T>) -> Option<str> needs { Toolkit } {
+    let f = focus_of(ui.of(id))?
+    if C.gtk_widget_is_ancestor(f, ui.of(id)) == 0 { return .None }
+    .Some(lent(C.gtk_widget_get_name(f)))
+}
+/// Put the keyboard on what is called `name` in `id`, or on the first thing
+/// there that takes it, unless it is in there already.
+pub fn Ui.take_up<T: Widget>(ui: Ui, id: Id<T>, name: str) needs { Toolkit } {
+    if ui.focus_within(id).is_some() { return }
+    let todo: Vec<Obj> = [ui.of(id)]
+    while !todo.is_empty() {
+        let w = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if C.gtk_widget_get_focusable(w) != 0 && lent(C.gtk_widget_get_name(w)) == name {
+            let _ = C.gtk_widget_grab_focus(w)
+            return
+        }
+        let inside = children_of(w)
+        for k in 0..inside.len() { todo.push(inside[inside.len() - 1 - k]) }
+    }
+    ui.step_in(id)
+}
+/// A name of the widget's own, for `focus_within` and `take_up`.
+pub fn Ui.call<T: Widget>(ui: Ui, id: Id<T>, name: str) needs { Toolkit } {
+    provide { std.mem.Arena } { C.gtk_widget_set_name(ui.of(id), cstr(name)) }
+}
+/// Whether the keyboard may land on the widget or in it.
+pub fn Ui.can_focus<T: Widget>(ui: Ui, id: Id<T>, can: bool) needs { Toolkit } { C.gtk_widget_set_can_focus(ui.of(id), flag(can)) }
+/// Cut what is drawn to the widget's own shape.
+pub fn Ui.clip<T: Widget>(ui: Ui, id: Id<T>) needs { Toolkit } { C.gtk_widget_set_overflow(ui.of(id), OVERFLOW_HIDDEN) }
+/// Where `id` is inside `room`, when both are laid out.
+pub fn Ui.bounds<T: Widget, U: Widget>(ui: Ui, id: Id<T>, room: Id<U>) -> Option<Rect> needs { Toolkit } {
+    let r = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    if C.gtk_widget_compute_bounds(ui.of(id), ui.of(room), mut r) == 0 || r.w <= 0.0 || r.h <= 0.0 { return .None }
+    .Some(r)
+}
+pub fn Ui.is_shown<T: Widget>(ui: Ui, id: Id<T>) -> bool needs { Toolkit } { C.gtk_widget_get_visible(ui.of(id)) != 0 }
 /// Let clicks go through to what is under the widget.
 pub fn Ui.untouchable<T: Widget>(ui: Ui, id: Id<T>) needs { Toolkit } {
     C.gtk_widget_set_can_target(ui.of(id), 0)
@@ -97,14 +146,23 @@ pub fn Ui.tooltip<T: Widget>(ui: Ui, id: Id<T>, text: str) needs { Toolkit } {
     provide { std.mem.Arena } { C.gtk_widget_set_tooltip_text(ui.of(id), .Some(cstr(text))) }
 }
 /// What a screen reader calls the widget.
-pub fn Ui.name<T: Widget>(ui: Ui, id: Id<T>, text: str) needs { Toolkit } {
+pub fn Ui.name<T: Widget>(ui: Ui, id: Id<T>, text: str) needs { Toolkit } { name_it(ui.of(id), text) }
+fn name_it(o: Obj, text: str) needs { Toolkit } {
     provide { std.mem.Arena } {
         let v = Value {}
         let _ = C.g_value_init(mut v, TYPE_STRING)
         C.g_value_set_string(mut v, .Some(cstr(text)))
-        C.gtk_accessible_update_property_value(ui.of(id), 1, [ACCESSIBLE_PROPERTY_LABEL], [v])
+        C.gtk_accessible_update_property_value(o, 1, [ACCESSIBLE_PROPERTY_LABEL], [v])
         C.g_value_unset(mut v)
     }
+}
+/// Tell a screen reader that this is a heading.
+pub fn Ui.is_heading<T: Widget>(ui: Ui, id: Id<T>) needs { Toolkit } {
+    let v = Value {}
+    let _ = C.g_value_init(mut v, C.gtk_accessible_role_get_type())
+    C.g_value_set_enum(mut v, ACCESSIBLE_ROLE_HEADING)
+    C.g_object_set_property(ui.of(id), c"accessible-role", v)
+    C.g_value_unset(mut v)
 }
 /// What the widget asks for when pressed: an action such as `win.find`.
 pub fn Ui.runs(ui: Ui, id: Id<Button>, action: str) needs { Toolkit } {
@@ -127,6 +185,10 @@ fn Ui.hear<T>(mut ui: Ui, id: Id<T>, signal: std.ffi.CStr, handler: u64, tag: u3
 }
 pub fn Ui.on_click(mut ui: Ui, id: Id<Button>, tag: u32) needs { Toolkit } { ui.hear(id, c"clicked", Own.fired().raw(), tag) }
 pub fn Ui.on_toggle(mut ui: Ui, id: Id<Toggle>, tag: u32) needs { Toolkit } { ui.hear(id, c"clicked", Own.fired().raw(), tag) }
+/// Escape in a search entry.
+pub fn Ui.on_give_up(mut ui: Ui, id: Id<SearchEntry>, tag: u32) needs { Toolkit } { ui.hear(id, c"stop-search", Own.fired().raw(), tag) }
+/// The revealer has come up or gone down all the way.
+pub fn Ui.on_revealed(mut ui: Ui, id: Id<Revealer>, tag: u32) needs { Toolkit } { ui.hear(id, c"notify::child-revealed", Own.fired_3().raw(), tag) }
 /// The text changed, after a pause in typing.
 pub fn Ui.on_search(mut ui: Ui, id: Id<SearchEntry>, tag: u32) needs { Toolkit } { ui.hear(id, c"search-changed", Own.fired().raw(), tag) }
 pub fn Ui.on_enter(mut ui: Ui, id: Id<SearchEntry>, tag: u32) needs { Toolkit } { ui.hear(id, c"activate", Own.fired().raw(), tag) }
@@ -146,7 +208,7 @@ fn Ui.control<T, U>(mut ui: Ui, id: Id<T>, controller: Obj) -> Id<U> needs { Too
     C.gtk_widget_add_controller(ui.of(id), C.g_object_ref(controller))
     ui.adopt<U>(scope, controller)
 }
-@derive(Copy) priv struct Controller {}
+@derive(Copy) struct Controller {}
 
 /// Take the keys of `rules` before the widget sees them (`early`), or after it
 /// had no use for them.
@@ -159,6 +221,8 @@ pub fn Ui.on_key<T: Widget>(mut ui: Ui, id: Id<T>, rules: [KeyRule], early: bool
 /// A file dropped on the widget.
 pub fn Ui.on_drop<T: Widget>(mut ui: Ui, id: Id<T>, tag: u32) needs { Toolkit } {
     let c: Id<Controller> = ui.control(id, C.gtk_drop_target_new(C.g_file_get_type(), DRAG_ACTION_COPY))
+    // Before the web view, which takes a drop over itself and does nothing.
+    C.gtk_event_controller_set_propagation_phase(ui.of(c), PROPAGATION_PHASE_CAPTURE)
     ui.hear(c, c"drop", Own.drop().raw(), tag)
 }
 pub fn Ui.on_drag<T: Widget>(mut ui: Ui, id: Id<T>, tag: u32) needs { Toolkit } {
@@ -200,6 +264,7 @@ pub fn Ui.sheet(mut ui: Ui, s: Scope, parent: Id<Window>, title: str) -> Id<Wind
 pub fn Ui.title(ui: Ui, id: Id<Window>, title: str) needs { Toolkit } {
     provide { std.mem.Arena } { C.gtk_window_set_title(ui.of(id), .Some(cstr(title))) }
 }
+pub fn Ui.is_active(ui: Ui, id: Id<Window>) -> bool needs { Toolkit } { C.gtk_window_is_active(ui.of(id)) != 0 }
 pub fn Ui.present(ui: Ui, id: Id<Window>) needs { Toolkit } { C.gtk_window_present(ui.of(id)) }
 /// Ask the window to close, as its close button does.
 pub fn Ui.ask_close(ui: Ui, id: Id<Window>) needs { Toolkit } { C.gtk_window_close(ui.of(id)) }
@@ -245,6 +310,11 @@ pub fn Ui.row(mut ui: Ui, s: Scope, gap: i32) -> Id<Box> needs { Toolkit } { ui.
 pub fn Ui.column(mut ui: Ui, s: Scope, gap: i32) -> Id<Box> needs { Toolkit } { ui.keep(s, C.gtk_box_new(ORIENTATION_VERTICAL, gap)) }
 pub fn Ui.append<T: Widget>(ui: Ui, id: Id<Box>, child: Id<T>) needs { Toolkit } { C.gtk_box_append(ui.of(id), ui.of(child)) }
 
+/// Take everything out of the box.
+pub fn Ui.empty(ui: Ui, id: Id<Box>) needs { Toolkit } {
+    for c in children_of(ui.of(id)) { C.gtk_box_remove(ui.of(id), c) }
+}
+
 pub fn Ui.header_bar(mut ui: Ui, s: Scope) -> Id<HeaderBar> needs { Toolkit } { ui.keep(s, C.gtk_header_bar_new()) }
 pub fn Ui.pack_start<T: Widget>(ui: Ui, id: Id<HeaderBar>, child: Id<T>) needs { Toolkit } { C.gtk_header_bar_pack_start(ui.of(id), ui.of(child)) }
 pub fn Ui.pack_end<T: Widget>(ui: Ui, id: Id<HeaderBar>, child: Id<T>) needs { Toolkit } { C.gtk_header_bar_pack_end(ui.of(id), ui.of(child)) }
@@ -257,6 +327,33 @@ pub fn Ui.scroll<T: Widget>(mut ui: Ui, s: Scope, child: Id<T>) -> Id<Scroll> ne
     C.gtk_scrolled_window_set_child(o, .Some(ui.of(child)))
     ui.keep(s, o)
 }
+/// Scrolls across, and is as high as `child`.
+pub fn Ui.scroll_across<T: Widget>(mut ui: Ui, s: Scope, child: Id<T>) -> Id<Scroll> needs { Toolkit } {
+    let o = C.gtk_scrolled_window_new()
+    C.gtk_scrolled_window_set_policy(o, POLICY_TYPE_AUTOMATIC, POLICY_TYPE_NEVER)
+    C.gtk_scrolled_window_set_propagate_natural_height(o, 1)
+    C.gtk_scrolled_window_set_child(o, .Some(ui.of(child)))
+    ui.keep(s, o)
+}
+/// Rows of things side by side, at most `most` of them, as many as there is
+/// room for. `even` makes all as wide as the widest.
+pub fn Ui.flow(mut ui: Ui, s: Scope, most: u32, gap: u32, even: bool) -> Id<Flow> needs { Toolkit } {
+    let o = C.gtk_flow_box_new()
+    C.gtk_flow_box_set_selection_mode(o, SELECTION_MODE_NONE)
+    C.gtk_flow_box_set_homogeneous(o, flag(even))
+    C.gtk_flow_box_set_min_children_per_line(o, 1)
+    C.gtk_flow_box_set_max_children_per_line(o, most)
+    C.gtk_flow_box_set_column_spacing(o, gap)
+    C.gtk_flow_box_set_row_spacing(o, gap)
+    ui.keep(s, o)
+}
+/// Put `child` in the flow so that Tab lands on it, not first on its cell.
+pub fn Ui.flow_in<T: Widget>(ui: Ui, id: Id<Flow>, child: Id<T>) needs { Toolkit } {
+    let cell = C.gtk_flow_box_child_new()
+    C.gtk_flow_box_child_set_child(cell, .Some(ui.of(child)))
+    C.gtk_widget_set_focusable(cell, 0)
+    C.gtk_flow_box_append(ui.of(id), cell)
+}
 pub fn Ui.overlay<T: Widget>(mut ui: Ui, s: Scope, child: Id<T>) -> Id<Overlay> needs { Toolkit } {
     let o = C.gtk_overlay_new()
     C.gtk_overlay_set_child(o, .Some(ui.of(child)))
@@ -267,6 +364,11 @@ pub fn Ui.stack(mut ui: Ui, s: Scope) -> Id<Stack> needs { Toolkit } {
     let o = C.gtk_stack_new()
     C.gtk_stack_set_transition_type(o, STACK_TRANSITION_TYPE_NONE)
     ui.keep(s, o)
+}
+/// Pages come in from the side, in `ms`.
+pub fn Ui.slides(ui: Ui, id: Id<Stack>, ms: u32) needs { Toolkit } {
+    C.gtk_stack_set_transition_type(ui.of(id), STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT)
+    C.gtk_stack_set_transition_duration(ui.of(id), ms)
 }
 pub fn Ui.add_page<T: Widget>(ui: Ui, id: Id<Stack>, child: Id<T>, name: str) needs { Toolkit } {
     provide { std.mem.Arena } { let _ = C.gtk_stack_add_named(ui.of(id), ui.of(child), .Some(cstr(name))) }
@@ -284,6 +386,10 @@ pub fn Ui.revealer<T: Widget>(mut ui: Ui, s: Scope, child: Id<T>, ms: u32) -> Id
     ui.keep(s, o)
 }
 pub fn Ui.reveal(ui: Ui, id: Id<Revealer>, shown: bool) needs { Toolkit } { C.gtk_revealer_set_reveal_child(ui.of(id), flag(shown)) }
+/// Whether the revealer is down, and stays there.
+pub fn Ui.is_down(ui: Ui, id: Id<Revealer>) -> bool needs { Toolkit } {
+    C.gtk_revealer_get_child_revealed(ui.of(id)) == 0 && C.gtk_revealer_get_reveal_child(ui.of(id)) == 0
+}
 pub fn Ui.grid(mut ui: Ui, s: Scope, across: u32, down: u32) -> Id<Grid> needs { Toolkit } {
     let o = C.gtk_grid_new()
     C.gtk_grid_set_column_spacing(o, across)
@@ -311,10 +417,22 @@ pub fn Ui.set_text_place(ui: Ui, id: Id<Label>, x: f32, cut: Cut) needs { Toolki
         .No => 0, .Start => ELLIPSIZE_MODE_START, .Middle => ELLIPSIZE_MODE_MIDDLE, .End => ELLIPSIZE_MODE_END,
     })
 }
-pub fn Ui.wrap(ui: Ui, id: Id<Label>, most: i32) needs { Toolkit } {
+/// Go on to the next line when the words are too long.
+pub fn Ui.wrap(ui: Ui, id: Id<Label>) needs { Toolkit } { C.gtk_label_set_wrap(ui.of(id), 1) }
+/// Ask for no more room than `chars` letters take.
+pub fn Ui.most_chars(ui: Ui, id: Id<Label>, chars: i32) needs { Toolkit } { C.gtk_label_set_max_width_chars(ui.of(id), chars) }
+/// Take up to `n` lines, cutting words that are longer than one.
+pub fn Ui.lines(ui: Ui, id: Id<Label>, n: i32) needs { Toolkit } {
     C.gtk_label_set_wrap(ui.of(id), 1)
-    C.gtk_label_set_max_width_chars(ui.of(id), most)
+    C.gtk_label_set_wrap_mode(ui.of(id), WRAP_MODE_WORD_CHAR)
+    C.gtk_label_set_lines(ui.of(id), n)
 }
+pub fn Ui.center_text(ui: Ui, id: Id<Label>) needs { Toolkit } { C.gtk_label_set_justify(ui.of(id), JUSTIFICATION_CENTER) }
+/// A label whose `_x` makes Alt+X press `button`.
+pub fn Ui.key_label(mut ui: Ui, s: Scope, text: str) -> Id<Label> needs { Toolkit } {
+    provide { std.mem.Arena } { ui.keep(s, C.gtk_label_new_with_mnemonic(.Some(cstr(text)))) }
+}
+pub fn Ui.key_presses(ui: Ui, id: Id<Label>, button: Id<Button>) needs { Toolkit } { C.gtk_label_set_mnemonic_widget(ui.of(id), .Some(ui.of(button))) }
 pub fn Ui.label_width(ui: Ui, id: Id<Label>, chars: i32) needs { Toolkit } { C.gtk_label_set_width_chars(ui.of(id), chars) }
 
 /// A button with an icon, and words that say what it does.
@@ -329,6 +447,43 @@ pub fn Ui.icon_button(mut ui: Ui, s: Scope, icon: str, says: str) -> Id<Button> 
 pub fn Ui.button(mut ui: Ui, s: Scope, words: str) -> Id<Button> needs { Toolkit } {
     provide { std.mem.Arena } { ui.keep(s, C.gtk_button_new_with_label(cstr(words))) }
 }
+/// A button that is whatever `face` is.
+pub fn Ui.button_of<T: Widget>(mut ui: Ui, s: Scope, face: Id<T>) -> Id<Button> needs { Toolkit } {
+    let o = C.gtk_button_new()
+    C.gtk_button_set_child(o, .Some(ui.of(face)))
+    ui.keep(s, o)
+}
+pub fn Ui.image(mut ui: Ui, s: Scope, icon: str) -> Id<Image> needs { Toolkit } {
+    provide { std.mem.Arena } { ui.keep(s, C.gtk_image_new_from_icon_name(.Some(cstr(icon)))) }
+}
+/// What comes up over the window when a `menu` button is pressed.
+pub fn Ui.popover(mut ui: Ui, s: Scope, arrow: bool) -> Id<Popover> needs { Toolkit } {
+    let o = C.gtk_popover_new()
+    C.gtk_popover_set_has_arrow(o, flag(arrow))
+    ui.keep(s, o)
+}
+pub fn Ui.fill_popover<T: Widget>(ui: Ui, id: Id<Popover>, child: Id<T>) needs { Toolkit } { C.gtk_popover_set_child(ui.of(id), .Some(ui.of(child))) }
+pub fn Ui.pop_down(ui: Ui, id: Id<Popover>) needs { Toolkit } { C.gtk_popover_popdown(ui.of(id)) }
+/// A button that opens `over`, with words on it.
+pub fn Ui.menu(mut ui: Ui, s: Scope, words: str, says: str, over: Id<Popover>) -> Id<Menu> needs { Toolkit } {
+    let o = C.gtk_menu_button_new()
+    if !words.is_empty() { provide { std.mem.Arena } { C.gtk_menu_button_set_label(o, cstr(words)) } }
+    C.gtk_menu_button_set_popover(o, .Some(ui.of(over)))
+    let id: Id<Menu> = ui.keep(s, o)
+    ui.tooltip(id, says)
+    id
+}
+/// Put `face` on the button in place of words.
+pub fn Ui.face_menu<T: Widget>(ui: Ui, id: Id<Menu>, face: Id<T>) needs { Toolkit } { C.gtk_menu_button_set_child(ui.of(id), .Some(ui.of(face))) }
+pub fn Ui.word_toggle(mut ui: Ui, s: Scope, words: str, says: str) -> Id<Toggle> needs { Toolkit } {
+    provide { std.mem.Arena } {
+        let id: Id<Toggle> = ui.keep(s, C.gtk_toggle_button_new_with_label(cstr(words)))
+        ui.tooltip(id, says)
+        id
+    }
+}
+/// Only one of `id` and those tied to `other` is on.
+pub fn Ui.tie(ui: Ui, id: Id<Toggle>, other: Id<Toggle>) needs { Toolkit } { C.gtk_toggle_button_set_group(ui.of(id), .Some(ui.of(other))) }
 pub fn Ui.icon_toggle(mut ui: Ui, s: Scope, icon: str, says: str) -> Id<Toggle> needs { Toolkit } {
     provide { std.mem.Arena } {
         let o = C.gtk_toggle_button_new()
@@ -423,18 +578,38 @@ pub fn desktop_is_dark(_ui: Ui) -> bool needs { Toolkit } {
 
 const LESS_MOTION: std.ffi.CStr = c"gtk-interface-reduced-motion"
 const ANIMATE: std.ffi.CStr = c"gtk-enable-animations"
-priv fn setting(name: std.ffi.CStr, kind: u64) -> Option<Value> needs { Toolkit } {
-    let .Some(s) = C.gtk_settings_get_default() else { return .None }
-    let v = Value {}
-    let _ = C.g_value_init(mut v, kind)
-    C.g_object_get_property(s, name, mut v)
-    .Some(v)
+/// `gtk-interface-reduced-motion` came with GTK 4.22. Its 1 is "reduce".
+priv fn has_wish() -> bool needs { Toolkit } { C.gtk_get_minor_version() >= 22 }
+/// Follow the desktop's wish for less motion. GTK keeps it in a setting of its
+/// own and leaves its animations on; turning those off stops the style
+/// sheet's as well as the program's.
+pub fn Ui.follow_motion(mut ui: Ui, s: Scope) needs { Toolkit } {
+    let .Some(settings) = C.gtk_settings_get_default() else { return }
+    if !has_wish() { return }
+    obey_wish()
+    let id: Id<Settings> = ui.adopt(s, C.g_object_ref(settings))
+    ui.hear(id, c"notify::gtk-interface-reduced-motion", Own.wish().raw(), 0)
 }
-/// Whether the desktop wants things to move. Newer GTK (4.22) keeps a wish
-/// for less motion in a setting of its own, as a number; 1 is "reduce".
-pub fn animated(_ui: Ui) -> bool needs { Toolkit } {
-    if C.gtk_get_minor_version() >= 22 {
-        if setting(LESS_MOTION, TYPE_INT) is .Some(v) { if C.g_value_get_int(v) == 1 { return false } }
+@derive(Copy) priv struct Settings {}
+fn obey_wish() needs { Toolkit } {
+    let .Some(s) = C.gtk_settings_get_default() else { return }
+    let v = Value {}
+    let _ = C.g_value_init(mut v, TYPE_INT)
+    C.g_object_get_property(s, LESS_MOTION, mut v)
+    if C.g_value_get_int(v) != 1 {
+        C.gtk_settings_reset_property(s, ANIMATE)
+        return
     }
-    match setting(ANIMATE, TYPE_BOOLEAN) { .Some(v) => C.g_value_get_boolean(v) != 0, .None => true }
+    let off = Value {}
+    let _ = C.g_value_init(mut off, TYPE_BOOLEAN)
+    C.g_value_set_boolean(mut off, 0)
+    C.g_object_set_property(s, ANIMATE, off)
+}
+/// Whether things are to move.
+pub fn animated(_ui: Ui) -> bool needs { Toolkit } {
+    let .Some(s) = C.gtk_settings_get_default() else { return true }
+    let v = Value {}
+    let _ = C.g_value_init(mut v, TYPE_BOOLEAN)
+    C.g_object_get_property(s, ANIMATE, mut v)
+    C.g_value_get_boolean(v) != 0
 }

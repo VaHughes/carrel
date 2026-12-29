@@ -187,16 +187,10 @@ pub fn Library.matching(l: Library, query: str, cap: u64) -> Vec<u64> {
     let hits: Vec<Hit> = []
     for i in 0..l.docs.len() {
         let sum: i64 = 0
-        let all = true
-        for w in words {
-            match carrel_state.fuzzy.score(l.docs[i].rel, w) {
-                .Some(s) => { sum = std.num.min(std.num.max(sum + s.to_i64(), -2147483648), 2147483647) }
-                .None => {
-                    all = false
-                    break
-                }
-            }
-        }
+        let all = for w in words {
+            let .Some(s) = carrel_state.fuzzy.score(l.docs[i].rel, w) else { break false }
+            sum = std.num.min(std.num.max(sum + s.to_i64(), -2147483648), 2147483647)
+        } else { true }
         if all { hits.push(Hit { score: sum.to_i32(), doc: i, chars: chars_in(l.docs[i].rel) }) }
     }
     hits.sort_by({ a, b =>

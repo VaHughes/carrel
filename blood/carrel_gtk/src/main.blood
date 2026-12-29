@@ -1,20 +1,11 @@
-/// Carrel's desktop reader in Blood: a proof of its riskiest parts.
+/// Carrel's desktop reader in Blood.
 ///
-///     carrel_gtk [FILE...]
+///     carrel_gtk [FILE_OR_FOLDER...]
 ///
-/// Fonts and icons are looked for in `$CARREL_GTK_DATA`, or in
-/// `share/carrel-gtk` beside the program's `bin`.
+/// Each file opens in a window of its own; without one there is the home page.
 namespace carrel_gtk
 
 priv const APP_ID: str = "org.carrel.Reader"
-
-/// Where the fonts and icons are.
-priv fn data_dir() -> Option<Vec<u8>> needs { carrel_state.Disk, std.sys.Env } {
-    if std.sys.Env.var_bytes("CARREL_GTK_DATA") is .Some(d) { return .Some(d.view_of().to_vec()) }
-    let exe = (try carrel_state.read_link("/proc/self/exe")).ok()?
-    let up = carrel_state.path.parent(carrel_state.path.parent(exe)?)?
-    .Some(carrel_state.path.join(up, "share/carrel-gtk"))
-}
 
 pub fn main() -> u8
     needs { std.sys.Env, std.sys.Stdio } {
@@ -22,15 +13,19 @@ pub fn main() -> u8
 }
 
 priv fn run() -> u8 needs { Desktop, std.sys.Env } {
-    let data = data_dir()
+    // The fonts and icons, unpacked; without a place for them, installed fonts
+    // stand in. A font added after GTK's first text is laid out is not found.
+    let data: Option<Vec<u8>> = .None
+    if carrel_state.scan.cache_dir() is .Some(cache) {
+        match try unpack(cache) {
+            .Ok(dir) => { data = .Some(dir) }
+            .Err(e) => std.sys.Stdio.eprintln("carrel-gtk: could not unpack the fonts and icons: ${e.text}"),
+        }
+    }
     let faces = ""
     if data is .Some(d) {
-        // Before GTK starts: a font added after the first text is laid out is
-        // not found.
-        let fonts = carrel_state.path.join(d, "fonts")
-        let all = true
-        for f in FONT_FILES { if !gtk.add_font(carrel_state.path.join(fonts, f)) { all = false } }
-        if all { faces = font_faces(fonts) }
+        for (name, _) in FONTS { if !gtk.add_font(carrel_state.path.join(d, name)) { std.sys.Stdio.eprintln("carrel-gtk: could not load the font $name") } }
+        faces = font_faces(d)
     }
     let ui = match try gtk.open(APP_ID, "carrel-gtk") {
         .Ok(ui) => move ui,
@@ -43,20 +38,22 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
     let config = carrel_state.config.config_dir()
     let lamp: Option<str> = match config { .Some(d) => carrel_state.config.load_gtk_in(d, "lamp"), .None => .None }
     let zoom: Option<str> = match config { .Some(d) => carrel_state.config.load_gtk_in(d, "zoom"), .None => .None }
-    let size = std.num.parse_u64(zoom ?? "100") ?? 100
+    let size = std.num.parse_i64(zoom ?? "100") ?? 100
     let all = ui.scope()
+    ui.follow_motion(all)
     let style = ui.style(all)
-    let lit = match lamp { .Some(v) => v == "on", .None => gtk.desktop_is_dark(ui) }
+    let lit = match lamp { .Some("on") => true, .Some("off") => false, _ => gtk.desktop_is_dark(ui) }
     let a = App {
         ui: move ui,
         crew: Crew.new(),
         style,
         lit,
-        zoom: if size < 60 || size > 250 { 100 } else { size.to_i32() },
+        zoom: (if size < 60 { 60 } else if size > 250 { 250 } else { size }).to_i32(),
         faces,
         home: match std.sys.Env.var_bytes("HOME") { .Some(h) => Option<Vec<u8>>.Some(h.view_of().to_vec()), .None => Option<Vec<u8>>.None },
         config,
         state: carrel_state.state.state_dir(),
+        git: carrel_state.ignore.Git.from_env(),
         debug: std.sys.Env.var("CARREL_GTK_DEBUG").is_some(),
         all,
         writer: Writer {},
@@ -67,11 +64,16 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
 
     let readers: Vec<Reader> = []
     let args = std.os.args_bytes()
-    if args.is_empty() { readers.push(Reader.new(mut a)) }
-    let here = carrel_state.canonicalize(".") ?? []
-    for file in args {
-        let r = Reader.new(mut a)
-        r.open(mut a, carrel_state.path.join(here, file.view_of()), .Choose)
+    if args.is_empty() { readers.push(Reader.new(mut a, true)) }
+    for arg in args {
+        let r = Reader.new(mut a, false)
+        match gtk.named_file(arg.view_of()) {
+            .Some(path) => if carrel_state.is_dir(path) {
+                r.enter(mut a, .Some(path))
+                r.go_home(mut a)
+            } else { r.open(mut a, path, .Choose) },
+            .None => r.note(mut a, "Carrel reads files on this computer only."),
+        }
         readers.push(r)
     }
     loop {

@@ -1,0 +1,228 @@
+/// Things printed on the window: the button with a plate behind it, the lamp,
+/// the ribbon that shows how far a document was read, and the spines on the
+/// shelf.
+namespace carrel_gtk
+
+/// A button whose face lifts off its plate. The face moves, not the button: a
+/// button that slid from under the pointer would flicker at its edge.
+pub fn print_button<T: gtk.Widget>(mut ui: gtk.Ui, s: gtk.Scope, face: gtk.Id<T>, class: str) -> gtk.Id<gtk.Button> needs { gtk.Toolkit } {
+    ui.add_class(face, "face")
+    let b = ui.button_of(s, face)
+    ui.add_class(b, "print")
+    if !class.is_empty() { ui.add_class(b, class) }
+    b
+}
+
+/// A printed button with words on it, and an icon before them. A `_` makes the
+/// letter after it the button's own with Alt.
+pub fn word_button(mut ui: gtk.Ui, s: gtk.Scope, icon: str, text: str, class: str) -> gtk.Id<gtk.Button> needs { gtk.Toolkit } {
+    let label = ui.key_label(s, text)
+    let b = worded(mut ui, s, icon, label, class)
+    ui.key_presses(label, b)
+    b
+}
+/// One with a name on it, which is as it is and may be long.
+pub fn name_button(mut ui: gtk.Ui, s: gtk.Scope, icon: str, name: str, class: str) -> gtk.Id<gtk.Button> needs { gtk.Toolkit } {
+    let label = ui.label(s, name)
+    ui.set_text_place(label, 0.5, .Middle)
+    ui.most_chars(label, 24)
+    let b = worded(mut ui, s, icon, label, class)
+    ui.key_presses(label, b)
+    b
+}
+priv fn worded(mut ui: gtk.Ui, s: gtk.Scope, icon: str, label: gtk.Id<gtk.Label>, class: str) -> gtk.Id<gtk.Button> needs { gtk.Toolkit } {
+    let face = ui.row(s, 8)
+    ui.place(face, .Center, .Fill)
+    if !icon.is_empty() {
+        let i = ui.image(s, icon)
+        ui.append(face, i)
+    }
+    ui.append(face, label)
+    print_button(mut ui, s, face, class)
+}
+
+/// Say what pressing a lamp does. The drawing is a lamp, the words are not: a
+/// lamp that is on makes the window dark, which nobody should have to work out.
+pub fn name_lamp(ui: gtk.Ui, b: gtk.Id<gtk.Button>, lit: bool) needs { gtk.Toolkit } {
+    let says = if lit { "Switch to the light look" } else { "Switch to the dark look" }
+    ui.tooltip(b, "$says (Ctrl+L)")
+    ui.name(b, says)
+}
+
+pub const LAMP_WIDE: i32 = 220
+pub const LAMP_HIGH: i32 = 190
+/// Where the bulb is, in the lamp's own coordinates.
+pub const BULB: (f64, f64) = (72.0, 92.0)
+
+priv fn go(mut out: Vec<gtk.Stroke>, x: f64, y: f64) { out.push(.Move { x: gtk.px(x), y: gtk.px(y) }) }
+priv fn to(mut out: Vec<gtk.Stroke>, x: f64, y: f64) { out.push(.Line { x: gtk.px(x), y: gtk.px(y) }) }
+priv fn bend(mut out: Vec<gtk.Stroke>, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) {
+    out.push(.Curve { x1: gtk.px(x1), y1: gtk.px(y1), x2: gtk.px(x2), y2: gtk.px(y2), x: gtk.px(x), y: gtk.px(y) })
+}
+priv fn shift(mut out: Vec<gtk.Stroke>, x: f64, y: f64) { out.push(.Shift { x: gtk.px(x), y: gtk.px(y) }) }
+/// Fill what is drawn with one ink and outline it with another.
+priv fn print_in(mut out: Vec<gtk.Stroke>, fill: gtk.Rgba, line: gtk.Rgba) {
+    out.push(.Ink(fill))
+    out.push(.Fill)
+    out.push(.Ink(line))
+    out.push(.Draw { width: 3.5 })
+}
+priv fn ellipse(mut out: Vec<gtk.Stroke>, x: f64, y: f64) {
+    out.push(.Begin)
+    out.push(.Push)
+    shift(mut out, x, y)
+    out.push(.Scale { x: 1.0, y: 0.27 })
+    out.push(.Arc { x: gtk.px(0.0), y: gtk.px(0.0), radius: 44.0, from_: 0.0, to: 2.0 * std.f64.PI })
+    out.push(.Pop)
+}
+priv fn shade(mut out: Vec<gtk.Stroke>) {
+    out.push(.Begin)
+    go(mut out, -17.0, -6.0)
+    to(mut out, 17.0, -6.0)
+    bend(mut out, 30.0, 6.0, 46.0, 28.0, 50.0, 46.0)
+    bend(mut out, 28.0, 54.0, -28.0, 54.0, -50.0, 46.0)
+    bend(mut out, -46.0, 28.0, -30.0, 6.0, -17.0, -6.0)
+    out.push(.Close)
+}
+
+/// The desk lamp, `LAMP_WIDE` by `LAMP_HIGH`. `glow` is 0 when it is off, 1
+/// when it is on, and past 1 while the light settles.
+pub fn lamp(glow: f64, swing: f64, lit: bool) -> Vec<gtk.Stroke> {
+    let line = ink("line", lit)
+    let green = ink("green", lit)
+    let ochre = ink("ochre", lit)
+    let sun = ink("sun", lit)
+    let deep = ink("deep", lit)
+    let cream = ink("cream", lit)
+    let pi: f64 = std.f64.PI
+    let out: Vec<gtk.Stroke> = []
+
+    // The base, off its plate like everything else.
+    ellipse(mut out, 171.0, 176.0)
+    out.push(.Ink(ochre))
+    out.push(.Fill)
+    ellipse(mut out, 166.0, 172.0)
+    print_in(mut out, deep, line)
+
+    // The arm, outlined by drawing it twice.
+    for (width, color) in [(14.0f64, line), (7.5, ochre)] {
+        out.push(.Begin)
+        go(mut out, 166.0, 168.0)
+        to(mut out, 184.0, 92.0)
+        bend(mut out, 189.0, 68.0, 160.0, 48.0, 126.0, 42.0)
+        out.push(.Ink(color))
+        out.push(.Draw { width })
+    }
+
+    // The head hangs from the end of the arm, tipped toward the desk.
+    out.push(.Push)
+    shift(mut out, 118.0, 36.0)
+    out.push(.Turn { by: 0.62 + swing })
+
+    if glow > 0.02 {
+        // Rays first, so the shade covers where they start.
+        out.push(.Push)
+        shift(mut out, 0.0, 52.0)
+        out.push(.Scale { x: glow, y: glow })
+        out.push(.Begin)
+        for i in 0..23 {
+            let a = pi * (0.03 + 0.94 * i.to_f64() / 22.0)
+            let r: f64 = if i % 2 == 0 { 45.0 } else { 34.0 }
+            let x = std.f64.cos(a) * r * 1.12
+            let y = std.f64.sin(a) * r
+            if i == 0 { go(mut out, x, y) } else { to(mut out, x, y) }
+        }
+        out.push(.Close)
+        out.push(.Ink(sun))
+        out.push(.Fill)
+        out.push(.Begin)
+        for i in 0..9 {
+            let a = pi * (0.10 + 0.80 * i.to_f64() / 8.0)
+            let far: f64 = if i % 2 == 0 { 63.0 } else { 58.0 }
+            let c = std.f64.cos(a)
+            let s = std.f64.sin(a)
+            go(mut out, c * 51.0 * 1.12, s * 51.0)
+            to(mut out, c * far * 1.12, s * far)
+        }
+        out.push(.Ink(if lit { cream } else { line }))
+        out.push(.Draw { width: 3.4 })
+        out.push(.Pop)
+    }
+
+    // The bulb.
+    out.push(.Begin)
+    out.push(.Arc { x: gtk.px(0.0), y: gtk.px(50.0), radius: 17.0, from_: 0.0, to: 2.0 * pi })
+    out.push(.Ink(cream))
+    out.push(.Fill)
+    let warm = if glow < 0.0 { 0.0 } else if glow > 1.0 { 1.0 } else { glow }
+    print_in(mut out, gtk.Rgba { red: sun.red, green: sun.green, blue: sun.blue, alpha: warm.to_f32() }, line)
+
+    // The shade.
+    out.push(.Push)
+    shift(mut out, 4.0, -3.0)
+    shade(mut out)
+    out.push(.Ink(deep))
+    out.push(.Fill)
+    out.push(.Pop)
+    shade(mut out)
+    print_in(mut out, green, line)
+    // A strip of light on the glass.
+    out.push(.Begin)
+    go(mut out, -31.0, 34.0)
+    bend(mut out, -27.0, 22.0, -20.0, 11.0, -13.0, 4.0)
+    out.push(.Ink(cream))
+    out.push(.Draw { width: 3.0 })
+    // The cap.
+    out.push(.Begin)
+    out.push(.Box { x: gtk.px(-12.0), y: gtk.px(-22.0), w: gtk.px(24.0), h: gtk.px(16.0) })
+    print_in(mut out, green, line)
+    out.push(.Pop)
+    out
+}
+
+/// A bookmark ribbon hanging from the top edge of a page: the further the
+/// document was read, the longer it is. `wide` is how wide it is, `at` how far.
+pub fn ribbon(wide: i32, at: f64, lit: bool) -> Vec<gtk.Stroke> {
+    let at = if at < 0.0 { 0.0 } else if at > 1.0 { 1.0 } else { at }
+    let w = wide.to_f64()
+    // Something shows from the first line, or a ribbon that has barely begun
+    // looks like a flaw in the paper.
+    let foot = w * 1.1 * (1.0 - at)
+    let end = gtk.Len { px: foot, h: at }
+    [
+        .Begin,
+        .Move { x: gtk.px(0.5), y: gtk.px(-4.0) },
+        .Line { x: gtk.px(w - 0.5), y: gtk.px(-4.0) },
+        .Line { x: gtk.px(w - 0.5), y: end },
+        .Line { x: gtk.px(w / 2.0), y: gtk.Len { px: foot - w * 0.42, h: at } },
+        .Line { x: gtk.px(0.5), y: end },
+        .Close,
+        .Ink(ink(if at >= 0.98 { "green" } else { "tomato" }, lit)),
+        .Fill,
+        .Ink(ink("line", lit)),
+        .Rule { width: 1.8 },
+    ]
+}
+pub fn ribbon_area(mut ui: gtk.Ui, s: gtk.Scope, wide: i32, permille: u16, lit: bool) -> gtk.Id<gtk.Canvas> needs { gtk.Toolkit } {
+    let area = ui.canvas(s, wide, 0)
+    ui.grow(area, .Down)
+    ui.untouchable(area)
+    ui.paint(area, ribbon(wide, permille.to_f64() / 1000.0, lit))
+    area
+}
+
+/// A book's spine with its title running up it. The colors come from the style
+/// sheet; this draws the bands and the title in the text color.
+pub fn spine(title: str) -> Vec<gtk.Stroke> {
+    let whole = gtk.Len { w: 1.0 }
+    let out: Vec<gtk.Stroke> = [.Begin, .OwnInk]
+    for y in [gtk.px(9.0), gtk.px(13.0), gtk.Len { px: -13.0, h: 1.0 }] { out.push(.Box { x: gtk.px(0.0), y, w: whole, h: gtk.px(2.0) }) }
+    out.push(.Fill)
+    out.push(.Shift { x: gtk.Len { w: 0.5 }, y: gtk.Len { px: -22.0, h: 1.0 } })
+    out.push(.Turn { by: -std.f64.PI / 2.0 })
+    out.push(.Words { text: title.clone(), font: "Figtree", size: 13.0, most: gtk.Len { px: -44.0, h: 1.0 } })
+    out
+}
+
+/// How far each folder of the tree indents what is in it.
+pub const STEP: i32 = 18

@@ -19,21 +19,17 @@ import sys
 import time
 
 HERE = Path(__file__).resolve()
-RUST = HERE.parents[3] / "frontends" / "carrel-gtk"
-
 
 sys.path.insert(0, str(HERE.parents[2] / "gtk" / "tools"))
 sys.dont_write_bytecode = True
 import headless  # noqa: E402
 
 FOLDER = Path(sys.argv[2]).resolve()
-if headless.MARK not in os.environ:
-    shutil.copytree(RUST / "icons", FOLDER / "assets/icons/hicolor/scalable/actions", dirs_exist_ok=True)
-    shutil.copytree(RUST / "fonts", FOLDER / "assets/fonts", dirs_exist_ok=True)
-headless.enter(FOLDER, 900, CARREL_GTK_DATA=str(FOLDER / "assets"), CARREL_GTK_DEBUG="1")
+headless.enter(FOLDER, 900, CARREL_GTK_DEBUG="1")
 
-from Xlib import X, XK, display, error  # noqa: E402
+from Xlib import X, XK, Xatom, display, error  # noqa: E402
 from Xlib.ext import xtest  # noqa: E402
+from Xlib.protocol import event  # noqa: E402
 
 BINARY = Path(sys.argv[1]).resolve()
 SHOTS = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
@@ -84,7 +80,7 @@ class Screen:
 
     def word(self, text):
         for letter in text:
-            self.keys({" ": "space", "/": "slash", ".": "period"}.get(letter, letter))
+            self.keys({" ": "space", "/": "slash", ".": "period", "-": "minus"}.get(letter, letter))
 
     def move(self, x, y):
         xtest.fake_input(self.x, X.MotionNotify, x=x, y=y)
@@ -104,6 +100,43 @@ class Screen:
         for step in range(1, 9):
             self.move(x + (to - x) * step // 8, y)
         xtest.fake_input(self.x, X.ButtonRelease, 1)
+        self.x.sync()
+
+    def drop(self, window, uri, x=400, y=400):
+        """Drop a file on a window, as a file manager does."""
+        a = self.x.intern_atom
+        me = self.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+        chosen, kind = a("XdndSelection"), a("text/uri-list")
+        me.set_selection_owner(chosen, X.CurrentTime)
+
+        def tell(name, *data):
+            window.send_event(event.ClientMessage(window=window, client_type=a(name), data=(32, [me.id, *data])))
+            self.x.sync()
+
+        def answer(until):
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                if not self.x.pending_events():
+                    time.sleep(0.02)
+                    continue
+                e = self.x.next_event()
+                if e.type == X.SelectionRequest:
+                    if e.target == kind:
+                        e.requestor.change_property(e.property, kind, 8, f"{uri}\r\n".encode())
+                    e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor, selection=e.selection,
+                                                                 target=e.target, property=e.property if e.target == kind else 0))
+                if e.type == X.ClientMessage and e.client_type == a(until):
+                    return e.data[1]
+            raise AssertionError(f"no {until}")
+
+        copy = a("XdndActionCopy")
+        self.move(x, y)
+        tell("XdndEnter", 5 << 24, kind, 0, 0)
+        tell("XdndPosition", 0, x << 16 | y, X.CurrentTime, copy)
+        assert answer("XdndStatus")[1] & 1, "the window would not take the file"
+        tell("XdndDrop", 0, X.CurrentTime, 0, 0)
+        answer("XdndFinished")
+        me.destroy()
         self.x.sync()
 
     def clipboard(self):
@@ -147,7 +180,8 @@ class App:
     def end(self):
         code = self.p.wait(timeout=20)
         assert code == 0, f"ended with {code}"
-        wrong = headless.complaints(self.log.read_text())
+        # GDK's X11 side says this of every drop made here, in any program.
+        wrong = [w for w in headless.complaints(self.log.read_text()) if "gdk_drop_get_actions: assertion 'GDK_IS_DROP" not in w]
         assert not wrong, wrong
         # Every widget, handler and file watch was let go.
         assert self.said("ended with 0 kept") == 1, self.log.read_text()[-300:]
@@ -245,6 +279,9 @@ def reading(screen, app, folder, first):
     screen.keys("Escape")
 
     # The outline moves the page; the drawer goes, returns and is dragged.
+    # A document of one heading turned it to the folder, where it stays.
+    screen.click(150, 90)
+    time.sleep(0.4)
     before = app.said("top=")
     screen.click(60, 700)
     wait_for(lambda: app.said("top=") > before, "the outline to move the page")
@@ -306,21 +343,24 @@ def reading(screen, app, folder, first):
 
     # The file dialog: left, then used.
     screen.keys("Control_L", "o")
-    app.window("Open a document")
+    app.window("Open a Markdown file")
     time.sleep(0.8)
     shot("13-dialog")
     screen.keys("Escape")
-    wait_for(lambda: not screen.window("Open a document"), "the dialog to close")
+    wait_for(lambda: not screen.window("Open a Markdown file"), "the dialog to close")
     screen.focus(main)
     screen.keys("Control_L", "o")
-    app.window("Open a document")
+    app.window("Open a Markdown file")
     time.sleep(0.5)
-    screen.keys("Control_L", "l")
-    # The dialog completes the one name that begins so.
-    screen.word("t")
+    # Its working folder, then docs in it, then typed.md: by clicks, because the
+    # dialog completes names while they are typed.
+    screen.click(60, 137)
     time.sleep(0.8)
-    screen.keys("End")
-    screen.keys("Return")
+    screen.click(200, 191)
+    screen.click(200, 191)
+    time.sleep(0.8)
+    screen.click(200, 191)
+    screen.click(200, 191)
     app.window("typed.md — Carrel")
     time.sleep(0.8)
     shot("14-chosen")
@@ -349,6 +389,156 @@ def together(screen, app, folder):
         screen.focus(w)
         screen.keys("Control_L", "q")
         app.wait("closed at", n + 1)
+
+
+LIB = FOLDER / "library"
+CONFIG = FOLDER / "config" / "carrel" / "config"
+
+
+def library():
+    shutil.rmtree(LIB, ignore_errors=True)
+    for name in ("guides/deep", "plans", "empty"):
+        (LIB / name).mkdir(parents=True)
+    other = FOLDER / "other"
+    shutil.rmtree(other, ignore_errors=True)
+    other.mkdir()
+    (other / "else.md").write_text("# Else\n")
+    (LIB / "README.md").write_text("# The library\n\nIts front page.\n")
+    (LIB / "guides/one.md").write_text("# One\n\nA guide.\n")
+    (LIB / "guides/deep/two.md").write_text("# Two\n\nDeeper.\n")
+    (LIB / "plans/plan.md").write_text("# The plan\n\nIt begins.\n\n" + "## Step\n\n" + "More of it, a line.\n\n" * 150)
+    shutil.rmtree(FOLDER / "state", ignore_errors=True)
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(f"root = {LIB}\nplace = {LIB}\nplace = {other}\nplace = {FOLDER / 'gone'}\n")
+    return other
+
+
+def saved():
+    file = FOLDER / "state" / "carrel" / "positions"
+    return file.read_text() if file.exists() else ""
+
+
+def home(screen, app, other):
+    """The home page and the drawer, by keys and by the pointer."""
+    main = app.window("Carrel")
+    app.wait("walked in")
+    time.sleep(1)
+    shot("20-home")
+    # Its big card is where to begin; the page grows out of it, and Back goes
+    # home from a document opened there.
+    screen.click(700, 400)
+    app.window("README.md — Carrel")
+    app.wait("ready: true")
+    time.sleep(0.8)
+    screen.keys("Alt_L", "Left")
+    app.window("Carrel")
+    time.sleep(0.8)
+
+    # Find by name, open, read on, and come back to where it was left.
+    screen.keys("Control_L", "p")
+    screen.word("pla")
+    time.sleep(0.5)
+    shot("21-filter")
+    screen.keys("Return")
+    app.window("plan.md — Carrel")
+    app.wait("ready: true", 2)
+    time.sleep(0.6)
+    for _ in range(3):
+        screen.keys("Next")
+        time.sleep(0.3)
+    time.sleep(0.4)
+    screen.keys("Alt_L", "Home")
+    app.window("Carrel")
+    wait_for(lambda: "plan.md" in saved(), "the place to be written")
+    left = saved()
+    time.sleep(0.8)
+    shot("22-keep-reading")
+    screen.click(700, 420)
+    app.window("plan.md — Carrel")
+    app.wait("ready: true", 3)
+    time.sleep(0.8)
+    shot("23-resumed")
+    assert app.said("top=0 ") < app.said("top="), "it did not go back to its place"
+    screen.keys("Alt_L", "Home")
+    app.window("Carrel")
+    time.sleep(1)
+    print("place:", [w for w in left.splitlines() if "plan.md" in w][0].split("\t")[:4])
+
+    # The filter's Escape clears it; arrows and Return fold and open.
+    screen.keys("Control_L", "p")
+    screen.keys("Escape")
+    time.sleep(0.5)
+    screen.keys("Down")
+    screen.keys("Left")
+    time.sleep(0.5)
+    shot("24-folded")
+    screen.keys("Right")
+    time.sleep(0.5)
+    screen.keys("Right")
+    screen.keys("Down")
+    screen.keys("Down")
+    screen.keys("Return")
+    time.sleep(1)
+    shot("25-by-keys")
+    assert not screen.window("Carrel"), "no document was opened from the tree"
+    screen.keys("Alt_L", "Home")
+    app.window("Carrel")
+    time.sleep(0.6)
+
+    # A new file shows up by itself.
+    (LIB / "plans" / "fresh.md").write_text("# Fresh\n")
+    time.sleep(4)
+    shot("26-fresh")
+
+    # Another folder from the list of them, remembered with the terminal's.
+    screen.click(150, 136)
+    time.sleep(0.6)
+    shot("27-places")
+    screen.click(150, 185)
+    wait_for(lambda: f"root = {other}" in CONFIG.read_text(), "the folder to be remembered")
+    time.sleep(0.8)
+    shot("28-other")
+
+    # Files and folders dropped on the window.
+    screen.drop(main, (LIB / "guides" / "one.md").as_uri())
+    app.window("one.md — Carrel")
+    time.sleep(0.8)
+    screen.drop(main, (LIB / "empty").as_uri())
+    app.window("Carrel")
+    time.sleep(1)
+    shot("29-empty")
+    assert f"root = {LIB / 'empty'}" in CONFIG.read_text()
+    # A document written there takes the invitation away.
+    (LIB / "empty" / "first.md").write_text("# First\n")
+    time.sleep(4)
+    shot("30-first")
+    (LIB / "empty" / "first.md").unlink()
+
+    # The folder dialog.
+    screen.keys("Control_L", "Shift_L", "o")
+    app.window("Open a folder")
+    time.sleep(0.6)
+    screen.keys("Escape")
+    wait_for(lambda: not screen.window("Open a folder"), "the dialog to close")
+    screen.focus(main)
+
+    # Narrow, the drawer lies over the page, and a click beside puts it away.
+    main.configure(x=0, y=0, width=560, height=700)
+    screen.x.sync()
+    time.sleep(0.8)
+    shot("31-narrow")
+    screen.keys("F9")
+    time.sleep(0.6)
+    shot("32-drawer-over")
+    screen.click(500, 600)
+    time.sleep(0.6)
+    shot("33-put-away")
+    screen.keys("Control_L", "l")
+    time.sleep(1.2)
+    shot("34-lamp")
+    screen.keys("Control_L", "l")
+    time.sleep(1.2)
+    screen.keys("Control_L", "w")
 
 
 def hostile(screen, app):
@@ -404,6 +594,9 @@ def main():
                    "<img src=x onerror=alert(1)>\n\n![remote](https://example.org/a.png)\n\n![up](../../secret.png)\n\n"
                    "[js](javascript:alert(1)) <iframe src='file:///etc/passwd'></iframe>\n")
     run(screen, "hostile", [bad], lambda app: hostile(screen, app))
+    other = library()
+    run(screen, "home", [], lambda app: home(screen, app, other))
+    CONFIG.unlink()
     run(screen, "churn", [first], lambda app: churn(screen, app, folder, 100))
 
 

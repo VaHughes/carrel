@@ -28,10 +28,11 @@ pub fn Ui.pick_file(mut ui: Ui, parent: Id<Window>, title: str, folder: Option<V
     }
 }
 
-/// Let a folder (`Chosen`) be picked.
-pub fn Ui.pick_folder(mut ui: Ui, parent: Id<Window>, title: str, folder: Option<Vec<u8>>, tag: u32) needs { Toolkit } {
+/// Let a folder (`Chosen`) be picked, with a button that says `accept`.
+pub fn Ui.pick_folder(mut ui: Ui, parent: Id<Window>, title: str, accept: str, folder: Option<Vec<u8>>, tag: u32) needs { Toolkit } {
     provide { std.mem.Arena } {
         let d = file_dialog(title, folder)
+        C.gtk_file_dialog_set_accept_label(d, .Some(cstr(accept)))
         let (cancel, hook) = ui.asks(ui.scope_of(parent), tag)
         C.gtk_file_dialog_select_folder(d, .Some(ui.of(parent)), .Some(cancel), Own.folder(), hook)
         C.g_object_unref(d)
@@ -105,4 +106,15 @@ pub fn Ui.unwatch(mut ui: Ui, id: Id<Watch>) needs { Toolkit } {
     for h in ui.slots[id.at.to_u64()].handlers { C.g_signal_handler_disconnect(o, h) }
     let _ = C.g_file_monitor_cancel(o)
     ui.let_go(id)
+}
+
+/// The path of a file named on the command line, as a path or as an address;
+/// `.None` when it is not on this computer.
+pub fn named_file(arg: [u8]) -> Option<Vec<u8>> needs { Toolkit } {
+    provide { std.mem.Arena } {
+        let f = C.g_file_new_for_commandline_arg(cpath(arg))
+        let path = given_path(C.g_file_get_path(f))
+        C.g_object_unref(f)
+        path
+    }
 }

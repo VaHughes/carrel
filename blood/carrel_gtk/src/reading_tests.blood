@@ -9,16 +9,16 @@ fn opened_at(path: [u8], src: str, root: [u8]) -> Opened needs { carrel_state.Di
 }
 /// The document at `path`, read as the program reads it.
 priv fn from_disk(path: [u8], root: [u8]) -> Opened needs { carrel_state.Disk } fails { carrel_state.Fault } { opened_at(path, read(path)?, root) }
-priv fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
+fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
 
-priv bundle OnDisk = { std.sys.Fs, std.sys.Env, carrel_state.Disk }
-priv layer Real = { std.sys.SystemFs, std.sys.SystemEnv, carrel_state.RealDisk }
-priv fn in_temp(body: (Vec<u8>) -> () fails E) needs { OnDisk } fails { carrel_state.Fault, std.sys.IoError, E } {
+bundle OnDisk = { std.sys.Fs, std.sys.Env, carrel_state.Disk }
+layer Real = { std.sys.SystemFs, std.sys.SystemEnv, carrel_state.RealDisk }
+fn in_temp(body: (Vec<u8>) -> () fails E) needs { OnDisk } fails { carrel_state.Fault, std.sys.IoError, E } {
     let t = std.r#test.TempDir.with_prefix("carrel")?
     defer t.close() ?? ()
     body(carrel_state.canonicalize(t.path())?)?
 }
-priv fn put(path: [u8], text: str) needs { OnDisk } fails { carrel_state.Fault } { carrel_state.store.write_atomic(path, std.bytes.of_str(text))? }
+fn put(path: [u8], text: str) needs { OnDisk } fails { carrel_state.Fault } { carrel_state.store.write_atomic(path, std.bytes.of_str(text))? }
 
 test "the page allows no script and no remote load" {
     provide { carrel_state.RealDisk } {

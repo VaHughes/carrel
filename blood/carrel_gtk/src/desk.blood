@@ -1,0 +1,550 @@
+/// The home page: what you were reading, what you read lately, what changed,
+/// and the folder at a glance, under a desk lamp.
+namespace carrel_gtk
+
+/// Read this far, in thousandths, a document was read.
+pub const READ: u16 = 980
+
+/// Everything the home page shows.
+@derive(Eq, Show)
+pub struct View {
+    pub shelf: Shelf,
+    pub root: Option<Vec<u8>>,
+    /// The folder was walked, and there is no document in it.
+    pub empty: bool,
+    pub overview: Option<Overview>,
+    pub visits: Vec<Card>,
+    pub fresh: Vec<Leaf>,
+    /// Where to begin, for someone who has read nothing yet.
+    pub start: Option<Leaf>,
+    pub places: Vec<Vec<u8>>,
+    /// Now, in seconds since the epoch.
+    pub now: u64,
+}
+
+/// What is asked of the window from the home page.
+pub enum Ask {
+    /// Open this document; the widget is what was pressed.
+    Open { path: Vec<u8>, from: gtk.Id<gtk.Any> },
+    ChooseFolder,
+    ChooseFile,
+    /// Read in this folder instead.
+    Folder { path: Vec<u8> },
+    /// Show this folder of the library in the drawer.
+    Reveal { folder: u64 },
+    Lamp,
+}
+
+/// A ribbon on a card, to draw again when the lamp is turned.
+@derive(Copy)
+priv struct Hung { area: gtk.Id<gtk.Canvas>, wide: i32, permille: u16 }
+
+/// One section of the page. What is in it is a scope of its own, ended when
+/// the section is made again; its events' tags count `asks`.
+priv struct Part { box: gtk.Id<gtk.Box>, scope: gtk.Scope, asks: Vec<Ask> = [], ribbons: Vec<Hung> = [] }
+
+// The sections, in the order they are made.
+priv const CALL: u64 = 0
+priv const READING: u64 = 1
+priv const LATELY: u64 = 2
+priv const FRESH: u64 = 3
+priv const GLANCE: u64 = 4
+priv const FOLDERS: u64 = 5
+
+pub const T_DESK_LAMP: u32 = 80
+pub const T_DESK_GLOW: u32 = 81
+pub const T_DESK_SWING: u32 = 82
+
+pub struct Desk {
+    pub root: gtk.Id<gtk.Scroll>,
+    /// The lamp, and the button it is on.
+    pub lamp: gtk.Id<gtk.Canvas>,
+    priv switch: gtk.Id<gtk.Button>,
+    priv glow: Mover,
+    priv swing: Mover = Mover.new(0.0),
+    priv greeting: gtk.Id<gtk.Label>,
+    priv line: gtk.Id<gtk.Label>,
+    priv parts: Vec<Part>,
+    /// The big card, which a closing page returns to.
+    priv card: Option<gtk.Id<gtk.Any>> = .None,
+    priv last: Option<View> = .None,
+    priv home: Option<Vec<u8>>,
+    priv lit: bool,
+}
+
+pub fn Desk.new(mut ui: gtk.Ui, s: gtk.Scope, home: Option<Vec<u8>>, lit: bool) -> Desk needs { gtk.Toolkit } {
+    let greeting = ui.label(s, "")
+    ui.add_class(greeting, "greeting")
+    ui.set_text_place(greeting, 0.0, .No)
+    ui.wrap(greeting)
+    let line = ui.label(s, "")
+    ui.add_class(line, "standfirst")
+    ui.set_text_place(line, 0.0, .No)
+    ui.wrap(line)
+    let words = ui.column(s, 6)
+    ui.grow(words, .Across)
+    ui.place(words, .Fill, .End)
+    ui.append(words, greeting)
+    ui.append(words, line)
+    let area = ui.canvas(s, LAMP_WIDE, LAMP_HIGH)
+    let on: f64 = if lit { 1.0 } else { 0.0 }
+    ui.paint(area, lamp(on, 0.0, lit))
+    let switch = ui.button_of(s, area)
+    ui.add_class(switch, "lamp")
+    ui.place(switch, .Fill, .End)
+    name_lamp(ui, switch, lit)
+    ui.on_click(switch, T_DESK_LAMP)
+    let mast = ui.row(s, 12)
+    ui.add_class(mast, "mast")
+    ui.append(mast, words)
+    ui.append(mast, switch)
+
+    let parts: Vec<Part> = []
+    for class in ["call", "reading", "lately", "fresh", "glance", "folders"] {
+        let b = ui.column(s, 0)
+        ui.add_class(b, "section")
+        ui.add_class(b, class)
+        ui.show(b, false)
+        parts.push(Part { box: b, scope: ui.scope() })
+    }
+    let page = ui.column(s, 0)
+    ui.add_class(page, "desk")
+    ui.append(page, mast)
+    for i in [CALL, READING, LATELY, GLANCE, FRESH, FOLDERS] { ui.append(page, parts[i].box) }
+    let column = ui.laid_out(s, .Column { widest: 960 })
+    ui.append(column, page)
+    let root = ui.scroll(s, column)
+    ui.add_class(root, "room")
+    Desk { root, lamp: area, switch, glow: Mover.new(on), greeting, line, parts, home: home.clone(), lit }
+}
+
+/// Whether `s` is the scope of one of the sections.
+pub fn Desk.has(d: Desk, s: gtk.Scope) -> bool { d.parts.any({ p => p.scope == s }) }
+/// Before the window goes: let go of what is in the sections.
+pub fn Desk.close(mut d: Desk, mut ui: gtk.Ui) needs { gtk.Toolkit } {
+    for i in 0..d.parts.len() { ui.end(d.parts[i].scope) }
+    d.parts = []
+}
+
+/// Take one event of a section or of the lamp. What it gives is a request.
+pub fn Desk.hear(mut d: Desk, mut ui: gtk.Ui, e: gtk.Event) -> Option<Ask> needs { gtk.Toolkit } {
+    for p in d.parts {
+        if p.scope == e.scope { return if e.tag.to_u64() < p.asks.len() { .Some(p.asks[e.tag.to_u64()].clone()) } else { .None } }
+    }
+    if e.tag == T_DESK_LAMP { return .Some(.Lamp) }
+    if e.what is .Frame { at } {
+        if e.tag == T_DESK_GLOW { let _ = d.glow.frame(mut ui, d.lamp, at) }
+        if e.tag == T_DESK_SWING { let _ = d.swing.frame(mut ui, d.lamp, at) }
+        d.draw_lamp(ui)
+    }
+    .None
+}
+
+priv fn Desk.draw_lamp(d: Desk, ui: gtk.Ui) needs { gtk.Toolkit } { ui.paint(d.lamp, lamp(d.glow.value(), d.swing.value(), d.lit)) }
+/// Follow the lamp, which any window may have turned. Its shade swings.
+pub fn Desk.turn_lamp(mut d: Desk, mut ui: gtk.Ui, lit: bool) needs { gtk.Toolkit } {
+    d.lit = lit
+    let _ = d.glow.go(mut ui, d.lamp, T_DESK_GLOW, if lit { 1.0 } else { 0.0 }, PLAY)
+    d.swing.rest(mut ui, d.lamp, if d.swing.value() > 0.0 { -0.13 } else { 0.13 })
+    let _ = d.swing.go(mut ui, d.lamp, T_DESK_SWING, 0.0, PLAY)
+    d.draw_lamp(ui)
+    name_lamp(ui, d.switch, lit)
+    for p in d.parts { for r in p.ribbons { ui.paint(r.area, ribbon(r.wide, r.permille.to_f64() / 1000.0, lit)) } }
+}
+
+/// The card a closing document goes back to, when it is there.
+pub fn Desk.reading_card(d: Desk, ui: gtk.Ui) -> Option<gtk.Id<gtk.Any>> needs { gtk.Toolkit } {
+    if ui.is_shown(d.parts[READING].box) { d.card } else { .None }
+}
+
+/// Take what is in section `i` away.
+priv fn Desk.clear(mut d: Desk, mut ui: gtk.Ui, i: u64) -> gtk.Scope needs { gtk.Toolkit } {
+    ui.empty(d.parts[i].box)
+    ui.end(d.parts[i].scope)
+    let s = ui.scope()
+    d.parts[i].scope = s
+    d.parts[i].asks = []
+    d.parts[i].ribbons = []
+    s
+}
+priv fn Desk.asks(mut d: Desk, mut ui: gtk.Ui, i: u64, b: gtk.Id<gtk.Button>, move what: Ask) needs { gtk.Toolkit } {
+    ui.on_click(b, d.parts[i].asks.len().to_u32())
+    d.parts[i].asks.push(what)
+}
+priv fn Desk.hang(mut d: Desk, mut ui: gtk.Ui, i: u64, face: gtk.Id<gtk.Box>, wide: i32, permille: Option<u16>) needs { gtk.Toolkit } {
+    let .Some(permille) = permille else { return }
+    let area = ribbon_area(mut ui, d.parts[i].scope, wide, permille, d.lit)
+    ui.append(face, area)
+    d.parts[i].ribbons.push(Hung { area, wide, permille })
+}
+
+/// Show `view`, rebuilding only the parts it changes. `hour` is the hour of
+/// the day where the reader is.
+pub fn Desk.show(mut d: Desk, mut ui: gtk.Ui, move view: View, hour: i32) needs { gtk.Toolkit } {
+    ui.say(d.greeting, if view.shelf is .None && view.visits.is_empty() { "Welcome to your carrel." } else { greeting(hour) })
+    ui.say(d.line, standfirst(view, d.home))
+    let (call, cards, glance, folders) = match d.last {
+        .None => (true, true, true, true),
+        .Some(l) => {
+            let moved = l.root != view.root
+            // Times drift with the clock: a card that would say another is new.
+            let cards = whens(l) != whens(view) || l.visits != view.visits || l.fresh != view.fresh || l.start != view.start
+            (l.shelf != view.shelf || l.empty != view.empty || moved, cards, l.overview != view.overview || moved, l.places != view.places || moved)
+        }
+    }
+    if call { d.fill_call(mut ui, view) }
+    // The part of the page the keyboard is in, and the name of what it is on,
+    // so that it can be found again among new widgets.
+    let held: Option<(u64, str)> = .None
+    for i in 1..d.parts.len() { if ui.focus_within(d.parts[i].box) is .Some(name) { held = .Some((i, name)) } }
+    if cards {
+        d.fill_reading(mut ui, view)
+        d.fill_lately(mut ui, view)
+        d.fill_fresh(mut ui, view)
+    }
+    if glance { d.fill_glance(mut ui, view) }
+    if folders { d.fill_folders(mut ui, view) }
+    if held is .Some((i, name)) { ui.take_up(d.parts[i].box, name) }
+    d.last = .Some(view)
+}
+
+/// What there is to do when there is nothing to read.
+fn invitation(view: View, home: Option<Vec<u8>>) -> str {
+    match view.shelf {
+        .None => "Choose a folder, and every Markdown document in it, and in the folders inside it, will be laid out here to read.",
+        .Gone { why } => {
+            let place = match view.root { .Some(r) => place_path(r, home), .None => "That folder" }
+            "$place can’t be opened: $why. Choose another folder, or put it back and it will return by itself."
+        }
+        .Ready => if view.empty { "There is no Markdown in this folder yet. Anything written here will appear by itself." } else { "" },
+        .Looking => "",
+    }
+}
+
+priv fn Desk.fill_call(mut d: Desk, mut ui: gtk.Ui, view: View) needs { gtk.Toolkit } {
+    let s = d.clear(mut ui, CALL)
+    let text = invitation(view, d.home)
+    ui.show(d.parts[CALL].box, !text.is_empty())
+    if text.is_empty() { return }
+    let words = ui.label(s, text)
+    ui.wrap(words)
+    ui.set_text_place(words, 0.0, .No)
+    ui.most_chars(words, 60)
+    let folder = word_button(mut ui, s, "carrel-folder-symbolic", "Open a _folder…", "primary")
+    let file = word_button(mut ui, s, "carrel-page-symbolic", "Open a _document…", "")
+    d.asks(mut ui, CALL, folder, .ChooseFolder)
+    d.asks(mut ui, CALL, file, .ChooseFile)
+    let row = ui.row(s, 14)
+    ui.append(row, folder)
+    ui.append(row, file)
+    ui.append(d.parts[CALL].box, words)
+    ui.append(d.parts[CALL].box, row)
+}
+
+/// What the big card says beside the document: the line below, the heading
+/// above, and the button.
+fn words_for(v: Visit, now: u64, home: Option<Vec<u8>>) -> (str, str, str) {
+    let foot: Vec<str> = []
+    for w in [progress_of(v), whereabouts(v.path, home), ago(v.at, now)] { if !w.is_empty() { foot.push(w.clone()) } }
+    let foot = std.text.join(foot, " · ")
+    match v.permille {
+        .Some(p) => if p >= READ { (foot, "You finished", "Read again") } else { (foot, "Pick up where you left off", "Keep reading") },
+        .None => (foot, "Last opened", "Open again"),
+    }
+}
+
+priv fn Desk.fill_reading(mut d: Desk, mut ui: gtk.Ui, view: View) needs { gtk.Toolkit } {
+    let s = d.clear(mut ui, READING)
+    d.card = .None
+    let path: Vec<u8> = []
+    let glance = Glance { title: "", excerpt: "" }
+    let permille: Option<u16> = .None
+    let foot = ""
+    let head = ""
+    let go = ""
+    if !view.visits.is_empty() {
+        let v = view.visits[0].visit
+        path = v.path.clone()
+        glance = view.visits[0].glance.clone()
+        permille = v.permille
+        let (a, b, c) = words_for(v, view.now, d.home)
+        foot = a
+        head = b
+        go = c
+    } else if view.start is .Some(l) {
+        path = l.doc.path.clone()
+        glance = l.glance.clone()
+        foot = whereabouts(path, d.home)
+        head = "A good place to start"
+        go = "Start reading"
+    }
+    let box = d.parts[READING].box
+    ui.show(box, !path.is_empty())
+    if path.is_empty() { return }
+    let words = ui.column(s, 0)
+    ui.grow(words, .Across)
+    let title = text(mut ui, s, glance.title, "title", 2)
+    ui.append(words, title)
+    if !glance.excerpt.is_empty() {
+        let excerpt = text(mut ui, s, glance.excerpt, "excerpt", 3)
+        ui.append(words, excerpt)
+    }
+    let foot_row = ui.row(s, 16)
+    ui.add_class(foot_row, "foot")
+    let pill = ui.label(s, go)
+    ui.add_class(pill, "pill")
+    ui.append(foot_row, pill)
+    let small = text(mut ui, s, foot, "small", 1)
+    ui.grow(small, .Across)
+    ui.append(foot_row, small)
+    ui.append(words, foot_row)
+    let face = ui.row(s, 0)
+    ui.append(face, words)
+    d.hang(mut ui, READING, face, 30, permille)
+    let card = print_button(mut ui, s, face, "big")
+    ui.name(card, "$go: ${glance.title}, $foot")
+    ui.call(card, std.text.from_utf8_lossy(path))
+    d.asks(mut ui, READING, card, .Open { path, from: face.any() })
+    let h = heading(mut ui, s, head)
+    ui.append(box, h)
+    ui.append(box, card)
+    d.card = .Some(face.any())
+}
+
+priv fn Desk.fill_lately(mut d: Desk, mut ui: gtk.Ui, view: View) needs { gtk.Toolkit } {
+    let s = d.clear(mut ui, LATELY)
+    let box = d.parts[LATELY].box
+    let some = view.visits.len() > 1
+    ui.show(box, some)
+    if !some { return }
+    let h = heading(mut ui, s, "Read lately")
+    ui.append(box, h)
+    let flow = ui.flow(s, 4, 18, true)
+    for i in 1..std.num.min(view.visits.len(), 5) {
+        let v = view.visits[i].visit
+        let g = view.visits[i].glance
+        let where = whereabouts(v.path, d.home)
+        let when = ago(v.at, view.now)
+        let words = ui.column(s, 0)
+        ui.grow(words, .Across)
+        // A label asks for the width of all its words, and one card would then
+        // take the whole row.
+        let title = text(mut ui, s, g.title, "title", 3)
+        ui.most_chars(title, 20)
+        ui.append(words, title)
+        let excerpt = text(mut ui, s, g.excerpt, "excerpt", 4)
+        ui.most_chars(excerpt, 20)
+        ui.grow(excerpt, .Down)
+        ui.place(excerpt, .Fill, .Start)
+        ui.append(words, excerpt)
+        let place = text(mut ui, s, where, "small", 1)
+        ui.most_chars(place, 20)
+        ui.append(words, place)
+        let time = text(mut ui, s, when, "small", 1)
+        ui.append(words, time)
+        let face = ui.row(s, 0)
+        ui.append(face, words)
+        d.hang(mut ui, LATELY, face, 14, v.permille)
+        let card = print_button(mut ui, s, face, "leaf")
+        ui.tooltip(card, place_path(v.path, d.home))
+        ui.name(card, "${g.title}, $where, $when")
+        ui.call(card, std.text.from_utf8_lossy(v.path))
+        d.asks(mut ui, LATELY, card, .Open { path: v.path.clone(), from: face.any() })
+        ui.flow_in(flow, card)
+    }
+    ui.append(box, flow)
+}
+
+priv fn Desk.fill_fresh(mut d: Desk, mut ui: gtk.Ui, view: View) needs { gtk.Toolkit } {
+    let s = d.clear(mut ui, FRESH)
+    let box = d.parts[FRESH].box
+    ui.show(box, !view.fresh.is_empty())
+    if view.fresh.is_empty() { return }
+    let h = heading(mut ui, s, "Latest changes")
+    ui.append(box, h)
+    let list = ui.column(s, 0)
+    ui.add_class(list, "ledger")
+    for l in view.fresh {
+        let row = ui.row(s, 12)
+        let icon = ui.image(s, "carrel-page-symbolic")
+        ui.append(row, icon)
+        let title = text(mut ui, s, l.glance.title, "name", 1)
+        ui.append(row, title)
+        let rel = text(mut ui, s, l.doc.rel, "small", 1)
+        ui.grow(rel, .Across)
+        ui.set_text_place(rel, 0.0, .Middle)
+        ui.append(row, rel)
+        let when = ui.label(s, ago(epoch(l.doc.modified), view.now))
+        ui.add_class(when, "small")
+        ui.append(row, when)
+        let b = ui.button_of(s, row)
+        ui.add_class(b, "entry-row")
+        ui.call(b, std.text.from_utf8_lossy(l.doc.path))
+        d.asks(mut ui, FRESH, b, .Open { path: l.doc.path.clone(), from: b.any() })
+        ui.append(list, b)
+    }
+    ui.append(box, list)
+}
+
+priv fn Desk.fill_glance(mut d: Desk, mut ui: gtk.Ui, view: View) needs { gtk.Toolkit } {
+    let s = d.clear(mut ui, GLANCE)
+    let box = d.parts[GLANCE].box
+    let some = match view.overview { .Some(o) => o.docs > 0, .None => false }
+    ui.show(box, some)
+    if !some { return }
+    let .Some(o) = view.overview else { return }
+    let name = match view.root { .Some(r) => place_name(r, d.home), .None => "" }
+    let h = heading(mut ui, s, "$name at a glance")
+    ui.append(box, h)
+    let stats = ui.flow(s, 4, 18, true)
+    // Numbers take no focus, but a flow box says it did: Tab would stop here
+    // for good.
+    ui.can_focus(stats, false)
+    ui.add_class(stats, "stats")
+    for (n, unit) in [
+        (figure(o.docs), if o.docs == 1 { "document" } else { "documents" }),
+        (figure(o.folders), if o.folders == 1 { "folder" } else { "folders" }),
+        (figure(o.changed), "changed this week"),
+        reading_time(o.minutes),
+    ] {
+        let cell = ui.column(s, 0)
+        let n = ui.label(s, n)
+        ui.add_class(n, "figure")
+        ui.set_text_place(n, 0.0, .No)
+        ui.append(cell, n)
+        let unit = text(mut ui, s, unit, "small", 1)
+        ui.append(cell, unit)
+        ui.flow_in(stats, cell)
+    }
+    ui.append(box, stats)
+    if o.spines.len() > 1 { d.fill_shelf(mut ui, s, o) }
+}
+
+/// How wide and high a book is, for a folder of `count` documents when the
+/// fullest has `most`.
+pub fn book_size(name: str, count: u64, most: u64) -> (i32, i32) {
+    let size = std.f64.sqrt(count.to_f64()) / std.f64.sqrt((if most < 1 { 1 } else { most }).to_f64())
+    // Room for the title, whatever the size.
+    let least = 74 + 7 * std.num.min(chars_in(name), 12).to_i32()
+    let high = (92.0 + 84.0 * size).to_i32()
+    ((30.0 + 26.0 * size).to_i32(), if high < least { least } else { high })
+}
+
+/// The library's folders as books: the more in one, the bigger it is.
+priv fn Desk.fill_shelf(mut d: Desk, mut ui: gtk.Ui, s: gtk.Scope, o: Overview) needs { gtk.Toolkit } {
+    let books = ui.row(s, 3)
+    ui.add_class(books, "books")
+    ui.place(books, .Fill, .End)
+    let most: u64 = 1
+    for b in o.spines { if b.count > most { most = b.count } }
+    let colors = ["b0", "b1", "b2", "b3", "b4"]
+    for i in 0..o.spines.len() {
+        let b = o.spines[i]
+        let (w, h) = book_size(b.name, b.count, most)
+        let area = ui.canvas(s, w, h)
+        ui.add_class(area, "spine")
+        ui.paint(area, spine(b.name))
+        let book = print_button(mut ui, s, area, "book")
+        ui.place(book, .Fill, .End)
+        // The shelf hides a book until it stands up on it.
+        ui.clip(book)
+        ui.add_class(book, colors[i % 5])
+        let says = "${b.name}: ${count(b.count, "document", "documents")}"
+        ui.tooltip(book, says)
+        ui.name(book, says)
+        d.asks(mut ui, GLANCE, book, .Reveal { folder: b.folder })
+        ui.append(books, book)
+    }
+    if o.hidden > 0 {
+        let more = ui.button(s, "and ${count(o.hidden, "more folder", "more folders")}")
+        ui.add_class(more, "quiet")
+        ui.runs(more, "win.sidebar-open")
+        ui.place(more, .Fill, .End)
+        ui.margins(more, 12, 0, 0, 8)
+        ui.append(books, more)
+    }
+    let scroll = ui.scroll_across(s, books)
+    let plank = ui.row(s, 0)
+    ui.add_class(plank, "plank")
+    let shelf = ui.column(s, 0)
+    ui.add_class(shelf, "shelf")
+    ui.append(shelf, scroll)
+    ui.append(shelf, plank)
+    ui.append(d.parts[GLANCE].box, shelf)
+}
+
+priv fn Desk.fill_folders(mut d: Desk, mut ui: gtk.Ui, view: View) needs { gtk.Toolkit } {
+    let s = d.clear(mut ui, FOLDERS)
+    let box = d.parts[FOLDERS].box
+    let others = others_than(view.places, view.root)
+    // With no other folder to go to there is only "Choose a folder", which the
+    // drawer has, and the invitation above where one shows.
+    ui.show(box, !others.is_empty())
+    let h = heading(mut ui, s, "Your other folders")
+    ui.append(box, h)
+    let flow = ui.flow(s, 5, 18, false)
+    ui.place(flow, .Start, .Fill)
+    for p in others {
+        let b = name_button(mut ui, s, "carrel-folder-symbolic", place_name(p, d.home), "tab")
+        ui.tooltip(b, place_path(p, d.home))
+        d.asks(mut ui, FOLDERS, b, .Folder { path: p.clone() })
+        ui.flow_in(flow, b)
+    }
+    let b = word_button(mut ui, s, "", "Open another _folder…", "tab")
+    d.asks(mut ui, FOLDERS, b, .ChooseFolder)
+    ui.flow_in(flow, b)
+    ui.append(box, flow)
+}
+
+/// The places that are not `root`.
+pub fn others_than(places: [Vec<u8>], root: Option<Vec<u8>>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for p in places { if root != .Some(p.clone()) { out.push(p.clone()) } }
+    out
+}
+
+/// Every time the page tells, as it tells it.
+priv fn whens(view: View) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in view.visits { out.push(ago(c.visit.at, view.now)) }
+    for l in view.fresh { out.push(ago(epoch(l.doc.modified), view.now)) }
+    out
+}
+
+/// The sentence under the greeting.
+fn standfirst(view: View, home: Option<Vec<u8>>) -> str {
+    let quiet = "A quiet place to read your Markdown."
+    let .Some(root) = view.root else { return quiet }
+    let place = place_path(root, home)
+    match (view.shelf, view.overview) {
+        (.Looking, _) => "Looking through $place…",
+        (.Ready, .Some(o)) => if o.docs > 0 { "${count(o.docs, "document", "documents")} in $place" } else { quiet },
+        _ => quiet,
+    }
+}
+
+priv fn progress_of(v: Visit) -> str {
+    let .Some(p) = v.permille else { return "" }
+    match v.words { .Some(w) => progress(w, p), .None => "${p / 10}%" }
+}
+
+/// `plan.md in docs`: a file's name and its folder's.
+fn whereabouts(path: [u8], home: Option<Vec<u8>>) -> str {
+    let name = shown(carrel_state.path.file_name(path) ?? [])
+    match carrel_state.path.parent(path) { .Some(dir) => "$name in ${place_name(dir, home)}", .None => name }
+}
+
+priv fn heading(mut ui: gtk.Ui, s: gtk.Scope, words: str) -> gtk.Id<gtk.Label> needs { gtk.Toolkit } {
+    let l = ui.label(s, words)
+    ui.is_heading(l)
+    ui.set_text_place(l, 0.0, .End)
+    ui.add_class(l, "eyebrow")
+    l
+}
+priv fn text(mut ui: gtk.Ui, s: gtk.Scope, words: str, class: str, lines: i32) -> gtk.Id<gtk.Label> needs { gtk.Toolkit } {
+    let l = ui.label(s, words)
+    ui.add_class(l, class)
+    ui.set_text_place(l, 0.0, .End)
+    if lines > 1 { ui.lines(l, lines) }
+    l
+}

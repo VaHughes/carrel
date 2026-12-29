@@ -16,6 +16,8 @@ pub enum What {
     Fired,
     /// The row was chosen with Enter or a click.
     Row { at: i32 },
+    /// The split became narrow, or no longer is.
+    Narrow { on: bool },
     /// The window is asked to close. It stays until `Ui.destroy`.
     CloseAsked,
     /// A key a `KeyRule` was waiting for; nothing else sees it.
@@ -63,7 +65,15 @@ pub enum Choice {
 pub struct KeyRule { pub key: u32, pub with: u32 = 0, pub without: u32 = 0 }
 
 /// What a handler carries. GObject frees it with the connection.
-priv struct Hook { queue: u64, scope: u32, tag: u32, serial: u32 = 0, keys: Vec<KeyRule> = [] }
+priv struct Hook {
+    queue: u64,
+    scope: u32,
+    tag: u32,
+    serial: u32 = 0,
+    keys: Vec<KeyRule> = [],
+    /// What was told last: 0 nothing, 1 wide, 2 narrow.
+    last: u32 = 0,
+}
 
 /// Where a hook sends, copied out so that nothing is held while C is called.
 @derive(Copy)
