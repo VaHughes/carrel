@@ -51,9 +51,9 @@ priv fn gap() -> str {
         r#"<(?:[^>"']|[\r\n][ \t>]*|"[^"]*"|'[^']*')*>?"#,
         // A comment, to any later `-->`, a line end, or the end: the HTML block
         // may end first, and then only the rest of that block was hidden.
-        r"<!--(?s:.)*?(?:-->|\n|\z)",
+        r"<!--(?s:.)*?(?:-->|[\r\n]|\z)",
         // A script's or style's body, or to a line end for the same reason.
-        r"<(?:script|style)(?s:.)*?(?:</(?:script|style)[^>]*>|\n|\z)",
+        r"<(?:script|style)(?s:.)*?(?:</(?:script|style)[^>]*>|[\r\n]|\z)",
         // After a script left open in a paragraph, any later tag or comment is
         // its body too, up to a closer that may be inside the comment.
         r"<(?s:.)*?</(?:script|style)[^>]*>",
@@ -62,8 +62,9 @@ priv fn gap() -> str {
         r"\]\((?:[^\n]|\n[ \t]*[^ \t\n])*",
         // `][label]`.
         r"\]\[(?:[^\]\\]|\\(?s:.))*\]",
-        // `[label]:` or `[^n]:` and what follows it on its lines.
-        r"\[(?:[^\]\\]|\\(?s:.))*\]:(?:[^\n]|\n[ \t]*[^ \t\n])*",
+        // `[label]:` or `[^n]:` and what follows it on its lines. The label may
+        // hold a wikilink, brackets and all.
+        r"\[(?:[^\n]|\n[ \t]*[^ \t\n])*\]:(?:[^\n]|\n[ \t]*[^ \t\n])*",
         // A wikilink's target, before the `|`. It may hold a `]`.
         r"\[\[[^|]*\|",
         // A task box.
@@ -73,7 +74,7 @@ priv fn gap() -> str {
         // A fence and its info string.
         r"(?:```|~~~)[^\n]*",
         // Cells past the header's count, which GFM drops.
-        r"\|[^\n]*(?:\n|\z)",
+        r"\|[^\n]*(?:[\r\n]|\z)",
         // A line that starts with a bare carriage return, which the parser
         // loses after an indented code block.
         r"\r[^\n]*",

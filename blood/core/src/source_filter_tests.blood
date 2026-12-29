@@ -104,6 +104,14 @@ test "a comment that closes a script is bridged to there" {
     passes("a<script>b<!-- x <i>y</script>c -->d\n", "bc")
 }
 
+test "a definition's label may hold a wikilink" {
+    passes("[a]\n\n[c[[a|]]d]: e\n\n# foo\n", "a] foo")
+}
+
+test "a lone return ends a table's row" {
+    passes("| a | b |\r|---|---|\r| c | d | gone\r| e | f |\r", "d e")
+}
+
 /// The constructs that make text and source differ, and the loose characters
 /// that make them, or fail to.
 priv fn filter_parts() -> Vec<str> {
