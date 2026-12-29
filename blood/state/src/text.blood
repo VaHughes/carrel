@@ -1,0 +1,193 @@
+/// Bytes as text: the one rule every way into the reader shares. Invalid
+/// sequences become U+FFFD and the rest of the document reads; only something
+/// that is plainly not text (a NUL early on, or more replacement than text) is
+/// refused.
+namespace carrel_state.text
+
+/// How far into the bytes a NUL marks them as binary: git's own window.
+priv const SNIFF: u64 = 8000
+
+priv const NOT_TEXT: str = "this is not text — carrel reads markdown and other text files"
+
+/// What stands at the front of some bytes.
+@derive(Copy, Eq)
+priv enum Head {
+    /// A whole character of this many bytes.
+    Char { len: u64 },
+    /// This many bytes that no text has, shown as one U+FFFD.
+    Bad { len: u64 },
+    /// The start of a character that the bytes end inside.
+    Cut,
+}
+
+/// The first character at `i`, or how Rust's decoder would skip what is there:
+/// the longest prefix that could have begun a character is one replacement.
+priv fn head(b: [u8], i: u64) -> Head {
+    let first = b[i]
+    if first < 0x80 { return .Char { len: 1 } }
+    let need: u64 = if first >= 0xC2 && first <= 0xDF {
+        2
+    } else if first >= 0xE0 && first <= 0xEF {
+        3
+    } else if first >= 0xF0 && first <= 0xF4 {
+        4
+    } else {
+        return .Bad { len: 1 }
+    }
+    for k in 1..need {
+        if i + k >= b.len { return .Cut }
+        let c = b[i + k]
+        // Only the second byte has narrower limits: no overlong form, no
+        // surrogate, nothing past U+10FFFF.
+        let lo: u8 = if k > 1 { 0x80 } else if first == 0xE0 { 0xA0 } else if first == 0xF0 { 0x90 } else { 0x80 }
+        let hi: u8 = if k > 1 { 0xBF } else if first == 0xED { 0x9F } else if first == 0xF4 { 0x8F } else { 0xBF }
+        if c < lo || c > hi { return .Bad { len: k } }
+    }
+    .Char { len: need }
+}
+
+/// The end of the run of whole characters starting at `from`.
+pub fn valid_to(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len {
+        match head(b, i) {
+            .Char { len } => { i += len },
+            _ => break,
+        }
+    }
+    i
+}
+
+/// How many bytes at `from`, where a run of characters ended, are one
+/// replacement; the bytes the text ends inside count as one too.
+pub fn bad_len(b: [u8], from: u64) -> u64 {
+    match head(b, from) {
+        .Bad { len } => len,
+        .Cut => b.len - from,
+        .Char { .. } => 0,
+    }
+}
+
+/// `b` as text, which the caller has just checked it is.
+priv fn owned(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// Decodes a byte stream across arbitrary chunk boundaries. A partial character
+/// at the end of a push is held back for the next one, never split.
+pub struct Utf8Carry { priv carry: Vec<u8> = Vec.new(), priv replaced: u64 = 0 }
+
+pub fn Utf8Carry.new() -> Utf8Carry { Utf8Carry { carry: Vec.new(), replaced: 0 } }
+
+/// Decode everything decodable, holding back a trailing partial character.
+pub fn Utf8Carry.push(mut u: Utf8Carry, bytes: [u8]) -> str {
+    let buf = std.mem.take(mut u.carry)
+    buf.push_bytes(bytes)
+    let out = std.text.with_capacity(buf.len())
+    let at: u64 = 0
+    loop {
+        let to = valid_to(buf, at)
+        out.push(owned(buf.view_of()[at..to]))
+        at = to
+        if at == buf.len() { break }
+        match head(buf, at) {
+            .Bad { len } => {
+                out.push("\u{FFFD}")
+                u.replaced += 1
+                at += len
+            },
+            _ => {
+                u.carry = buf.view_of()[at..buf.len()].to_vec()
+                break
+            },
+        }
+        continue
+    }
+    out
+}
+
+/// How many invalid sequences have been replaced so far.
+pub fn Utf8Carry.replaced(u: Utf8Carry) -> u64 { u.replaced }
+
+/// The end of the stream: what is still held back will never complete.
+pub fn Utf8Carry.finish(move u: Utf8Carry) -> str {
+    if u.carry.is_empty() { "" } else { "\u{FFFD}" }
+}
+
+/// A document's text, and how many sequences were replaced to get it.
+@derive(Eq, Show)
+pub struct Decoded { pub text: str, pub replaced: u64 }
+
+/// A whole document's bytes as text; `InvalidData` when they look binary.
+pub fn decode_document(bytes: [u8]) -> Decoded fails { carrel_state.Fault } {
+    decode_document_bounded(bytes, std.u64.MAX)?
+}
+
+/// `decode_document` for text that must fit `max_bytes` once decoded;
+/// `FileTooLarge` when it would not.
+pub fn decode_document_bounded(bytes: [u8], max_bytes: u64) -> Decoded fails { carrel_state.Fault } {
+    if bytes.len > max_bytes { fail too_large(max_bytes) }
+    let sniff = std.num.min(bytes.len, SNIFF)
+    if std.bytes.find_byte(bytes, 0, sniff, 0) < sniff { fail not_text() }
+    if valid_to(bytes, 0) == bytes.len { return Decoded { text: owned(bytes), replaced: 0 } }
+    // Count before allocating: one invalid byte is three bytes as U+FFFD.
+    let size = bytes.len
+    let replaced: u64 = 0
+    let chars: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len {
+        match head(bytes, at) {
+            .Char { len } => { at += len },
+            _ => {
+                let n = bad_len(bytes, at)
+                size += 3 - n
+                if size > max_bytes { fail too_large(max_bytes) }
+                replaced += 1
+                at += n
+            },
+        }
+        chars += 1
+    }
+    if replaced > chars / 4 { fail not_text() }
+    let out = std.text.with_capacity(size)
+    at = 0
+    while at < bytes.len {
+        let to = valid_to(bytes, at)
+        out.push(owned(bytes[at..to]))
+        at = to
+        if at < bytes.len {
+            out.push("\u{FFFD}")
+            at += bad_len(bytes, at)
+        }
+    }
+    Decoded { text: out, replaced }
+}
+
+priv fn too_large(max: u64) -> carrel_state.Fault {
+    carrel_state.fault(.FileTooLarge, "document exceeds $max bytes as UTF-8")
+}
+priv fn not_text() -> carrel_state.Fault { carrel_state.fault(.InvalidData, NOT_TEXT) }
+
+/// Why a document would not open, said the way a person would say it.
+pub fn open_failure_reason(e: carrel_state.Fault) -> str {
+    match e.kind {
+        .NotFound => "there is no such file",
+        .PermissionDenied => "you do not have permission to read it",
+        .InvalidData => NOT_TEXT.clone(),
+        _ => e.text.clone(),
+    }
+}
+
+/// Reading speed for every time estimate, in words a minute. Deliberately not
+/// configurable: one figure keeps every estimate saying the same thing.
+pub const READING_WPM: u32 = 200
+
+/// Minutes left to read `words` words with the fraction `read` (0 to 1) already
+/// read, to the nearest minute; `None` under half a minute.
+pub fn minutes_left(words: u64, read: f64) -> Option<u32> {
+    let done = if read != read || read < 0.0 { 0.0 } else if read > 1.0 { 1.0 } else { read }
+    let left = words.to_f64() * (1.0 - done) / READING_WPM.to_f64()
+    if left >= 4294967295.0 { return .Some(std.u32.MAX) }
+    // Half rounds up, compared as a remainder so that no addition rounds first.
+    let whole = left.to_u64()
+    let minutes = if left - whole.to_f64() >= 0.5 { whole + 1 } else { whole }
+    if minutes >= 1 { .Some(minutes.to_u32()) } else { .None }
+}

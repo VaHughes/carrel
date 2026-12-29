@@ -1,0 +1,7 @@
+Package {
+    name: "carrel_state"
+    caps: [.Clock, .Env]
+    test_caps: [.Fs]
+    deps: [Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }]
+    ffi: Ffi { symbols: ["realpath", "readlink", "getpid"] }
+}

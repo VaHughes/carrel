@@ -1,0 +1,30 @@
+/// What every test that touches the disk stands on: a fresh directory, gone
+/// when the test ends, and the system calls and nothing else.
+namespace carrel_state
+
+/// What such a test needs, and the layers that give it.
+pub bundle TestNeeds = { std.sys.Fs, std.sys.Env, Disk }
+
+/// Run `body` in a new directory, handed over canonical.
+pub fn in_temp(body: (Vec<u8>) -> () fails E) needs { TestNeeds } fails { Fault, std.sys.IoError, E } {
+    let t = std.r#test.TempDir.with_prefix("carrel")?
+    defer t.close() ?? ()
+    let dir = canonicalize(t.path())?
+    body(dir)?
+}
+
+/// Write `bytes` as a new file, or over an old one.
+pub fn put(path: [u8], bytes: [u8]) needs { Disk } fails { Fault } {
+    let fd = open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o644)?
+    defer close(move fd)
+    write_synced(fd, bytes)?
+}
+
+/// A file's bytes.
+pub fn get(path: [u8]) -> Vec<u8> needs { Disk } fails { Fault } {
+    let fd = open(path, std.os.O_RDONLY, 0)?
+    defer close(move fd)
+    read_past(fd, 1 << 40)?
+}
+
+pub fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }

@@ -1,0 +1,12 @@
+namespace carrel_state.intent
+
+// Rust has no tests of its own here: its exhaustive matches in the terminal
+// are the check. This one pins that intents are plain comparable values.
+test "intents compare by what they ask" {
+    let a: Intent = .TableScroll { block: .Some(carrel_core.BlockIdx { raw: 3 }), delta: -1 }
+    let b = a
+    assert a == b
+    assert a != Intent.TableScroll { block: .None, delta: -1 }
+    assert Intent.SearchKey(.Recall(.Forward)) != Intent.SearchKey(.Recall(.Backward))
+    assert Intent.Scroll(.HalfPage, 2) == Intent.Scroll(.HalfPage, 2)
+}

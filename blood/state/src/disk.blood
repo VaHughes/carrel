@@ -1,0 +1,139 @@
+/// The file system calls the rest of the package is built on.
+///
+/// `std.sys.Fs` is not enough: it takes some paths as text only (a directory
+/// to list, a link to read, a path to resolve), and it has no
+/// `O_APPEND|O_NONBLOCK|O_NOFOLLOW` for the save lock nor a non-blocking open
+/// for writing. So this goes through `std.os.Libc`, whose calls take bytes and
+/// flags, and declares the four calls that has no name for.
+namespace carrel_state
+
+/// The C calls `std.os` does not offer over byte paths. Each path is NUL
+/// terminated by `cpath`.
+pub shareable extern service Native {
+    /// The address of `out` or zero: `out` must hold `PATH_MAX` bytes.
+    fn realpath(@ptr path: [u8], @ptr mut out: [u8]) -> u64 = "realpath";
+    fn readlink(@ptr path: [u8], mut out: [u8]) -> i64 fails { std.os.Errno } = "readlink";
+    fn getpid() -> i32 = "getpid";
+}
+
+/// Everything a function here may need of the system. A caller provides it with
+/// `provide { std.os.Libc, carrel_state.Native, std.sys.Clock.Live }`.
+pub bundle Disk = { std.os.Libc, Native, std.sys.Clock }
+
+/// `path` for C. A NUL inside would name another file, so it is refused.
+fn cpath(path: [u8]) -> Vec<u8> fails { Fault } {
+    if std.bytes.find_byte_opt(path, 0) is .Some(_) {
+        fail fault(.InvalidInput, "file name contained an unexpected NUL byte")
+    }
+    let out = path.to_vec()
+    out.push(0)
+    out
+}
+
+/// What is at `path`, following a final link.
+pub fn stat(path: [u8]) -> std.sys.Stat needs { Disk } fails { Fault } {
+    let _ = cpath(path)?
+    std.sys.stat_meta(std.os.stat_bytes(path) catch { std.os.Errno { code } => fail os_fault(code) })
+}
+
+/// What is at `path` itself, link or not.
+pub fn lstat(path: [u8]) -> std.sys.Stat needs { Disk } fails { Fault } {
+    let _ = cpath(path)?
+    std.sys.stat_meta(std.os.lstat_bytes(path) catch { std.os.Errno { code } => fail os_fault(code) })
+}
+
+/// What an open file is.
+pub fn stat_open(fd: std.os.Fd) -> std.sys.Stat needs { Disk } fails { Fault } {
+    std.sys.stat_meta(fd.fstat() catch { std.os.Errno { code } => fail os_fault(code) })
+}
+
+pub fn exists(path: [u8]) -> bool needs { Disk } { (try stat(path)).is_ok() }
+pub fn is_file(path: [u8]) -> bool needs { Disk } {
+    match try stat(path) { .Ok(s) => s.kind is .File, .Err(_) => false }
+}
+pub fn is_dir(path: [u8]) -> bool needs { Disk } {
+    match try stat(path) { .Ok(s) => s.kind is .Dir, .Err(_) => false }
+}
+
+/// open(2). `O_CLOEXEC` is always added.
+pub fn open(path: [u8], flags: i32, mode: u32) -> std.os.Fd needs { Disk } fails { Fault } {
+    let _ = cpath(path)?
+    std.os.open_bytes(path, flags, mode) catch { std.os.Errno { code } => fail os_fault(code) }
+}
+
+/// Every byte left in `fd`, or just past `limit` of them.
+pub fn read_past(fd: std.os.Fd, limit: u64) -> Vec<u8> needs { Disk } fails { Fault } {
+    let out: Vec<u8> = Vec.new()
+    while out.len() <= limit {
+        let want = std.num.min(limit + 1 - out.len(), 1 << 20)
+        let got = out.read_from_fd_upto(fd, want) catch { std.os.Errno { code } => fail os_fault(code) }
+        if got == 0 { break }
+    }
+    out
+}
+
+/// Write all of `bytes` and have them on the disk before returning.
+pub fn write_synced(fd: std.os.Fd, bytes: [u8]) needs { Disk } fails { Fault } {
+    std.os.write_all(fd, bytes) catch { std.os.Errno { code } => fail os_fault(code) }
+    std.os.sync(fd) catch { std.os.Errno { code } => fail os_fault(code) }
+}
+
+pub fn rename(from: [u8], to: [u8]) needs { Disk } fails { Fault } {
+    let _ = cpath(from)?
+    let _ = cpath(to)?
+    std.os.rename_bytes(from, to) catch { std.os.Errno { code } => fail os_fault(code) }
+}
+
+pub fn remove(path: [u8]) needs { Disk } fails { Fault } {
+    let _ = cpath(path)?
+    std.os.unlink_bytes(path) catch { std.os.Errno { code } => fail os_fault(code) }
+}
+
+/// `create_dir_all`: every missing directory down to `path`.
+pub fn make_dirs(path: [u8]) needs { Disk } fails { Fault } {
+    if path.len == 0 { return }
+    let _ = cpath(path)?
+    match try std.os.mkdir_bytes(path, 0o777) {
+        .Ok(_) => return,
+        .Err(e) => {
+            if e.code != std.os.ENOENT {
+                if is_dir(path) { return }
+                fail os_fault(e.code)
+            }
+        },
+    }
+    let .Some(up) = carrel_state.path.parent(path) else {
+        fail fault(.Other, "failed to create whole tree")
+    }
+    make_dirs(up)?
+    match try std.os.mkdir_bytes(path, 0o777) {
+        .Ok(_) => (),
+        .Err(e) => { if !is_dir(path) { fail os_fault(e.code) } },
+    }
+}
+
+/// realpath(3): every link followed, no `.`, `..` or doubled slash left.
+pub fn canonicalize(path: [u8]) -> Vec<u8> needs { Disk } fails { Fault } {
+    let c = cpath(path)?
+    let out = Vec.zeroed_u8(4097)
+    if Native.realpath(c, mut out) == 0 {
+        // The call says only that it failed; the same path asked again says why.
+        let _ = stat(path)?
+        fail os_fault(std.os.EACCES)
+    }
+    let end = std.bytes.find_byte(out, 0, out.len(), 0)
+    out.truncate(end)
+    out
+}
+
+/// Where the link at `path` points, as it was written.
+pub fn read_link(path: [u8]) -> Vec<u8> needs { Disk } fails { Fault } {
+    let c = cpath(path)?
+    let out = Vec.zeroed_u8(4097)
+    let n = Native.readlink(c, mut out) catch { std.os.Errno { code } => fail os_fault(code) }
+    out.truncate(n.to_u64())
+    out
+}
+
+/// A failed close loses nothing here: what matters was synced first.
+pub fn close(move fd: std.os.Fd) needs { Disk } { let _ = try std.os.close(move fd) }
