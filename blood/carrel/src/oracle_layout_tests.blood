@@ -161,7 +161,7 @@ fn say_ui(mut o: str, text: str, mut dice: Dice) {
     o.push(" ${p.cols} ${p.rows}\n")
 }
 
-fn layout(src: str, mut words: hyphen.Hyphenators) -> str {
+pub fn layout(src: str, mut words: hyphen.Hyphenators) -> str {
     let o = ""
     let doc = carrel_core.Document.parse(src)
     let dice = Dice { s: src.len() * 0x9e3779b9 + 77 }
@@ -177,9 +177,4 @@ fn layout(src: str, mut words: hyphen.Hyphenators) -> str {
         say_ui(mut o, text[..text.floor_char_boundary(std.num.min(text.len(), 300))], mut dice)
     }
     o
-}
-
-fn said(mode: str, src: str, mut words: hyphen.Hyphenators) -> str {
-    if mode == "layout" { return layout(src, mut words) }
-    ""
 }

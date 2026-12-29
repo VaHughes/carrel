@@ -1,0 +1,232 @@
+/// The document as plain, linear text: what `--plain`, a bare pipe and a screen
+/// reader get. The screen's layout, except that nothing inside a word is
+/// divided and tables are never cards.
+///
+/// Never an escape byte nor any other control, and no box drawing: a quote bar
+/// is `> `.
+namespace carrel.plain
+
+/// Append document text to a line of output, without what must not leave with
+/// it. A document may hold a raw ESC, and a file you only read could retitle or
+/// repaint the terminal the output goes to. Every line of document text that
+/// is printed comes through here; `ansi` shares it.
+///
+/// Newlines stay. These go:
+///
+/// - Every other control. Tabs were expanded when the document was parsed.
+/// - The soft hyphen, which a terminal may show and a screen reader sound.
+/// - A Hangul blank: a filler, or a jamo with no consonant to lead it. The
+///   layout measures it as nothing, as the screen's cells do, and a terminal
+///   draws it two cells wide. It goes as a cluster, so a syllable written in
+///   jamo keeps every one of them.
+/// - What `carrel_core.hidden` names. The bidi controls stay, though the screen
+///   drops them: right-to-left prose on its way to a file needs its marks.
+pub fn push_text(mut out: str, text: str) {
+    if is_bare(text) {
+        out.push(text)
+    } else if carrel_core.hidden.may_hold(text) {
+        push_shown(mut out, carrel_core.hidden.strip(text))
+    } else {
+        push_shown(mut out, text)
+    }
+}
+
+/// Is `text` printable ASCII and newlines alone? Most rows are.
+priv fn is_bare(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b < 0x20 && b != '\n') || b >= 0x7F { return false }
+    }
+    true
+}
+
+priv fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7F && c <= 0x9F) }
+
+/// Could `c` be in a Hangul cluster no cell holds? Its cluster's width says
+/// whether it is.
+priv fn is_hangul_blank(c: u32) -> bool {
+    (c >= 0x1160 && c <= 0x11FF) || (c >= 0xD7B0 && c <= 0xD7FF) || c == 0x3164 || c == 0xFFA0
+}
+
+priv fn has_hangul_blank(text: str) -> bool {
+    for c in text.chars() {
+        if is_hangul_blank(c) { return true }
+    }
+    false
+}
+
+priv fn push_shown(mut out: str, text: str) {
+    if !has_hangul_blank(text) {
+        push_kept(mut out, text)
+        return
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = carrel_core.grapheme.next(text, at)
+        let cluster = text[at..end]
+        if !has_hangul_blank(cluster) || carrel_core.layout.cluster_width(cluster) > 0 { push_kept(mut out, cluster) }
+        at = end
+    }
+}
+
+/// `text` without its controls and soft hyphens.
+priv fn push_kept(mut out: str, text: str) {
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if (is_control(d.c) && d.c != '\n') || d.c == 0xAD {
+            out.push(text[from..at])
+            from = at + d.len
+        }
+        at += d.len
+    }
+    out.push(text[from..])
+}
+
+/// One line of document text, safe to print.
+pub fn clean_text(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    push_text(mut out, text)
+    out
+}
+
+/// A file or folder name, safe to print: a control becomes a visible escape
+/// (`\x1b`, `\u{9b}`), and so do the bidi embeddings, overrides and isolates,
+/// which can make `x.md` display as ending `dm.jpg`, and what `carrel_core.
+/// hidden` names.
+///
+/// Escaped and not dropped, unlike document text: `a<ESC>.md` and `a.md` are
+/// two files, and the reader must be able to tell which one is meant. So a
+/// backslash is doubled, and no two names print alike.
+pub fn shown_name(name: str) -> str {
+    let out = std.text.with_capacity(name.len() + 8)
+    push_escaped(mut out, name)
+    out
+}
+
+priv fn needs_escape(c: u32) -> bool {
+    c == '\\' || is_control(c) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || carrel_core.hidden.is_hidden(c)
+}
+
+priv fn push_escaped(mut out: str, name: str) {
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < name.len() {
+        let d = std.text.decode_char(name, at)
+        if needs_escape(d.c) {
+            out.push(name[from..at])
+            if d.c == '\\' {
+                out.push("\\\\")
+            } else if d.c < 0x80 {
+                push_byte(mut out, d.c.to_u8())
+            } else {
+                out.push("\\u{")
+                std.text.push_hex_u64(mut out, d.c.to_u64(), 0)
+                out.push("}")
+            }
+            from = at + d.len
+        }
+        at += d.len
+    }
+    out.push(name[from..])
+}
+
+priv fn push_byte(mut out: str, b: u8) {
+    out.push("\\x")
+    std.text.push_hex_u64(mut out, b.to_u64(), 2)
+}
+
+/// `shown_name` for a path, losslessly: a byte that is not UTF-8 is `\xNN`.
+pub fn shown(path: [u8]) -> str {
+    let out = std.text.with_capacity(path.len + 8)
+    let at: u64 = 0
+    while at < path.len {
+        let to = carrel_state.text.valid_to(path, at)
+        push_escaped(mut out, std.text.from_utf8_lossy(path[at..to]))
+        at = to
+        if at == path.len { break }
+        for _ in 0..carrel_state.text.bad_len(path, at) {
+            push_byte(mut out, path[at])
+            at += 1
+        }
+    }
+    out
+}
+
+/// The blank line that parts a row from what came before, if one is due. It goes
+/// to `out` and not to the row's line, whose tail is trimmed.
+pub fn close_gap(mut out: str, mut gap: bool) {
+    if gap { out.push("\n") }
+    gap = false
+}
+
+/// What opens a line of text: its quote bars, indent and, on the `first` of its
+/// block, list prefix. `ansi` opens its rows here too.
+pub fn open_row(node: carrel_core.Node, indent: u16, first: bool) -> str {
+    let line = ""
+    for col in node.quote_cols {
+        pad_to(mut line, col)
+        line.push("> ")
+    }
+    pad_to(mut line, indent)
+    // The prefix ends where the text begins, as the painter has it. It is
+    // document text too: a footnote's label comes from the file.
+    if first && node.prefix is .Some(p) {
+        let at = if indent > p.width { indent - p.width } else { 0 }
+        if at.to_u64() < line.len() { line = line[..at.to_u64()].clone() }
+        push_text(mut line, p.text)
+    }
+    line
+}
+
+priv fn pad_to(mut line: str, col: u16) {
+    while line.len() < col.to_u64() { line.push(" ") }
+}
+
+/// The whole document at `width`, twenty cells at least.
+///
+/// `fmt`'s rule: no word is divided and no character added. Every line fits,
+/// except one holding a single run with no break in it that is wider than its
+/// row, which stands alone and runs past. Such a run is a hash, a path or an
+/// address, where a hyphen is wrong and a copy wants it whole.
+pub fn render(doc: carrel_core.Document, width: u16) -> str {
+    let words = hyphen.Hyphenators.new()
+    let page = carrel.layout.Page.linear(std.num.max(width, 20), .Off, .Never)
+    let l = carrel.layout.Layout.build(doc, mut words, page, Map.new(), Set.new())
+    let out = std.text.with_capacity(doc.text.len() + doc.text.len() / 8)
+    let rows: Vec<carrel.layout.Row> = []
+    let gap = false
+    for i in 0..doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        let node = doc.node_for_block(b)
+        l.rows_for(doc, mut words, b, mut rows)
+        let first = true
+        for row in rows {
+            if row.is_decoration() {
+                gap = true
+                continue
+            }
+            close_gap(mut out, mut gap)
+            let line = open_row(node, row.indent, first)
+            push_text(mut line, doc.text[row.doc.start.to_u64()..row.doc.end.to_u64()])
+            first = false
+            out.push(carrel.trim_end(line))
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// The `--tasks` report: a checkbox line for each task, in reading order.
+pub fn task_report(doc: carrel_core.Document) -> str {
+    let out = ""
+    for t in doc.tasks() {
+        let text = doc.block_text(doc.block_at_doc(carrel_core.DocByte { raw: t.at }))
+        let end = std.text.find_byte_in(text, 0, text.len(), '\n')
+        out.push(if t.done { "- [x] " } else { "- [ ] " })
+        out.push(carrel.trim(clean_text(carrel.trim(text[..end]))))
+        out.push("\n")
+    }
+    out
+}

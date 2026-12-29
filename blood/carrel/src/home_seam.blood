@@ -14,3 +14,16 @@ pub enum HomeMode {
     /// Letters type a search of every listed file's text.
     Search,
 }
+
+/// A typed path, `~` being `$HOME`. `~user` is not ours to resolve.
+pub fn expand_typed(q: str) -> Vec<u8> needs { std.sys.Env } {
+    let home: Vec<u8> = if std.sys.Env.var_bytes("HOME") is .Some(h) { h.view_of().to_vec() } else { [] }
+    expand_typed_in(q, home)
+}
+
+/// `expand_typed` with the home directory given, empty for none.
+pub fn expand_typed_in(q: str, home: [u8]) -> Vec<u8> {
+    if home.len == 0 || (q != "~" && !q.starts_with("~/")) { return std.bytes.of_str(q) }
+    if q.len() <= 2 { return home.to_vec() }
+    carrel_state.path.join(home, q[2..])
+}

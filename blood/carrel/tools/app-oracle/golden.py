@@ -52,16 +52,18 @@ CASES = scope["CASES"]
 random.seed(31)
 CASES["random documents"] = random.sample([p for p in archive("made_up") if 8 < len(p) < 90], 120)
 
-MODES = sys.argv[2:] or ["layout"]
+# The text runner asks the disk and the environment.
+NEEDS = {"layout": "", "text": " needs { TextNeeds }"}
+MODES = sys.argv[2:] or ["layout", "text"]
 for mode in MODES:
     out = f'''{HEAD}///
 /// Each case is a document and the hash of all that oracle_{mode}_tests.blood says
 /// of it.
 namespace carrel.oracle
 
-priv fn {mode}_agrees(src: str, want: str) {{
+priv fn {mode}_agrees(src: str, want: str){NEEDS[mode]} {{
     let words = hyphen.Hyphenators.new()
-    assert "$src: ${{std.text.fmt_hex_u64(hash(said("{mode}", src, mut words)), 16)}}" == "$src: $want"
+    assert "$src: ${{std.text.fmt_hex_u64(hash({mode}(src, mut words)), 16)}}" == "$src: $want"
 }}
 '''
     for name, cases in CASES.items():
@@ -70,9 +72,13 @@ priv fn {mode}_agrees(src: str, want: str) {{
         for part in range(0, len(cases), 40):
             title = name if len(cases) <= 40 else f"{name}, {part + 1} on"
             out += f'\ntest "{mode} of {title} matches the Rust" {{\n'
+            pad = "    "
+            if NEEDS[mode]:
+                out += "    provide { carrel_state.RealDisk, std.sys.SystemEnv } {\n"
+                pad = "        "
             for case, h in list(zip(cases, said))[part : part + 40]:
-                out += f'    {mode}_agrees({literal(case)}, "{h}")\n'
-            out += "}\n"
+                out += f'{pad}{mode}_agrees({literal(case)}, "{h}")\n'
+            out += "    }\n}\n" if NEEDS[mode] else "}\n"
     (SRC / f"golden_{mode}_tests.blood").write_text(out)
 
 said = subprocess.run([RUST, "keys"], check=True, capture_output=True, text=True).stdout

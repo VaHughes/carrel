@@ -7,7 +7,7 @@ namespace carrel.oracle
 
 priv fn layout_agrees(src: str, want: str) {
     let words = hyphen.Hyphenators.new()
-    assert "$src: ${std.text.fmt_hex_u64(hash(said("layout", src, mut words)), 16)}" == "$src: $want"
+    assert "$src: ${std.text.fmt_hex_u64(hash(layout(src, mut words)), 16)}" == "$src: $want"
 }
 
 test "layout of paragraphs and breaks matches the Rust" {

@@ -26,9 +26,14 @@ compare() { # MODE NAME
 target/release/appdump keys > keys.rust
 ./blood-dump keys > keys.blood
 python3 -I "$here/compare_keys.py" keys.rust keys.blood || failed=1
-for name in suite docs gitmut; do compare layout $name; done
+for name in suite docs made_up gitmut; do
+    compare layout $name
+    compare text $name
+done
 for seed in $(seq "$seeds"); do
     [ -f "fuzz$seed.arc" ] || python3 -I "$corpus" "$work" "$repo" fuzz "$seed" 20000
     compare layout "fuzz$seed"
+    compare text "fuzz$seed"
 done
+python3 -I "$here/compare_cli.py" "$work" || failed=1
 exit $failed

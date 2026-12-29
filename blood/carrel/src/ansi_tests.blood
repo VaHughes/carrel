@@ -1,0 +1,200 @@
+/// The tests of `ansi.rs`.
+namespace carrel.ansi
+
+priv const SRC: str = "# Head\n\nplain **bold** *italic* `code` [text](https://example.com/x) plain\n"
+priv const OPENER: str = "\x1b]8;;"
+
+fn styled(src: str, width: u16) -> str needs { carrel_state.Disk } {
+    render_with(carrel_core.Document.parse(src), width, true)
+}
+
+/// Styled, for the document at `file`.
+priv fn beside(doc: carrel_core.Document, width: u16, file: [u8]) -> str needs { carrel_state.Disk } {
+    let words = hyphen.Hyphenators.new()
+    render_for(doc, mut words, width, true, .Some(file.to_vec()))
+}
+
+/// The addresses of the hyperlinks in `out`.
+priv fn links(out: str) -> Vec<str> {
+    let got: Vec<str> = []
+    let at: u64 = 0
+    while std.text.find_sub_in(out, at, out.len(), OPENER) is .Some(i) {
+        let from = i + OPENER.len()
+        let to = std.text.find_sub_in(out, from, out.len(), "\x1b\\") ?? out.len()
+        if to > from { got.push(out[from..to].clone()) }
+        at = to
+    }
+    got
+}
+
+test "attributes and links are emitted and colors never" {
+    let out = provide { carrel_state.RealDisk } { styled(SRC, 80) }
+    for part in [
+        "\x1b[1mHead", "\x1b[1mbold\x1b[0m", "\x1b[3mitalic\x1b[0m", "\x1b[2mcode\x1b[0m",
+        "\x1b]8;;https://example.com/x\x1b\\text\x1b]8;;\x1b\\",
+    ] {
+        assert out.contains(part)
+    }
+    // No code of an SGR sequence is a color's: they are all one digit.
+    let at: u64 = 0
+    while std.text.find_sub_in(out, at, out.len(), "\x1b[") is .Some(i) {
+        at = i + 2
+        let codes = out[at..std.text.find_byte_in(out, at, out.len(), 'm')].clone()
+        for code in codes.split(";") { assert code.len() == 1 }
+    }
+}
+
+test "no color reduces this to plain output" {
+    let doc = carrel_core.Document.parse("${SRC}\n> quoted words here\n>\n> > deeper quote\n\n- item one\n")
+    provide { carrel_state.RealDisk } {
+        let out = render_with(doc, 80, false)
+        assert out == carrel.plain.render(doc, 80)
+        assert !out.contains("\x1b") && out.contains("> > deeper quote")
+    }
+}
+
+/// `out` without the sequences this file writes itself.
+fn visible(out: str) -> str {
+    let kept = ""
+    let at: u64 = 0
+    while std.text.find_sub_in(out, at, out.len(), "\x1b") is .Some(i) {
+        kept.push(out[at..i])
+        let end = if out[i..].starts_with("\x1b[") {
+            std.text.find_sub_in(out, i, out.len(), "m") ?? out.len()
+        } else if out[i..].starts_with(OPENER) {
+            (std.text.find_sub_in(out, i, out.len(), "\x1b\\") ?? out.len()) + 1
+        } else {
+            i
+        }
+        at = std.num.min(end + 1, out.len())
+    }
+    kept.push(out[at..])
+    kept
+}
+
+test "control bytes in the document never reach the output" {
+    let out = provide { carrel_state.RealDisk } { styled(carrel.plain.CONTROL_BYTES, 40) }
+    assert !carrel.plain.has_control(visible(out)) && out.contains("RED")
+    // Had the document's own escapes passed, they would read as ours.
+    for theirs in ["\x1b[31m", "\x1b]0"] { assert !out.contains(theirs) }
+}
+
+/// Undo the encoding of what is not printable ASCII, and of nothing else.
+priv fn decoded(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len()
+            && carrel_state.record.parse_hex(s[i + 1..i + 3]) is .Some(v) && (v <= 0x20 || v >= 0x7F) {
+            out.push(v.to_u8())
+            i += 3
+        } else {
+            out.push(s.byte(i))
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+test "a hyperlink destination is printable ascii whatever the document wrote" {
+    let odd = ""
+    for c in 0u32..0xA0 { std.text.push_scalar(mut odd, c) }
+    for c in [
+        0xADu32, 0x61C, 0x200B, 0x200E, 0x200F, 0x2028, 0x2060, 0xFEFF, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+        0x2066, 0x2067, 0x2068, 0x2069, 0xE0001, 0xE0041, 0x65E5,
+    ] {
+        std.text.push_scalar(mut odd, c)
+    }
+    for url in [odd, "https://例え.jp/ü?q=a b#frag", "http://ex.com/\u{202E}gro.elgoog//:sptth", "x\x1b]8;id=evil;http://evil\x07"] {
+        let got = osc8_target(url)
+        for b in std.bytes.of_str(got) { assert b > 0x20 && b < 0x7F }
+        // Decoded, it is the address the clipboard would get.
+        assert decoded(got) == carrel_state.clip.line(url)
+    }
+    assert osc8_target("https://例え.jp/ü?q=a b;c:d#f") == "https://%E4%BE%8B%E3%81%88.jp/%C3%BC?q=a%20b;c:d#f"
+}
+
+test "a file uri encodes what an address would read as syntax" {
+    provide { carrel_state.RealDisk } {
+        assert osc8_file_uri("/w/my notes/50% off #1?.md") == "file:///w/my%20notes/50%25%20off%20%231%3F.md"
+        assert osc8_file_uri("/w/日\u{202E}\x1b.md") == "file:///w/%E6%97%A5%E2%80%AE%1B.md"
+    }
+}
+
+test "a file uri is absolute whatever the path was" {
+    provide { carrel_state.RealDisk } {
+        let here = std.text.from_utf8_lossy(carrel_state.canonicalize(".")?)
+        assert here.starts_with("/") && !here.contains(" ")
+        assert osc8_file_uri("plain.md") == "file://$here/plain.md"
+        assert osc8_file_uri("sub/what? now.md") == "file://$here/sub/what%3F%20now.md"
+        // Not made canonical: it is the path the reader would open.
+        assert osc8_file_uri("../x.md") == "file://$here/../x.md"
+        assert osc8_file_uri("./a//b/./c/") == "file://$here/a/b/c/"
+        assert osc8_file_uri("/abs/a b.md") == "file:///abs/a%20b.md"
+        for (path, uri) in [("/", "file:///"), ("//", "file:////"), ("//.", "file:////"), ("///", "file:///"), ("//x//y", "file:////x/y"), ("///x", "file:///x"), ("/a/", "file:///a/")] {
+            assert osc8_file_uri(std.bytes.of_str(path)) == uri
+        }
+        assert osc8_file_uri(carrel.plain.raw("caf~.md", 0xe9)) == "file://$here/caf%E9.md"
+    }
+}
+
+test "a rendered wikilink is a file uri when its note exists and no link when not" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.temp.put(carrel.temp.at(d, "Known note.md"), "x\n")?
+            let file = carrel.temp.at(d, "index.md")
+            let doc = carrel_core.Document.parse("see [[Known note]], [[Unknown]], [[#Here]] and [w](https://e.com/x)\n")
+            let known = osc8_file_uri(carrel.temp.at(d, "Known note.md"))
+            assert known.starts_with("file:///") && known.ends_with("/Known%20note.md")
+            let out = beside(doc, 80, file)
+            assert links(out) == [known, "https://e.com/x"].to_vec()
+            assert visible(out).contains("Known note") && visible(out).contains("Unknown")
+            // With no file to stand beside, no wikilink is an address.
+            assert links(render_with(doc, 80, true)) == ["https://e.com/x"].to_vec()
+        }?
+    }
+}
+
+test "a rendered wikilink out of the folder is not looked for" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel_state.make_dirs(carrel.temp.at(d, "vault"))?
+            carrel.temp.put(carrel.temp.at(d, "secret.md"), "x\n")?
+            carrel.temp.put(carrel.temp.at(d, "vault/in.md"), "x\n")?
+            let secret = std.text.from_utf8_lossy(carrel.temp.at(d, "secret"))
+            let doc = carrel_core.Document.parse("[[../secret]] [[/etc/hostname]] [[$secret]] [[sub/../../secret]] [[in]]\n")
+            let got = links(beside(doc, 200, carrel.temp.at(d, "vault/links.md")))
+            assert got.len() == 1 && got[0].ends_with("/vault/in.md")
+        }?
+    }
+}
+
+test "a rendered local link is a file uri and a dead or in page one is none" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel_state.make_dirs(carrel.temp.at(d, "sub"))?
+            carrel.temp.put(carrel.temp.at(d, "d2.md"), "x\n")?
+            carrel.temp.put(carrel.temp.at(d, "sub/x y.md"), "x\n")?
+            let doc = carrel_core.Document.parse("# Here\n\n[a](d2.md#sec) [c](sub/x%20y.md) [gone](gone.md) [frag](#here) [up](../outside.md) [web](https://e.com/p#f)\n")
+            let root = osc8_file_uri(d)
+            let out = beside(doc, 100, carrel.temp.at(d, "doc.md"))
+            assert links(out) == ["$root/d2.md#sec", "$root/sub/x%20y.md", "https://e.com/p#f"].to_vec()
+            assert visible(out).contains("a c gone frag up web")
+            // From a pipe there is no folder to look in.
+            assert links(render_with(doc, 100, true)) == ["https://e.com/p#f"].to_vec()
+        }?
+    }
+}
+
+test "an entity encoded escape in a link destination is stripped" {
+    provide { carrel_state.RealDisk } {
+        // Entities in an address are decoded, so these hold a raw ESC or BEL.
+        for src in ["[c](http://e.com/&#27;]8;;http://evil)\n", "[b](http://e.com/&#7;bel)\n", "[r]\n\n[r]: <http://e.com/&#27;x>\n"] {
+            assert carrel.plain.has_control(carrel_core.Document.parse(src).links[0].dest)
+            let got = links(styled(src, 80))
+            assert got.len() == 1 && !carrel.plain.has_control(got[0])
+        }
+        // Without a scheme it is the name of a file that is not there.
+        for src in ["[c](&#27;]8;;http://evil)\n", "[b](&#7;bel)\n"] { assert !styled(src, 80).contains(OPENER) }
+    }
+}

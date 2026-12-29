@@ -1,0 +1,51 @@
+/// What a test that touches the disk stands on: a fresh folder, gone when the
+/// test ends.
+namespace carrel.temp
+
+pub bundle TestNeeds = { std.sys.Fs, std.sys.Env, std.sys.Stdio, carrel_state.Disk, Links }
+pub layer OnDisk = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, carrel_state.RealDisk, Links }
+
+pub shareable extern service Links {
+    fn symlink(@ptr target: [u8], @ptr path: [u8]) -> i32 fails { std.os.Errno } = "symlink";
+    fn pipe(mut fds: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe";
+}
+
+/// Run `body` in a new folder, handed over canonical.
+pub fn in_temp(body: (Vec<u8>) -> () fails E) needs { TestNeeds } fails { carrel_state.Fault, std.sys.IoError, E } {
+    let t = std.r#test.TempDir.with_prefix("carrel-app")?
+    defer t.close() ?? ()
+    let dir = carrel_state.canonicalize(t.path())?
+    body(dir)?
+}
+
+pub fn put(path: [u8], bytes: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let fd = carrel_state.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o644)?
+    defer carrel_state.close(move fd)
+    carrel_state.write_synced(fd, bytes)?
+}
+
+/// `s` with a NUL, for C.
+priv fn terminated(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    out.push(0)
+    out
+}
+pub fn link(target: [u8], at: [u8]) needs { Links } fails { std.os.Errno } {
+    let _ = Links.symlink(terminated(target), terminated(at))?
+}
+
+/// `dir/name`.
+pub fn at(dir: [u8], name: [u8]) -> Vec<u8> { carrel_state.path.join(dir, name) }
+/// `a` and then `b`.
+pub fn both(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    out.push_bytes(b)
+    out
+}
+
+/// The two ends of a pipe: what is read, and what is written.
+pub fn pipe() -> (std.os.Fd, std.os.Fd) needs { Links } fails { std.os.Errno } {
+    let p = std.sys.PipePair { read: 0, write: 0 }
+    let _ = Links.pipe(mut p)?
+    (std.os.from_raw(p.read), std.os.from_raw(p.write))
+}

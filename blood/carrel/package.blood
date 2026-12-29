@@ -1,6 +1,7 @@
 Package {
     name: "carrel"
     caps: [.Fs, .Clock, .Env, .Stdio]
+    test_caps: [.Scheduler]
     deps: [
         Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }
         Dep { name: "carrel_state", source: .Path { path: "../state" }, caps: [.Clock, .Env], allow_ffi: true }
@@ -8,5 +9,5 @@ Package {
         Dep { name: "latex", source: .Path { path: "../latex" }, caps: [] }
         Dep { name: "term", source: .Path { path: "../term" }, caps: [] }
     ]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["symlink", "pipe"] }
 }
