@@ -208,7 +208,7 @@ priv fn draw_show_outside(
     let r = rows[last]
     let after = after_text(area, r.indent, carrel.trim_end(carrel_core.text.cut(app.doc.text, r.doc)))
     let room = carrel.layout.less16(area.right(), after)
-    for label in [carrel.images.SHOW_OUTSIDE, carrel.images.SHOW_OUTSIDE_SHORT] {
+    for label in [images.SHOW_OUTSIDE, images.SHOW_OUTSIDE_SHORT] {
         if carrel_core.layout.display_width(label) <= room {
             put(mut buf, after, y, label, room, theme.button())
             return
