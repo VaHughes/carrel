@@ -291,7 +291,7 @@ priv fn top_of(md: str) -> Vec<str> {
         if l.starts_with("```") { break }
         // A record's hard break.
         let line = if l.ends_with("\\") { l[..l.len() - 1].clone() } else { l }
-        if !is_blank(line) { out.push(line.replace("\\", "")) }
+        if !carrel_core.text.is_blank(line) { out.push(line.replace("\\", "")) }
     }
     out
 }

@@ -128,7 +128,7 @@ test "a diffstat under any message is fenced and changes nothing else" (seed: u6
         for _ in 0..1 + rng.below(7) {
             let line = ""
             for _ in 0..rng.below(5) { line.push(FRAGMENTS[rng.below(FRAGMENTS.len())]) }
-            if is_blank(line) { src.push("\n") } else { src.push("    $line\n") }
+            if carrel_core.text.is_blank(line) { src.push("\n") } else { src.push("    $line\n") }
         }
         let tail = tails[rng.below(tails.len())]
         let block = if tail.starts_with("\n") { tail[1..].clone() } else { tail.clone() }

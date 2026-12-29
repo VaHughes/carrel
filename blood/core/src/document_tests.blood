@@ -1,0 +1,448 @@
+/// `document.rs`'s own tests: text, provenance, lists, tables, links.
+namespace carrel_core
+
+test "a break in a table cell is a space" {
+    let doc = Document.parse("| a |\n|---|\n| first line<br>second line |\n| x<br/>y |\n")
+    assert doc.text.contains("first line second line")
+    assert doc.text.contains("x y")
+    assert Document.parse("first<br>second\n").text.contains("first\nsecond")
+}
+
+test "delimiters are not in the display text" { assert shown("**bold**text") == "boldtext" }
+
+test "link urls are not searchable but link text is" {
+    let doc = Document.parse("see [the docs](https://example.com/secret)")
+    assert doc.text.contains("the docs")
+    assert !doc.text.contains("example.com")
+}
+
+test "a soft break becomes a space" { assert shown("one two\nthree four") == "one two three four" }
+
+test "entity decoding makes a substituted run" {
+    let doc = Document.parse("a &amp; b")
+    assert std.text.trim_end_view(doc.text) == "a & b"
+    assert doc.to_src(DocByte { raw: 0 }).raw.to_u64() < doc.source.len()
+}
+
+test "blocks are separated and do not overlap" {
+    let doc = Document.parse("# Title\n\nFirst para.\n\nSecond para.\n")
+    assert doc.block_count() == 3
+    for i in 1..3 { assert nth_block(doc, i - 1).doc.end <= nth_block(doc, i).doc.start }
+    assert nth_text(doc, 0) == "Title"
+}
+
+test "to_src round trips on verbatim text" {
+    let src = "hello world"
+    let doc = Document.parse(src)
+    let at = doc.to_src(DocByte { raw: place(doc, "world") }).raw.to_u64()
+    assert src[at..at + 5] == "world"
+}
+
+test "indent tracks nesting" {
+    let doc = Document.parse("- outer\n  - inner\n")
+    assert nth_block(doc, 1).indent > nth_block(doc, 0).indent
+}
+
+test "tight list items get their own blocks" {
+    let doc = Document.parse("- alpha\n- beta\n- gamma\n")
+    assert doc.block_count() == 3
+    assert nth_text(doc, 1) == "beta"
+}
+
+test "a loose item's second paragraph is its own block" {
+    assert block_texts(Document.parse("- one\n\n  two\n")) == ["one", "two"]
+}
+
+test "an ordered item's indent is its marker's real width" {
+    let doc = Document.parse("9. nine\n10. ten\n")
+    assert doc.block_count() == 2
+    assert nth_block(doc, 0).indent == 3
+    assert nth_block(doc, 1).indent == 4
+}
+
+test "list items carry their marker as a prefix" {
+    let doc = Document.parse("- alpha\n")
+    assert nth_block(doc, 0).prefix == .Some(Prefix { text: "- ", width: 2, marker: .Bullet, task: .None })
+    assert !doc.text.contains("-")
+}
+
+test "a task marker is in the prefix" {
+    let doc = Document.parse("- [x] done\n")
+    let .Some(p) = nth_block(doc, 0).prefix else { return std.test.fail_msg("another kind") }
+    assert p.text == "- [x] "
+    assert p.task == .Some(true)
+    assert p.width == 6
+    assert nth_block(doc, 0).indent == 6
+}
+
+test "quote depth counts nesting because the bar repeats on every row" {
+    let doc = Document.parse("> outer\n\n> > inner\n")
+    assert doc.block_count() == 2
+    assert doc.quote_depth(BlockIdx { raw: 0 }) == 1
+    assert doc.quote_depth(BlockIdx { raw: 1 }) == 2
+}
+
+test "an image alone in a paragraph becomes an image" {
+    let doc = Document.parse("![a chart](chart.png)\n")
+    assert nth_block(doc, 0).kind == .Image("chart.png")
+    assert nth_text(doc, 0) == "a chart"
+}
+
+test "an image beside text, another image or a bullet stays inline" {
+    let doc = Document.parse("before ![alt](u.png) after\n")
+    assert nth_block(doc, 0).kind is .Paragraph
+    assert nth_text(doc, 0) == "before alt after"
+    assert nth_block(Document.parse("![a](one.png) ![b](two.png)\n"), 0).kind is .Paragraph
+    assert nth_block(Document.parse("- ![alt](u.png)\n"), 0).kind is .Item
+}
+
+priv fn prefixes(src: str) -> Vec<str> {
+    let doc = Document.parse(src)
+    let out: Vec<str> = []
+    for i in 0..doc.block_count() {
+        if nth_block(doc, i).prefix is .Some(p) { out.push(p.text.clone()) }
+    }
+    out
+}
+
+test "an item keeps its marker whatever its first child is" {
+    let p = prefixes("1. ```rust\n   x\n   ```\n2. text\n")
+    assert p.contains("1. ")
+    assert p.contains("2. ")
+    assert prefixes("-\n  - inner\n").len() == 2
+}
+
+test "a tab inside a table cell still aligns columns" {
+    let doc = Document.parse("| a\tb | x |\n|---|---|\n| cc | y |\n")
+    let lines = std.text.lines(nth_text(doc, 0))
+    assert found_in(lines[0], "x") == found_in(lines[1], "y")
+    assert !nth_text(doc, 0).contains("\t")
+}
+
+test "table cells pad to the widest content at parse" {
+    let doc = Document.parse("| a | bb |\n|---|---|\n| ccc | d |\n")
+    assert nth_text(doc, 0) == "a     bb\nccc   d\n"
+    let .Table { cols, .. } = nth_block(doc, 0).kind else { return std.test.fail_msg("another kind") }
+    assert cols == [3, 2]
+}
+
+test "table padding is synthetic and cell text round trips to the source" {
+    let src = "| alpha | beta |\n|---|---|\n| one | two |\n"
+    let doc = Document.parse(src)
+    let at = doc.to_src(DocByte { raw: place(doc, "two") }).raw.to_u64()
+    assert src[at..at + 3] == "two"
+}
+
+test "wide cells align by cells and not by bytes" {
+    let doc = Document.parse("| 日本 | x |\n|---|---|\n| ab | y |\n")
+    let .Table { cols, .. } = nth_block(doc, 0).kind else { return std.test.fail_msg("another kind") }
+    assert cols[0] == 4
+}
+
+test "cell starts have a fixed stride" {
+    let doc = Document.parse("| a | bb |\n|---|---|\n| ccc | d |\n")
+    let .Table { cols, cell_starts } = nth_block(doc, 0).kind else { return std.test.fail_msg("another kind") }
+    assert cols.len() == 2
+    assert cell_starts.len() == 4
+    let firsts = ["a", "bb", "ccc", "d"]
+    for i in 0..4 { assert doc.text[cell_starts[i].to_u64()..].starts_with(firsts[i]) }
+    for i in 1..4 { assert cell_starts[i - 1] < cell_starts[i] }
+}
+
+test "a ragged row pads its cell starts with its line's end" {
+    let doc = Document.parse("| a | b |\n|---|---|\n| c |\n")
+    let node = nth_block(doc, 0)
+    let .Table { cols, cell_starts } = node.kind else { return std.test.fail_msg("another kind") }
+    assert cols.len() == 2
+    assert cell_starts.len() == 4
+    let from = cell_starts[2].to_u64()
+    let end = std.text.find_byte_in(doc.text, from, node.doc.end.to_u64(), '\n')
+    assert cell_starts[3].to_u64() == end
+}
+
+/// The links of block 0's runs, one entry a run.
+priv fn linked(doc: Document) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for r in nth_block(doc, 0).inlines { if r.link is .Some(l) { out.push(l.raw) } }
+    out
+}
+
+test "link destinations are stored and runs carry their ids" {
+    let doc = Document.parse("see [the docs](https://example.com/d) or [notes](notes.md)")
+    assert doc.links[0].dest == "https://example.com/d"
+    assert doc.links[1].dest == "notes.md"
+    assert linked(doc) == [0, 1]
+}
+
+test "adjacent links of one style do not merge" { assert linked(Document.parse("[a](u1)[b](u2)")) == [0, 1] }
+
+test "tabs are expanded at parse to the next stop" { assert nth_text(Document.parse("a\tb\n"), 0) == "a   b" }
+
+test "a tab after a cluster joined across pushes measures the joined run" {
+    assert nth_text(Document.parse("[[w]]\u{301}\n&Tab;x\n"), 0) == "w\u{301}   x"
+    assert nth_text(Document.parse("$$x$$\u{301}\n&Tab;x\n"), 0) == "x\u{301}   x"
+    assert layout.display_width("w\u{301}") == 1
+    assert layout.display_width("x\u{301}") == 1
+}
+
+test "a tab expands from the column every earlier push reached" {
+    assert nth_text(Document.parse("漢字 *em*\tb\n"), 0) == "漢字 em b"
+    assert nth_text(Document.parse("first 👍 line\nxy\tz\n"), 0) == "first 👍 line xy    z"
+    assert nth_text(Document.parse("first 👍 line\\\nxy\tz\n"), 0) == "first 👍 line\nxy  z"
+    let doc = Document.parse("| a |\n|---|\n| 漢 |\n\nq\tr\n")
+    assert nth_text(doc, doc.block_count() - 1) == "q   r"
+}
+
+test "text is not markup in the display" {
+    assert shown("a ~~b~~ `c`") == "a b c"
+}
+
+// --- quotes, definitions, scripts ---
+
+test "a quote's bar is where the quote began" {
+    let doc = Document.parse("- item\n\n  > quoted inside the item\n")
+    assert nth_block(doc, 1).quote_depth == 1
+    assert nth_block(doc, 1).quote_cols == [2]
+    let deep = Document.parse("> - > double nested text\n")
+    let at = deep.block_at_doc(DocByte { raw: place(deep, "double") })
+    assert deep.node_for_block(at).quote_depth == 2
+    assert deep.node_for_block(at).quote_cols == [0, 4]
+}
+
+test "a definition is a term and an indented block under it" {
+    let doc = Document.parse("Term\n: the definition\n")
+    assert nth_block(doc, 0).kind is .DefTerm
+    assert nth_block(doc, 1).kind is .DefDetails
+    assert nth_text(doc, 0) == "Term"
+    assert nth_block(doc, 1).indent >= 2
+    assert !doc.text.contains(" : ")
+}
+
+/// The text of block 0's first run with `style`.
+priv fn styled(src: str, style: Style) -> str {
+    let doc = Document.parse(src)
+    for r in nth_block(doc, 0).inlines {
+        if r.style.contains(style) { return span_text(doc, r.doc).to_owned() }
+    }
+    "none"
+}
+
+test "scripts are runs of a style and not literal markers" {
+    let src = "E = mc ^2^ and log ~2~ n\n"
+    let text = shown(src)
+    assert !text.contains("^") && !text.contains("~")
+    assert styled(src, Style.SUPERSCRIPT) == "2"
+    assert styled(src, Style.SUBSCRIPT) == "2"
+}
+
+test "attached scripts become the runs parsed ones do" {
+    assert shown("x^2^\n") == "x2"
+    assert styled("x^2^\n", Style.SUPERSCRIPT) == "2"
+    assert shown("H~2~O\n") == "H2O"
+    assert styled("H~2~O\n", Style.SUBSCRIPT) == "2"
+    assert shown("E = mc^2^ exactly\n") == "E = mc2 exactly"
+    assert styled("E = mc^2^ exactly\n", Style.SUPERSCRIPT) == "2"
+    assert shown("log~2~n\n") == "log2n"
+    assert styled("log~2~n\n", Style.SUBSCRIPT) == "2"
+}
+
+/// The parser splits at a delimiter run it then declines, so the document
+/// must join adjacent text before it looks for a script.
+test "adjacent text events over contiguous source are one run" {
+    let cmark.Parsed { events, .. } = cmark.parse("x^2^\n", cmark.Options { superscript: true })
+    let texts: u64 = 0
+    for e in events { if e.event is .Text(_) { texts += 1 } }
+    assert texts == 2
+    assert shown("x^2^\n") == "x2"
+}
+
+test "what is not a script keeps its markers" {
+    for src in [
+        "x^^\n", "x^a b^\n", "a~verylongsubscripttexthere~b\n", "see ~/Work and ~/Work\n",
+        "https://e.com/a^b^\n", "`x^2^`\n", "```\nx^2^\n```\n",
+    ] {
+        let text = shown(src)
+        assert text.contains("^") || text.contains("~")
+    }
+}
+
+// --- text after a block in a tight item ---
+
+/// Text right under a tight item that a nested block has already closed. The
+/// parser gives none of it a paragraph; each must still be in a block.
+const TRAILERS: [str; 27] = [
+    "- item one\n  ```\n  code here\n  ```\n  TRAILER after fence\n- item two\n",
+    "- ```\n  code\n  ```\n  TRAILER\n- b\n",
+    "- a\n\n      indented\n  TRAILER\n",
+    "- a\n  # Head\n  TRAILER\n- b\n",
+    "- a\n  ***\n  TRAILER\n- b\n",
+    "1. a\n   ```\n   c\n   ```\n   TRAILER\n2. b\n",
+    "- [ ] a\n  ```\n  c\n  ```\n  TRAILER\n- [x] b\n",
+    "- a\n  - b\n    ```\n    c\n    ```\n    TRAILER\n  - c\n",
+    "- a\n  ```\n  c\n  ```\n  *TRAILER* tail\n",
+    "- a\n  ```\n  c\n  ```\n  `TRAILER` tail\n",
+    "- a\n  ```\n  c\n  ```\n  [TRAILER](x.md) tail\n",
+    "- a\n  ```\n  c\n  ```\n  ![TRAILER](x.png)\n",
+    "- a\n  ```\n  c\n  ```\n  <b>TRAILER</b> tail\n",
+    "- a\n  ```\n  c\n  ```\n  $$x$$ TRAILER\n",
+    "- a\n  ```\n  c\n  ```\n  $$$$x$$$$ TRAILER\n",
+    "- a\n  ```\n  c\n  ```\n  TRAILER one\n  two  \n  three\n  ```\n  d\n  ```\n  four\n",
+    "> - a\n>   ```\n>   c\n>   ```\n>   TRAILER\n",
+    "x[^n]\n\n[^n]: a\n    ```\n    c\n    ```\n    TRAILER\n",
+    "- a\n  > q\n  TRAILER\n- b\n",
+    "- a\n  > q\n\n  TRAILER\n- b\n",
+    "- a\n  - b\n  TRAILER\n- c\n",
+    "- a\n  | x | y |\n  |---|---|\n  | 1 | 2 |\n  TRAILER\n- b\n",
+    "- a\n  <div>\n  x\n  </div>\n  TRAILER\n- b\n",
+    "- a\n  $$$$\n  x\n  $$$$\n  TRAILER\n- b\n",
+    "before $$$$x$$$$ TRAILER\n",
+    "# head $$$$x$$$$ TRAILER\n",
+    "- a\n  ```\n  c\n  ```\n  TRAILER $$x$$\n",
+]
+
+test "every byte of the text is in a block or between two" {
+    assert_covered("# T\n\npara *one*\n\n- a\n- b\n\n> quoted\n\n```rs\nlet x = 1;\n```\n")
+    for src in TRAILERS { assert_covered(src) }
+}
+
+test "text after a nested block in a tight item is its own block" {
+    for src in TRAILERS {
+        let doc = Document.parse(src)
+        let at = place(doc, "TRAILER")
+        let node = doc.node_for_block(doc.block_at_doc(DocByte { raw: at }))
+        assert node.doc.start <= at && at < node.doc.end
+        // No stray column left by what interrupted the run.
+        assert !std.text.is_whitespace(std.text.decode_char(doc.text, node.doc.start.to_u64()).c)
+        let from = doc.to_src(DocByte { raw: at }).raw.to_u64()
+        assert src[from..].starts_with("TRAILER") || src[from..].starts_with("`TRAILER")
+    }
+}
+
+test "text after a fence hangs under the item's text" {
+    let doc = Document.parse(TRAILERS[0])
+    let item = nth_block(doc, 0)
+    assert item.kind is .Item
+    let trailer = doc.node_for_block(doc.block_at_doc(DocByte { raw: place(doc, "TRAILER") }))
+    assert trailer.kind is .Paragraph
+    assert trailer.indent == item.indent
+    assert trailer.prefix is .None
+    let next = doc.node_for_block(doc.block_at_doc(DocByte { raw: place(doc, "item two") }))
+    assert next.kind is .Item
+    assert next.prefix is .Some(_)
+}
+
+/// The same source with a blank line before the trailer's, which makes the
+/// item loose, so that the parser gives the trailer a paragraph.
+priv fn loose_twin(src: str) -> Option<str> {
+    let at = found_in(src, "TRAILER").to_u64()
+    let line = at
+    while line > 0 && src.byte(line - 1) != '\n' { line -= 1 }
+    if line == 0 { return .None }
+    let blank = ""
+    let i = line
+    while src.byte(i) == '>' || src.byte(i) == ' ' {
+        if src.byte(i) == '>' { blank.push(">") }
+        i += 1
+    }
+    .Some("${src[..line]}${blank}\n${src[line..]}")
+}
+
+test "a tight trailer is the block its loose twin would be" {
+    let compared: u64 = 0
+    for i in 0..TRAILERS.len() {
+        // Without the blank line these three continue the nested block, by
+        // the lazy rule: they have no twin.
+        if i == 18 || i == 20 || i == 21 { continue }
+        let .Some(twin) = loose_twin(TRAILERS[i]) else { continue }
+        let a = Document.parse(TRAILERS[i])
+        let b = Document.parse(twin)
+        let na = a.node_for_block(a.block_at_doc(DocByte { raw: place(a, "TRAILER") }))
+        let nb = b.node_for_block(b.block_at_doc(DocByte { raw: place(b, "TRAILER") }))
+        assert na.kind == nb.kind
+        assert na.indent == nb.indent
+        compared += 1
+    }
+    assert compared >= 20
+}
+
+test "a tight trailer keeps the non-ASCII space its author wrote" {
+    let pairs: [(str, str); 2] = [
+        ("- a\n  ```\n  c\n  ```\n  &nbsp;x\n", "\u{a0}x"),
+        ("- a\n  ```\n  c\n  ```\n  \u{3000}x\n", "\u{3000}x"),
+    ]
+    for (src, want) in pairs {
+        let doc = Document.parse(src)
+        let at = place(doc, want)
+        assert doc.node_for_block(doc.block_at_doc(DocByte { raw: at })).doc.start == at
+    }
+}
+
+// --- alerts and tasks ---
+
+test "a note gets a searchable label and marked blocks" {
+    let doc = Document.parse("> [!NOTE]\n> useful advice here\n")
+    assert doc.text.contains("Note")
+    assert doc.text.contains("useful advice here")
+    assert nth_block(doc, 0).kind == .AlertLabel(.Note)
+    assert nth_block(doc, 0).quote_depth == 1
+    assert nth_block(doc, 1).alert == .Some(.Note)
+}
+
+test "every alert kind maps and an ordinary quote stays plain" {
+    assert nth_block(Document.parse("> [!TIP]\n> t\n"), 0).kind == .AlertLabel(.Tip)
+    assert nth_block(Document.parse("> [!IMPORTANT]\n> t\n"), 0).kind == .AlertLabel(.Important)
+    assert nth_block(Document.parse("> [!WARNING]\n> t\n"), 0).kind == .AlertLabel(.Warning)
+    assert nth_block(Document.parse("> [!CAUTION]\n> t\n"), 0).kind == .AlertLabel(.Caution)
+    let plain = Document.parse("> just a quote\n")
+    assert nth_block(plain, 0).alert is .None
+    assert !plain.text.contains("Note")
+}
+
+test "tasks are found with their state and order" {
+    let doc = Document.parse("- [ ] open one\n- [x] done one\n  - [ ] nested open\nplain bullet\n")
+    let ts = doc.tasks()
+    assert ts.len() == 3
+    assert !ts[0].done && ts[1].done && !ts[2].done
+    assert ts[0].at < ts[1].at && ts[1].at < ts[2].at
+    for t in ts {
+        let n = doc.node_for_block(doc.block_at_doc(DocByte { raw: t.at }))
+        let .Some(p) = n.prefix else { return std.test.fail_msg("another kind") }
+        assert p.task is .Some(_)
+    }
+    assert Document.parse("no checkboxes here\n").tasks().len() == 0
+}
+
+// --- wikilinks ---
+
+test "a wikilink shows its target as link text" {
+    let doc = Document.parse("see [[Reflow Layer]] for details")
+    assert doc.text.contains("Reflow Layer")
+    assert !doc.text.contains("[[")
+    assert doc.links == [LinkTarget { dest: "Reflow Layer", wiki: true }]
+    assert doc.is_wikilink(LinkId { raw: 0 })
+    assert linked(doc) == [0]
+    for r in nth_block(doc, 0).inlines { if r.link is .Some(_) { assert r.style.contains(Style.LINK) } }
+}
+
+test "a piped wikilink shows the label and stores the target" {
+    let doc = Document.parse("see [[reflow-layer|the reflow doc]]")
+    assert doc.text.contains("the reflow doc")
+    assert !doc.text.contains("reflow-layer")
+    assert doc.links[0].dest == "reflow-layer"
+    assert doc.is_wikilink(LinkId { raw: 0 })
+}
+
+test "ordinary links are not wikilinks" {
+    let doc = Document.parse("[docs](https://example.com) and [[Note]]")
+    assert doc.links.len() == 2
+    assert !doc.is_wikilink(LinkId { raw: 0 })
+    assert doc.is_wikilink(LinkId { raw: 1 })
+    assert !doc.is_wikilink(LinkId { raw: 9 })
+}
+
+test "an email autolink is a mailto and not a file name" {
+    let doc = Document.parse("<me@example.com> and <https://example.com>\n")
+    assert doc.links.len() == 2
+    assert doc.links[0].dest == "mailto:me@example.com"
+    assert doc.links[1].dest == "https://example.com"
+}

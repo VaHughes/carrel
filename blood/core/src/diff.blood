@@ -243,7 +243,7 @@ priv fn flush_file(mut f: FileDiff, mut out: str) {
         if !f.combined && (f.added > 0 || f.removed > 0) { out.push("  +${f.added} −${f.removed}") }
         out.push("\n\n")
     }
-    if !is_blank(f.body) {
+    if !carrel_core.text.is_blank(f.body) {
         let fence = fence_for(f.body)
         out.push(fence)
         out.push("diff\n")

@@ -86,7 +86,7 @@ priv fn line_words(text: str, lines: [SidedLine]) -> Vec<Run> {
     for l in lines {
         let from = l.at.start + 1
         for w in word_bounds(text[from..l.at.end]) {
-            if !is_blank(text[from + w.start..from + w.end]) {
+            if !carrel_core.text.is_blank(text[from + w.start..from + w.end]) {
                 out.push(Run { start: from + w.start, end: from + w.end })
             }
         }

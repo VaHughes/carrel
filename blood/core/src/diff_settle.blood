@@ -270,10 +270,10 @@ priv fn read_parse(text: str, seen: [Seen], urls: bool) -> Parsed {
                 let runs_on = false
                 if !ends && end < text.len() {
                     let c = std.text.scalar_at(text, end)
-                    runs_on = !is_space(c) && c != '<'
+                    runs_on = !carrel_core.text.is_space(c) && c != '<'
                 }
-                for u in typed_urls(shown, text[r.start..end], runs_on) {
-                    out.linked.push(Run { start: r.start + u.start, end: r.start + u.end })
+                for u in carrel_core.document.typed_urls(shown, text[r.start..end], runs_on) {
+                    out.linked.push(Run { start: r.start + u.start.to_u64(), end: r.start + u.end.to_u64() })
                 }
                 continue
             }

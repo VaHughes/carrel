@@ -1,0 +1,155 @@
+/// Raw HTML to its text: a tag skipper, not a parser. It keeps the text, drops
+/// comments and the bodies of `<script>` and `<style>`, turns `<br>` into a
+/// break, and shows an `<img>`'s alt text.
+namespace carrel_core.document
+
+/// A finished tag, in ASCII lower case, and how much text came before it in
+/// what its `strip` gave.
+priv struct HtmlMark { tag: str, at_out: u64 }
+
+/// Where in the HTML the stripper is, kept from line to line of a block.
+priv enum HtmlState {
+    Text,
+    /// In a tag, whose bytes so far are in `held`.
+    Tag,
+    /// In a comment, its last two bytes in `held`.
+    Comment,
+    /// In the body of an element that is not shown, until this closes it.
+    Skip(str),
+}
+
+priv struct HtmlStrip {
+    state: HtmlState = .Text,
+    held: str = "",
+    marks: Vec<HtmlMark> = [],
+}
+
+/// Appends the visible text of `s` to `out`.
+priv fn strip_html(mut h: HtmlStrip, s: str, mut out: str) {
+    let at: u64 = 0
+    while at < s.len() {
+        match h.state {
+            .Text => {
+                let lt = std.text.find_byte_in(s, at, s.len(), '<')
+                out.push(s[at..lt])
+                if lt == s.len() { return }
+                h.held = "<"
+                h.state = .Tag
+                at = lt + 1
+            },
+            .Tag => {
+                let d = std.text.decode_char(s, at)
+                h.held.push(s[at..at + d.len])
+                at += d.len
+                if d.c == '>' { end_tag(mut h, mut out) } else if h.held == "<!--" { h.state = .Comment }
+            },
+            .Comment => {
+                let d = std.text.decode_char(s, at)
+                h.held.push(s[at..at + d.len])
+                at += d.len
+                if h.held.ends_with("-->") {
+                    h.held = ""
+                    h.state = .Text
+                } else if h.held.len() > 64 {
+                    h.held = h.held[std.text.floor_char_boundary(h.held, h.held.len() - 2)..].clone()
+                }
+            },
+            .Skip(_) => { at = skip_body(mut h, s, at) },
+        }
+    }
+}
+
+/// Drops a body as far as its closer. The rest of that tag is then read as a
+/// tag of its own.
+priv fn skip_body(mut h: HtmlStrip, s: str, from: u64) -> u64 {
+    let .Skip(closer) = h.state else { return from }
+    let at = from
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        h.held.push(s[at..at + d.len])
+        at += d.len
+        // Only the tail can be the closer; to fold the whole body each time
+        // is quadratic.
+        if d.c < 128 && ends_with_fold(h.held, closer) {
+            h.held = ""
+            h.state = .Tag
+            return at
+        }
+        if h.held.len() > 64 {
+            h.held = h.held[std.text.floor_char_boundary(h.held, h.held.len() - closer.len())..].clone()
+        }
+    }
+    at
+}
+
+/// Does `s` end in `tail`, which is in lower case, letter case aside?
+priv fn ends_with_fold(s: str, tail: str) -> bool {
+    if s.len() < tail.len() { return false }
+    let from = s.len() - tail.len()
+    for i in 0..tail.len() {
+        if std.text.ascii_lower(s.byte(from + i)) != tail.byte(i) { return false }
+    }
+    true
+}
+
+/// Acts on the tag in `held`, whose `>` has come.
+priv fn end_tag(mut h: HtmlStrip, mut out: str) {
+    // The raw tag is kept beside the folded one: a name is matched without
+    // case, but an `alt` is content, shown as it was written.
+    let raw = std.mem.replace(mut h.held, "")
+    let tag = std.text.ascii_lower_str(raw)
+    h.state = .Text
+    let at_out = out.len()
+    if tag.starts_with("<!--") {
+        if !tag.ends_with("-->") {
+            h.held = raw
+            h.state = .Comment
+        }
+    } else if tag.starts_with("<br") {
+        out.push("\n")
+    } else if tag.starts_with("<script") {
+        h.state = .Skip("</script")
+    } else if tag.starts_with("<style") {
+        h.state = .Skip("</style")
+    } else if tag.starts_with("<img") {
+        push_alt(raw, tag, mut out)
+    }
+    h.marks.push(HtmlMark { tag: tag, at_out: at_out })
+}
+
+/// Appends the quoted value of `alt=`. `lower` is `raw` folded, byte for byte.
+priv fn push_alt(raw: str, lower: str, mut out: str) {
+    let .Some(i) = std.text.find_sub_in(lower, 0, lower.len(), "alt=") else { return }
+    let from = i + 5
+    let quote = raw.byte(i + 4)
+    if quote != '"' && quote != '\'' { return }
+    let end = std.text.find_byte_in(raw, from, raw.len(), quote)
+    if end < raw.len() { out.push(raw[from..end]) }
+}
+
+/// The quoted `id` and `name` values in a chunk of raw HTML, in order. The
+/// attribute must follow white space inside a tag; anything stranger is no
+/// anchor.
+priv fn html_anchor_names(html: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lt = std.text.find_byte_in(html, 0, html.len(), '<')
+    while lt < html.len() {
+        let end = std.text.find_byte_in(html, lt, html.len(), '>')
+        attr_values(html[lt..end], "id=", mut out)
+        attr_values(html[lt..end], "name=", mut out)
+        lt = std.text.find_byte_in(html, end, html.len(), '<')
+    }
+    out
+}
+
+priv fn attr_values(tag: str, attr: str, mut out: Vec<str>) {
+    let from: u64 = 0
+    while std.text.find_sub_in(tag, from, tag.len(), attr) is .Some(at) {
+        from = at + attr.len()
+        if at == 0 || !std.text.is_ascii_space(tag.byte(at - 1)) || from == tag.len() { continue }
+        let quote = tag.byte(from)
+        if quote != '"' && quote != '\'' { continue }
+        let end = std.text.find_byte_in(tag, from + 1, tag.len(), quote)
+        if end < tag.len() && end > from + 1 { out.push(tag[from + 1..end].clone()) }
+    }
+}

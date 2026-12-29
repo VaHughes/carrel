@@ -1,0 +1,157 @@
+/// From the display text to the source and back, by byte and by line, and
+/// what a copy of a range gives.
+namespace carrel_core
+
+/// How many line endings are in the first `to` bytes of `text`: `\n`, `\r\n`,
+/// or `\r` alone, as the CommonMark spec counts them. Counting only `\n` puts a
+/// whole file with old Mac endings on line 1. `to` may be inside a character.
+pub fn line_endings(text: str, to: u64) -> u32 {
+    let n: u32 = 0
+    for i in 0..to {
+        let c = text.byte(i)
+        if c == '\n' || (c == '\r' && (i + 1 == to || text.byte(i + 1) != '\n')) { n += 1 }
+    }
+    n
+}
+
+/// Where the line after the one holding byte `from` starts; none on the last.
+pub fn next_line_start(text: str, from: u64) -> Option<u64> {
+    for i in from..text.len() {
+        let c = text.byte(i)
+        if c == '\n' || c == '\r' {
+            let pair = c == '\r' && i + 1 < text.len() && text.byte(i + 1) == '\n'
+            return .Some(if pair { i + 2 } else { i + 1 })
+        }
+    }
+    .None
+}
+
+/// The first run of `doc.prov` that ends after `d`, or their count.
+priv fn run_at(doc: Document, d: u32) -> u64 { doc.prov[..].partition_point({ p => p.doc.end <= d }) }
+
+/// The source byte `d` came from. O(log runs).
+pub fn Document.to_src(doc: Document, d: DocByte) -> SrcByte {
+    let i = run_at(doc, d.raw)
+    if i == doc.prov.len() { return SrcByte { raw: doc.source.len().to_u32() } }
+    let p = doc.prov[i]
+    SrcByte { raw: if p.kind is .Verbatim { p.src.start + (d.raw - p.doc.start) } else { p.src.start } }
+}
+
+/// The first byte of the text whose source is at or after `src`: the inverse
+/// of `to_src`. A source byte in markup (a list marker, a fence) is not shown,
+/// so it lands on the first text after it.
+///
+/// O(runs), on purpose: `prov` is in the text's order, and the source's order
+/// is only mostly the same, so a bisection would be wrong where nobody looks.
+pub fn Document.to_doc(doc: Document, src: SrcByte) -> DocByte {
+    let at = src.raw
+    let best: Option<Prov> = .None
+    for p in doc.prov {
+        if p.kind is .Synthetic { continue }
+        if p.src.start <= at && at < p.src.end {
+            return DocByte { raw: if p.kind is .Verbatim { p.doc.start + (at - p.src.start) } else { p.doc.start } }
+        }
+        if p.src.start >= at {
+            let nearer = if best is .Some(b) { p.src.start < b.src.start } else { true }
+            if nearer { best = .Some(p) }
+        }
+    }
+    DocByte { raw: if best is .Some(b) { b.doc.start } else { doc.text.len().to_u32() } }
+}
+
+/// Where source line `line`, counted from 1, begins: what `notes.md:42` and
+/// `#L42` mean. A line past the end is the end; line 0 is line 1.
+pub fn Document.line_start(doc: Document, line: u32) -> DocByte {
+    let at: u64 = 0
+    for _ in 1..std.num.max(line, 1) {
+        let .Some(next) = next_line_start(doc.source, at) else {
+            return DocByte { raw: doc.text.len().to_u32() }
+        }
+        at = next
+    }
+    doc.to_doc(SrcByte { raw: at.to_u32() })
+}
+
+/// The source line `d` came from, counted from 1.
+pub fn Document.line_of(doc: Document, d: DocByte) -> u32 {
+    let src = std.num.min(line_src(doc, d).to_u64(), doc.source.len())
+    line_endings(doc.source, src) + 1
+}
+
+/// The last source byte of a run, or its start when it has none.
+priv fn last_of(p: Prov) -> u32 { if p.src.end > p.src.start { p.src.end - 1 } else { p.src.start } }
+
+/// The source byte that decides which LINE `d` is on.
+///
+/// `to_src` sends text with no source to the next run's, which for a table's
+/// last padding is past the table. For a line number that is the wrong
+/// neighbor, so such a byte takes the text before it while that is on the same
+/// display line, and the text after it otherwise.
+priv fn line_src(doc: Document, d: DocByte) -> u32 {
+    let i = run_at(doc, d.raw)
+    let count = doc.prov.len()
+    if i < count && !(doc.prov[i].kind is .Synthetic) && doc.prov[i].doc.start <= d.raw { return doc.to_src(d).raw }
+    let at = std.num.min(d.raw.to_u64(), doc.text.len())
+    let before = i
+    while before > 0 && doc.prov[before - 1].kind is .Synthetic { before -= 1 }
+    if before > 0 {
+        let p = doc.prov[before - 1]
+        let end = std.num.min(p.doc.end.to_u64(), at)
+        if std.text.find_byte_in(doc.text, end, at, '\n') == at { return last_of(p) }
+    }
+    for j in i..count {
+        if !(doc.prov[j].kind is .Synthetic) { return doc.prov[j].src.start }
+    }
+    // Nothing after it: the last run that has a source, which is at `before`.
+    if before > 0 { last_of(doc.prov[before - 1]) } else { doc.source.len().to_u32() }
+}
+
+/// The source blanks that a run of a card's spaces stands for: the padding of
+/// its value column, or an expanded tab. None for any other run.
+priv fn meta_padding(doc: Document, p: Prov) -> Option<view str> {
+    if !(p.kind is .Substituted) { return .None }
+    for i in p.doc.start.to_u64()..p.doc.end.to_u64() {
+        if doc.text.byte(i) != ' ' { return .None }
+    }
+    let .Some(src) = std.text.get_view(doc.source, p.src.start.to_u64(), p.src.end.to_u64()) else { return .None }
+    for i in 0..src.len() {
+        if src.byte(i) != ' ' && src.byte(i) != '\t' { return .None }
+    }
+    let b = doc.block_at_doc(DocByte { raw: p.doc.start })
+    if doc.node_for_block(b).kind is .Metadata { .. } { .Some(src) } else { .None }
+}
+
+/// What a copy of `r` puts on the clipboard: the text, but with the author's
+/// own spacing in a frontmatter card, whose aligned `title:      Edge` nobody
+/// wrote, and without soft hyphens. None when `r` is no slice of the text.
+///
+/// A copy that begins or ends inside padding takes no more of the author's
+/// blanks than it selected; one that touches an expanded tab takes the tab. A
+/// table's padding stays: it has no source, and the grid is the useful paste.
+pub fn Document.copy_text(doc: Document, r: Span) -> Option<str> {
+    if std.text.get_view(doc.text, r.start.to_u64(), r.end.to_u64()) is .None { return .None }
+    let out = std.text.with_capacity((r.end - r.start).to_u64())
+    let at = r.start
+    for i in run_at(doc, r.start)..doc.prov.len() {
+        let p = doc.prov[i]
+        if p.doc.start >= r.end { break }
+        let .Some(blanks) = meta_padding(doc, p) else { continue }
+        let s = std.num.max(p.doc.start, r.start)
+        let e = std.num.min(p.doc.end, r.end)
+        out.push(carrel_core.text.cut(doc.text, Span { start: at, end: s }))
+        let n = std.num.min((e - s).to_u64(), blanks.len())
+        if s == p.doc.start && e == p.doc.end {
+            out.push(blanks)
+        } else if s == p.doc.start {
+            out.push(blanks[..n])
+        } else {
+            out.push(blanks[blanks.len() - n..])
+        }
+        at = e
+    }
+    out.push(carrel_core.text.cut(doc.text, Span { start: at, end: r.end }))
+    // A soft hyphen would sit unseen inside the pasted word.
+    if out.contains("\u{AD}") { out = out.replace("\u{AD}", "") }
+    // A range may cut a kept flag's tag letters loose from their flag.
+    .Some(carrel_core.hidden.strip(out))
+}
