@@ -1,0 +1,247 @@
+namespace dump
+
+priv fn nib(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+
+priv fn unhex(s: str) -> str fails { std.Malformed } {
+    let b = std.bytes.Bytes.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        b.push_byte(nib(s.byte(i)) * 16 + nib(s.byte(i + 1)))
+        i += 2
+    }
+    b.to_str()?
+}
+
+priv fn texts(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let all = std.sys.Fs.read_text(path)?
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..all.len() {
+        if all.byte(i) == '\n' {
+            out.push(unhex(all[start..i])?)
+            start = i + 1
+        }
+    }
+    out
+}
+
+priv fn describe(mut o: std.bytes.Bytes, t: str) {
+    carrel_core.linebreak.each_break(t, { p, m =>
+        o.push_u64(p)
+        o.push_byte(if m { '!' } else { ' ' })
+    })
+    o.push_byte('|')
+    carrel_core.layout.each_opportunity(t, { p, m =>
+        o.push_u64(p)
+        o.push_byte(if m { '!' } else { ' ' })
+    })
+    o.push_byte('|')
+    let at: u64 = 0
+    while at < t.len() {
+        let end = carrel_core.grapheme.next(t, at)
+        o.push_u64(end)
+        o.push_byte(':')
+        o.push_u64(carrel_core.width.str_width(t[at..end]))
+        o.push_byte(':')
+        o.push_u64(carrel_core.layout.cluster_width(t[at..end]).to_u64())
+        o.push_byte(' ')
+        at = end
+    }
+    o.push_byte('|')
+    o.push_u64(carrel_core.width.str_width(t))
+    o.push_byte(' ')
+    o.push_u64(carrel_core.layout.display_width(t).to_u64())
+}
+
+priv fn hex_digits(mut o: std.bytes.Bytes, n: u64) {
+    let started = false
+    for i in 0..16u64 {
+        let d = ((n >> (60 - 4 * i)) & 15).to_u8()
+        if d != 0 || started || i == 15 {
+            started = true
+            o.push_byte(if d < 10 { '0' + d } else { 'a' + d - 10 })
+        }
+    }
+}
+
+priv fn scalars() -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    for cp in 0..0x110000u32 {
+        if cp >= 0xD800 && cp < 0xE000 { continue }
+        let s = ""
+        std.text.push_scalar(mut s, cp)
+        hex_digits(mut o, cp.to_u64())
+        o.push_byte(' ')
+        o.push_byte(if carrel_core.grapheme.is_alphabetic(cp) { '1' } else { '0' })
+        o.push_byte(if std.text.is_whitespace(std.text.Char(cp)) { '1' } else { '0' })
+        o.push_byte(' ')
+        describe(mut o, s)
+        o.push_byte(' ')
+        describe(mut o, "a${s}日")
+        o.push_byte(' ')
+        describe(mut o, "-${s}\u{301}1")
+        o.push_byte('\n')
+    }
+    o
+}
+
+priv struct Words { word: Map<str, Option<carrel_core.Span>>, points: Map<str, Vec<carrel_core.layout.WordPoint>> }
+
+priv fn num(s: str) -> u32 fails { std.Malformed, std.Overflow } { std.num.parse_u64(s)?.to_u32() }
+
+priv fn words(path: str) -> Words needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let out = Words { word: Map.new(), points: Map.new() }
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        let f = line.split(" ")
+        let key = "${f[1]} ${unhex(f[2])?}"
+        if f[0] == "w" {
+            if f[3] == "-" {
+                out.word.insert(move key, .None)
+            } else {
+                out.word.insert(move key, .Some(carrel_core.Span { start: num(f[3])?, end: num(f[4])? }))
+            }
+        } else {
+            let ps: Vec<carrel_core.layout.WordPoint> = []
+            if f[3].len() > 0 {
+                for p in f[3].split(",") {
+                    let q = p.split(":")
+                    ps.push(carrel_core.layout.WordPoint { letters: num(q[0])?, byte: num(q[1])? })
+                }
+            }
+            out.points.insert(move key, move ps)
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn fnv(b: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for x in b { h = (h ^ x.to_u64()) * 0x100000001b3 }
+    h
+}
+
+priv fn rows(mut o: std.bytes.Bytes, t: str, c: u64, width: u16, ws: Words) {
+    let fill = carrel_core.layout.Division.Fill
+    let over = carrel_core.layout.Division.Overwide
+    let never = carrel_core.layout.Division.Never
+    let lang: u64 = if c == 2 || c == 3 || c == 5 || c == 6 || c == 10 { 1 } else if c == 9 { 2 } else { 0 }
+    let at = carrel_core.layout.Slice {
+        doc_base: if c == 3 { 1000 } else { 0 },
+        block: carrel_core.BlockIdx { raw: 0 },
+        width: width,
+        indent: if c == 3 { 3 } else if c == 7 { 5 } else if c == 8 { 2 } else { 0 },
+        code: c == 1 || c == 7 || c == 10,
+        meta: if c == 8 { .Some(carrel_core.layout.MetaCol { value_col: 9, format: .Yaml }) } else { .None },
+        division: if c == 4 || c == 5 || c == 10 { over } else if c == 6 || c == 7 { never } else { fill },
+    }
+    let first = true
+    let n = carrel_core.layout.wrap_slice(t, at, { g => carrel_core.layout.cluster_width(g) }, mut first, { r =>
+        o.push_u64(r.doc.start.to_u64())
+        o.push_byte('-')
+        o.push_u64(r.doc.end.to_u64())
+        o.push_byte('@')
+        o.push_u64(r.indent.to_u64())
+        if r.first_in_block { o.push_byte('f') }
+        if r.continued { o.push_byte('c') }
+        if r.hyphen { o.push_byte('h') }
+        if r.split { o.push_byte('m') }
+        o.push_byte(' ')
+    }, { s =>
+        if lang == 0 { return .None }
+        // A question the Rust never asked is a difference, so it traps.
+        ws.word.get_cloned("$lang $s") ?? missing_word(s)
+    }, { s => ws.points.get_cloned("$lang $s") ?? missing_points(s) }, { r =>
+        if c != 3 { return false }
+        let hit = false
+        for b in r.start..r.end {
+            if (b - 1000) % 48 < 16 && (b - 1000) / 48 <= t.len().to_u32() / 48 { hit = true }
+        }
+        hit
+    })
+    o.push_byte('=')
+    o.push_u64(n.to_u64())
+}
+
+priv fn missing_word(s: str) -> Option<carrel_core.Span> {
+    assert s == "a word the Rust asked about"
+    .None
+}
+priv fn missing_points(s: str) -> Vec<carrel_core.layout.WordPoint> {
+    assert s == "a word the Rust divided"
+    []
+}
+
+priv fn pair(mut o: std.bytes.Bytes, a: u64, b: u64) {
+    o.push_u64(a)
+    o.push_byte('-')
+    o.push_u64(b)
+    o.push_byte(' ')
+}
+
+priv fn cols(mut o: std.bytes.Bytes, t: str) {
+    let n = t.len().to_u32()
+    for a in 0..=n + 8 {
+        for len in [0u32, 1u32, 2u32, 5u32] {
+            let r = carrel_core.layout.cols_for_doc_range(t, 7, 3, carrel_core.Span { start: a, end: a + len })
+            pair(mut o, r.start.to_u64(), r.end.to_u64())
+        }
+    }
+    o.push_byte('|')
+    for step in [2u32, 3u32, 5u32, 11u32] {
+        let all: Vec<carrel_core.Span> = []
+        let a = step % 4
+        while a < n + 12 {
+            all.push(carrel_core.Span { start: a, end: a + (step + 1) / 2 })
+            a += step
+        }
+        for r in carrel_core.layout.cols_for_doc_ranges(t, 7, 3, all) { pair(mut o, r.start.to_u64(), r.end.to_u64()) }
+    }
+    o.push_byte('|')
+    let w = carrel_core.layout.display_width(t).to_u64() + 6
+    for c in 0..std.num.min(w, 200) {
+        let r = carrel_core.layout.cluster_at_col(t, 7, 3, c.to_u16())
+        pair(mut o, r.start.to_u64(), r.end.to_u64())
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let a = std.os.args()
+    let o = std.bytes.Bytes.new()
+    if a[0] == "scalars" {
+        o = scalars()
+    } else if a[0] == "show" {
+        rows(mut o, texts(a[1])?[std.num.parse_u64(a[2])?], std.num.parse_u64(a[3])?, std.num.parse_u64(a[4])?.to_u16(), words("words.txt")?)
+        o.push_byte('\n')
+    } else if a[0] == "rows" {
+        let ws = words(a[2])?
+        let line = std.bytes.Bytes.new()
+        for t in texts(a[1])? {
+            for c in 0..11u64 {
+                for w in 1..=120u16 {
+                    line.clear()
+                    rows(mut line, t, c, w, ws)
+                    hex_digits(mut o, fnv(line.view_of()))
+                    o.push_byte(' ')
+                }
+                o.push_byte('\n')
+            }
+        }
+    } else {
+        for t in texts(a[1])? {
+            if a[0] == "texts" { describe(mut o, t) }
+            if a[0] == "cols" { cols(mut o, t) }
+            if a[0] == "chunks" {
+                o.push_byte('[')
+                let starts = carrel_core.layout.chunk_starts(t)
+                for i in 0..starts.len() {
+                    if i > 0 { o.push_str(", ") }
+                    o.push_u64(starts[i].to_u64())
+                }
+                o.push_byte(']')
+            }
+            o.push_byte('\n')
+        }
+    }
+    std.sys.Fs.write(a[a.len() - 1], std.bytes.Bytes.into_vec(move o))?
+}
