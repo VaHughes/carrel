@@ -142,3 +142,79 @@ test "the hyperlink pass writes what the frame shows and an ascii destination" {
         for bad in ["\u{202E}", "\u{200B}", "\u{2066}", "\u{61C}", "\u{E0041}", "\u{7}"] { assert !out.contains(bad) }
     }
 }
+
+// --- beside a pane ---
+
+priv fn with_open(home: bool, open: carrel.Action) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = if home {
+        carrel.fixture.at_home(std.bytes.of_str("/docs"), [], 80, 24)
+    } else {
+        carrel.fixture.reader("# One\n\nSee [two](two.md) and more words to click on.\n\n## Two\n", 80, 24)
+    }
+    let _ = r.act(open)
+    assert r.app.pane() is .Some(_)
+    r
+}
+
+/// Where a target like this starts, if there is one that no pane covers.
+priv fn in_sight(s: carrel.frames.Shot, wanted: (carrel.Action) -> bool) -> Option<(u16, u16)> {
+    for t in s.painted.targets.as_slice() {
+        if wanted(t.action) {
+            if s.click(t.zone.x, t.zone.y) == Option.Some(carrel.Action.Absorb) { return .None }
+            return .Some((t.zone.x, t.zone.y))
+        }
+    }
+    .None
+}
+
+/// The click that closes a pane is used up by that: it neither quits, nor
+/// changes the theme, nor selects, on the page and on the file list alike.
+test "a click outside a pane closes it and does nothing else in both loops" {
+    provide { carrel_state.RealDisk } {
+        let clicked: Vec<str> = []
+        let cases: [(bool, carrel.Action)] = [
+            (false, .Do(.InfoToggle)), (false, .Do(.ForwardToggle)), (false, .Do(.SettingsToggle)), (false, .Do(.HelpToggle)), (true, .Do(.SettingsToggle)),
+            (true, .Do(.HelpToggle)), (true, .Do(.PickerOpen)),
+        ]
+        for (home, open) in cases {
+            for chip in ["quit", "theme"] {
+                let r = with_open(home, open)
+                let s = carrel.frames.shot(mut r)
+                let place = if chip == "quit" { in_sight(s, { a => a is .Do(.Quit) | .Do(.CloseFile) }) } else { in_sight(s, { a => a == carrel.Action.ThemeCycle }) }
+                // Not every row offers both at 80 columns.
+                let .Some(at) = place else { continue }
+                let ptr = Pointer.new()
+                assert press(mut r, s, mut ptr, .Down(.Left), at) == .Some(.PaneClose)
+                assert !(r.act(.PaneClose) is .Quit)
+                assert r.app.pane() is .None && !r.app.theme_cycle && r.app.is_home() == home
+                clicked.push("$home $chip")
+            }
+            for button in [term.Button.Left, term.Button.Right] {
+                let r = with_open(home, open)
+                let s = carrel.frames.shot(mut r)
+                let ptr = Pointer.new()
+                assert !s.painted.targets.covered_at(0, 0, carrel.render.Z_MENU)
+                assert press(mut r, s, mut ptr, .Down(button), (0, 0)) == .Some(.PaneClose)
+                let anchor = r.app.view.anchor
+                let _ = r.act(.PaneClose)
+                // The rest of the gesture is the same click.
+                for kind in [term.MouseKind.Drag(button), term.MouseKind.Up(button)] {
+                    if press(mut r, s, mut ptr, kind, (5, 3)) is .Some(a) { let _ = r.act(a) }
+                }
+                assert r.app.pane() is .None && r.app.view.anchor == anchor
+                assert r.app.selection is .None && r.app.menu is .None
+            }
+            // The button for the menu always works: the menu takes the pane's place.
+            let r = with_open(home, open)
+            let s = carrel.frames.shot(mut r)
+            let ptr = Pointer.new()
+            let at = corner(s, { a => a is .MenuOpen { .. } })
+            let got = press(mut r, s, mut ptr, .Down(.Left), at)
+            assert got is .Some(.MenuOpen { .. })
+            if got is .Some(a) { let _ = r.act(a) }
+            assert r.app.pane() == .Some(.Menu)
+            assert r.app.help is .None && r.app.settings is .None && !r.app.info && r.app.forward is .None
+        }
+        for want in ["false quit", "false theme", "true quit", "true theme"] { assert clicked.contains(want) }
+    }
+}

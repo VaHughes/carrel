@@ -58,6 +58,9 @@ priv linear struct Stage {
     preview: carrel.glance.Preview,
 }
 
+/// The status for a terminal that is there and takes nothing.
+priv const UNWRITTEN: u8 = 1
+
 priv enum Next {
     Go,
     /// Nothing changed.
@@ -200,7 +203,7 @@ priv fn Stage.turns(mut s: Stage, mut app: carrel.app.App) -> u8 needs { Needs }
 
 /// The terminal took nothing. If it is gone that is a hang-up, whichever of the
 /// two was noticed first.
-priv fn Stage.lost(s: Stage) -> u8 needs { Needs } { if std.sys.Stdio.is_tty(1) { 1 } else { 129 } }
+priv fn Stage.lost(s: Stage) -> u8 needs { Needs } { if std.sys.Stdio.is_tty(1) { UNWRITTEN } else { 129 } }
 
 /// How long to wait for input.
 priv fn Stage.patience(mut s: Stage, app: carrel.app.App) -> u64 needs { Needs } {
@@ -354,6 +357,7 @@ priv fn Stage.tick(mut s: Stage, mut app: carrel.app.App) -> Next needs { Needs 
 priv fn Stage.finish(move s: Stage, status: u8) needs { Needs } {
     let Stage { session, pictures, diagrams, pipe, scan, grep, tags, backlinks, siblings, preview, .. } = move s
     session.close()
+    if status == UNWRITTEN { std.sys.Stdio.eprintln("carrel: the terminal does not take what is written to it") }
     pictures.clear()
     diagrams.stop()
     pipe.stop()
