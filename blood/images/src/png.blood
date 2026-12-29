@@ -1,0 +1,618 @@
+/// Reading PNG files.
+///
+/// A port of the `png` crate 0.18.1 as the `image` crate 0.25.10 uses it (both
+/// MIT OR Apache-2.0; see `notices/images.txt`): the first picture of a file,
+/// with a palette or fewer than 8 bits made into 8-bit color, a transparent
+/// color made into alpha, and 16 bits kept.
+///
+/// The whole file is in memory here, so no number is ever half read. Otherwise
+/// the crate's order is kept: a file with two faults is refused for the one
+/// that is met first, and that depends on how much is undone at a time.
+///
+/// One file is refused where the crate panics: a palette whose length is no
+/// multiple of three.
+namespace images
+
+/// The crate reads through a buffer of this size, and what is undone in one go
+/// ends where that does.
+priv const FILE_PIECE: u64 = 8192
+/// The most that is undone in one go.
+priv const GROWTH: u64 = 8192
+/// How far back a match may reach.
+priv const LOOKBACK: u64 = 32768
+
+/// What the chunks before the picture have said.
+priv struct Head {
+    width: u32,
+    height: u32,
+    depth: u64,
+    /// PNG's own number: 0 gray, 2 color, 3 a palette, 4 and 6 with alpha.
+    kind: u8,
+    interlaced: bool,
+    palette: Vec<u8>,
+    /// The transparent color, or the palette's alphas. Empty if there are none.
+    clear: Vec<u8>,
+}
+
+@derive(Copy, Eq)
+priv enum Next { Data, Check, Length, Kind(u32) }
+
+/// Where in the file it is.
+priv struct Png {
+    pos: u64,
+    /// Memory that may still be asked for.
+    room: u64,
+    /// The size of the buffer for chunks, which grows and stays.
+    held: u64,
+    crc: u32,
+    /// The chunk it is in, and what is left of that.
+    kind: u32,
+    left: u64,
+    next: Next,
+    /// Animations number their chunks.
+    sequence: Option<u32>,
+    has_cicp: bool,
+    has_iccp: bool,
+}
+
+priv const IHDR: u32 = 0x49484452
+priv const PLTE: u32 = 0x504c5445
+priv const IDAT: u32 = 0x49444154
+priv const IEND: u32 = 0x49454e44
+priv const FDAT: u32 = 0x66644154
+priv const FCTL: u32 = 0x6663544c
+priv const TRNS: u32 = 0x74524e53
+priv const CICP: u32 = 0x63494350
+priv const ICCP: u32 = 0x69434350
+priv const BKGD: u32 = 0x624b4744
+priv const EXIF: u32 = 0x65584966
+priv const TEXT: u32 = 0x74455874
+priv const ZTXT: u32 = 0x7a545874
+priv const ITXT: u32 = 0x69545874
+
+/// A fault in a file, as the `image` crate words it.
+fn bad(format: str, why: str) -> Refused { .Because("Format error decoding $format: $why") }
+/// The file stops too soon.
+fn cut_short() -> Refused { .Because("unexpected end of file") }
+fn too_big() -> Refused { .Because("Image size exceeds limit") }
+fn no_room() -> Refused { .Because("Memory limit exceeded") }
+
+priv fn wrong(why: str) -> Refused { bad("Png", why) }
+
+/// A chunk's kind as Rust shows it for debugging.
+priv fn show_kind(kind: u32) -> str {
+    let name = std.bytes.Bytes.new()
+    for s in [24u32, 16, 8, 0] { name.push_str(rust_escape((kind >> s) & 255)) }
+    let text = std.text.from_utf8_lossy(name.view_of())
+    "ChunkType { type: $text, critical: ${!bit(kind, 24)}, private: ${bit(kind, 16)}, reserved: ${bit(kind, 8)}, safecopy: ${bit(kind, 0)} }"
+}
+
+priv fn bit(kind: u32, s: u32) -> bool { (kind >> s) & 32 != 0 }
+
+/// A character below 256 as Rust's `escape_debug` has it.
+fn rust_escape(c: u32) -> str {
+    match c {
+        0 => "\\0",
+        9 => "\\t",
+        10 => "\\n",
+        13 => "\\r",
+        34 => "\\\"",
+        39 => "\\'",
+        92 => "\\\\",
+        _ => if c < 32 || (c > 126 && c < 161) || c == 173 { "\\u{${hex_of(c)}}" } else { std.text.from_scalar(c) },
+    }
+}
+
+/// Lowercase, with no zeros in front.
+fn hex_of(v: u32) -> str {
+    let o = std.bytes.Bytes.new()
+    let n: u32 = 1
+    while n < 8 && v >> (n * 4) != 0 { n += 1 }
+    o.push_hex(v.to_u64(), n.to_u64(), .Lower)
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+priv fn Png.take(mut p: Png, bytes: u64) fails { Refused } {
+    if p.room < bytes { fail no_room() }
+    p.room -= bytes
+}
+
+priv fn Png.number(mut p: Png, f: [u8]) -> u32 fails { Refused } {
+    if f.len() - p.pos < 4 {
+        p.pos = f.len()
+        fail cut_short()
+    }
+    p.pos += 4
+    std.bytes.load_u32_be(f, p.pos - 4)
+}
+
+/// Enter a chunk whose kind was just read.
+priv fn Png.begin(mut p: Png, f: [u8], kind: u32, length: u32) {
+    p.kind = kind
+    p.crc = std.hash.crc32(f[p.pos - 4..p.pos])
+    p.left = length.to_u64()
+}
+
+/// The check at a chunk's end. False if it fails where that may be let pass.
+priv fn Png.check(mut p: Png, f: [u8]) -> bool fails { Refused } {
+    let said = p.number(f)?
+    if said == p.crc { return true }
+    if bit(p.kind, 24) { return false }
+    fail wrong("CRC error: expected 0x${hex_of(said)} have 0x${hex_of(p.crc)} while decoding ${show_kind(p.kind)} chunk.")
+}
+
+/// The lengths a chunk may have; none for a kind that is passed over.
+priv fn lengths_of(kind: u32) -> Option<(u64, u64)> {
+    match kind {
+        0x49484452 => .Some((13, 13)),
+        0x504c5445 => .Some((3, 768)),
+        0x49454e44 => .Some((0, 0)),
+        0x73424954 => .Some((1, 4)),
+        0x74524e53 => .Some((1, 256)),
+        0x70485973 => .Some((9, 9)),
+        0x67414d41 => .Some((4, 4)),
+        0x6163544c => .Some((8, 8)),
+        0x6663544c => .Some((26, 26)),
+        0x6348524d => .Some((32, 32)),
+        0x73524742 => .Some((1, 1)),
+        0x63494350 => .Some((4, 4)),
+        0x6d444356 => .Some((24, 24)),
+        0x634c4c49 => .Some((8, 8)),
+        0x624b4744 => .Some((1, 6)),
+        _ => if kind == EXIF || kind == ICCP || kind == TEXT || kind == ZTXT || kind == ITXT { .Some((0, 0x7fffffff)) } else { .None },
+    }
+}
+
+/// The body of a chunk that is not image data, once its check holds. `None`
+/// if nobody is to look at it.
+priv fn Png.body(mut p: Png, f: [u8]) -> Option<[u8]> from { f } fails { Refused } {
+    let n = p.left
+    let critical = !bit(p.kind, 24)
+    let wanted = false
+    if lengths_of(p.kind) is .Some((least, most)) {
+        wanted = n >= least && n <= most
+        if !wanted && (critical || p.kind == FCTL) { fail wrong("Chunk length wrong: ${show_kind(p.kind)}") }
+    } else if critical { fail wrong("Unrecognized critical chunk: ${show_kind(p.kind)}") }
+
+    let from = p.pos
+    let have = std.num.min(n, f.len() - from)
+    if wanted {
+        while p.held < have {
+            if p.room == 0 { fail no_room() }
+            let more = std.num.min(p.held, p.room)
+            p.room -= more
+            p.held += more
+        }
+    }
+    p.pos += have
+    if have < n { fail cut_short() }
+    p.crc = std.hash.crc32_from(p.crc, f[from..from + n])
+    if !p.check(f)? || !wanted { return .None }
+    .Some(f[from..from + n])
+}
+
+priv fn Png.header(mut p: Png, f: [u8]) -> Head fails { Refused } {
+    if p.number(f)? != 0x89504e47 { fail wrong("Invalid PNG signature.") }
+    if p.number(f)? != 0x0d0a1a0a { fail wrong("Invalid PNG signature.") }
+    let length = p.number(f)?
+    let kind = p.number(f)?
+    if kind != IHDR { fail wrong("${show_kind(kind)} chunk appeared before IHDR chunk") }
+    p.begin(f, kind, length)
+    let Some(b) = p.body(f)? else { fail cut_short() }
+    let (width, height) = (std.bytes.load_u32_be(b, 0), std.bytes.load_u32_be(b, 4))
+    if width == 0 || height == 0 { fail wrong("Invalid image dimensions") }
+    let (depth, color) = (b[8], b[9])
+    let many = match depth {
+        1 => "One",
+        2 => "Two",
+        4 => "Four",
+        8 => "Eight",
+        16 => "Sixteen",
+        _ => fail wrong("Invalid bit depth $depth."),
+    }
+    let name = match color {
+        0 => "Grayscale",
+        2 => "Rgb",
+        3 => "Indexed",
+        4 => "GrayscaleAlpha",
+        6 => "Rgba",
+        _ => fail wrong("Invalid color type $color."),
+    }
+    if (depth < 8 && color != 0 && color != 3) || (depth == 16 && color == 3) {
+        fail wrong("Invalid color/depth combination in header: $name/$many")
+    }
+    if b[10] != 0 { fail wrong("Unknown compression method ${b[10]}.") }
+    if b[11] != 0 { fail wrong("Unknown filter method ${b[11]}.") }
+    if b[12] > 1 { fail wrong("Unknown interlace method ${b[12]}.") }
+    Head { width, height, depth: depth.to_u64(), kind: color, interlaced: b[12] == 1, palette: [], clear: [] }
+}
+
+/// The transparent color as rows are compared with it, or the palette's
+/// alphas. A chunk that is out of place is passed over.
+priv fn Head.set_clear(mut h: Head, b: [u8]) {
+    if !h.clear.is_empty() { return }
+    match h.kind {
+        0 => if b.len() >= 2 { h.clear = if h.depth < 16 { b[1..2].to_vec() } else { b.to_vec() } },
+        2 => if b.len() >= 6 { h.clear = if h.depth < 16 { [b[1], b[3], b[5]] } else { b.to_vec() } },
+        3 => if !h.palette.is_empty() { h.clear = b.to_vec() },
+        _ => {},
+    }
+}
+
+/// How long an embedded color profile is once undone. The crate keeps it and
+/// counts it against the limit, so it is counted here, but not kept.
+priv fn profile_size(b: [u8], most: u64, left: () -> bool) -> Option<u64> fails { Refused } {
+    let i: u64 = 0
+    while i < b.len() && b[i] != 0 { i += 1 }
+    if i == 0 || i > 79 || i + 2 > b.len() || b[i + 1] != 0 { return .None }
+    i += 2
+    let z = Inflate.new(true)
+    let out = Vec.filled(LOOKBACK * 4, 0u8)
+    // `gone` bytes were dropped from the front.
+    let (at, gone): (u64, u64) = (0, 0)
+    let room = std.num.min(most, 1024)
+    loop {
+        if left() { fail Refused.Left }
+        z.read(b, mut i, mut out, 0, mut at, room, true) catch { Corrupt { .. } => return .None }
+        if z.is_done() { return .Some(gone + at) }
+        if gone + at == most { return .None }
+        if at > LOOKBACK * 2 {
+            out.copy_within(0, at - LOOKBACK, LOOKBACK)
+            gone += at - LOOKBACK
+            at = LOOKBACK
+        }
+        room = at + std.num.min(most - gone - at, LOOKBACK)
+    }
+}
+
+/// The control of one frame of an animation. Only the first picture is shown,
+/// but a bad one refuses the file.
+priv fn Png.frame(mut p: Png, h: Head, b: [u8]) fails { Refused } {
+    let number = std.bytes.load_u32_be(b, 0)
+    let due = if p.sequence is .Some(n) { n.wrapping_add(1) } else { 0u32 }
+    if number != due { fail wrong("Sequence is not in order, expected #$due got #$number.") }
+    p.sequence = .Some(number)
+    if b[24] > 2 { fail wrong("Invalid dispose op ${b[24]}.") }
+    if b[25] > 1 { fail wrong("Invalid blend op ${b[25]}.") }
+    let (w, tall) = (std.bytes.load_u32_be(b, 4), std.bytes.load_u32_be(b, 8))
+    if w == 0 || tall == 0 { fail wrong("Invalid image dimensions") }
+    // The first frame is the whole picture.
+    if w != h.width || tall != h.height || std.bytes.load_u64_be(b, 12) != 0 { fail wrong("Sub frame is out-of-bounds.") }
+}
+
+/// Read as far as the picture's data.
+priv fn Png.until_data(mut p: Png, f: [u8], mut h: Head, left: () -> bool) fails { Refused } {
+    let has_bkgd = false
+    loop {
+        if left() { fail Refused.Left }
+        let length = p.number(f)?
+        let kind = p.number(f)?
+        p.begin(f, kind, length)
+        if kind == IDAT {
+            p.next = .Data
+            return
+        }
+        if kind == FDAT { fail wrong("Unexpected restart of ${show_kind(kind)} chunk sequence") }
+        let Some(b) = p.body(f)? else { continue }
+        if kind == IHDR { fail wrong("Chunk ${show_kind(kind)} must appear at most once.") }
+        if kind == IEND { fail wrong("IDAT or fdAT chunk is missing.") }
+        if kind == PLTE {
+            if !h.palette.is_empty() { fail wrong("Chunk ${show_kind(kind)} must appear at most once.") }
+            h.palette = b.to_vec()
+        }
+        if kind == TRNS { h.set_clear(b) }
+        if kind == FCTL { p.frame(h, b)? }
+        if kind == TEXT || kind == ZTXT || kind == ITXT { p.take(b.len())? }
+        if kind == ICCP && !p.has_iccp {
+            p.has_iccp = true
+            if profile_size(b, p.room, left)? is .Some(n) { p.room -= n }
+        }
+        // Two chunks that are let pass when they are out of place, and refuse
+        // the file when they hold nonsense.
+        if kind == CICP && !p.has_cicp && h.palette.is_empty() {
+            if b[2] != 0 || b[3] > 1 { fail .Because("invalid data") }
+            p.has_cicp = true
+        }
+        if kind == BKGD && !has_bkgd {
+            if h.kind == 3 && h.palette.is_empty() { fail .Because("invalid data") }
+            has_bkgd = b.len() == (match h.kind { 3 => 1, 0 | 4 => 2, _ => 6 })
+        }
+    }
+}
+
+/// The rows as they are undone, with those that are finished dropped now and
+/// then. The bytes up to `sure` can no longer be asked for by a match, so a row
+/// that ends there may be unfiltered where it is.
+priv struct Window { bytes: Vec<u8>, before: Option<u64>, row: u64, filled: u64, sure: u64, owed: u64 }
+
+/// Undo a little more of the picture's data, or go on in the file. False when
+/// the data has ended.
+priv fn Png.more(mut p: Png, f: [u8], mut z: Inflate, mut w: Window) -> bool fails { Refused } {
+    if p.pos == f.len() { fail cut_short() }
+    match p.next {
+        .Data => {
+            let to = std.num.min(std.num.min(p.pos + p.left, f.len()), (p.pos / FILE_PIECE + 1) * FILE_PIECE)
+            let from = p.pos
+            if z.is_done() { p.pos = to } else { z.some(f[..to], mut p.pos, mut w)? }
+            p.crc = std.hash.crc32_from(p.crc, f[from..p.pos])
+            p.left -= p.pos - from
+            if p.left == 0 { p.next = .Check }
+        },
+        .Check => {
+            let _ = p.check(f)?
+            p.next = .Length
+        },
+        .Length => {
+            let length = p.number(f)?
+            p.next = .Kind(length)
+        },
+        .Kind(length) => {
+            let kind = p.number(f)?
+            if kind == IDAT {
+                p.begin(f, kind, length)
+                p.next = .Data
+                return true
+            }
+            p.pos -= 4
+            return !z.finish(mut w)?
+        },
+    }
+    true
+}
+
+priv fn Inflate.some(mut z: Inflate, input: [u8], mut pos: u64, mut w: Window) fails { Refused } {
+    let to = std.num.min(w.filled + GROWTH, w.bytes.len())
+    z.read(input, mut pos, mut w.bytes, w.sure, mut w.filled, to, false) catch { Corrupt { what } => fail wrong("Corrupt deflate stream. $what") }
+    if z.is_done() { w.sure = w.filled } else { w.sure = std.num.max(w.sure, w.filled.saturating_sub(LOOKBACK)) }
+}
+
+/// The data has ended: get what is still held back. False if it wants more
+/// room for that.
+priv fn Inflate.finish(mut z: Inflate, mut w: Window) -> bool fails { Refused } {
+    if !z.is_begun() || z.is_done() || w.filled == w.bytes.len() { return true }
+    let pos: u64 = 0
+    let none: Vec<u8> = []
+    let to = w.bytes.len()
+    z.read(none.view_of(), mut pos, mut w.bytes, w.sure, mut w.filled, to, false) catch { Corrupt { what } => fail wrong("Corrupt deflate stream. $what") }
+    if z.is_done() {
+        w.sure = w.filled
+        return true
+    }
+    if w.filled == w.bytes.len() {
+        w.sure = std.num.max(w.sure, w.filled.saturating_sub(LOOKBACK))
+        return false
+    }
+    fail wrong("Corrupt deflate stream. InsufficientInput")
+}
+
+/// Make room for another go.
+priv fn Window.open(mut w: Window, most: u64) {
+    let gone = std.num.min(w.sure, w.before ?? w.row)
+    if gone >= most {
+        w.bytes.copy_within(0, gone, w.filled - gone)
+        w.row -= gone
+        w.filled -= gone
+        w.sure -= gone
+        if w.before is .Some(b) { w.before = .Some(b - gone) }
+    }
+    w.bytes.resize_u8(w.filled + std.num.min(GROWTH, w.owed), 0)
+}
+
+@inline
+priv fn paeth_of(a: u8, b: u8, c: u8) -> u8 {
+    let (x, y, z) = (a.to_i32(), b.to_i32(), c.to_i32())
+    let pa = (y - z).abs()
+    let pb = (x - z).abs()
+    let pc = (x + y - z - z).abs()
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// Undo a row's filter where it is. `at` is its first byte after the filter's
+/// number, and `above` the row before.
+priv fn unfilter(kind: u8, bpp: u64, mut d: Vec<u8>, at: u64, n: u64, above: Option<u64>) {
+    let up = above ?? 0
+    let kind = if above.is_none() {
+        // Nothing above is a row of zeros.
+        match kind { 2 => 0u8, 4 => 1u8, 3 => 5u8, _ => kind }
+    } else { kind }
+    let first = std.num.min(bpp, n)
+    match kind {
+        1 => for i in at + first..at + n { d[i] = d[i].wrapping_add(d[i - bpp]) },
+        2 => for i in 0..n { d[at + i] = d[at + i].wrapping_add(d[up + i]) },
+        3 => {
+            for i in 0..first { d[at + i] = d[at + i].wrapping_add(d[up + i] / 2) }
+            for i in first..n {
+                d[at + i] = d[at + i].wrapping_add(((d[at + i - bpp].to_u32() + d[up + i].to_u32()) / 2).to_u8())
+            }
+        },
+        4 => {
+            for i in 0..first { d[at + i] = d[at + i].wrapping_add(d[up + i]) }
+            for i in first..n {
+                d[at + i] = d[at + i].wrapping_add(paeth_of(d[at + i - bpp], d[up + i], d[up + i - bpp]))
+            }
+        },
+        5 => for i in at + first..at + n { d[i] = d[i].wrapping_add(d[i - bpp] / 2) },
+        _ => {},
+    }
+}
+
+/// A PNG picture's color once it is read.
+priv fn Head.color(h: Head) -> Color {
+    let clear = !h.clear.is_empty()
+    color_of(match h.kind {
+        0 => if clear { 2 } else { 1 },
+        2 | 3 => if clear { 4 } else { 3 },
+        4 => 2,
+        _ => 4,
+    }, h.depth == 16)
+}
+
+/// The palette with its alphas, four bytes to a color.
+priv fn Head.colors(h: Head) -> Vec<u8> {
+    let out = Vec.filled(1024, 0u8)
+    for i in 0..256 { out[i * 4 + 3] = 255 }
+    let n = h.palette.len() / 3
+    for i in 0..n { for c in 0..3 { out[i * 4 + c] = h.palette[i * 3 + c] } }
+    // More alphas than colors, and none of them counts.
+    if h.clear.len() <= n { for i in 0..h.clear.len() { out[i * 4 + 3] = h.clear[i] } }
+    out
+}
+
+/// Make a row of the file into pixels, `n` of them, `step` bytes apart.
+priv fn Head.row(h: Head, colors: [u8], row: [u8], mut out: Vec<u8>, to: u64, n: u64, step: u64) {
+    let clear = h.clear.view_of()
+    if h.kind == 3 || (h.kind == 0 && h.depth < 8) {
+        let mask = ((1u32 << h.depth.to_u32()) - 1).to_u8()
+        let scale = if h.kind == 0 { 255 / mask } else { 0 }
+        let size = if h.kind == 3 { if clear.is_empty() { 3u64 } else { 4 } } else { 0 }
+        for i in 0..n {
+            let b = i * h.depth
+            let v = (row[b / 8] >> (8 - h.depth - b % 8).to_u8()) & mask
+            let at = to + i * step
+            if h.kind == 3 {
+                for c in 0..size { out[at + c] = colors[v.to_u64() * 4 + c] }
+            } else {
+                out[at] = v * scale
+                if !clear.is_empty() { out[at + 1] = if v == clear[0] { 0 } else { 255 } }
+            }
+        }
+        return
+    }
+    let channels: u64 = match h.kind { 0 => 1, 2 => 3, 4 => 2, _ => 4 }
+    let bytes = channels * h.depth / 8
+    if h.depth == 8 && clear.is_empty() && step == bytes {
+        out.copy_from_slice(to, row, 0, n * bytes)
+        return
+    }
+    for i in 0..n {
+        let from = i * bytes
+        let at = to + i * step
+        if h.depth == 8 {
+            for c in 0..bytes { out[at + c] = row[from + c] }
+        } else {
+            for c in 0..channels {
+                out[at + c * 2] = row[from + c * 2 + 1]
+                out[at + c * 2 + 1] = row[from + c * 2]
+            }
+        }
+        if !clear.is_empty() {
+            let v: u8 = if row[from..from + bytes] == clear { 0 } else { 255 }
+            for c in 0..h.depth / 8 { out[at + bytes + c] = v }
+        }
+    }
+}
+
+/// Where the seven passes of an interlaced picture begin, and how far apart
+/// their pixels are: across, then down.
+priv const PASSES: [(u64, u64, u64, u64); 7] = [
+    (0, 8, 0, 8), (4, 8, 0, 8), (0, 4, 4, 8), (2, 4, 0, 4), (0, 2, 2, 4), (1, 2, 0, 2), (0, 1, 1, 2),
+]
+
+priv fn along(size: u64, from: u64, step: u64) -> u64 { (size.saturating_sub(from) + step - 1) / step }
+
+fn decode_png(f: [u8], left: () -> bool) -> Picture fails { Refused } {
+    let p = Png {
+        pos: 0, room: MAX_DECODE_BYTES, held: 128, crc: 0, kind: 0, left: 0, next: .Data,
+        sequence: .None, has_cicp: false, has_iccp: false,
+    }
+    let h = p.header(f)?
+    if h.width > MAX_IMAGE_AXIS_PX || h.height > MAX_IMAGE_AXIS_PX { fail too_big() }
+    p.until_data(f, mut h, left)?
+
+    let (width, height) = (h.width.to_u64(), h.height.to_u64())
+    let color = h.color()
+    let step = color.bytes()
+    p.take(width * step)?
+    if width * height * step > MAX_DECODE_BYTES { fail no_room() }
+    let bits = h.depth * (match h.kind { 0 | 3 => 1u64, 2 => 3, 4 => 2, _ => 4 })
+    let bpp = std.num.max(bits / 8, 1)
+
+    // Each pass is a picture of its own; one that is not interlaced has one.
+    let passes: Vec<(u64, u64, u64, u64)> = if h.interlaced { PASSES[..].to_vec() } else { [(0, 1, 0, 1)] }
+    let owed: u64 = 0
+    // A pass with no columns still counts a byte for each of its rows.
+    for (x, across, y, down) in passes { owed += (1 + (along(width, x, across) * bits + 7) / 8) * along(height, y, down) }
+    let w = Window { bytes: [], before: .None, row: 0, filled: 0, sure: 0, owed }
+    let most = std.num.max((1 + (width * bits + 7) / 8) * 4, 131072)
+
+    let out = Picture.blank(color, h.width, h.height)
+    let z = Inflate.new(false)
+    let colors: Vec<u8> = []
+    let more = true
+    let started = false
+    for (x, across, y, down) in passes {
+        let n = along(width, x, across)
+        if n == 0 { continue }
+        let length = 1 + (n * bits + 7) / 8
+        w.before = .None
+        for line in 0..along(height, y, down) {
+            if left() { fail Refused.Left }
+            while w.sure.saturating_sub(w.row) < length {
+                if !more { fail wrong("IDAT or fDAT chunk does not have enough data for image.") }
+                w.open(most)
+                let had = w.filled
+                let went = p.more(f, mut z, mut w) catch {
+                    e => {
+                        // Rows that did arrive are looked at before the end is.
+                        if e != cut_short() || w.filled - w.row < length { fail e }
+                        w.sure = w.filled
+                        true
+                    },
+                }
+                more = went
+                w.owed -= w.filled - had
+                if w.owed == 0 { w.sure = w.filled }
+            }
+            let kind = w.bytes[w.row]
+            if kind > 4 { fail wrong("Unknown filter method $kind.") }
+            unfilter(kind, bpp, mut w.bytes, w.row + 1, length - 1, w.before)
+            if !started {
+                started = true
+                if h.kind == 3 {
+                    if h.palette.is_empty() { fail wrong("Missing palette of indexed image.") }
+                    if h.palette.len() % 3 != 0 { fail wrong("Chunk length wrong: ${show_kind(PLTE)}") }
+                    colors = h.colors()
+                }
+            }
+            h.row(colors.view_of(), w.bytes.view_of()[w.row + 1..w.row + length], mut out.data,
+                ((y + line * down) * width + x) * step, n, across * step)
+            w.before = .Some(w.row + 1)
+            w.row += length
+        }
+    }
+    // The rest is read for its checks alone.
+    while more {
+        if left() { fail Refused.Left }
+        more = p.skip(f)?
+    }
+    out
+}
+
+/// Go on without undoing anything. False when the data has ended.
+priv fn Png.skip(mut p: Png, f: [u8]) -> bool fails { Refused } {
+    if p.pos == f.len() { fail cut_short() }
+    match p.next {
+        .Data => {
+            let to = std.num.min(p.pos + p.left, f.len())
+            p.crc = std.hash.crc32_from(p.crc, f[p.pos..to])
+            p.left -= to - p.pos
+            p.pos = to
+            if p.left == 0 { p.next = .Check }
+        },
+        .Check => {
+            let _ = p.check(f)?
+            p.next = .Length
+        },
+        .Length => {
+            let length = p.number(f)?
+            p.next = .Kind(length)
+        },
+        .Kind(length) => {
+            let kind = p.number(f)?
+            if kind != IDAT { return false }
+            p.begin(f, kind, length)
+            p.next = .Data
+        },
+    }
+    true
+}

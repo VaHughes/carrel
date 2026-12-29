@@ -1,0 +1,559 @@
+/// Undoing deflate as PNG files use it, a part at a time.
+///
+/// A port of `fdeflate` 0.3.7 (MIT OR Apache-2.0; see `notices/images.txt`),
+/// which the Rust reader decodes PNG files with. Which files are refused, and
+/// in which words, comes from how far it reads before it looks, so the states,
+/// the order of the checks and the tables are its own. Its two loops, one for
+/// when there is plenty of room and one for the ends, do the same work, and
+/// are one loop here.
+namespace images
+
+/// What is wrong with a stream, as the crate names it.
+struct Corrupt { what: str }
+
+/// Bits of a table's entry, below its value: the bits of the code, then the
+/// extra bits or the count of literals, then these.
+priv const LITERAL: u32 = 0x8000
+priv const EXCEPTIONAL: u32 = 0x4000
+priv const SECONDARY: u32 = 0x2000
+
+priv const LENGTH_BASE: [u32; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195,
+    227, 258,
+]
+priv const LENGTH_EXTRA: [u32; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+priv const DISTANCE_BASE: [u32; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073,
+    4097, 6145, 8193, 12289, 16385, 24577,
+]
+priv const DISTANCE_EXTRA: [u32; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+]
+/// The order code lengths' own lengths come in.
+priv const ORDER: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+@derive(Copy, Eq)
+priv enum Stage { Header, Block, CodeLengthCodes, CodeLengths, Compressed, Stored, Checksum, Done }
+
+priv struct Tables {
+    literals: Vec<u32>,
+    literals2: Vec<u16>,
+    distances: Vec<u32>,
+    distances2: Vec<u16>,
+    end_code: u64,
+    end_bits: u64,
+}
+
+/// A stream part of the way through.
+struct Inflate {
+    priv begun: bool,
+    priv stage: Stage,
+    priv bits: u64,
+    priv count: u64,
+    priv last: bool,
+    priv stored_left: u64,
+    /// A match the output had no room for: how far back, and how many.
+    priv owed_back: u64,
+    priv owed: u64,
+    /// The second of two literals, for the same reason.
+    priv owed_byte: Option<u8>,
+    priv tables: Tables,
+    priv fixed: bool,
+    priv hlit: u64,
+    priv hdist: u64,
+    priv hclen: u64,
+    priv lengths_read: u64,
+    priv small: Vec<u32>,
+    priv lengths: Vec<u8>,
+    /// The checksum so far, if it is to be looked at.
+    priv sum: Option<u32>,
+}
+
+fn Inflate.new(check_sum: bool) -> Inflate {
+    Inflate {
+        begun: false, stage: .Header, bits: 0, count: 0, last: false, stored_left: 0,
+        owed_back: 0, owed: 0, owed_byte: .None,
+        tables: Tables {
+            literals: Vec.filled(4096, 0u32), literals2: [], distances: Vec.filled(512, 0u32), distances2: [],
+            end_code: 0, end_bits: 0,
+        },
+        fixed: false, hlit: 0, hdist: 0, hclen: 0, lengths_read: 0,
+        small: Vec.filled(128, 0u32), lengths: Vec.filled(320, 0u8),
+        sum: if check_sum { .Some(1u32) } else { .None },
+    }
+}
+
+fn Inflate.is_done(z: Inflate) -> bool { z.stage == .Done }
+
+/// Whether anything was read.
+fn Inflate.is_begun(z: Inflate) -> bool { z.begun }
+
+/// The code after this one, its bits being in the order they are read.
+priv fn next_code(code: u32, size: u32) -> u32 {
+    if code == size - 1 { return code }
+    let bit = 1u32 << (31 - (code ^ (size - 1)).leading_zeros())
+    (code & (bit - 1)) | bit
+}
+
+/// Fill a table from code lengths. False if they do not make a whole code.
+/// With `pairs`, two literals whose codes fit the table together share an
+/// entry.
+priv fn build(lengths: [u8], entries: [u32], mut codes: Vec<u32>, mut first: Vec<u32>, mut second: Vec<u16>, distances: bool, pairs: bool) -> bool {
+    let many = Vec.filled(16, 0u64)
+    for l in lengths { many[l.to_u64()] += 1 }
+    let longest: u64 = 15
+    while longest > 1 && many[longest] == 0 { longest -= 1 }
+    if distances && longest == 1 && many[1] == 1 {
+        // One code of one bit, whose other half is an error when met.
+        let symbol: u64 = 0
+        while lengths[symbol] != 1 { symbol += 1 }
+        codes[symbol] = 0
+        let i: u64 = 0
+        while i < first.len() {
+            first[i] = entries[symbol] | 1
+            first[i + 1] = 0
+            i += 2
+        }
+        return true
+    }
+
+    let from = Vec.filled(17, 0u64)
+    from[1] = many[0]
+    let used: u64 = 0
+    for i in 1..longest {
+        from[i + 1] = from[i] + many[i]
+        used = (used << 1) + many[i]
+    }
+    used = (used << 1) + many[longest]
+    if used != 1u64 << longest { return false }
+
+    let next = from.clone()
+    let sorted = Vec.filled(288, 0u64)
+    for s in 0..lengths.len() {
+        let l = lengths[s].to_u64()
+        // Those with no code go first, and are not looked at.
+        sorted[next[l]] = s
+        next[l] += 1
+    }
+
+    let code: u32 = 0
+    let i = many[0]
+    let wide = first.len().trailing_zeros()
+    let mask = (1u32 << wide.to_u32()) - 1
+    for length in 1..wide + 1 {
+        let end = 1u64 << length
+        for _ in 0..many[length] {
+            let s = sorted[i]
+            i += 1
+            first[code.to_u64()] = (if s < entries.len() { entries[s] } else { s.to_u32() << 16 }) | length.to_u32()
+            codes[s] = code
+            code = next_code(code, end.to_u32())
+        }
+        if pairs && length > 2 {
+            for one in 1..length - 1 {
+                let two = length - one
+                for x in from[one]..next[one] {
+                    let a = sorted[x]
+                    if a >= 256 { break }
+                    for y in from[two]..next[two] {
+                        let b = sorted[y]
+                        if b >= 256 { break }
+                        let both = codes[a] | (codes[b] << one.to_u32())
+                        first[both.to_u64()] = (a.to_u32() << 16) | (b.to_u32() << 24) | LITERAL | 0x200 | length.to_u32()
+                    }
+                }
+            }
+        }
+        if length < wide { for k in 0..end { first[end + k] = first[k] } }
+    }
+
+    second.clear()
+    if longest > wide {
+        let start: u64 = 0
+        let prefix: u32 = 0xffffffff
+        for length in wide + 1..longest + 1 {
+            for _ in 0..many[length] {
+                if code & mask != prefix {
+                    prefix = code & mask
+                    start = second.len()
+                    let size = 1u64 << (length - wide)
+                    first[prefix.to_u64()] = (start.to_u32() << 16) | EXCEPTIONAL | SECONDARY | (size - 1).to_u32()
+                    for _ in 0..size { second.push(0) }
+                }
+                let s = sorted[i]
+                i += 1
+                codes[s] = code
+                second[start + (code >> wide.to_u32()).to_u64()] = ((s << 4) | length).to_u16()
+                code = next_code(code, 1u32 << length.to_u32())
+            }
+            if length < longest && code & mask == prefix {
+                let had = second.len()
+                for k in start..had { second.push(second[k]) }
+                first[prefix.to_u64()] = (start.to_u32() << 16) | EXCEPTIONAL | SECONDARY | (second.len() - start - 1).to_u32()
+            }
+        }
+    }
+    true
+}
+
+priv fn literal_entries() -> Vec<u32> {
+    let e = Vec.filled(288, EXCEPTIONAL)
+    for i in 0u32..256 { e[i.to_u64()] = (i << 16) | LITERAL | 0x100 }
+    for i in 0..29 { e[257 + i] = (LENGTH_BASE[i] << 16) | (LENGTH_EXTRA[i] << 8) }
+    e
+}
+
+priv fn distance_entries() -> Vec<u32> {
+    let e = Vec.filled(32, 0u32)
+    for i in 0..30 { e[i] = (DISTANCE_BASE[i] << 16) | (DISTANCE_EXTRA[i] << 8) | LITERAL }
+    e
+}
+
+/// Take in what fits, up to 63 bits.
+@inline
+priv fn Inflate.fill(mut z: Inflate, input: [u8], mut pos: u64) {
+    let n = (63 - z.count) / 8
+    if input.len() - pos >= 8 {
+        z.bits |= std.bytes.load_u64_le(input, pos) << z.count
+        pos += n
+        z.count |= 56
+    } else {
+        let n = std.num.min(n, input.len() - pos)
+        for _ in 0..n {
+            z.bits |= input[pos].to_u64() << z.count
+            pos += 1
+            z.count += 8
+        }
+    }
+}
+
+@inline
+priv fn Inflate.peek(z: Inflate, n: u64) -> u64 { z.bits & ((1u64 << n) - 1) }
+
+@inline
+priv fn Inflate.drop(mut z: Inflate, n: u64) {
+    z.bits >>= n
+    z.count -= n
+}
+
+priv fn Inflate.end_block(mut z: Inflate) { z.stage = if z.last { .Checksum } else { .Block } }
+
+priv fn Inflate.block(mut z: Inflate, input: [u8], mut pos: u64) fails { Corrupt } {
+    loop {
+        z.fill(input, mut pos)
+        if z.count < 10 { return }
+        let start = z.peek(3)
+        z.last = start & 1 == 1
+        match start >> 1 {
+            0 => {
+                let align = (z.count - 3) % 8
+                let head = 35 + align
+                if z.count < head { return }
+                let len = (z.peek(align + 19) >> (align + 3)).to_u16()
+                let other = (z.peek(head) >> (align + 19)).to_u16()
+                if len != 65535 - other { fail Corrupt { what: "InvalidUncompressedBlockLength" } }
+                z.stage = .Stored
+                z.stored_left = len.to_u64()
+                z.drop(head)
+                return
+            },
+            1 => {
+                z.drop(3)
+                if z.peek(7) == 0 {
+                    z.drop(7)
+                    if z.last {
+                        z.stage = .Checksum
+                        return
+                    }
+                    // Any number of empty blocks may follow.
+                    while z.count >= 10 && z.peek(10) == 2 {
+                        z.drop(10)
+                        z.fill(input, mut pos)
+                    }
+                    continue
+                }
+                if !z.fixed {
+                    z.fixed = true
+                    z.set_fixed()
+                }
+                z.stage = .Compressed
+                return
+            },
+            2 => {
+                if z.count < 17 { return }
+                z.hlit = (z.peek(8) >> 3) + 257
+                z.hdist = (z.peek(13) >> 8) + 1
+                z.hclen = (z.peek(17) >> 13) + 4
+                if z.hlit > 286 { fail Corrupt { what: "InvalidHlit" } }
+                if z.hdist > 30 { fail Corrupt { what: "InvalidHdist" } }
+                z.drop(17)
+                z.stage = .CodeLengthCodes
+                z.fixed = false
+                return
+            },
+            _ => fail Corrupt { what: "InvalidBlockType" },
+        }
+    }
+}
+
+priv fn Inflate.set_fixed(mut z: Inflate) {
+    let l = Vec.filled(288, 8u8)
+    for i in 144..256 { l[i] = 9 }
+    for i in 256..280 { l[i] = 7 }
+    let codes = Vec.filled(288, 0u32)
+    let _ = build(l.view_of(), literal_entries().view_of(), mut codes, mut z.tables.literals, mut z.tables.literals2, false, true)
+    let d = Vec.filled(32, 5u8)
+    let _ = build(d.view_of(), distance_entries().view_of(), mut codes, mut z.tables.distances, mut z.tables.distances2, true, false)
+    z.tables.end_code = 0
+    z.tables.end_bits = 7
+}
+
+priv fn Inflate.code_length_codes(mut z: Inflate, input: [u8], mut pos: u64) fails { Corrupt } {
+    z.fill(input, mut pos)
+    if z.count + (input.len() - pos) * 8 < 3 * z.hclen { return }
+    let l = Vec.filled(19, 0u8)
+    for i in 0..z.hclen {
+        l[ORDER[i]] = z.peek(3).to_u8()
+        z.drop(3)
+        if i == 17 { z.fill(input, mut pos) }
+    }
+    let codes = Vec.filled(19, 0u32)
+    let none: Vec<u16> = []
+    let no: Vec<u32> = []
+    if !build(l.view_of(), no.view_of(), mut codes, mut z.small, mut none, false, false) { fail Corrupt { what: "BadCodeLengthHuffmanTree" } }
+    z.stage = .CodeLengths
+    z.lengths_read = 0
+}
+
+priv fn Inflate.code_lengths(mut z: Inflate, input: [u8], mut pos: u64) fails { Corrupt } {
+    let total = z.hlit + z.hdist
+    while z.lengths_read < total {
+        z.fill(input, mut pos)
+        if z.count < 7 { return }
+        let entry = z.small[z.peek(7)]
+        let length = (entry & 7).to_u64()
+        let symbol = (entry >> 16) & 255
+        if symbol < 16 {
+            z.lengths[z.lengths_read] = symbol.to_u8()
+            z.lengths_read += 1
+            z.drop(length)
+            continue
+        }
+        let (base, extra): (u64, u64) = if symbol == 16 { (3, 2) } else if symbol == 17 { (3, 3) } else { (11, 7) }
+        if z.count < length + extra { return }
+        let value: u8 = 0
+        if symbol == 16 {
+            if z.lengths_read == 0 { fail Corrupt { what: "InvalidCodeLengthRepeat" } }
+            value = z.lengths[z.lengths_read - 1]
+        }
+        let n = (z.peek(length + extra) >> length) + base
+        if z.lengths_read + n > total { fail Corrupt { what: "InvalidCodeLengthRepeat" } }
+        for i in 0..n { z.lengths[z.lengths_read + i] = value }
+        z.lengths_read += n
+        z.drop(length + extra)
+    }
+    let l = z.lengths.view_of()
+    if l[256] == 0 { fail Corrupt { what: "BadLiteralLengthHuffmanTree" } }
+    let codes = Vec.filled(288, 0u32)
+    if !build(l[0..z.hlit], literal_entries().view_of(), mut codes, mut z.tables.literals, mut z.tables.literals2, false, true) {
+        fail Corrupt { what: "BadCodeLengthHuffmanTree" }
+    }
+    z.tables.end_code = codes[256].to_u64()
+    z.tables.end_bits = l[256].to_u64()
+    let d = Vec.filled(32, 0u8)
+    let any = false
+    for i in 0..z.hdist {
+        d[i] = l[z.hlit + i]
+        if d[i] != 0 { any = true }
+    }
+    if !any {
+        for i in 0..512 { z.tables.distances[i] = 0 }
+    } else if !build(d.view_of(), distance_entries().view_of(), mut codes, mut z.tables.distances, mut z.tables.distances2, true, false) {
+        fail Corrupt { what: "BadDistanceHuffmanTree" }
+    }
+    z.stage = .Compressed
+}
+
+/// Repeat `count` bytes from `back` bytes ago.
+priv fn repeat(mut out: Vec<u8>, at: u64, back: u64, count: u64) {
+    let done: u64 = 0
+    while done < count {
+        let n = std.num.min(back + done, count - done)
+        out.copy_within(at + done, at - back, n)
+        done += n
+    }
+}
+
+priv fn Inflate.compressed(mut z: Inflate, input: [u8], mut pos: u64, mut out: Vec<u8>, from: u64, mut at: u64, to: u64) fails { Corrupt } {
+    loop {
+        z.fill(input, mut pos)
+        if at == to { break }
+        let bits = z.bits
+        let entry = z.tables.literals[bits & 0xfff]
+        let used = (entry & 255).to_u64()
+        if entry & LITERAL != 0 {
+            if z.count < used { break }
+            z.drop(used)
+            let n = ((entry >> 8) & 15).to_u64()
+            out[at] = ((entry >> 16) & 255).to_u8()
+            at += 1
+            if n == 2 {
+                let b = (entry >> 24).to_u8()
+                if at == to {
+                    z.owed_byte = .Some(b)
+                    break
+                }
+                out[at] = b
+                at += 1
+            }
+            continue
+        }
+
+        let base = (entry >> 16).to_u64()
+        let extra = ((entry >> 8) & 255).to_u64()
+        if entry & EXCEPTIONAL != 0 {
+            if entry & SECONDARY == 0 {
+                if used == 0 { fail Corrupt { what: "InvalidLiteralLengthCode" } }
+                if z.count < used { break }
+                z.drop(used)
+                z.end_block()
+                break
+            }
+            let e = z.tables.literals2[base + ((bits >> 12) & (entry & 255).to_u64())].to_u64()
+            let symbol = e >> 4
+            used = e & 15
+            if z.count < used { break }
+            if symbol < 256 {
+                z.drop(used)
+                out[at] = symbol.to_u8()
+                at += 1
+                continue
+            }
+            if symbol == 256 {
+                z.drop(used)
+                z.end_block()
+                break
+            }
+            base = LENGTH_BASE[symbol - 257].to_u64()
+            extra = LENGTH_EXTRA[symbol - 257].to_u64()
+        }
+        bits >>= used
+        let length = base + (bits & ((1u64 << extra) - 1))
+        bits >>= extra
+
+        let d = z.tables.distances[bits & 0x1ff]
+        let back = (d >> 16).to_u64()
+        let more = ((d >> 8) & 15).to_u64()
+        let code = (d & 255).to_u64()
+        if d & LITERAL == 0 {
+            if z.count <= used + extra + 9 { break }
+            if d >> 8 == 0 { fail Corrupt { what: "InvalidDistanceCode" } }
+            let e = z.tables.distances2[back + ((bits >> 9) & code)].to_u64()
+            let symbol = e >> 4
+            if symbol >= 30 { fail Corrupt { what: "InvalidDistanceCode" } }
+            back = DISTANCE_BASE[symbol].to_u64()
+            more = DISTANCE_EXTRA[symbol].to_u64()
+            code = e & 15
+        }
+        bits >>= code
+        back += bits & ((1u64 << more) - 1)
+        let total = used + extra + code + more
+        if z.count < total { break }
+        if back > at - from { fail Corrupt { what: "DistanceTooFarBack" } }
+        z.drop(total)
+
+        let n = std.num.min(length, to - at)
+        repeat(mut out, at, back, n)
+        at += n
+        if n < length {
+            z.owed_back = back
+            z.owed = length - n
+            break
+        }
+    }
+    // The end of a block may come just as the room runs out.
+    if z.stage == .Compressed && z.owed == 0 && z.owed_byte.is_none() && z.count >= 15 && z.peek(z.tables.end_bits) == z.tables.end_code {
+        let n = z.tables.end_bits
+        z.drop(n)
+        z.end_block()
+    }
+}
+
+/// Read on from `pos` in `input`, writing from `at` to `to`. What lies between
+/// `from` and `at` is what may be repeated. With `ends`, there is no more
+/// input to come, and a stream that wants it is refused.
+fn Inflate.read(mut z: Inflate, input: [u8], mut pos: u64, mut out: Vec<u8>, from: u64, mut at: u64, to: u64, ends: bool) fails { Corrupt } {
+    if z.stage == .Done { return }
+    z.begun = true
+    let began = at
+    if z.owed_byte is .Some(b) {
+        if at == to { return }
+        out[at] = b
+        at += 1
+        z.owed_byte = .None
+    }
+    if z.owed > 0 {
+        let n = std.num.min(z.owed, to - at)
+        repeat(mut out, at, z.owed_back, n)
+        at += n
+        z.owed -= n
+        if z.owed > 0 {
+            if z.sum is .Some(s) { z.sum = .Some(std.compress.deflate.adler32_from(s, out.view_of()[began..at])) }
+            return
+        }
+    }
+    loop {
+        let was = z.stage
+        match was {
+            .Header => {
+                z.fill(input, mut pos)
+                if z.count < 16 { break }
+                let (a, b) = (z.peek(8), z.peek(16) >> 8)
+                if a & 15 != 8 || a & 0xf0 > 0x70 || b & 0x20 != 0 || (a << 8 | b) % 31 != 0 { fail Corrupt { what: "BadZlibHeader" } }
+                z.drop(16)
+                z.stage = .Block
+            },
+            .Block => z.block(input, mut pos)?,
+            .CodeLengthCodes => z.code_length_codes(input, mut pos)?,
+            .CodeLengths => z.code_lengths(input, mut pos)?,
+            .Compressed => z.compressed(input, mut pos, mut out, from, mut at, to)?,
+            .Stored => {
+                while z.count > 0 && z.stored_left > 0 && at < to {
+                    out[at] = z.peek(8).to_u8()
+                    z.drop(8)
+                    at += 1
+                    z.stored_left -= 1
+                }
+                if z.count == 0 { z.bits = 0 }
+                let n = std.num.min(std.num.min(z.stored_left, input.len() - pos), to - at)
+                out.copy_from_slice(at, input, pos, n)
+                pos += n
+                at += n
+                z.stored_left -= n
+                if z.stored_left == 0 { z.end_block() }
+            },
+            .Checksum => {
+                z.fill(input, mut pos)
+                let align = z.count % 8
+                if z.count >= 32 + align {
+                    z.drop(align)
+                    if z.sum is .Some(s) {
+                        let got = std.compress.deflate.adler32_from(s, out.view_of()[began..at])
+                        let v = z.peek(32)
+                        let said = (v & 255) << 24 | (v & 0xff00) << 8 | (v >> 8) & 0xff00 | v >> 24
+                        if said != got.to_u64() { fail Corrupt { what: "WrongChecksum" } }
+                    }
+                    z.drop(32)
+                    z.stage = .Done
+                    return
+                }
+            },
+            .Done => return,
+        }
+        if z.stage == was { break }
+    }
+    if z.sum is .Some(s) { z.sum = .Some(std.compress.deflate.adler32_from(s, out.view_of()[began..at])) }
+    if ends && at < to { fail Corrupt { what: "InsufficientInput" } }
+}

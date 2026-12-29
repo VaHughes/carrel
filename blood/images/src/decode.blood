@@ -1,5 +1,52 @@
+/// Decoding an image file, whatever its format.
+///
+/// Files come from documents that other people wrote. What the Rust reader
+/// shows is shown, and what it refuses is refused in its words, with its
+/// limits; nothing in a file may trap, hang or ask for memory without bound.
+///
+/// The formats are told apart as the `image` crate 0.25.10 does it (MIT OR
+/// Apache-2.0; see `notices/images.txt`), by a file's first bytes and never by
+/// its name.
 namespace images
 
+/// Bytes of a file that is read at all.
+pub const MAX_IMAGE_FILE_BYTES: u64 = 67108864
+/// Pixels along either side.
+pub const MAX_IMAGE_AXIS_PX: u32 = 8192
+/// Bytes of pixels, and of whatever else a file makes the decoder keep.
+pub const MAX_DECODE_BYTES: u64 = 268435456
+
+/// Whether the file starts so.
+priv fn begins(f: [u8], mark: str) -> bool {
+    let m: [u8] = mark
+    f.len() >= m.len() && f[..m.len()] == m
+}
+
+/// A format the crate knows by its first bytes and was not built to read.
+priv fn unread(f: [u8]) -> Option<str> {
+    if f.len() >= 4 {
+        match std.bytes.load_u32_be(f, 0) {
+            0x4d4d002a | 0x49492a00 => return .Some("Tiff"),
+            0x44445320 => return .Some("Dds"),
+            _ => {},
+        }
+    }
+    if begins(f, "BM") { return .Some("Bmp") }
+    if f.len() >= 4 && std.bytes.load_u32_be(f, 0) == 0x100 { return .Some("Ico") }
+    if begins(f, "#?RADIANCE") { return .Some("Hdr") }
+    if f.len() >= 12 && f[0] == 0 && f[1] == 0 && begins(f[4..], "ftypavif") { return .Some("Avif") }
+    if f.len() >= 4 && std.bytes.load_u32_be(f, 0) == 0x762f3101 { return .Some("OpenExr") }
+    if begins(f, "qoif") { return .Some("Qoi") }
+    if f.len() >= 2 && f[0] == 'P' && f[1] >= '1' && f[1] <= '7' { return .Some("Pnm") }
+    if begins(f, "farbfeld") { return .Some("Farbfeld") }
+    .None
+}
+
+/// The picture in a file; an animation's first one. `left` is asked now and
+/// then, and once it says yes the work stops there and then with `Left`.
 pub fn decode(file: [u8], left: () -> bool) -> Picture fails { Refused } {
-    fail Refused.Because("")
+    let f = file
+    if f.len() >= 8 && std.bytes.load_u64_be(f, 0) == 0x89504e470d0a1a0a { return decode_png(f, left)? }
+    if unread(f) is .Some(name) { fail .Because("The image format $name is not supported") }
+    fail .Because("The image format could not be determined")
 }
