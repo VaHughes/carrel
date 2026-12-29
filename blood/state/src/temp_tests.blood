@@ -3,7 +3,16 @@
 namespace carrel_state
 
 /// What such a test needs, and the layers that give it.
-pub bundle TestNeeds = { std.sys.Fs, std.sys.Env, Disk }
+pub bundle TestNeeds = { std.sys.Fs, std.sys.Env, Disk, Setup }
+
+pub layer OnDisk = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, Native, Setup }
+
+/// What a test sets up and the shipped code never does.
+pub shareable extern service Setup {
+    fn mkfifo(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkfifo";
+    fn chmod(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    fn symlink(@ptr target: [u8], @ptr path: [u8]) -> i32 fails { std.os.Errno } = "symlink";
+}
 
 /// Run `body` in a new directory, handed over canonical.
 pub fn in_temp(body: (Vec<u8>) -> () fails E) needs { TestNeeds } fails { Fault, std.sys.IoError, E } {
@@ -28,3 +37,38 @@ pub fn get(path: [u8]) -> Vec<u8> needs { Disk } fails { Fault } {
 }
 
 pub fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+pub fn text(path: [u8]) -> str needs { Disk } fails { Fault } { std.text.from_utf8_lossy(get(path)?) }
+
+pub fn make_fifo(path: [u8]) needs { Setup } fails { Fault, std.os.Errno } { let _ = Setup.mkfifo(cpath(path)?, 0o600)? }
+pub fn chmod(path: [u8], mode: u32) needs { Setup } fails { Fault, std.os.Errno } { let _ = Setup.chmod(cpath(path)?, mode)? }
+pub fn link(target: [u8], at: [u8]) needs { Setup } fails { Fault, std.os.Errno } {
+    let _ = Setup.symlink(cpath(target)?, cpath(at)?)?
+}
+pub fn mode_of(path: [u8]) -> u32 needs { Disk } fails { Fault } { stat(path)?.mode.to_u32() & 0o7777 }
+/// `.Other` is what a FIFO is.
+pub fn kind_of(path: [u8]) -> std.sys.FileKind needs { Disk } fails { Fault } { lstat(path)?.kind }
+
+/// The kind of failure in `r`, if it is one.
+pub fn failed<T>(r: Result<T, Fault>) -> Option<Kind> { match r { .Ok(_) => .None, .Err(e) => .Some(e.kind) } }
+
+/// The names in `dir`, sorted.
+pub fn names(dir: [u8]) -> Vec<str> needs { Disk } fails { Fault, std.os.Errno } {
+    let out: Vec<str> = []
+    let d = std.os.DirFd.open_dir_bytes(dir)?
+    defer d.close_quiet()
+    let cur = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    while cur.next(d, mut buf, 4096)? is .Some(e) {
+        let name = std.text.from_utf8_lossy(buf.view_range(e.name_off, e.name_off + e.name_len))
+        if name != "." && name != ".." { out.push(name) }
+    }
+    out.sort()
+    out
+}
+
+/// Run `entry` on a thread of its own.
+pub fn in_thread<A: std.Portable, T: ?Discard + std.Portable>(move arg: A, entry: (move A) -> T) -> std.sys.Thread<T>
+    needs { std.sys.Threads } fails { std.sys.IoError } {
+    match std.sys.Thread.spawn(move arg, entry) { .Ok(t) => t, .Err(e) => fail e.error }
+}

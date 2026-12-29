@@ -1,0 +1,54 @@
+namespace carrel_state.place
+
+priv fn kept(hash: u64, nth: u32, off: i32, prev: Option<u64>, next: Option<u64>) -> Option<Kept> {
+    .Some(Kept { hash, nth, off, prev, next })
+}
+
+test "a place is spelled with its sign and reads back" {
+    let cases: Vec<(Place, str)> = [
+        (.Src { src: 1024, delta: 16, block: .None }, "s1024+16"),
+        (.Src { src: 7, delta: -5, block: .None }, "s7-5"),
+        (.Src { src: 0, delta: 0, block: .None }, "s0+0"),
+        (.Legacy(1234), "1234"),
+        (.Src { src: 40, delta: 2, block: kept(0xab, 3, -1, .None, .None) }, "s40+2@00000000000000ab.3-1"),
+        (.Src { src: 0, delta: 0, block: kept(std.u64.MAX, 0, 12, .None, .None) }, "s0+0@ffffffffffffffff.0+12"),
+        (
+            .Src { src: 7, delta: -3, block: kept(0xab, 1, 0, .Some(0x1234), .None) },
+            "s7-3@00000000000000ab.1+0^0000000000001234",
+        ),
+        (
+            .Src { src: 7, delta: 0, block: kept(0xab, 0, 2, .Some(0x1234), .Some(0)) },
+            "s7+0@00000000000000ab.0+2^0000000000001234^0000000000000000",
+        ),
+    ]
+    for c in cases {
+        assert c.0.encode() == c.1
+        assert decode(c.1) == Option.Some(c.0)
+        // The comma some builds wrote between the two neighbors still reads.
+        assert decode(c.1.replace("1234^", "1234,")) == Option.Some(c.0)
+    }
+}
+
+test "nothing this version did not write is read as a place" {
+    for junk in [
+        "", "s", "s12", "s+1", "sx+1", "s1+x", "v2:9", "-4", "12.5", "s1+0@", "s1+0@ab.0+1",
+        "s1+0@00000000000000ab", "s1+0@00000000000000ab.x+1", "s1+0@00000000000000ab.0",
+        "s1+0@zzzzzzzzzzzzzzzz.0+1",
+    ] {
+        assert decode(junk) is .None
+    }
+}
+
+// The rule `a_kept_place_counts_repeated_paragraphs...` checks through a
+// document; that test itself waits for the document model.
+test "the copy of a repeated block is told by its neighbors, then by count" {
+    let k = (kept(5, 1, 0, .Some(8), .Some(9))) ?? Kept { hash: 0, nth: 0, off: 0 }
+    assert pick([1u64, 5, 2, 5, 3], k) == Option.Some(3u64) // no neighbor left: by count
+    assert pick([8u64, 5, 9, 5, 3, 5], k) == Option.Some(1u64) // both neighbors
+    assert pick([8u64, 5, 1, 5, 9], k) == Option.Some(3u64) // one each: the nearer count
+    assert pick([5u64, 1], k) is .None // neither, and fewer copies
+    let bare = Kept { hash: 5, nth: 4, off: 0 }
+    assert pick([5u64, 1, 5, 2], bare) == Option.Some(2u64) // by count, to the last
+    let ends = Kept { hash: 5, nth: 0, off: 0, prev: .Some(FIRST), next: .Some(FIRST) }
+    assert pick([5u64], ends) == Option.Some(0u64)
+}

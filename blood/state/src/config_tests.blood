@@ -1,0 +1,277 @@
+namespace carrel_state.config
+
+priv fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
+priv fn p(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+priv fn places(ps: [str]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for s in ps { out.push(p(s)) }
+    out
+}
+
+test "a desktop setting is kept beside the shared ones" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            carrel_state.put(at(dir, "config"), "root = /n\nlamp = x\n")?
+            assert load_gtk_in(dir, "lamp") is .None
+            save_gtk_in(dir, "lamp", "off")?
+            save_gtk_in(dir, "lamp", "on")?
+            assert load_gtk_in(dir, "lamp") == Option.Some("on")
+            assert load_all_in(dir).root == Option.Some(p("/n"))
+            assert (try save_gtk_in(dir, "lamp", "on\nroot = /x")).is_err()
+        }?
+    }
+}
+
+test "config writers wait for the same directory lock" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { dir =>
+            let held = carrel_state.store.hold(dir)?
+            errdefer held.release()
+            let one = carrel_state.in_thread(dir.clone()) { move d =>
+                (try save_theme_in(d, "paper")).is_ok()
+            }?
+            errdefer { let _ = std.sys.Thread.join(move one) }
+            let two = carrel_state.in_thread(dir.clone()) { move d =>
+                (try add_place_in(d, "/notes")).is_ok()
+            }?
+            std.sys.Clock.sleep(std.time.nanos(50_000_000))
+            let early = one.is_finished() || two.is_finished() || carrel_state.exists(at(dir, "config"))
+            held.release()
+            let ok = std.sys.Thread.join(move one)
+            let ok_too = std.sys.Thread.join(move two)
+            assert !early && ok && ok_too
+            let c = load_all_in(dir)
+            assert c.theme == Option.Some("paper")
+            assert c.places == places(["/notes"])
+        }?
+    }
+}
+
+test "a byte-order mark costs no setting" {
+    let c = parse_all("\u{FEFF}max_width = 50\ntheme = nord\n")
+    assert c.max_width == Option.Some(50u16)
+    assert c.theme == Option.Some("nord")
+}
+
+test "places round trip newest first and dedupe" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            assert load_all_in(dir).places.is_empty()
+            add_place_in(dir, "/a")?
+            add_place_in(dir, "/b")?
+            assert load_all_in(dir).places == places(["/b", "/a"])
+            // Visiting /a again promotes it.
+            add_place_in(dir, "/a")?
+            assert load_all_in(dir).places == places(["/a", "/b"])
+        }?
+    }
+}
+
+test "the place menu caps at eight" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            for i in 0..12 { add_place_in(dir, "/p$i")? }
+            let got = load_all_in(dir).places
+            assert got.len() == PLACE_CAP
+            assert got[0] == p("/p11")
+            save_root_in(dir, "/root")?
+            add_place_in(dir, "/zz")?
+            assert load_all_in(dir).root == Option.Some(p("/root"))
+            assert load_all_in(dir).places.len() == PLACE_CAP
+        }?
+    }
+}
+
+test "the switches round trip and an absent file answers nothing" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            assert load_all_in(dir) == Config {}
+            for on in [false, true] {
+                save_breadcrumb_in(dir, on)?
+                save_hints_in(dir, on)?
+                save_hyphenate_in(dir, on)?
+                save_preview_in(dir, on)?
+                save_outline_margin_in(dir, on)?
+                save_titles_in(dir, on)?
+                let c = load_all_in(dir)
+                assert c.breadcrumb == Option.Some(on) && c.hints == Option.Some(on)
+                assert c.hyphenate == Option.Some(on) && c.preview == Option.Some(on)
+                assert c.outline_margin == Option.Some(on) && c.titles == Option.Some(on)
+            }
+            save_sort_in(dir, "Name")?
+            assert load_all_in(dir).sort == Option.Some("name")
+        }?
+    }
+}
+
+test "max_width round trips, clamps to the floor, and zero means off" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            save_max_width_in(dir, 72)?
+            assert load_all_in(dir).max_width == Option.Some(72u16)
+            save_max_width_in(dir, 0)?
+            assert load_all_in(dir).max_width == Option.Some(0u16)
+            save_max_width_in(dir, 3)?
+            assert load_all_in(dir).max_width == Option.Some(MIN_MEASURE)
+            upsert_key_in(dir, "max_width", "wide please")?
+            assert load_all_in(dir).max_width is .None
+        }?
+    }
+}
+
+test "saving one key preserves the others" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            save_root_in(dir, "/tmp/somewhere")?
+            save_theme_in(dir, "gruvbox-dark")?
+            save_max_width_in(dir, 72)?
+            save_hints_in(dir, false)?
+            save_root_in(dir, "/tmp/elsewhere")?
+            assert carrel_state.text(at(dir, "config"))?
+                == "root = /tmp/elsewhere\ntheme = gruvbox-dark\nmax_width = 72\nhints = false\n"
+        }?
+    }
+}
+
+test "a root line parses, with and without spaces, among keys not known" {
+    assert parse_all("root = /tmp/x\n").root == Option.Some(p("/tmp/x"))
+    assert parse_all("root=/tmp/x").root == Option.Some(p("/tmp/x"))
+    assert parse_all("  root   =   /tmp/x   ").root == Option.Some(p("/tmp/x"))
+    let c = parse_all("# a comment\ntheme = dark\nroot = /tmp/x\nfuture_key = 3\n")
+    assert c.root == Option.Some(p("/tmp/x"))
+    for none in ["", "garbage", "root ="] { assert parse_all(none).root is .None }
+}
+
+test "a missing directory is not an error on load" {
+    provide { carrel_state.OnDisk } { assert load_all_in("/nonexistent/xyzzy") == Config {} }
+}
+
+test "a folder name cannot inject lines into the config" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            save_root_in(dir, "/safe")?
+            add_place_in(dir, "/safe")?
+            let before = carrel_state.text(at(dir, "config"))?
+            let hostile = "/x/zz\nmouse = false\nroot = "
+            assert (try save_root_in(dir, hostile)).is_err()
+            assert (try add_place_in(dir, hostile)).is_err()
+            assert (try upsert_key_in(dir, "theme", "paper\nmouse = false")).is_err()
+            assert carrel_state.text(at(dir, "config"))? == before
+            let c = load_all_in(dir)
+            assert c.mouse is .None
+            assert c.root == Option.Some(p("/safe"))
+            assert c.places == places(["/safe"])
+        }?
+    }
+}
+
+test "hostile folder names round trip or are refused" {
+    provide { carrel_state.OnDisk } {
+        for name in [
+            "/a=b", "/a = b", "/back\\slash", "/~/notes\\ backup", "/#hash", "/a # not a comment",
+            "/\"quoted\"", "/inner  spaces", "/caf\u{E9}",
+        ] {
+            carrel_state.in_temp { dir =>
+                save_root_in(dir, name)?
+                add_place_in(dir, name)?
+                let c = load_all_in(dir)
+                assert c.root == Option.Some(p(name))
+                assert c.places == [p(name)].to_vec()
+            }?
+        }
+        for name in [
+            "/a\nb", "/a\rb", "/a\tb", "/a\u{7f}b", "/a\u{1b}[31mb", "/a\u{85}b", "/a\u{2028}b",
+            "/trailing ", " /leading",
+        ] {
+            carrel_state.in_temp { dir =>
+                assert (try save_root_in(dir, name)).is_err()
+                assert (try add_place_in(dir, name)).is_err()
+                assert !carrel_state.exists(at(dir, "config"))
+            }?
+        }
+        carrel_state.in_temp { dir =>
+            assert (try save_root_in(dir, [0x2Fu8, 0xFF])).is_err()
+            assert (try add_place_in(dir, [0x2Fu8, 0xFF])).is_err()
+        }?
+    }
+}
+
+test "a line that is not utf-8 costs only itself and is never overwritten" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let raw = p("theme = paper\n# caf")
+            raw.push(0xE9)
+            raw.push_str("\nroot = /caf")
+            raw.push(0xE9)
+            raw.push_str("\nmax_width = 70\n")
+            carrel_state.put(at(dir, "config"), raw)?
+            let c = load_all_in(dir)
+            assert c.theme == Option.Some("paper")
+            assert c.max_width == Option.Some(70u16)
+            assert c.root is .None
+            assert (try save_theme_in(dir, "carrel-dark")).is_err()
+            assert (try save_hints_in(dir, false)).is_err()
+            assert (try add_place_in(dir, "/p")).is_err()
+            assert carrel_state.get(at(dir, "config"))? == raw
+        }?
+    }
+}
+
+test "an unreadable config is never replaced" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "config")
+            carrel_state.put(file, "theme = paper\nmax_width = 70\n")?
+            carrel_state.chmod(file, 0o200)?
+            // Root reads anything, and then there is nothing to test.
+            if (try carrel_state.get(file)).is_err() {
+                assert (try save_theme_in(dir, "carrel-dark")).is_err()
+                assert (try save_root_in(dir, "/r")).is_err()
+                assert (try add_place_in(dir, "/r")).is_err()
+            }
+            carrel_state.chmod(file, 0o600)?
+            assert carrel_state.text(file)? == "theme = paper\nmax_width = 70\n"
+        }?
+    }
+}
+
+test "hand-written configs read exactly as before" {
+    let c = parse_all(
+        "root = C:\\foo\nplace = ~/notes\\ backup\nplace = \"/quoted\"\nplace = /a=b # still the value\ntheme=paper\n# root = /commented\n",
+    )
+    assert c.root == Option.Some(p("C:\\foo"))
+    assert c.places == places(["~/notes\\ backup", "\"/quoted\"", "/a=b # still the value"])
+    assert c.theme == Option.Some("paper")
+}
+
+test "every boolean key reads the same spellings" {
+    for pair in [("true", "false"), ("1", "0"), ("yes", "no"), ("TRUE", "False")] {
+        let on = pair.0
+        let off = pair.1
+        let c = parse_all("hints = $on\nbreadcrumb = $off\ntitles = $on\noutline_margin = $off\n")
+        assert c.hints == Option.Some(true) && c.titles == Option.Some(true)
+        assert c.breadcrumb == Option.Some(false) && c.outline_margin == Option.Some(false)
+    }
+}
+
+test "an unreadable boolean falls back to that key's default" {
+    let c = parse_all("hints = wibble\nbreadcrumb = wibble\ntitles = wibble\noutline_margin = wibble\n")
+    assert c.hints == Option.Some(true) && c.breadcrumb == Option.Some(true)
+    assert c.titles == Option.Some(false) && c.outline_margin == Option.Some(false)
+}
+
+test "one read answers every key" {
+    let c = parse_all(
+        "# mine\nroot = /r\ntheme = paper\nhints = false\nbreadcrumb = 0\noutline_margin = yes\ntitles = 1\nmax_width = 72\nplace = /p1\nplace = /p2\nfuture_key = 3\n",
+    )
+    assert c == Config {
+        root: .Some(p("/r")),
+        theme: .Some("paper"),
+        hints: .Some(false),
+        breadcrumb: .Some(false),
+        outline_margin: .Some(true),
+        titles: .Some(true),
+        max_width: .Some(72),
+        places: places(["/p1", "/p2"]),
+    }
+}

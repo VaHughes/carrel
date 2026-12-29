@@ -30,7 +30,7 @@ test "paths are cut and compared as Rust cuts and compares them" {
 }
 
 test "the calls below std answer for bytes that are not text" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.os.Libc, Native } {
+    provide { OnDisk } {
         in_temp { dir =>
             let odd = path.join(dir, [0xFFu8, '.', 'm', 'd'])
             put(odd, "x")?
