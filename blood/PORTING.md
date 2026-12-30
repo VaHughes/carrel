@@ -1,7 +1,7 @@
 # Porting Carrel to Blood
 
-Goal: the whole project in Blood. The Rust tree is the reference until the
-Blood build matches it; nothing in Rust is deleted before then.
+Goal: the whole project in Blood. The Rust is the reference: in `crates/` and
+`frontends/` until the switch, and after it in the tag `rust-final`.
 
 Blood is pre-alpha. This port is written against 0.0.25.
 
@@ -21,7 +21,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 ## Blood notes
 
 - `region` is a keyword. Closures are `{ a, b => .. }`, with no types.
-- Closures passed down cannot be stored and cannot name failures.
+- Closures passed down cannot be stored.
 - Rust's saturating arithmetic must be written out: `+` and `-` trap.
 - Integer conversions wrap silently, so clamp first.
 - No file embedding: put data in `r##".."##` constants written by a script.
@@ -29,10 +29,8 @@ Blood is pre-alpha. This port is written against 0.0.25.
   statics: build a table once in the program and lend it.
 - `priv fn T.f` is visible in its own file only; tests need a free function.
 - Array lengths are written as numbers, not constants.
-- `std.text.trim` strips ASCII white space only. `lower` maps one character to
-  one (`İ` differs from Rust). `eq_fold` folds Unicode (`ſ` equals `s`).
-- Unicode tables are 18.0, newer than this Rust's, so `is_alphabetic` accepts
-  more code points.
+- `std.text.lower` maps one character to one (`İ` differs from Rust). `eq_fold`
+  folds Unicode (`ſ` equals `s`).
 - `for x in s[a..b].split(..)` inside a loop can fail with `view_escapes`; own
   the text first.
 - A view taken from a parameter's field (`let s = r.s`) conflicts with a later
@@ -44,7 +42,6 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - An array of tuples takes no type from later use: annotate the `let`.
 - A test that needs a clock or a file asks for it with `test_caps`; `caps`
   stays empty.
-- `priv` names are shared by every file of a namespace, tests included.
 - `text == other` compares; a `match` on a `str` needs a `_` arm.
 - Rust's `trim` and `split_whitespace` know Unicode space; `std.text`'s know
   ASCII only. `std.text.is_whitespace` agrees with Rust's for every character.
@@ -52,7 +49,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - Std's Unicode is 18.0, Rust 1.98's and unicode-segmentation's 17.0. So
   `is_alphanumeric` is true of 12,833 more characters, all new in 18.0.
 - Std has graphemes but no word boundaries: use `carrel_core.diff.word_bounds`.
-- `$` in a string interpolates: write `$$`. `const` is not allowed in a function.
+- `const` is not allowed in a function.
 - A slice pushed into a list the caller owns is refused as `view_escapes` until
   the parameter is a `view str` and the push is `.to_owned()`. A slice of a
   `str` where an owned one is wanted takes `.clone()`.
@@ -73,16 +70,8 @@ Blood is pre-alpha. This port is written against 0.0.25.
   signals as they were. Std has no pseudo-terminal: `program_tests` has nine C
   functions for that, in `ffi` of its package and nowhere else.
 - Loops have no labels. A `for` over data to leave two deep wants a function.
-- Top-level names, `priv` ones too, are one set for a whole namespace.
-- `if try f(x) is .Ok(y)` does not bind `y`; write `(try f(x)).ok() is .Some(y)`,
-  or name the result first.
-- A function type cannot name failures: hand down `() -> std.Result<T, E>`.
-- A closure in a `let` or a field may capture nothing. Pass it as an argument.
-- An array literal in a `let` stays an array. For a `Vec` parameter, say
-  `let xs: Vec<T> = [..]`.
 - `out[a..b]` bound to a name cannot be written to; pass `mut out[a..b]` on.
 - `std.bytes.store_*` want a `buf`; for a `Vec` or slice there is `store_*_slice`.
-- `Vec.pop` fails with `std.NotFound`; it gives no `Option`.
 - Converting a number to the type it has is an error, and a shift's amount must
   have the type of what is shifted.
 - A thread that has sent its last message may not be `is_finished` yet. Ask that
@@ -118,15 +107,12 @@ Blood is pre-alpha. This port is written against 0.0.25.
   changes to the state do not meet.
 - `Map` is not seeded, so an author can pick keys that collide. Use
   `std.BTreeMap` for keys that come from a document.
-- `try f() is .Ok(_)` does not parse: write `let .Ok(x) = try f() else {..}`, a
-  `match`, or `(try f()).is_ok()`. `try` holds one failure type only.
 - Only `main`, a test, or a package with an `ffi:` entry can `provide` a C
   service. A library names what it needs in a `pub bundle` and offers a
   `pub layer`; a program using that layer needs `ffi: Ffi { symbols: [] }` and
   `allow_ffi: true` on the dependency.
 - `std.sys.Env` cannot be read on another thread: read it before spawning.
   `std.sys.Thread` is linear and cannot be detached: every one is joined.
-- `Vec.pop`, `insert` and `remove` fail with `NotFound`; they give no `Option`.
 - A `const` array of `str` pairs is refused: use a function returning a `Vec`.
   A tuple literal of numbers needs its type written out.
 - A local named like a namespace (`path`) hides it.
@@ -144,15 +130,13 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `Bytes` has `push_str`, `push_byte` and `push_bytes`, but no `push`.
 - A test takes no `fails` clause, and `?` works in it anyway. There is no
   `panic`: `assert`, then `??` with a stand-in.
-- Do not derive `Clone`; plain types have it. `Copy` over 64 bytes is a lint.
+- `Copy` over 64 bytes is a lint.
 - `"$k"` on an enum prints `Key.Esc`, type and all.
 - A `linear struct` must be consumed on every path out, `?` included; take it
   apart with `let S { a, b, .. } = move s`.
-- `.saturating_sub` is on `u32` and `u64`, not on `u16`.
 - A match guard on a payload that is not `Copy` is an unsupported construct:
   write `if x is .Some(v) && cond(v)`.
 - Overwriting a linear field is refused: `std.mem.replace`, then end the old one.
-- A layer is provided in a test or in `main` only. A helper says `needs`.
 - `defer x.end()` after a linear value is made lets `?` be used below it.
 - `std.os.exit(code)` leaves without joining threads; a return from `main` joins.
 - `std.sys.Signal` has no `WINCH`. Block it with `std.sys.ProcSys.sigmask`, before
@@ -164,28 +148,23 @@ Blood is pre-alpha. This port is written against 0.0.25.
   `term` takes that signal through `std.sys.Signals`. The watcher holds the
   signal back in the thread that opens it, and a thread started earlier still
   dies of it: `term.hold_signals` comes before the first (not on macOS yet).
-- `priv fn T.f` cannot be called from another file of the namespace, though a
-  free `priv fn` can.
 - Returning a `const` byte array from the arms of a `match` is refused as
   `view_escapes`. Pass each to a function that returns something owned.
 - A helper that returns a slice of its parameter's field is refused too: slice
   where it is used.
-- `.Some(x)` in one branch of an `if` has no type to go by: `Option.Some(x)`.
 - A search loop is `let x = for .. { if .. { break true } } else { false }`.
 - Regexes over text a document supplies: `regex`'s `pcre` and a port of
   fancy-regex do not agree on nested classes, `&&`, or where to give up.
 - There is no `if let`: `if x is .Some(v) && ..`. A closure of no arguments is
   `{ => expr }`, and `return` in a closure leaves the closure.
-- A closure parameter may forward a failure (`() -> T fails E`) but not name one.
-  Have it return a `Result`.
 - A `catch` arm is one expression. For more, `match try f() { .Ok(x) => .., .Err(e) => .. }`.
 - After `errdefer close(move x)`, `x` cannot be moved again. Write
   `let .Ok(p) = try f() else { close; return }`.
 - `for x in list` lends `x`: a `str` element takes `.clone()` to go in an array.
-- `provide` of a layer that needs C stands only in `main` or a test, so a test
-  helper `needs` the service and the test provides it. A layer that needs another
-  cannot share a `provide` with it, and one service may not come twice:
-  `RealDisk` brings a clock, so it cannot stand beside `std.sys.Host`.
+- A test helper `needs` a service and the test provides it. A layer that needs
+  another cannot share a `provide` with it, and one service may not come twice,
+  by a bundle neither: `RealDisk` brings a clock and more, so it stands beside
+  single layers (`SystemFs`, `SystemStdio`), not beside `std.sys.Host`.
 - An `extern` C symbol must be listed in the package's `ffi`, and a test that
   starts a thread asks for `test_caps: [.Scheduler]`.
 - `std.sys.IoError` keeps a kind and loses `errno`. `carrel_state.os_fault` has
@@ -199,15 +178,17 @@ Blood is pre-alpha. This port is written against 0.0.25.
   other sampler.
 - A `str` is always valid UTF-8, so `core.text.scalar_at` skips the check of
   `decode_char`, a quarter of the time of laying out text that is not ASCII.
-- `blood test NAME` runs what matches; with no name it runs the workspace. A
-  case stops at 30 s of wall time, which a busy machine can use up.
 - A `std.sync.Channel` closes for good when its last `Sink` goes, and a later
   `send` or `try_recv` says so only in its result. Whoever owns a channel whose
   senders come and go keeps a sink too (`carrel_gtk.Crew`).
 - `@derive(Clone)` is refused: whatever is not `linear` has `.clone()` already.
-- `try` stands before a call or a block, not before a chain: `(try f()).ok()`.
+- `try` stands before a call or a block, not before a chain or an `is`:
+  `(try f()).ok()`, `if (try f()) is .Ok(x)`, `let .Ok(x) = try f() else {..}`.
+  It holds one failure type. For a call with several, `let x: Option<T> = try f()`
+  drops them all.
 - A pattern lends what it binds, and it cannot be `mut`. To change what an
-  `Option` holds, take it out with `std.mem.replace`, change it, put it back.
+  `Option` holds, take it out with `std.Option.take(mut x)` or `std.mem.replace`,
+  change it, put it back. For one field: `.Some(T { field: v, ..move m })`.
 - A closure whose parameter is a struct cannot be kept in a `let`: name a function.
 - There is no `.expect` or `.unwrap`: `o ?? fail Why { .. }`, or `let .Some(x) = o
   else { return }`.
@@ -243,8 +224,6 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - What a callback returns through a closure counts as a view of all that the
   closure captured: assign to a local declared outside it.
 - `regex.Matcher` can be cloned and may cross threads.
-- `RealDisk` brings a clock and more, so `provide` it beside single layers
-  (`SystemFs`, `SystemStdio`), not beside `Host`.
 - `std.sys.Threads.Denied` refuses every thread, for testing that path.
 - A `let` may name a constant of a type: `pub const Style.CODE: Style = ..`.
 - `regex.ucd.general_ranges` and its like give `hi` as the first character past
@@ -263,8 +242,6 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - A `BTreeSet` is not iterated: `for x in set.to_vec_cloned()`.
 - `[x]` with no type is a fixed array: annotate the `let` for a `Vec`. A fixed
   array does not pass as a `view [str]`: lend its `.to_vec()`.
-- `try f()` as a `Result` holds one failure type. For a call with several,
-  `let x: Option<T> = try f()` drops them all.
 - `return f()` with a call that can fail must be `return f()?`.
 - `catch` arms for a failure that the callee cannot raise are refused.
 - `[a ?? "", ..]` borrows from `a` for as long as the array lives: write
@@ -274,17 +251,13 @@ Blood is pre-alpha. This port is written against 0.0.25.
   the parameter `f: T -> R` to accept one that does.
 - `==` on an enum needs `@derive(Eq)`; matching needs nothing.
 - `.clone()` of a `view str` is a view still; `.to_owned()` owns its bytes.
-- An `Option`'s payload cannot be changed in place: `std.Option.take(mut x)`,
-  change it, and put it back.
-- A function type forwards `fails E`. It cannot name a failure or `needs`.
+- A function type forwards `fails E`. It cannot name a failure or `needs`: hand
+  down `() -> std.Result<T, E>`.
 - A tuple is no default for a field: call a function that returns it.
-- `if (try f()) is .Ok(x)` needs its parentheses, and there is no `if let`.
 - A closure whose parameter the callee moves is written `{ move x => .. }`.
-- `priv fn T.method` is seen in its file only; a bare `fn` in its namespace.
 - `x ?? y` on a field borrows it: clone first.
 - std cannot change the working folder of the program itself, only of one that
   it starts.
-- `provide` refuses a layer that a bundle beside it brings already.
 - `priv` names a file only for methods. A `priv fn`, `const` or `struct` still
   collides with one of its name in another file of the namespace.
 - `std.bytes.of_str` gives a `Vec<u8>`, not a view.
@@ -300,8 +273,6 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `blood test NAME` runs whatever *depends on* NAME, not NAME alone, and refuses
   more than 500 tests without `--all-reaching`. A bare `blood test` runs all.
 - `blood lint` exits 1 on a warning and 0 on advice alone.
-- A test has 30 seconds. On a loaded machine a property needs more:
-  `BLOOD_TEST_TIMEOUT_MS`.
 - Blood takes a versioned `clang-23` on PATH before `clang`. `BLOOD_CC` names one.
 - `blood pkg fetch` wants `git`, whatever is in `package.lock`. Without a network:
   a copy of the package cache, `BLOOD_PKG_CACHE`, `BLOOD_OFFLINE=1` and
@@ -318,14 +289,11 @@ Blood is pre-alpha. This port is written against 0.0.25.
   "none" does not silence one. Run the window test on the oldest GTK too: a second
   drop on the window aborted there, and not with 4.22.
 - Tests that expand `~` see the home of whoever runs them. Hand the folder in.
-- A pattern has no `mut`. To change one field of what an `Option` holds, take it
-  out and put back `.Some(T { field: v, ..move m })`.
 - An element of a loop cannot be lent in two parts, `f.app.on_resize(mut f.words)`:
   `aliased_call_arguments`. Give it a method.
 - A `[..]` literal has `for` and no `.contains`, `.iter` or `.extend`.
 - `u16` has no `saturating_sub`: `carrel.layout.less16` and `plus16`.
 - A comprehension has one `for`.
-- `if`-chains that end in `.None` need `let x: Option<T> = ..`.
 - `std.text.trim` gives a view of its argument where a view is wanted, so what it
   got must have a name: `let l = s.replace(..)`, then `trim(l)`.
 
@@ -483,8 +451,8 @@ out gives the terminal back.
 
 ## The terminal app (`carrel/`)
 
-Who owns what. Everything is a plain value; the event loop, `main`, owns three
-things and lends them down, and nothing below it keeps a view of another's.
+Who owns what. Everything is a plain value; the event loop owns what the table
+names and lends it down, and nothing below it keeps a view of another's.
 
 | Value | Owner | Lives for |
 |---|---|---|
@@ -528,7 +496,7 @@ things and lends them down, and nothing below it keeps a view of another's.
   in `app_update` (overlays and settings), `app_reader` and `app_home`.
 - `carrel.app.update(mut app, mut words, action) -> Outcome` is all a loop calls
   to act, and `carrel.dispatch.key_action(mut keys, app, mut words, press)` says
-  what a key means. Both loops call that one dispatcher.
+  what a key means, on the page and on the list.
 - What each kind of loop work reads and sets in `App`. After setting anything
   that has a height, call `App.relayout`.
 
@@ -536,7 +504,7 @@ things and lends them down, and nothing below it keeps a view of another's.
   |---|---|---|
   | start | once | `library_root` (`direct_open_root`), `config_dir`, `state_dir`, `cache_dir`, `launch_dir`, `cwd`, `user_home`, `font_px`, `image_kind`, `theme_name`, and the settings from the config |
   | outboxes | after each action | takes `clipboard`, `theme_cycle`, `goto_home` |
-  | scan | `home.scanning`; when `home.root` moves; every 2 s | `Home.push_many`, `finish_scan`, `begin_rescan`, `abort_scan` |
+  | scan | `home.scanning`; when `home.root` moves; again by `clocks.rescan_pause` | `Home.push_many`, `finish_scan`, `begin_rescan`, `abort_scan` |
   | grep, backlinks | `home.query`; `backlinks` | `home.hits`; `backlinks.rows` |
   | tags | `tags` is `.Wanted` | `tags` to `.Ready`, then sends `HomeOpenTags` |
   | reload | the file's time moves | `App.reload`; a watcher sets `sibling` by `newest_sibling` |
@@ -702,10 +670,10 @@ The loop owns one `Pictures`, the port of `Images`, beside `App`:
   The size comes from the window's report (`TIOCGWINSZ`). The terminal is never
   asked through its input. `App.font_px` is the picker's font, and `--doctor`'s
   words are `Protocol.name`. Inside tmux an iTerm2 picture needs `tmux set -p
-  allow-passthrough on`, which ratatui-image runs by itself; here the program
-  has to run it, once, and only if `picker().tmux`.
-- `sync_key`, `plan` and `plan_consented` belong to `App` and are to be written
-  there, on `local_requests` and `judge`. A key like the last means nothing to
+  allow-passthrough on`, which ratatui-image runs by itself; here `main_loop`
+  runs it once, if the picker says `tmux`.
+- `sync_key`, `plan` and `plan_consented` are in `carrel.images`, on
+  `local_requests` and `judge`. A key like the last means nothing to
   do. On a new one: `restart(judged.inside, DecodeCaps.for_terminal(cols × font
   width))`, which never waits. If only the count of consents moved: once
   `is_busy` is false, `add(…)`, which keeps the pictures and pays out of what is
@@ -936,7 +904,7 @@ drops events past 1,024.
   `fonts.blood` and `data.blood`, which `tools/gen_data.py` writes from the
   Rust's files. They are unpacked to `desktop-1` in the cache folder, as the Rust
   does; the licenses are unpacked only here.
-- Fixed here and left in the Rust (see "Shared state" for the four before):
+- Fixed here and left in the Rust, besides the four under "Shared state":
   - A file dropped over the page is lost there, because the web view takes the
     drop. Here the window hears it first.
   - "There is no Markdown in this folder yet" stays up there after the first
@@ -956,29 +924,31 @@ counts the pixels that differ: run it after a change to anything seen.
 - Text that goes away can leave a row of specks under GTK 4.24: what it redraws
   is a pixel short. It is gone with the next redraw.
 
-- `diagrams`: Blood's `mermaid` package was tried first. It reads 485 of the
+## Diagrams (`diagrams/`)
+
+- Blood's `mermaid` package was tried first. It reads 485 of the
   1,052 sample diagrams that Rust draws, and none of ten of the kinds, and it
   lays out in pixels. So the parts of merman-core and merman-ascii that draw text
   are ported, with parsers written by hand. Colors are dropped: Rust asks
   merman for plain text.
-- `diagrams`: these Gantt charts hang the Rust renderer or hold it for seconds,
+- These Gantt charts hang the Rust renderer or hold it for seconds,
   and do not here: a `dateFormat` of dozens of `D` and `M`, one of thousands of
   nested fields, and a task that spans thousands of years with days off. Past
   5 million days a task with days off is refused as too large.
-- `diagrams`: subgraphs or states that hold each other's nodes can keep Rust
+- Subgraphs or states that hold each other's nodes can keep Rust
   busy for minutes, which only its time budget ends. Here three limits do
   (`MAX_CLEARING_WORK`, `MAX_ROUTING_GRID`, `MAX_ROUTING_WORK`), set past what
   Rust draws in its 5 seconds, so nothing the reader shows is lost.
-- `diagrams`: the front matter of a diagram is read by a small YAML parser.
+- The front matter of a diagram is read by a small YAML parser.
   Anchors, aliases, tags, `|` and `>` text inside `[..]` or `{..}`, and tabs in
   the indentation are refused, so such a diagram stays source. Nor are
   `dompurifyConfig` overrides read, and a color in `themeVariables` that Rust
   cannot read refuses the diagram there and not here.
-- `diagrams`: a state that is named before the group of that name opens, or a
+- A state that is named before the group of that name opens, or a
   group inside itself, is drawn by Rust in an order that changes from one run
   to the next. Here it is always one of those. A least value of `-0` in an
   `xychart` may be shown as `0` or `-0`.
-- `diagrams`: some of merman's flaws are kept, since the art is to be the same.
+- Some of merman's flaws are kept, since the art is to be the same.
   `#35;` in a class or an entity shows as `ﬂ°°35¶ß`, and an `accDescr {` that
   never closes drops the rest of an `xychart` unsaid.
 
@@ -1082,9 +1052,8 @@ changes**, and copy again what it names.
 
 ### The switch
 
-1. The terminal reader is whole, and so are its tests: `program_tests/` has what
-   `against.sh` runs from `crates/carrel/tests`. The tables that say so, in "The
-   finished program, from outside", have done their work once those files are gone.
+1. The tables in "The finished program, from outside" say where each test of
+   `crates/carrel/tests` went. They have done their work once those files are gone.
 2. `release/scripts/check-copies.sh`, `test.sh --desktop`, `check-discipline.sh`,
    `check-packaging.sh`, `break-checks.py`, and the oracles a last time.
 3. Tag the last commit with the Rust `rust-final` and push the tag. `main` is
@@ -1094,8 +1063,8 @@ changes**, and copy again what it names.
    copies, deletes the Rust, applies the patches, moves the files into place and
    lists what still speaks of the Rust. It stages and does not commit. If a patch no
    longer applies, the document moved on: make the change by hand.
-5. Go through `docs/ARCHITECTURE.md`: what it says of drawing and of the event loop
-   describes the Rust. Bring `docs/STATUS.md` and `CHANGELOG.md` up to date.
+5. Bring `docs/STATUS.md` and `CHANGELOG.md` up to date. The patches have done it for
+   the other documents, but for what changed in the code since they were made.
 6. Run the gates again, commit, push a branch and let CI run. Its workflows have
    never run on GitHub. A pull request runs `release.yml` through its plan only,
    so try all six builds before the first tag, with `pr-run-mode = "upload"` in

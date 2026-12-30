@@ -35,8 +35,4 @@ if left=$(git grep -nE '(^|[^a-z])(cargo (build|test|run|clippy|fmt)|crates/carr
   echo "These still name what is gone:" >&2
   printf '%s\n' "$left" >&2
 fi
-if left=$(git grep -nE 'ratatui|crossterm|merman|pulldown-latex|\.rs\b' -- docs/ARCHITECTURE.md docs/DEVELOPMENT.md CONTRIBUTING.md README.md); then
-  echo "These describe the Rust version still; put them right by the Blood one:" >&2
-  printf '%s\n' "$left" | cut -c1-160 >&2
-fi
 echo "Staged. Nothing is committed."

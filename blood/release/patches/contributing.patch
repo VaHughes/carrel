@@ -1,18 +1,29 @@
 diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
-index 0d155ab..4cb5aed 100644
+index 0d155ab..8933a1d 100644
 --- a/CONTRIBUTING.md
 +++ b/CONTRIBUTING.md
-@@ -12,8 +12,8 @@ stay that way.
+@@ -6,16 +6,16 @@ stay that way.
+ ## The one rule that outranks everything
+ 
+ > There is exactly one authoritative coordinate space: a byte offset into a flattened, unwrapped
+-> display text (`Document::text`). Screen row, wrap column, and highlight rectangle are *derived*
++> display text (`Document.text`). Screen row, wrap column, and highlight rectangle are *derived*
+ > from `(document, width)` — recomputed on resize, never stored.
+ 
  Every design decision follows from that sentence. The mechanical consequences are what
  `./scripts/check-discipline.sh` enforces: no UI dependency in the core, no ANSI escapes leaving
  it, no width-dependent quantity in its public API, positions as byte offsets everywhere, a
 -terminal-free state machine (checked over everything it reaches, not only what it imports), and
 -a shared `carrel-state` crate with no UI dependency and no terminal geometry in its API. Colour is a convention rather than a check — the core emits
-+terminal-free state machine (checked over everything it reaches), and
-+a shared `state` package with no UI dependency and no terminal geometry in its API. Color is a convention rather than a check — the core emits
- semantic scopes and the frontend resolves them — so nothing mechanical stops an RGBA value
- being added to the core's API. Don't.
+-semantic scopes and the frontend resolves them — so nothing mechanical stops an RGBA value
+-being added to the core's API. Don't.
++terminal-free state machine (checked over everything it reaches), and a shared `state` package
++with no UI dependency and no terminal geometry in its API. Color is a convention rather than a
++check — the core emits semantic scopes and the frontend resolves them — so nothing mechanical
++stops an RGBA value being added to the core's API. Don't.
  
+ Contributions are welcome **inside** the invariant. A change that stores a display coordinate,
+ adds a UI dependency to the core, or makes search state width-dependent will be declined however
 @@ -24,71 +24,68 @@ before a human has to.
  
  ## The gates
@@ -88,22 +99,25 @@ index 0d155ab..4cb5aed 100644
    did not watch it fail, you do not know what it tests.
  - **Measure before optimizing.** Several of this repo's design decisions were settled by a
 -  benchmark overruling the spec (`cargo bench -p carrel-core --bench wrap`). Claims about
-+  benchmark overruling the spec. Claims about
-   performance come with numbers or they are opinions.
+-  performance come with numbers or they are opinions.
 -- **Decided questions stay decided** unless new evidence arrives — the parser (pulldown-cmark),
 -  the text storage (`String`, no rope), the highlighter (syntect), and the one-coordinate-space
 -  rule were each researched at length. Open an issue with the new evidence before a PR that
+-  re-litigates one.
++  benchmark overruling the spec. Claims about performance come with numbers or they are
++  opinions.
 +- **Decided questions stay decided** unless new evidence arrives — the parser (a port of
 +  pulldown-cmark), the text storage (one string, no rope), the highlighter (syntect's rules and
-+  grammars, ported), and the one-coordinate-space rule were each researched at length. Open an issue with the new evidence before a PR that
-   re-litigates one.
++  grammars, ported), and the one-coordinate-space rule were each researched at length. Open an
++  issue with the new evidence before a PR that re-litigates one.
  - **A new clickable thing registers itself; it is never re-derived.** Carrel is click-first,
    and the rule that keeps paint and hit-testing honest is: *if a thing's position depends only
    on `(cols, rows, flags)`, invert the geometry function that placed it; if it depends on the
    data being drawn, have the paint pass record its rectangle.* The second kind goes into the
 -  per-frame target registry (`Targets` in `action.rs`), pushed by the code that paints it, and
+-  is covered automatically by `every_registered_target_covers_the_thing_it_acts_on`. Re-deriving
 +  per-frame target registry (`Targets` in `action.blood`), pushed by the code that paints it, and
-   is covered automatically by `every_registered_target_covers_the_thing_it_acts_on`. Re-deriving
++  is covered automatically by the test "every target covers what it acts on". Re-deriving
    a position in the hit-test is how a click lands one cell off its glyph, and no frame test can
    see that — it has already happened here once, thirteen columns wide.
 -- **A new gesture goes in the man page.** `contrib/carrel.1`'s `.SS Mouse` section is checked
@@ -120,6 +134,7 @@ index 0d155ab..4cb5aed 100644
  prefixes, documentation that turned out to be wrong.
  
 -Talk first (open an issue) before: anything in `layout/`, anything touching positions, the GTK
-+Talk first (open an issue) before: anything in `core/src/layout_*`, anything touching positions, the GTK
- frontend, or a new dependency — this project counts binary bytes and every dependency in the tree
+-frontend, or a new dependency — this project counts binary bytes and every dependency in the tree
++Talk first (open an issue) before: anything in `blood/core/src/layout_*`, anything touching positions, the
++GTK frontend, or a new dependency — this project counts binary bytes and every dependency in the tree
  is there on purpose.

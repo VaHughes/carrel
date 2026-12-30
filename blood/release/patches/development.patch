@@ -1,8 +1,8 @@
 diff --git a/docs/DEVELOPMENT.md b/docs/DEVELOPMENT.md
-index d9e95dc..c96abe5 100644
+index d9e95dc..810feb7 100644
 --- a/docs/DEVELOPMENT.md
 +++ b/docs/DEVELOPMENT.md
-@@ -2,108 +2,94 @@
+@@ -2,128 +2,114 @@
  
  ## Toolchain
  
@@ -15,12 +15,11 @@ index d9e95dc..c96abe5 100644
 ---all-targets` — when the default toolchain is newer: lints differ in both directions. On
 -2026-11-14 a default of 1.98 passed three pushes that 1.97's `duration_suboptimal_units`
 -failed in CI.
--
--rustup was installed with `--no-modify-path` on the maintainer's machine, so `cargo` may not be
--on `PATH` in a fresh shell: `. "$HOME/.cargo/env"`.
 +[Blood](https://blood-lang.org), at the version `blood/workspace.blood` pins, and Clang 16 or
 +later. Blood unpacks and runs from any folder:
-+
+ 
+-rustup was installed with `--no-modify-path` on the maintainer's machine, so `cargo` may not be
+-on `PATH` in a fresh shell: `. "$HOME/.cargo/env"`.
 +```bash
 +export PATH="$(scripts/install-toolchain.sh ~/.cache/carrel-blood):$PATH"
 +```
@@ -81,9 +80,9 @@ index d9e95dc..c96abe5 100644
 -or building anything in the real workspace. It also builds public API documentation with
 -`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; links to private
 -helpers are plain code, while links to public items must resolve.
-+`.github/workflows/gate.yml` runs the first, third and fourth. `ci.yml` calls it on `main` and
-+on pull requests, and `release.yml` on the tagged commit before building anything. `ci.yml`
-+also runs the second and drives the desktop reader's window:
++`.github/workflows/gate.yml` runs `test.sh` and the two check scripts. `ci.yml` calls it on
++`main` and on pull requests, and `release.yml` on the tagged commit before building anything.
++`ci.yml` also runs `test.sh --desktop` and drives the desktop reader's window:
 +
 +```bash
 +mkdir /tmp/window && python3 blood/carrel_gtk/tools/window.py target/blood/carrel-gtk /tmp/window
@@ -108,20 +107,20 @@ index d9e95dc..c96abe5 100644
 -zero count, which is the *clean* clippy case. After any multi-part scripted edit, grep the
 -written file for each piece — a mid-script abort has silently dropped tests and a paint arm
 -before.
--
++zero count. After any multi-part scripted edit, grep the written file for each piece.
+ 
 -The desktop reader has a separate Cargo manifest. Its CI job builds and tests it
 -with GTK4 and WebKitGTK installed. Local build instructions are in the
 -[desktop README](../frontends/carrel-gtk/README.md).
-+zero count. After any multi-part scripted edit, grep the written file for each piece.
- 
+-
 -Checking the desktop reader's motion settings by hand: GTK takes them from the session's
 -settings portal, so a scratch `XDG_CONFIG_HOME` alone changes nothing. Run it under
 -`dbus-run-session` with `GSETTINGS_BACKEND=keyfile`. GTK's newer reduced-motion setting has
 -an ignored test that needs a display:
 -`cargo test --manifest-path frontends/carrel-gtk/Cargo.toml -- --ignored less_motion`.
 +**Comparing with the Rust version.** The oracles in `blood/*/tools/` build the Rust and hold the
-+Blood to it. The Rust is in the tag `rust-final`; `blood/PORTING.md`, "The switch", says how to
-+give them a tree with both.
++Blood to it. The Rust is in the tag `rust-final`; `blood/PORTING.md`, "The oracles,
++afterwards", says how to give them a tree with both.
  
  ## Running your own build
  
@@ -178,15 +177,13 @@ index d9e95dc..c96abe5 100644
  
  - **Tests first.** Every bug fix starts with a test watched failing against the current code.
    A property test that passes on its first run may be asserting nothing — break the
-@@ -111,19 +97,20 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+   implementation on purpose and watch it fail. Break-check every guard in both directions; a
    guard that errors out is a guard that passes (a `grep -E … -P` once reported ✓ while
    testing nothing).
- - **Tests must never reach the real config or state.** `App::config_dir` and `App::state_dir`
+-- **Tests must never reach the real config or state.** `App::config_dir` and `App::state_dir`
 -  are `None` in constructors; `main.rs` sets them. A test once drove the real
 -  `config::save_root()` and every `cargo test` wrote `root = /tmp/...` into the developer's
-+  are `None` in constructors; the event loop sets them. A test once drove the real
-+  `save_root()` and every test run wrote `root = /tmp/...` into the developer's
-   config.
+-  config.
 -- **pty smokes** set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` to a scratch
 -  dir. To exercise the real binary without a TTY:
 -  `( sleep 1; printf 'q' ) | script -qec "stty rows 20 cols 76; ./target/debug/carrel README.md" /dev/null`
@@ -197,6 +194,9 @@ index d9e95dc..c96abe5 100644
 -  drop it (`captured()` in `tests/pty.rs`) — the piped tests passed on that echo for a week
 -  while nothing piped was shown. Look for words, not phrases: ratatui skips unchanged blank
 -  cells with a cursor move, so `two arrived` on screen is `two`, a move, `arrived` in bytes.
++- **Tests must never reach the real config or state.** `App.config_dir` and `App.state_dir`
++  are `None` in a new `App`; `carrel.start.open` sets them. A test once saved a folder the
++  real way, and every test run wrote `root = /tmp/...` into the developer's config.
 +- **The finished program is tested from outside** in `blood/program_tests`: on a
 +  pseudo-terminal of the test's own size, with its own `HOME` and folder, by keys, clicks,
 +  signals and pipes. `scripts/test.sh` builds it first. For one test:
@@ -211,7 +211,7 @@ index d9e95dc..c96abe5 100644
  - **A crash repro runs under `ulimit -c 1`**, set in a fresh shell (or
    `prlimit --core=1:1 <cmd>`). With systemd-coredump, `core_pattern` is a pipe, and the
    kernel skips a piped handler only for a core limit of exactly 1: `ulimit -c 0` still
-@@ -137,52 +124,22 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+@@ -137,68 +123,38 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
    this and reported a missing file once in a few dozen runs. Use `grep … >/dev/null`.
  - **A pty test waits for the effect, never for a fixed delay.** Under load a click and
    the `q` after it arrive together and the app quits before acting, or a resize overtakes
@@ -226,8 +226,8 @@ index d9e95dc..c96abe5 100644
 +  and picker tests: the fixtures land under a gitignored path (the walk prunes
    them), the path contains `work` (which the filter tests type), and the path row's
    click columns move with the path's length.
- - **Every core dump raises a desktop notification on the maintainer's machine.** Drive only
-   a build that has the hang-up fix; never build an old revision just to compare.
+-- **Every core dump raises a desktop notification on the maintainer's machine.** Drive only
+-  a build that has the hang-up fix; never build an old revision just to compare.
 -- **Live resize regression:** `tests/pty.rs` launches the stdlib-only Python 3
 -  driver `tests/support/resize_pty.py` under `timeout`. It sends real `SIGWINCH`
 -  events and checks reconstructed screens, paste and search recall, OSC 52 copying, saved note contents,
@@ -253,6 +253,8 @@ index d9e95dc..c96abe5 100644
 -  commit-message property in core explicitly runs 2,000 cases per invocation.
 -  `reader_documents` also checks truncated and growing Markdown with active search and
 -  bookmarks; its failure seeds go to `proptest-regressions/reader_documents.txt`.
++- **Every core dump raises a desktop notification on the maintainer's machine**, so do not
++  drive a build that is known to crash.
  - **Installer smokes** additionally override `HOME`. The dist shell installer writes four
    dotfiles (`~/.bashrc`, `~/.profile`, `~/.zshrc`, `~/.config/fish/conf.d/carrel.env.fish`);
    grep all four for the scratch path before and after.
@@ -272,16 +274,28 @@ index d9e95dc..c96abe5 100644
  - **Look at the thing.** A wide table once lost its last two columns with every frame test
    green; it was found by reconstructing a real pty screen.
  
-@@ -191,7 +148,7 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
- - **Measure before optimizing.** Profile before rewriting an algorithm; the first reflow cut
-   was 50 ms/MB and the cost was allocation, not line breaking.
+ ## Conventions
+ 
+-- **Measure before optimizing.** Profile before rewriting an algorithm; the first reflow cut
+-  was 50 ms/MB and the cost was allocation, not line breaking.
++- **Measure before optimizing.** Profile before rewriting an algorithm: the first reflow was
++  slow for its allocations, not for its line breaking.
  - **Decided questions stay decided** unless new evidence arrives (`docs/ARCHITECTURE.md`).
 -- **A new clickable thing registers itself; it is never re-derived** (`Targets` in `action.rs`).
 +- **A new clickable thing registers itself; it is never re-derived** (`Targets` in `action.blood`).
  - **A new key goes in the help tables, the man page (`contrib/carrel.1`), the completions,
    and the menus** — the guards above will tell you which one you forgot.
  - **A help row is either a key or a sentence, and the list of sentences is written down**
-@@ -206,10 +163,10 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+-  (`every_help_row_runs_its_key_or_is_known_to_be_a_sentence`): a row that names a key is a
++  ("every help row runs its key or is known to be a sentence"): a row that names a key is a
+   button that presses it, so a new row has to be classified.
+ - **A test that reopens a document reuses its state.** Positions and collapsed sections
+-  persist, so the second `pty_run` in one scratch folder resumes where the first stopped
++  persist, so a second run of the program in one scratch folder resumes where the first stopped
+   with the sections it collapsed. Run the control first, or give it a folder of its own.
+ - **One word per idea in anything the reader sees.** The 2026-09-21 pass settled the
+   vocabulary: *collapse*/*expand* (never fold), *folder* (never directory, library, root,
+@@ -206,12 +162,13 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
    footer), *bookmarks* (never marks), *focus* (never spotlight), *text width* (never
    measure), *drawn ↔ text* for diagrams and math, *cards ↔ columns* for wide tables, *keep
    up with the end* (never follow — which means following a *link*). Internal identifiers
@@ -292,22 +306,28 @@ index d9e95dc..c96abe5 100644
 -- **`theme.rs` is the only file with a color.** Diff scopes go in the *container*
 +- **`theme.blood` is the only file with a color.** Diff scopes go in the *container*
    highlighting pass, not the ordered one.
- - **`block_rows` carries images, mermaid and math**; extend its `debug_assert`, never delete it.
+-- **`block_rows` carries images, mermaid and math**; extend its `debug_assert`, never delete it.
++- **What is drawn in place of its text has its height from `App.relayout`**, which hands
++  `Layout.build` the rows of images, diagrams and math (`overrides`). A new kind goes in there.
  - **Update `CHANGELOG.md` in the same change.** The top heading is per *release*: after a tag,
-@@ -240,79 +197,59 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+   new work goes under `## Unreleased`. Versions are CalVer `YYYY.M.D` (Eastern time,
+   `TZ=America/New_York date +"%Y.%-m.%-d"`), which allows one release per day.
+@@ -240,79 +197,58 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
    Tests inject scratch state directories. Piped notes stay in memory and export via
    the terminal clipboard; notes never write the document itself.
  - Cache: `$XDG_CACHE_HOME/carrel` — the home-screen index (paths and mtimes only).
 -- `READING_WPM` (200, `carrel_state::text`, shared by both readers) is deliberately not
 +- `READING_WPM` (200, `carrel_state`, shared by both readers) is deliberately not
    configurable. The home list rescans no sooner
-   than `RESCAN_EVERY` (2 s) after a walk ends, and otherwise waits `RESCAN_DUTY` (50) times
-   what the last walk cost (the walker's clock plus the main thread's folding), capped at
+-  than `RESCAN_EVERY` (2 s) after a walk ends, and otherwise waits `RESCAN_DUTY` (50) times
+-  what the last walk cost (the walker's clock plus the main thread's folding), capped at
 -  `RESCAN_MAX` (5 min) — `main.rs::rescan_pause`. A small tree keeps 2 s freshness; a
-+  `RESCAN_MAX` (5 min) — `rescan_pause`. A small tree keeps 2 s freshness; a
-   100k-file tree idles near 2% of a core instead of 13%.
+-  100k-file tree idles near 2% of a core instead of 13%.
 -- A pipe is read to `stream::LIMITS` (64 MB or 2,000,000 lines) and re-parsed no sooner
 -  than `REPARSE_PAUSE` (3) times its last parse after it — `main.rs::reparse_due`.
++  than `RESCAN_EVERY_NS` (2 s) after a walk ends, and otherwise waits `RESCAN_DUTY` (50) times
++  what the last walk cost (walking, and taking in what it found), capped at
++  `RESCAN_MAX_NS` (5 min) — `rescan_pause`. So walking takes at most a fiftieth of the time.
 +- A pipe is read to `stream.LIMITS` (64 MB or 2,000,000 lines) and re-parsed no sooner
 +  than `REPARSE_PAUSE` (3) times its last parse after it — `reparse_due`.
  
@@ -338,11 +358,6 @@ index d9e95dc..c96abe5 100644
 -   version in each destination. Test an unlocked `cargo install carrel` and
 -   exercise the release installer with `HOME` set to a temporary directory.
 -   Check that the rendered crates.io README links and images resolve.
--
--Publication uses `CARGO_REGISTRY_TOKEN`, the tap write key `HOMEBREW_TAP_DEPLOY_KEY`
--and `COPR_CONFIG` (the current COPR token expires 2027-02-12).
--See `contrib/packaging/README.md` for the COPR command, .SRCINFO generation,
--archive checks and release workflow maintenance.
 +1. Review the changelog, README, man pages, completions and packaging recipes against the
 +   changes since the previous tag. Move the release notes out of Unreleased.
 +2. `scripts/stamp-version.sh VERSION` writes the version wherever it stands: `blood/VERSION`,
@@ -359,7 +374,11 @@ index d9e95dc..c96abe5 100644
 +   failure after publication, re-run the job, or dispatch the deb or publish workflow with the
 +   tag. Pull the checksum stamp from main and verify the published version in each
 +   destination. Exercise the release installer with `HOME` set to a temporary folder.
-+
+ 
+-Publication uses `CARGO_REGISTRY_TOKEN`, the tap write key `HOMEBREW_TAP_DEPLOY_KEY`
+-and `COPR_CONFIG` (the current COPR token expires 2027-02-12).
+-See `contrib/packaging/README.md` for the COPR command, .SRCINFO generation,
+-archive checks and release workflow maintenance.
 +Publication uses the tap write key `HOMEBREW_TAP_DEPLOY_KEY` and `COPR_CONFIG` (the current COPR
 +token expires 2027-02-12). See `contrib/packaging/README.md` for the COPR command, .SRCINFO
 +generation, archive checks and release workflow maintenance.
@@ -409,7 +428,15 @@ index d9e95dc..c96abe5 100644
  - The README demo is a committed VHS script (`contrib/demo.tape`), not a recording. VHS
    `Type` strings cannot contain `\"`; the staging block must stay under `Hide` and export all
    three XDG dirs into a scratch dir before `carrel` starts.
-@@ -330,7 +267,7 @@ this VM; its filesystem, credentials and network are separate from private CI
+@@ -320,7 +256,6 @@ Gotchas:
+ Machine-local notes (tool inventory, credential locations, the private notes checkout) live
+ in the gitignored `CLAUDE.local.md`.
+ 
+-
+ ## Ghostmachine CI runners
+ 
+ Owner pushes, same-repository PR checks and x64 Linux release jobs use the
+@@ -330,7 +265,7 @@ this VM; its filesystem, credentials and network are separate from private CI
  and production. The runner has no host filesystem mounts or LAN access.
  
  Native macOS and ARM release builds remain on free GitHub-hosted runners. dist picks
@@ -418,7 +445,7 @@ index d9e95dc..c96abe5 100644
  (`[dist.github-custom-runners]`) because GitHub retired the `macos-14` dist 0.32 chose,
  and a retired image fails the job in a second and skips the publish.
  External-fork PR jobs also use GitHub-hosted runners. Repository settings require
-@@ -341,9 +278,9 @@ no job targets `self-hosted`/`ghostmachine`. Do not approve a fork run that rout
+@@ -341,9 +276,9 @@ no job targets `self-hosted`/`ghostmachine`. Do not approve a fork run that rout
  code into the persistent VM. Workflow `if`/`runs-on` expressions alone are not a
  security boundary against a modified fork workflow.
  

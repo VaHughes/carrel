@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index b79ab99..355e648 100644
+index b79ab99..594cdbe 100644
 --- a/README.md
 +++ b/README.md
 @@ -16,7 +16,7 @@ It opens showing you the documents around you, renders them properly, and has a
@@ -31,7 +31,7 @@ index b79ab99..355e648 100644
  
  ## Install
  
-@@ -116,13 +116,9 @@ no dependencies. There is no apt repository yet, so updates mean downloading the
+@@ -116,16 +116,14 @@ no dependencies. There is no apt repository yet, so updates mean downloading the
  sudo apt install ./carrel_*_amd64.deb   # or _arm64.deb
  ```
  
@@ -47,14 +47,30 @@ index b79ab99..355e648 100644
 +ways above, in that order: the installer script puts `carrel` in the same folder.
  
  Prebuilt archives for every target are on the
- [releases page](https://github.com/VaHughes/carrel/releases). AUR recipes for `carrel`
-@@ -394,13 +390,16 @@ simply is not offered and `terminal` remains the default.
+-[releases page](https://github.com/VaHughes/carrel/releases). AUR recipes for `carrel`
++[releases page](https://github.com/VaHughes/carrel/releases). The programs for macOS and for
++ARM are built like the others, but this version has not yet been run on either: if one
++misbehaves, please open an issue. AUR recipes for `carrel`
+ and `carrel-bin` are prepared but not yet published.
+ 
+ **Open `.md` files from your file manager** (optional, Linux): install
+@@ -317,7 +315,8 @@ have. A run in code too long for the whole row is never cut.
+ Click an image, press Enter at one when no link is selected, or choose **Images…**
+ from the menu to open the lightbox. `[` / `]` or the arrow keys walk the document’s
+ images; Esc, Enter, or `q` closes it and keeps your reading position. Local images
+-fit the window using the available graphics protocol or colored blocks. Remote
++fit the window, drawn with iTerm2's image protocol in the terminals known to have it
++(iTerm2, WezTerm, VS Code's and a few more) and with colored blocks elsewhere. Remote
+ images are never fetched.
+ 
+ Select text and press `v` to highlight it, or `a` to add a note. With no selection,
+@@ -394,13 +393,16 @@ simply is not offered and `terminal` remains the default.
  
  ## Build from source
  
 -Requires Rust 1.95+.
-+Requires [Blood](https://blood-lang.org) and Clang 16 or later, on Linux or an Apple silicon
-+Mac. The first command fetches the version of Blood that Carrel is built with, checks its
++Requires [Blood](https://blood-lang.org), which there is for Linux and for Apple silicon Macs,
++and Clang 16 or later. The first command fetches the version of Blood that Carrel is built with, checks its
 +SHA-256 and puts it in a folder; nothing is installed.
  
  ```bash
@@ -68,7 +84,7 @@ index b79ab99..355e648 100644
  ```
  
  The gates CI runs, the testing tiers, and the conventions are in
-@@ -414,48 +413,31 @@ stale the moment you rebuild, and a stale binary that still answers to `carrel`
+@@ -414,56 +416,37 @@ stale the moment you rebuild, and a stale binary that still answers to `carrel`
  debugging a fix you already made:
  
  ```bash
@@ -130,16 +146,29 @@ index b79ab99..355e648 100644
  Clicks go through the same seam. Keys and pointer events both become an `Action` before
  anything downstream sees them, so the state machine has never heard of either. Every action
  that is addressed by the document (a byte, a block, a heading, a link) is also a shared
-@@ -497,7 +479,7 @@ The module map, the decisions already made, and the pinned dependencies are in
+-`Intent`, which is what a second frontend produces from menu items and
+-`GtkEventControllerKey`. The rest (a cell under the pointer, a row, a menu the terminal draws)
+-is the terminal's own chrome, and the two convert by exhaustive match, so a new action does
+-not compile until someone decides which it is. For chrome whose position depends on what is being drawn (the hint
+-row elides right to left as the terminal narrows), the paint pass **records** where it put
++`Intent`, which any frontend can produce from its own keys and menus. The rest (a cell under the pointer, a row, a menu the terminal draws)
++is the terminal's own chrome, and an `Action` is one or the other by its type, so whoever adds
++one decides which it is. For chrome whose position depends on what is being drawn (the hint row elides right to left as the terminal narrows), the paint pass **records** where it put
+ each thing and the event loop reads that back, rather than a hit-test re-deriving geometry
+ the painter already computed. Re-derivation is how a click ends up one cell off its glyph,
+ which no frame test can see.
+@@ -497,8 +480,8 @@ The module map, the decisions already made, and the pinned dependencies are in
  - [x] The TUI: view state, resize path, paint loop, vim motions, incremental search
  - [x] File-discovery home screen with a cached index
  - [x] OSC 8 hyperlinks, relative-link traversal with a history stack
 -- [x] Syntax highlighting (syntect, semantic scopes not colors)
+-- [x] Images (kitty protocol first, half-block fallback everywhere)
 +- [x] Syntax highlighting (semantic scopes, not colors)
- - [x] Images (kitty protocol first, half-block fallback everywhere)
++- [x] Images (iTerm2's protocol where the terminal has it, colored half blocks elsewhere)
  - [x] Themes: 17 palettes, switched live, persisted — plus the desktop's own on Omarchy
  - [x] Help overlay, reading-position resume, `[[wikilinks]]`
-@@ -513,7 +495,7 @@ The module map, the decisions already made, and the pinned dependencies are in
+ - [x] Mouse selection that copies clean text (drag, double-click word, triple-click block)
+@@ -513,7 +496,7 @@ The module map, the decisions already made, and the pinned dependencies are in
  - [x] Diffs read as documents — `git show | carrel`, collapsible per file, and git's pager
  - [x] Keep up with the end of a growing pipe; copy a code block with `y`
  - [x] Continue reading, bookmarks, backlinks, the outline in the margin
@@ -148,7 +177,16 @@ index b79ab99..355e648 100644
  - [x] Click-first: links, collapse markers, pane rows and the whole hint row are buttons,
        on a click-target registry the paint pass fills; `--no-mouse` gives the pointer back
  - [x] Menus: right-click for what is under the pointer, `≡` for everything else, each row
-@@ -591,17 +573,14 @@ one-coordinate-space invariant above, and `./scripts/check-discipline.sh` is the
+@@ -533,7 +516,7 @@ The module map, the decisions already made, and the pinned dependencies are in
+       outline, collapsing and a second search all work on the results, and every match
+       jumps to its line
+ - [x] Image lightbox — click an image or press Enter at one to view it full-screen;
+-      `[`/`]` walks the images, using the available terminal protocol or colored blocks
++      `[`/`]` walks the images
+ - [x] Fuzzy matching for the home filter and the outline picker — best alignment wins,
+       ranked; substring no longer
+ - [x] Word-level color inside changed diff lines, so a prose review reads as prose
+@@ -591,17 +574,14 @@ one-coordinate-space invariant above, and `./scripts/check-discipline.sh` is the
  
  Carrel's own code is MIT OR Apache-2.0, at your option.
  
@@ -160,10 +198,6 @@ index b79ab99..355e648 100644
 -Polish, each offered under a choice of licenses, taken under MIT; and Portuguese under the
 -BSD 3-clause license. Both crates therefore declare
 -`(MIT OR Apache-2.0) AND MIT AND BSD-3-Clause AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN`.
--
--Each data file is hyph-utf8's own, unmodified, under a header naming the upstream commit
--and reproducing its source's copyright and license notice. The full texts, with a table of
--which file is under which license, are in
 +Every carrel program also holds code and data by others: hyphenation patterns from
 +[hyph-utf8](https://www.hyphenation.org/tex), the grammars that color code, tables from
 +Unicode, the palettes of the themes, and ports of the libraries that the Rust version of
@@ -171,7 +205,10 @@ index b79ab99..355e648 100644
 +notices of single hyphenation files. `license` in
 +[`dist.toml`](https://github.com/VaHughes/carrel/blob/main/dist.toml) is the exact
 +expression. The desktop reader adds three typefaces under the SIL Open Font License.
-+
+ 
+-Each data file is hyph-utf8's own, unmodified, under a header naming the upstream commit
+-and reproducing its source's copyright and license notice. The full texts, with a table of
+-which file is under which license, are in
 +The full texts, each with what it covers, are in
  [THIRD-PARTY-NOTICES](https://github.com/VaHughes/carrel/blob/main/THIRD-PARTY-NOTICES),
  which ships in every release archive and package next to the license files.
