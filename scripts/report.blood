@@ -1,0 +1,42 @@
+/// What a check says: a line for every rule, with a tick or a cross.
+namespace scripts.report
+
+pub struct Report {
+    /// Everything said, in color.
+    said: Vec<str>,
+    /// What each cross stands before.
+    wrong: Vec<str>,
+}
+
+pub fn new() -> Report { Report { said: [], wrong: [] } }
+
+/// A heading.
+pub fn Report.part(mut r: Report, title: str) {
+    if !r.said.is_empty() { r.said.push("") }
+    r.said.push(title.clone())
+}
+
+pub fn Report.ok(mut r: Report, what: str) { r.said.push("  \u{1b}[32m✓\u{1b}[0m $what") }
+
+pub fn Report.note(mut r: Report, what: str) {
+    r.said.push("  \u{1b}[31m✗\u{1b}[0m $what")
+    r.wrong.push(what.clone())
+}
+
+/// A rule: `broken` and all that breaks it, or `kept`.
+pub fn Report.rule(mut r: Report, found: Vec<str>, broken: str, kept: str) {
+    if found.is_empty() { r.ok(kept) } else { r.note(broken) }
+    for f in found { r.said.push("      $f") }
+}
+
+/// A value that has to be another's.
+pub fn Report.same(mut r: Report, what: str, value: str, wanted: str) {
+    if !value.is_empty() && value == wanted { r.ok("$what: $value") } else { r.note("$what is '$value', not '$wanted'") }
+}
+
+/// Prints it all and says how it went. A cross fails the task.
+pub fn Report.finish(r: Report, good: str, bad: str) needs { std.sys.Stdio } fails { scripts.Stop } {
+    for line in r.said { scripts.files.say(line) }
+    scripts.files.say("\n${if r.wrong.is_empty() { good } else { bad }}")
+    if !r.wrong.is_empty() { fail scripts.Stop { why: "" } }
+}

@@ -10,7 +10,7 @@ stay that way.
 > from `(document, width)` — recomputed on resize, never stored.
 
 Every design decision follows from that sentence. The mechanical consequences are what
-`./scripts/check-discipline.sh` enforces: no UI dependency in the core, no ANSI escapes leaving
+`blood run -- check-discipline` enforces: no UI dependency in the core, no ANSI escapes leaving
 it, no width-dependent quantity in its public API, positions as byte offsets everywhere, a
 terminal-free state machine (checked over everything it reaches), and a shared `state` package
 with no UI dependency and no terminal geometry in its API. Color is a convention rather than a
@@ -19,7 +19,7 @@ stops an RGBA value being added to the core's API. Don't.
 
 Contributions are welcome **inside** the invariant. A change that stores a display coordinate,
 adds a UI dependency to the core, or makes search state width-dependent will be declined however
-good it looks, and `./scripts/check-discipline.sh` — which CI runs — will usually decline it
+good it looks, and `blood run -- check-discipline` — which CI runs — will usually decline it
 before a human has to.
 
 ## The gates
@@ -28,18 +28,19 @@ These must be green before every commit. CI runs the same (`gate.yml`), on `main
 pull request and on the release tag, since a tag push matches no branch:
 
 ```bash
-scripts/test.sh                 # blood check, blood test, blood lint
-scripts/check-discipline.sh     # the architectural guard
-scripts/check-packaging.sh      # what we publish still resolves
+blood run -- test               # blood check, blood test, blood lint
+blood run -- check-discipline   # the architectural guard
+blood run -- check-packaging    # what we publish still resolves
 ```
 
 Put Blood on your PATH first: `export PATH="$(scripts/install-toolchain.sh DIR):$PATH"`
 fetches the version that `blood/workspace.blood` pins and checks it. Lint may warn of two
-things, both `sleep_in_test`; `test.sh` fails on a third. With GTK 4 and WebKitGTK 6
-installed, `scripts/test.sh --desktop` covers the desktop reader too. CI also drives its
+things, both `sleep_in_test`; the task `test` fails on a third. With GTK 4 and WebKitGTK 6
+installed, `blood run -- test --desktop` covers the desktop reader too. CI also drives its
 real window; [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) has the command.
 
-After changing one of the two check scripts, run `scripts/break-checks.py`: it breaks every
+`blood run` in the root is the program in `scripts/`, itself in Blood; alone it lists its
+tasks. After changing one of the two checks, run `blood run -- break-checks`: it breaks every
 rule in a copy and sees each one reported. After changing a notice, a palette, the usage
 text or the version, the generators' `--check` says what to run again.
 
@@ -51,11 +52,11 @@ bumping `cargo-dist-version`.
 ## Test it as the command, not just as a test
 
 The gates prove the code is right; they do not prove it is what you are *running*. Make the
-`carrel` on your PATH a symlink to your own build, so `scripts/build.sh` is the only install
+`carrel` on your PATH a symlink to your own build, so `blood run -- build` is the only install
 step there is:
 
 ```bash
-scripts/build.sh
+blood run -- build
 ln -sfn "$PWD/target/blood/carrel" ~/.local/bin/carrel
 ```
 

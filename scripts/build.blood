@@ -1,0 +1,87 @@
+/// Building the two programs.
+namespace scripts.build
+
+pub const HELP: str = """
+    builds Carrel
+
+      build [--desktop] [--dev] [--target TRIPLE] [-o FILE]
+      build --dist        as dist calls it: for $$CARGO_DIST_TARGET, to ./carrel
+
+    Without --desktop, the terminal reader; with it, the GTK one, which wants
+    GTK 4.10 and WebKitGTK 6 and their development files, and a build for this
+    system. Writes target/blood/carrel or carrel-gtk, or FILE.
+
+    Needs the Blood that blood/workspace.blood pins, on PATH
+    (scripts/install-toolchain.sh) or already known to `blood`, and Clang 16 or
+    later. The same source, Blood, Clang and C library give the same program, to
+    the byte.
+
+      CARREL_PACKAGES=ARCHIVE   build without a network, from the archive
+                                fetch-packages writes
+      BLOOD_CPU=native          build for this processor; the default runs on any
+    """
+
+pub struct Plan {
+    desktop: bool = false,
+    dev: bool = false,
+    target: Option<str> = .None,
+    /// Where the program goes, by its whole path.
+    out: Option<str> = .None,
+}
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    let repo = scripts.repo.here()?
+    let plan = planned(repo, args)?
+    let blood = repo.blood()?
+    defer blood.close()
+    build(repo, blood, plan)?
+}
+
+priv fn planned(repo: scripts.repo.Repo, args: Vec<str>) -> Plan needs { std.sys.Env } fails { scripts.Stop } {
+    let plan = Plan {}
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--desktop" => { plan.desktop = true },
+            "--dev" => { plan.dev = true },
+            "--target" => {
+                i += 1
+                plan.target = .Some(args.get(i) ?? fail scripts.Stop { why: "--target wants a triple" })
+            },
+            "--dist" => {
+                plan.target = .Some(std.sys.Env.var_non_empty("CARGO_DIST_TARGET") ?? fail scripts.Stop { why: "--dist is for dist, which sets CARGO_DIST_TARGET" })
+                plan.out = .Some("${repo.root}/carrel")
+            },
+            "-o" => {
+                i += 1
+                plan.out = .Some(repo.whole(args.get(i) ?? fail scripts.Stop { why: "-o wants a file" }))
+            },
+            _ => fail scripts.Stop { why: "unknown option ${args[i]}" },
+        }
+        i += 1
+    }
+    if plan.desktop && plan.target is .Some(_) { fail scripts.Stop { why: "the desktop reader is built for this system only" } }
+    plan
+}
+
+pub fn build(repo: scripts.repo.Repo, blood: scripts.repo.Blood, plan: Plan) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    for f in ["carrel/src/pages.blood", "carrel_gtk/src/data.blood"] {
+        if !repo.read("blood/$f")?.contains("VERSION: str = \"${repo.version}\"") {
+            fail scripts.Stop { why: "blood/$f is not at ${repo.version}: run stamp-version" }
+        }
+    }
+    let entry = if plan.desktop { "carrel_gtk.main" } else { "program.main" }
+    let name = if plan.desktop { "carrel-gtk" } else { "carrel" }
+    let out = match plan.out { .Some(o) => o.clone(), .None => "${repo.root}/target/blood/$name" }
+    scripts.files.make_folder(scripts.files.parent(out))?
+    let args: Vec<str> = ["build", entry.clone(), if plan.dev { "--dev" } else { "--release" }, "--frozen"]
+    if plan.target is .Some(t) {
+        args.push("--target")
+        args.push(t.clone())
+    }
+    args.push("-o")
+    args.push(move out)
+    let c = scripts.files.command("blood", args, "${repo.root}/blood")
+    c.env = .Some(blood.env.clone())
+    scripts.files.run(move c)?
+}

@@ -1,0 +1,45 @@
+/// The Blood packages Carrel is built with, in one archive.
+namespace scripts.packages
+
+pub const HELP: str = """
+    writes the Blood packages Carrel is built with to one archive
+
+      fetch-packages OUT.tar.xz
+
+    It is for a build without a network: `CARREL_PACKAGES=ARCHIVE blood run --
+    build` unpacks it in a new folder, and has Blood take that for its cache. Blood
+    checks each package against blood/package.lock by its hash either way. The
+    archive depends on the lock file and nothing else, to the byte.
+    """
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    if args.len() != 1 { fail scripts.Stop { why: "usage: fetch-packages OUT.tar.xz" } }
+    let repo = scripts.repo.here()?
+    let out = repo.whole(args[0])
+    let work = scripts.files.temporary()?
+    defer scripts.files.remove(work)
+    let cache = "$work/cache"
+    scripts.files.make_folder(cache)?
+
+    let fetch = scripts.files.command("blood", ["pkg", "fetch"], "${repo.root}/blood")
+    let env = scripts.repo.with(scripts.repo.environment(), "BLOOD_PKG_CACHE", cache)
+    fetch.env = .Some(scripts.repo.with(env, "BLOOD_TOOLCHAIN", "local"))
+    // On standard error: dist wants the other for itself.
+    scripts.files.complain(scripts.files.output(fetch)?.trim_end())
+    // The clones it was read from, and lock files: neither is needed to build.
+    scripts.files.remove("$cache/git")
+    for f in scripts.files.under(cache)? {
+        if f.ends_with(".lock") { scripts.files.remove("$cache/$f") }
+    }
+
+    scripts.files.make_folder(scripts.files.parent(out))?
+    // GNU tar, as --sort is its own.
+    let tar = if scripts.files.on_path("gtar") { "gtar" } else { "tar" }
+    scripts.files.run(scripts.files.command(tar, [
+        "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "--mode=u+rwX,go+rX,go-w", "--format=gnu",
+        "-C", cache.clone(), "-cf", "$work/packages.tar", ".",
+    ], ""))?
+    let pack = scripts.files.command("xz", ["-9e", "-T1", "-c", "$work/packages.tar"], "")
+    pack.stdout = .File { path: out }
+    scripts.files.run(move pack)?
+}

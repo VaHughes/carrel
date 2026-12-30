@@ -7,7 +7,7 @@ code ported from other projects, data taken from them, and parts of the Blood
 standard library. Their notices follow, each under the name of the file in
 Carrel's source that holds it. The fonts are in `carrel-gtk` only.
 
-This file is put together by scripts/notices.py. Do not edit it.
+This file is put together by blood run -- notices. Do not edit it.
 
 Contents
 --------

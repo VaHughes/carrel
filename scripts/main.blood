@@ -1,0 +1,86 @@
+/// Everything done to Carrel that is not writing it. From the repository's root:
+/// `blood run -- build`, `blood run -- test`; `blood run --` lists the rest.
+///
+/// This is a package of its own, outside the workspace in `blood/`, because Blood
+/// opens no workspace whose packages are not there, and fetching or unpacking
+/// those is one of the things done here. So it is built with nothing but Blood.
+namespace scripts
+
+/// Why a task stopped, and what it exits with.
+pub struct Stop { why: str, code: u8 = 1 }
+
+priv struct Task { name: str, help: str }
+
+priv fn tasks() -> Vec<Task> {
+    [
+        Task { name: "build", help: scripts.build.HELP },
+        Task { name: "test", help: scripts.gate.HELP },
+        Task { name: "install", help: scripts.install.HELP },
+        Task { name: "check-discipline", help: scripts.discipline.HELP },
+        Task { name: "check-packaging", help: scripts.packaging.HELP },
+        Task { name: "break-checks", help: scripts.breaks.HELP },
+        Task { name: "notices", help: scripts.notices.HELP },
+        Task { name: "stamp-version", help: scripts.stamp.VERSION_HELP },
+        Task { name: "stamp-release", help: scripts.stamp.RELEASE_HELP },
+        Task { name: "fetch-packages", help: scripts.packages.HELP },
+        Task { name: "build-deb", help: scripts.deb.HELP },
+    ]
+}
+
+/// The name of every task and the first line of its help.
+priv fn overview() -> str {
+    let out = "blood run -- TASK [ARGUMENT]..., from the root of the repository; TASK --help says more.\n\n"
+    for t in tasks() {
+        let first = scripts.text.lines(t.help)[0].clone()
+        let gap = " "
+        out.push("  ${t.name}${gap.repeat(18 - t.name.len())}$first\n")
+    }
+    out
+}
+
+priv fn perform(name: str, args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    match name {
+        "build" => scripts.build.run(args)?,
+        "test" => scripts.gate.run(args)?,
+        "install" => scripts.install.run(args)?,
+        "check-discipline" => scripts.discipline.run(args)?,
+        "check-packaging" => scripts.packaging.run(args)?,
+        "break-checks" => scripts.breaks.run(args)?,
+        "notices" => scripts.notices.run(args)?,
+        "stamp-version" => scripts.stamp.version(args)?,
+        "stamp-release" => scripts.stamp.release(args)?,
+        "fetch-packages" => scripts.packages.run(args)?,
+        "build-deb" => scripts.deb.run(args)?,
+        _ => fail scripts.Stop { why: "no such task; `blood run --` lists them", code: 2 },
+    }
+}
+
+pub fn main() -> u8 needs { scripts.repo.Needs, std.sys.Signals } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        scripts.files.say(overview().trim_end())
+        return 0
+    }
+    let name = args[0].clone()
+    args.drop_front(1)
+    if args.contains("-h") || args.contains("--help") {
+        for t in tasks() {
+            if t.name == name {
+                scripts.files.say(t.help)
+                return 0
+            }
+        }
+    }
+    // Ctrl-C reaches the program that we are waiting for. That ends, and so do we,
+    // after removing our temporary folder.
+    let held = try std.sys.Signals.open([.Int])
+    let code = match try perform(name, args) {
+        .Ok(_) => 0,
+        .Err(e) => {
+            if !e.why.is_empty() { scripts.files.complain("$name: ${e.why}") }
+            e.code
+        },
+    }
+    match move held { .Ok(watcher) => std.sys.Signals.close(move watcher) ?? (), .Err(_) => () }
+    code
+}

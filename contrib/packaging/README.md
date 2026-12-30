@@ -1,15 +1,15 @@
 # Packaging templates
 
-**The version is `blood/VERSION`**, and `scripts/stamp-version.sh` writes it into every recipe in
+**The version is `blood/VERSION`**, and `blood run -- stamp-version` writes it into every recipe in
 the release commit, before the tag. Only checksums follow the tag: the sum of a tarball GitHub
-does not serve until the tag exists cannot be had any earlier. `scripts/check-packaging.sh`
+does not serve until the tag exists cannot be had any earlier. `blood run -- check-packaging`
 holds every recipe to the version, the pinned toolchain, the license expression, and what
-`scripts/install.sh` installs.
+`blood run -- install` installs.
 
 **After the tag, `.github/workflows/publish.yml` does the rest with no hand step.** It runs
 when `Release` succeeds: the Homebrew formula committed to the tap; the nix hashes computed and
 built with on a hosted runner; the checksum stamp committed to `main`
-(`scripts/stamp-release.sh`); and the COPR build submitted from the tag and waited on. Every
+(`blood run -- stamp-release`); and the COPR build submitted from the tag and waited on. Every
 job is idempotent, so a failure is retried by re-running it, or by running the workflow from
 Actions with the tag.
 
@@ -22,8 +22,8 @@ source recipes (`PKGBUILD-carrel`, `carrel.spec`, `carrel-package.nix`) have thr
 2. **Blood itself**, its prebuilt archive for the builder's processor, from Blood's releases.
    `scripts/install-toolchain.sh DIR ARCHIVE` checks it against `blood/toolchain.sha256`;
 3. **`carrel-blood-packages.tar.xz`**, a release asset of ours, with the packages
-   `blood/package.lock` names. `scripts/fetch-packages.sh` makes it, and `CARREL_PACKAGES=FILE`
-   has `build.sh` and `test.sh` use it. Blood checks each package against the lock.
+   `blood/package.lock` names. `blood run -- fetch-packages` makes it, and `CARREL_PACKAGES=FILE`
+   has `build` and `test` use it. Blood checks each package against the lock.
 
 Building Blood from source is not an option in a recipe: it is written in Blood.
 
@@ -32,7 +32,7 @@ PATH to a `clang`, and there that is the unwrapped one, which finds no C library
 `autoPatchelfHook` for the prebuilt `blood`.
 
 The desktop reader is not in the packages that ship. `rpmbuild --with desktop` makes
-`carrel-gtk`, `withDesktop = true` adds it in nix, and `scripts/install.sh --desktop` installs it
+`carrel-gtk`, `withDesktop = true` adds it in nix, and `blood run -- install --desktop` installs it
 from a build.
 
 AUR publishing still waits on an AUR account for carrel.
@@ -137,7 +137,7 @@ release from three weeks ago and looks exactly like a failure.
 ## `.SRCINFO`
 
 `SRCINFO-carrel` is a mechanical flattening of `PKGBUILD-carrel`. If you edit the PKGBUILD,
-regenerate it (`check-packaging.sh` compares the two):
+regenerate it (`check-packaging` compares the two):
 
 ```bash
 mkdir -p /tmp/srcinfo && cp contrib/packaging/PKGBUILD-carrel /tmp/srcinfo/PKGBUILD
@@ -170,7 +170,7 @@ There is no apt repository, so there are no automatic updates.
 package has no `Depends` at all and one file installs on every supported Debian and Ubuntu.
 The gnu archives would need a `libc6 (>= 2.28)` floor and would gain nothing for it.
 
-- **Recipe:** `scripts/build-deb.sh ARCHIVE [OUTDIR]`, which unpacks the archive, lays the
+- **Recipe:** `blood run -- build-deb ARCHIVE [OUTDIR]`, which unpacks the archive, lays the
   files out and runs `dpkg-deb`. It builds nothing.
 - **Paths:** `/usr/bin/carrel`, `/usr/share/man/man1/carrel.1.gz` (`gzip -9n`),
   `/usr/share/bash-completion/completions/carrel`,
@@ -185,7 +185,7 @@ The gnu archives would need a `libc6 (>= 2.28)` floor and would gain nothing for
   `<version>-1` too: decide then, and never add an epoch, which can never be removed.
 - **Q21:** no maintainer scripts at all. The desktop entry's `MimeType=` makes carrel
   *available* for markdown, and desktop-file-utils' own dpkg trigger refreshes the cache;
-  nothing makes it the default. `check-packaging.sh` fails a package that has a
+  nothing makes it the default. `check-packaging` fails a package that has a
   maintainer script or writes under `/etc`.
 - **Reproducible:** the same archive gives the same `.deb`, byte for byte.
   `SOURCE_DATE_EPOCH` defaults to the binary's mtime in the archive.
@@ -200,16 +200,16 @@ release.yml creates the release with `GITHUB_TOKEN` and GitHub starts no workflo
 events caused by that token.
 
 `deb.yml` checks out the **tag**, downloads both musl archives, checks them against their
-`.sha256`, builds, runs `check-packaging.sh` on each `.deb`, then uploads with `--clobber`.
+`.sha256`, builds, runs `check-packaging` on each `.deb`, then uploads with `--clobber`.
 To re-run it, or to package a release that already exists: Actions → deb → Run workflow
-with the tag. That only works for a tag whose tree has `scripts/build-deb.sh`. For an
-older release, build the packages locally with the script and upload them by hand.
+with the tag. That only works for a tag whose tree has `scripts/deb.blood`. For an
+older release, build the packages locally with this one and upload them by hand.
 
 Check a built package without dpkg (`ar` is enough) or with it:
 
 ```bash
-./scripts/build-deb.sh carrel-x86_64-unknown-linux-musl.tar.xz /tmp/debs
-./scripts/check-packaging.sh /tmp/debs/carrel_*_amd64.deb
+blood run -- build-deb carrel-x86_64-unknown-linux-musl.tar.xz /tmp/debs
+blood run -- check-packaging /tmp/debs/carrel_*_amd64.deb
 ```
 
 

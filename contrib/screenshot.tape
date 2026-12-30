@@ -1,4 +1,4 @@
-# Run from the repository root after `scripts/build.sh`:
+# Run from the repository root after `blood run -- build`:
 #     vhs contrib/screenshot.tape
 # Requires vhs, ttyd, ffmpeg, Chromium and JetBrainsMono Nerd Font (or change FontFamily).
 # Only the checked-in sample and a temporary config/state directory are shown.

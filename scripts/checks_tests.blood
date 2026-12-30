@@ -1,0 +1,28 @@
+/// The rules, against this repository: `break-checks` breaks each.
+namespace scripts.checks_tests
+
+/// The repository that is tested. Blood runs a test in the folder of its package.
+priv fn root() -> str needs { std.sys.Fs } fails { scripts.Stop } { scripts.repo.here()?.root }
+
+test "the readers stand on one core" {
+    provide { std.sys.Host } {
+        let report = scripts.report.new()
+        scripts.discipline.check(root()?, mut report)?
+        assert report.wrong == []
+        assert report.said.len() > 20
+    }
+}
+
+test "every notice is in THIRD-PARTY-NOTICES" {
+    provide { std.sys.Host } {
+        scripts.notices.check(root()?)?
+    }
+}
+
+test "the man page and the README leave nothing out" {
+    provide { std.sys.Host } {
+        let report = scripts.report.new()
+        scripts.man_page.check(root()?, mut report)?
+        assert report.wrong == []
+    }
+}

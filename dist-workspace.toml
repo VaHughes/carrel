@@ -60,7 +60,7 @@ include = ["contrib/carrel.desktop", "contrib/carrel.1", "contrib/completions/ca
 # The Blood packages, for the recipes that build without a network.
 [[dist.extra-artifacts]]
 artifacts = ["carrel-blood-packages.tar.xz"]
-build = ["scripts/fetch-packages.sh", "carrel-blood-packages.tar.xz"]
+build = ["blood", "run", "--", "fetch-packages", "carrel-blood-packages.tar.xz"]
 
 # Which machine builds what. release.yml sets the containers and what is
 # installed in them.

@@ -69,12 +69,12 @@ records exactly this). Hence:
    exemption is a terminal config key stored in the shared file in the terminal's unit, and
    it is marked where it is (`// discipline: terminal key`).
 
-`scripts/check-discipline.sh` enforces 1–4, 6 and 7. It looks for names, with comments and
+`blood run -- check-discipline` enforces 1–4, 6 and 7. It looks for names, with comments and
 strings taken out, which in Blood is enough: there are no imports, so whatever is used is
 written in full. Rule 6 follows every name on to the files behind it, so a listed file that
 reaches `term` through three others is caught too. The compiler does the rest: `core` has
 `caps: []`, so it cannot read a file or a clock, and an effect anywhere shows as `needs` in
-the signature of everything above it. `scripts/break-checks.py` breaks each rule in a copy and
+the signature of everything above it. `blood run -- break-checks` breaks each rule in a copy and
 sees it reported. Color (rule 3's RGBA half) is a convention, not a check.
 
 ## Decisions already made — do not relitigate
@@ -565,7 +565,7 @@ what must be answered at once is data it reads (`blood/PORTING.md`, "The desktop
 
 | What | Where it is pinned | Why |
 |---|---|---|
-| Blood | `blood/workspace.blood`, `blood/package.lock`, `blood/toolchain.sha256`, and the recipes | Pre-alpha: each version changes the language and its standard library. `check-packaging.sh` holds them all to one version. |
+| Blood | `blood/workspace.blood`, `blood/package.lock`, `blood/toolchain.sha256`, and the recipes | Pre-alpha: each version changes the language and its standard library. `check-packaging` holds them all to one version. |
 | `regex`, Blood's own package (`verify` is for tests) | `blood/package.lock`, by commit and hash | They come with the toolchain's tag. `carrel-blood-packages.tar.xz`, beside each release, has them for builds without a network. |
 | Unicode | tables in `core`, `state` and `cmark` | A newer Unicode silently changes reflow and search. Measure the **cluster**, never sum the widths of characters. |
 

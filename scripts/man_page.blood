@@ -1,0 +1,286 @@
+/// What the man page and the README leave out.
+///
+/// The help sheet cannot forget a key and the usage text cannot forget an option,
+/// but the man page is written by hand: four keys once went out undocumented. So
+/// its keys are held to the rows of the help sheets, its mouse gestures to the
+/// table below, its FILES to the settings that are read, and SYNOPSIS to the
+/// options.
+namespace scripts.man_page
+
+/// Rows of a help sheet that are no key, and what the man page says of each.
+priv fn gestures() -> Vec<(str, str)> {
+    [
+        ("2× click", "double-click"),
+        ("click", "Click a file to select it"),
+        ("click copy", "Under every code block: copy that block."),
+        ("wheel", "Scroll. Three lines a notch"),
+        ("drag", "Select. The selection is copied when the button comes up"),
+        ("double-click", "double-click to open it. The same works in the"),
+        ("right-click", "Open a menu. In the document it is a menu for whatever is under the pointer"),
+        ("menu button", "at the right end of the status row opens the same global menu with a left click"),
+        ("hover", "Whatever the pointer is over lights up"),
+        ("click a section", "a click on a section of the heading bar jumps there too"),
+        ("click a name", "each earlier name goes back to that document"),
+        ("click a [^mark]", "to read its footnote in a small box where the mark is"),
+        ("in a footnote box", "the keys that scroll the page scroll the box instead"),
+        ("click a tag", "opens the tags page at that tag"),
+        ("click a row", "A row of the help sheet that names a key does what it says when clicked"),
+        ("click beside", "A click outside an open pane closes it"),
+        ("click a segment", "each one is a button: click it to go there"),
+        ("how it works", "Carrel writes it and reads no reply"),
+        ("if nothing pastes", "nothing pastes, the terminal dropped it"),
+    ]
+}
+
+/// Checks the two pages against the source in `root`.
+pub fn check(root: str, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    let man = scripts.files.read("$root/contrib/carrel.1")?
+    let readme = scripts.files.read("$root/README.md")?
+    keys(man, scripts.files.read("$root/blood/carrel/src/keymap.blood")?, mut report)
+    spelling(man, mut report)
+
+    let settings = settings_read(scripts.files.read("$root/blood/state/src/config.blood")?)
+    let files = section(man, "The keys are\n.RS\n", "\n.RE\n")
+    told(mut report, "settings in FILES", settings.filter { k => !files.contains(".TP\n.B $k\n") }, settings.len(), 12)
+    told(mut report, "settings in the README's table", settings.filter { k => !readme.contains("\n| `$k` |") }, settings.len(), 12)
+    let flags = known_flags(scripts.files.read("$root/blood/carrel/src/command.blood")?)
+    let synopsis = section(man, ".SH SYNOPSIS\n", ".SH ").replace("\\-", "-")
+    told(mut report, "options in SYNOPSIS", flags.filter { f => !names_flag(synopsis, f) }, flags.len(), 10)
+}
+
+/// Reports what is missing of `found` things. A list too short to be the real one
+/// is no pass.
+priv fn told(mut report: scripts.report.Report, what: str, missing: Vec<str>, found: u64, least: u64) {
+    if found < least {
+        report.note("$what: only $found found in the source. Has its shape changed?")
+    } else if !missing.is_empty() {
+        report.note("$what: nothing on ${std.text.join(missing, ", ")}")
+    } else {
+        report.ok("$what, $found")
+    }
+}
+
+/// What stands between `start` and the next `end`.
+priv fn section(text: str, start: str, end: str) -> str {
+    let at = (text.find(start) ?? return "") + start.len()
+    text[at..text.find_from(end, at) ?? text.len()].clone()
+}
+
+/// Does `text` have `flag`, and not only as the start of a longer one?
+pub fn names_flag(text: str, flag: str) -> bool {
+    let from: u64 = 0
+    while (try text.find_from(flag, from)).ok() is .Some(at) {
+        from = at + flag.len()
+        if from == text.len() || !(text.byte(from) == '-' || (text.byte(from) >= 'a' && text.byte(from) <= 'z')) { return true }
+    }
+    false
+}
+
+// --- keys and gestures ---
+
+/// What a man page says: each thing it sets in bold, whole and word by word, and
+/// all of its text on one line.
+priv struct Said { bold: Set<str>, prose: str }
+
+priv fn said(man: str) -> Said {
+    let bold: Set<str> = Set.new()
+    let words: Vec<str> = []
+    for line in man.split("\n") {
+        if macro_text(line) is .Some(rest) {
+            let one = plain(without_separators(rest))
+            if line.starts_with(".B") {
+                let _ = bold.insert(one.trim())
+                for w in one.replace(",", " ").split(" ") { let _ = bold.insert(w.clone()) }
+            }
+            words.push(one)
+        } else if !line.starts_with(".") {
+            words.push(plain(line))
+        }
+    }
+    Said { bold, prose: std.text.join(std.text.split_whitespace(std.text.join(words, " ")), " ") }
+}
+
+/// What a line sets in bold or italics.
+priv fn macro_text(line: str) -> Option<str> {
+    for m in [".B ", ".BR ", ".I ", ".IR ", ".RB "] {
+        if scripts.text.between(line, m, "") is .Some(rest) { return .Some(rest.clone()) }
+    }
+    .None
+}
+
+/// In `.BR j ", " k` the quotes hold what is between two keys.
+priv fn without_separators(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '"' {
+            let end = i + 1
+            while end < s.len() && (s.byte(end) == ' ' || s.byte(end) == ',' || s.byte(end) == '/') { end += 1 }
+            if end < s.len() && s.byte(end) == '"' {
+                out.push(" ")
+                i = end + 1
+                continue
+            }
+        }
+        let end = scripts.text.next_char(s, i)
+        out.push(s[i..end])
+        i = end
+    }
+    out
+}
+
+/// The text of a line, its escapes undone.
+priv fn plain(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        if s.matches_at(i, "\\[u") {
+            let end = s.find_from("]", i) ?? s.len()
+            let c = std.num.parse_u64_radix(s[i + 3..end], 16) ?? 0
+            if end < s.len() && c > 0 {
+                std.text.push_scalar(mut out, c.to_u32())
+                i = end + 1
+                continue
+            }
+        }
+        if s.matches_at(i, "\\(") && i + 4 <= s.len() && s.is_char_boundary(i + 4) {
+            out.push(sign(s[i + 2..i + 4]))
+            i += 4
+        } else if s.matches_at(i, "\\&") {
+            i += 2
+        } else if s.byte(i) == '\\' {
+            i += 1
+        } else {
+            let end = scripts.text.next_char(s, i)
+            out.push(s[i..end])
+            i = end
+        }
+    }
+    out
+}
+
+/// The character that `\(xx` names. One not used so far is shown as it is written.
+priv fn sign(name: str) -> str {
+    match name {
+        "dq" => "\"",
+        "em" => "—",
+        "ua" => "↑",
+        "da" => "↓",
+        "<-" => "←",
+        "->" => "→",
+        "aq" => "'",
+        _ => "($name",
+    }
+}
+
+priv fn keys(man: str, keymap: str, mut report: scripts.report.Report) {
+    let page = said(man)
+    let known = gestures()
+    let used: Vec<str> = []
+    for (sheet, what) in [("READER", "the reader's keys and gestures"), ("HOME", "the file list's keys and gestures")] {
+        let table = section(keymap, "${sheet}_HELP: [HelpRow; ", "\n]")
+        let rows = help_rows(table)
+        if table.is_empty() || !table.starts_with("${rows.len()}] = [\n") {
+            report.note("$what: ${rows.len()} rows read from keymap.blood. Has its shape changed?")
+            continue
+        }
+        let missing: Vec<str> = []
+        for row in rows {
+            let told = known.find_index { g => g.0 == row.text }
+            if row.kind == "group" {
+                continue
+            } else if row.kind == "note" && told is .Some(at) {
+                used.push(row.text.clone())
+                if !page.prose.contains(known[at].1) { missing.push("“${row.text}”") }
+            } else {
+                for k in keys_of(row.text) {
+                    if !page.bold.contains(k) { missing.push("“$k”") }
+                }
+            }
+        }
+        told(mut report, what, missing, rows.len(), 20)
+    }
+    let idle: Vec<str> = []
+    for g in known {
+        if !used.contains(g.0) { idle.push(g.0.clone()) }
+    }
+    for g in scripts.text.sorted(move idle) { report.note("“$g” is in the table of man_page.blood and in no help sheet") }
+}
+
+priv struct HelpRow { kind: str, text: str }
+
+/// The rows of a help sheet: `    row("L", ..`.
+priv fn help_rows(table: str) -> Vec<HelpRow> {
+    let out: Vec<HelpRow> = []
+    for line in table.split("\n") {
+        for kind in ["group", "row", "note"] {
+            let rest = scripts.text.between(line, "    $kind(\"", "") ?? continue
+            let end: u64 = 0
+            while end < rest.len() && rest.byte(end) != '"' { end += if rest.byte(end) == '\\' { 2 } else { 1 } }
+            if end < rest.len() { out.push(HelpRow { kind: kind.clone(), text: rest[0..end].clone().replace("\\\"", "\"") }) }
+        }
+    }
+    out
+}
+
+/// Every key of a row, `Ctrl-N/P` being two.
+priv fn keys_of(row: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in std.text.split_whitespace(row) {
+        let n = w.len()
+        if n == 8 && w.starts_with("Ctrl-") && w.byte(6) == '/' {
+            out.push(w[0..6].clone())
+            out.push("Ctrl-${w[7..]}")
+        } else {
+            out.push(w.clone())
+        }
+    }
+    out
+}
+
+// --- how it is spelled ---
+
+/// troff reads a bare quote as the start of an argument, and shows no key at all;
+/// and `\(xx` names two characters, so `\(u25b8` comes out as "5b8".
+priv fn spelling(man: str, mut report: scripts.report.Report) {
+    let wrong: Vec<str> = []
+    let n: u64 = 0
+    for line in man.split("\n") {
+        n += 1
+        if line.trim_end() == ".B \"" || has_long_sign(line) { wrong.push("$n") }
+    }
+    if wrong.is_empty() {
+        report.ok("it is spelled as troff reads it")
+    } else {
+        report.note("lines that troff shows wrongly: ${std.text.join(wrong, ", ")}")
+    }
+}
+
+priv fn has_long_sign(line: str) -> bool {
+    let from: u64 = 0
+    while (try line.find_from("\\(u", from)).ok() is .Some(at) {
+        from = at + 3
+        if from + 3 <= line.len() && line.is_char_boundary(from + 3) && scripts.text.is_hex(std.text.ascii_lower_str(line[from..from + 3].clone()), 3) { return true }
+    }
+    false
+}
+
+// --- settings and options ---
+
+/// The settings that `read_line` of config.blood knows: `        "theme" => { ..`.
+priv fn settings_read(config: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in section(config, "fn read_line(", "\n}\n").split("\n") {
+        if scripts.text.between(line, "        \"", "\" => {") is .Some(k) { out.push(k.clone()) }
+    }
+    out
+}
+
+/// The long options in `KNOWN_FLAGS`.
+priv fn known_flags(command: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in section(command, "KNOWN_FLAGS: [str; ", "\n\n").split("\"") {
+        if s.starts_with("--") { out.push(s.clone()) }
+    }
+    out
+}

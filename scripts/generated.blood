@@ -1,0 +1,33 @@
+/// The generated files of the two programs that carry Carrel's version.
+///
+/// THE ONE PLACE that calls the generators. They are in Python until the package
+/// `generate` has them; then both calls here become `blood run generate.main --
+/// pages` and `data` in `blood/`, with `--check` as now.
+namespace scripts.generated
+
+/// What makes `blood/carrel/src/pages.blood`, and `blood/carrel_gtk/src/data.blood`.
+priv const PAGES: str = "blood/carrel/tools/gen_pages.py"
+priv const DATA: str = "blood/carrel_gtk/tools/gen_data.py"
+
+priv fn generator(root: str, script: str) -> std.sys.Command {
+    let c = scripts.files.command("python3", ["-I", script.clone()], root)
+    c.stdout = .Null
+    c
+}
+
+/// Writes both files in the repository `root`.
+pub fn write(root: str) needs { std.sys.Process } fails { scripts.Stop } {
+    for script in [PAGES, DATA] { scripts.files.run(generator(root, script))? }
+}
+
+/// Is `carrel`'s file as it would be written?
+pub fn pages_are_current(root: str) -> bool needs { std.sys.Process } fails { scripts.Stop } { is_current(root, PAGES)? }
+
+/// Is `carrel-gtk`'s?
+pub fn data_is_current(root: str) -> bool needs { std.sys.Process } fails { scripts.Stop } { is_current(root, DATA)? }
+
+priv fn is_current(root: str, script: str) -> bool needs { std.sys.Process } fails { scripts.Stop } {
+    let c = generator(root, script)
+    c.args.push("--check")
+    scripts.files.succeeded(scripts.files.ask(c)?)
+}

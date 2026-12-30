@@ -4,6 +4,7 @@
 # Nothing here needs a network once the sources are down. Fedora has no Blood, so
 # the pinned release of it is a source, checked against blood/toolchain.sha256;
 # so are the four Blood packages Carrel uses, which blood/package.lock checks.
+# `blood run` is the program in scripts/, which does everything after that.
 %global blood 0.0.25
 # `rpmbuild --with desktop` also makes carrel-gtk.
 %bcond desktop 0
@@ -49,7 +50,7 @@ reading places as the terminal one.
 %autosetup -n carrel-%{version} -p1
 
 %global ready %{expand:
-export HOME=%{_builddir}/home XDG_CACHE_HOME=%{_builddir}/cache BLOOD_TOOLCHAIN=local
+export HOME=%{_builddir}/home XDG_CACHE_HOME=%{_builddir}/cache BLOOD_TOOLCHAIN=local BLOOD_CPU=generic
 export CARREL_PACKAGES=%{SOURCE1}
 %ifarch x86_64
 export PATH=$(scripts/install-toolchain.sh %{_builddir}/blood %{SOURCE2}):$PATH
@@ -60,17 +61,18 @@ export PATH=$(scripts/install-toolchain.sh %{_builddir}/blood %{SOURCE3}):$PATH
 
 %build
 %{ready}
-scripts/build.sh
-%{?with_desktop:scripts/build.sh --desktop}
+blood run -- build
+%{?with_desktop:blood run -- build --desktop}
 
 %install
+%{ready}
 export DESTDIR=%{buildroot} PREFIX=%{_prefix}
-scripts/install.sh
-%{?with_desktop:scripts/install.sh --desktop}
+blood run -- install
+%{?with_desktop:blood run -- install --desktop}
 
 %check
 %{ready}
-scripts/test.sh %{?with_desktop:--desktop}
+blood run -- test %{?with_desktop:--desktop}
 
 %files
 %{_bindir}/carrel

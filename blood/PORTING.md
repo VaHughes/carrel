@@ -547,7 +547,7 @@ names and lends it down, and nothing below it keeps a view of another's.
 
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
-- `release/scripts/check-discipline.sh` holds the list of pure files to the rule, and
+- `blood run -- check-discipline` holds the list of pure files to the rule, and
   follows every name in them on to the files behind it.
 
 ### Drawing
@@ -765,7 +765,7 @@ place changes. There is no resize worker, for the Rust has none.
 ### The finished program, from outside
 
 `program_tests/` starts the program as a script or a person would and reads what it
-writes. `release/scripts/test.sh` builds it and runs them, and `test.sh --program` does
+writes. `blood run -- test`, in the root, builds it and runs them, and `test --program` does
 only that. By hand: `CARREL_PROGRAM=/whole/path blood test --tag program`; without the
 variable, or with a file that is not there, every one of them fails. So a bare
 `blood test` fails too: add `--skip-tag program`.
@@ -773,7 +773,7 @@ variable, or with a file that is not there, every one of them fails. So a bare
 - `harness_tests.blood` starts it with `posix_spawn` in a session of its own, on pipes or
   on a pseudo-terminal, with seven variables and a folder of its own and no
   other `HOME`. All of the package is `_tests` files: its caps are `test_caps`, nothing is
-  built with it, and `check-discipline.sh` holds it to both.
+  built with it, and `check-discipline` holds it to both.
 - `screen_tests.blood` is a small terminal of the tests' own, and shares nothing with
   `term`. `shows` looks at that screen, `writes` at every byte there ever was.
 - Nothing sleeps. A test waits for what it wants to see. Where there is nothing to see,
@@ -820,8 +820,8 @@ is `carrel/src/command_tests.blood`, which asks the same of the same code in-pro
 | `a_file_created_while_the_home_screen_is_up_appears_on_it` | P: a file made while the list is up appears on it |
 | `the_reader_wears_the_desktop_palette_and_follows_it_when_it_changes` | P: the reader wears the desktop's palette and follows it |
 | `version_flag_prints_the_version_and_exits_zero` | P: the version is printed and is a date; that it is the right one, C: a pager's flags… |
-| `the_man_page_documents_every_key_the_help_overlay_does` | `release/scripts/man-page.py` |
-| `completions_and_man_page_cover_every_flag_in_usage` | `release/scripts/check-packaging.sh` |
+| `the_man_page_documents_every_key_the_help_overlay_does` | `scripts/man_page.blood` |
+| `completions_and_man_page_cover_every_flag_in_usage` | `scripts/packaging.blood` |
 | `the_conformance_corpus_survives_a_pty_round_trip` | P: a document with every construct is read from its top to its end |
 | `a_drag_released_on_a_blank_row_still_copies_the_text_it_crossed` | P: a drag that ends on an empty row copies what it crossed |
 | `a_drag_held_on_the_status_row_scrolls_and_copies_what_was_off_screen` | P: a drag held on the status row scrolls and copies what was off the screen |
@@ -861,7 +861,7 @@ is `carrel/src/command_tests.blood`, which asks the same of the same code in-pro
 | `the_double_dash_and_unknown_options_behave_the_same_at_a_terminal` | P: the double dash and unknown options are the same at a terminal |
 | `a_fifo_where_config_or_state_should_be_does_not_hang_startup` | P: a fifo where the config or the state should be holds nothing up |
 | `the_settings_pane_names_the_theme_that_is_showing` | P: the settings name the theme that is showing |
-| `the_man_page_and_readme_name_every_config_key_and_option` | `release/scripts/man-page.py` |
+| `the_man_page_and_readme_name_every_config_key_and_option` | `scripts/man_page.blood` |
 
 | `stdin.rs` (7) | Now |
 |---|---|
@@ -1083,28 +1083,33 @@ million of those. `describe_tests.blood` explains what it writes.
 
 ## Releases and the switch
 
-`blood/release/` is what Carrel needs once the Rust is gone, at the paths it will
-have in the repository. Until then the Rust ships from the files that are there
-now, and nothing outside `blood/` has changed. The scripts run where they stand
-(`release/scripts/test.sh`): `lib.sh` finds the root, and `at PATH` prefers the
-file in `blood/release`.
+Everything done to Carrel that is not writing it is a program in Blood, in
+`scripts/` at the root of the repository: `blood run -- TASK`, and alone it lists
+the tasks. The Python and shell it was written after is in this branch's history.
 
-| In `blood/release/` | Replaces | |
-|---|---|---|
-| `scripts/build.sh` | `scripts/build.sh`, and what cargo did | both programs; `--dist` as dist calls it |
-| `scripts/test.sh` | `cargo test`, `clippy`, `fmt` | check, test, the program from outside, lint. Blood has no formatter |
-| `scripts/install.sh` | | the installed layout, for every source recipe |
-| `scripts/install-toolchain.sh`, `../toolchain.sha256` | rustup | Blood, by version and SHA-256 |
-| `scripts/fetch-packages.sh` | `cargo vendor` | Blood's packages in one archive, for builds without a network |
-| `scripts/stamp-version.sh`, `../VERSION` | editing `Cargo.toml` and each recipe | |
-| `scripts/stamp-release.sh`, `check-discipline.sh`, `check-packaging.sh`, `build-deb.sh` | the files of those names | `build-deb.sh` runs `dpkg-deb`, not cargo-deb |
-| `scripts/break-checks.py` | | breaks each rule of the two checks in a copy |
-| `scripts/notices.py`, `THIRD-PARTY-NOTICES` | the hand-written `THIRD-PARTY-NOTICES` | made from the `NOTICES` and licenses in `blood/` |
-| `dist.toml`, `dist-workspace.toml` | `dist-workspace.toml`, `[package.metadata.dist]` | dist still makes the archives, installer and formula |
-| `.github/workflows/` | the four of the same names | and `gate.yml`, which `ci.yml` and `release.yml` call |
-| `contrib/packaging/` | the five recipes | |
-| `contrib/*.desktop`, `carrel.png`, `carrel-gtk.1` | `contrib/carrel.desktop` | the desktop reader had none installed |
-| `patches/` | | README, CONTRIBUTING, AGENTS, the documents, `carrel.1`, `.gitignore` |
+- **It is a package of its own, not one of this workspace.** Blood opens no
+  workspace while a package of its lock file is not in the cache, not even to
+  run a member that uses none, and unpacking `CARREL_PACKAGES` into the cache is
+  one of the tasks. So `package.blood` in the root has no `deps`, and may never
+  have one.
+- `blood run` keeps the folder it is started in and passes the exit code on. A
+  started `blood` finds its own workspace by the folder it is given.
+- It compiles itself for the machine, so a recipe sets `BLOOD_CPU=generic` before
+  it, and every machine that runs a task needs Clang.
+- `scripts.generated` is the one place that calls the generators.
+- `std.regex` is a package, so the checks read by hand: `scripts.code` finds names
+  in Blood source, and `scripts.text` parts of lines.
+
+| | Replaces |
+|---|---|
+| `build`, `test`, `install` | cargo; `test` is check, test, the program from outside, and lint. Blood has no formatter |
+| `scripts/install-toolchain.sh`, `toolchain.sha256` | rustup: Blood, by version and SHA-256. A script, as there is no Blood before it |
+| `fetch-packages` | `cargo vendor`: Blood's packages in one archive, for builds without a network |
+| `stamp-version`, `VERSION` | editing `Cargo.toml` and each recipe |
+| `stamp-release`, `check-discipline`, `check-packaging`, `build-deb` | the scripts of those names; `build-deb` runs `dpkg-deb`, not cargo-deb |
+| `break-checks` | breaks each rule of the two checks in a copy |
+| `notices` | the hand-written `THIRD-PARTY-NOTICES`, now made from the `NOTICES` and licenses here |
+| `dist.toml`, `dist-workspace.toml` | `[package.metadata.dist]`; dist still makes the archives, installer and formula |
 
 Deleted with the Rust: `crates/`, `frontends/`, `Cargo.toml`, `Cargo.lock`, and the
 old `scripts/`. The oracles went last. What `blood/` needs
