@@ -46,11 +46,6 @@ pub const LANGUAGES: [Hyphenation; 10] = [
     .English, .German, .French, .Spanish, .Italian, .Portuguese, .Dutch, .Danish, .Norwegian, .Polish,
 ]
 
-/// Rows at least this wide are never hyphenated: at a full reading measure a
-/// missed word leaves a hole nobody notices. Tested against the space a row
-/// actually has, not the terminal's width.
-pub const NARROW_BELOW: u16 = 70
-
 /// Shortest word divided, in letters: under six the halves are too small to
 /// read as parts of a word (`to-day`).
 const MIN_WORD: u64 = 6

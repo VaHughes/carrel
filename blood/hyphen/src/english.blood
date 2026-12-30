@@ -1,7 +1,7 @@
 /// Whether, and as what, a document's prose is hyphenated.
 ///
-/// `hyphenation_for(doc)` needs the parsed document, which is not ported yet.
-/// Everything it decides is here, over plain values; the wrapper left to write:
+/// Everything that is decided is here, over plain values. Whoever has the parsed
+/// document, `carrel_core`'s `document_language`, does this:
 ///
 /// - if the first block in layout order is a metadata card, pass each line that
 ///   `meta_split` divides to `declared_by`, key and value, until one answers;

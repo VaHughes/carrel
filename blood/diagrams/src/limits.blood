@@ -1,5 +1,19 @@
-/// How much of a machine one diagram may take: the limits of the Rust reader's
-/// `diagrams.rs`, where each is explained and measured.
+/// How much of a machine one diagram may take.
+///
+/// What a diagram costs does not follow from the length of its source. 3,000
+/// participants with 3,000 messages are 49 KB of text and more than 4 GB of grid;
+/// one node with 1,500 children takes a layout of over a minute; two lists of
+/// 1,000 names joined by `&` are a million edges. A thread cannot be stopped from
+/// outside, so each limit is asked before the step that it protects.
+///
+/// Each bounds cost, with room above the largest diagram a person draws: of 53
+/// ordinary ones the largest, 300 nodes and 320 edges, came to 60% of
+/// `MAX_FLOW_WORK`. None bounds how wide or tall a drawing may be. What passed them
+/// all took about a second at worst: a class diagram of 200 nodes with 750
+/// relations at random. With 300 and 1,600 it was 4 to 6.5 seconds, and is refused.
+///
+/// These were measured on merman-ascii 0.8.0-alpha.5, from which the drawing is
+/// ported. Measure again when its algorithms change.
 namespace diagram_art
 
 /// Source the parser has to read, comment lines aside.

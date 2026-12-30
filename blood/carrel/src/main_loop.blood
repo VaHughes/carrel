@@ -157,7 +157,7 @@ pub fn run(what: carrel.start.Opening, options: Options, move pipe: carrel.pipe.
 }
 
 /// tmux drops what it does not know unless told to hand it on. It is the one
-/// program that carrel ever starts, and only where a picture needs it.
+/// program that carrel ever starts, and only inside tmux.
 priv fn let_pictures_through() needs { std.sys.Process } {
     let tmux = std.sys.command("tmux")
     for a in ["set", "-p", "allow-passthrough", "on"] { std.sys.arg(mut tmux, a) }

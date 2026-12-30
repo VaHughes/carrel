@@ -988,7 +988,7 @@ index 63f947c..7a4a381 100644
 -| `image` | codecs listed explicitly | The default set enables every format; this project counts binary bytes. |
 -| `regex` | — | The biggest binary cost (+1.59 MiB), which is what makes syntect's `regex-fancy` free. |
 +| Blood | `blood/workspace.blood`, `blood/package.lock`, `blood/toolchain.sha256`, and the recipes | Pre-alpha: each version changes the language and its standard library. `check-packaging.sh` holds them all to one version. |
-+| `regex` and `md`, Blood's own packages (`md` brings `ansi` and `html`; `verify` is for tests) | `blood/package.lock`, by commit and hash | They come with the toolchain's tag. `carrel-blood-packages.tar.xz`, beside each release, has them for builds without a network. |
++| `regex`, Blood's own package (`verify` is for tests) | `blood/package.lock`, by commit and hash | They come with the toolchain's tag. `carrel-blood-packages.tar.xz`, beside each release, has them for builds without a network. |
 +| Unicode | tables in `core`, `state` and `cmark` | A newer Unicode silently changes reflow and search. Measure the **cluster**, never sum the widths of characters. |
  
 -Binary is ~10.5 MiB release; merman's ascii tier is +6.8 MiB of that (an accepted cost).

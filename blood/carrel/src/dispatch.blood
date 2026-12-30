@@ -1,6 +1,5 @@
-/// The one place that knows whose key a key is. Both loops press through it,
-/// and so do the tests: a loop with an order of its own had the same pane answer
-/// differently in each.
+/// The one place that knows whose key a key is. The loop presses through it, and
+/// so do the tests.
 namespace carrel.dispatch
 
 /// What a key means now. Like `carrel.keys`, this names `term`'s keys, and
