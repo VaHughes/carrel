@@ -1,0 +1,145 @@
+/// What is in a release archive or a .deb that was really built.
+namespace scripts.shipped
+
+/// A line of `tar -tv`.
+priv struct Entry { mode: str, owner: str, path: str }
+
+/// What `tar` lists of `archive`. A file that it cannot read has nothing in it.
+priv fn listing(archive: str) -> Vec<Entry> needs { std.sys.Process } fails { scripts.Stop } {
+    let o = scripts.files.ask(scripts.files.command("tar", ["--numeric-owner", "-tvf", archive.clone()], ""))?
+    let out: Vec<Entry> = []
+    if !scripts.files.succeeded(o) { return out }
+    for line in scripts.text.lines(o.stdout) {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 3 { continue }
+        // A link is followed by where it leads.
+        let last = words.find_index({ w => w == "->" }) ?? words.len()
+        out.push(Entry { mode: words[0].clone(), owner: words[1].clone(), path: words[last - 1].clone() })
+    }
+    out
+}
+
+/// What one file of an archive holds, by way of `folder`: nothing if there is no
+/// such file.
+priv fn unpacked(archive: str, path: str, folder: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs } fails { scripts.Stop } {
+    let _ = scripts.files.ask(scripts.files.command("tar", ["xf", archive.clone(), "-C", folder.clone(), path.clone()], ""))?
+    if scripts.files.exists("$folder/$path") { scripts.files.read_bytes("$folder/$path")? } else { [] }
+}
+
+/// Checks a release archive, and gives the names in it.
+pub fn archive(repo: scripts.repo.Repo, path: str, mut report: scripts.report.Report) -> Vec<str> needs { scripts.repo.Needs } fails { scripts.Stop } {
+    let name = scripts.files.name(path)
+    report.part(name)
+    let entries = listing(path)?
+    if entries.is_empty() { fail scripts.Stop { why: "cannot read $path" } }
+    let top = std.text.strip_suffix(name, ".tar.xz") ?? name
+    let outside: Vec<str> = []
+    let present: Vec<str> = []
+    let mode = ""
+    for e in entries {
+        if e.path == "$top/carrel" { mode = e.mode.clone() }
+        match scripts.text.between(e.path, "$top/", "") {
+            .Some(rest) if rest.is_empty() => (),
+            .Some(rest) => present.push(rest.clone()),
+            .None => outside.push(e.path.clone()),
+        }
+    }
+    if outside.is_empty() { report.ok("everything is in $top/") } else { report.note("outside $top/: ${std.text.join(outside, " ")}") }
+    report.same("carrel's mode", mode, "-rwxr-xr-x")
+    let work = scripts.files.temporary()?
+    defer scripts.files.remove(work)
+    let page = std.sys.decode_utf8_lossy(unpacked(path, "$top/carrel.1", work)?)
+    report.same("its man page's version", scripts.text.man_version(page), repo.version)
+    scripts.text.sorted(move present)
+}
+
+/// Checks a .deb, which is to hold what `packed` says and nothing else.
+pub fn deb(repo: scripts.repo.Repo, path: str, packed: Vec<scripts.deb.Packed>, mut report: scripts.report.Report)
+    needs { scripts.repo.Needs } fails { scripts.Stop }
+{
+    report.part(scripts.files.name(path))
+    let work = scripts.files.temporary()?
+    defer scripts.files.remove(work)
+    let meta = part(path, "control", work)?
+    let data = part(path, "data", work)?
+    let about = listing(meta)?
+    let entries = listing(data)?
+    if about.is_empty() || entries.is_empty() { fail scripts.Stop { why: "cannot read $path" } }
+
+    let control = std.sys.decode_utf8_lossy(unpacked(meta, "./control", work)?)
+    report.same("Package", field(control, "Package"), "carrel")
+    report.same("Version", field(control, "Version"), "${repo.version}-1")
+    let arch = field(control, "Architecture")
+    if arch == "amd64" || arch == "arm64" { report.ok("Architecture: $arch") } else { report.note("Architecture is '$arch'") }
+    // Static: a dependency here means a dynamic program got packaged, which would
+    // install and then fail to start on an older system.
+    let depends = field(control, "Depends")
+    if depends.is_empty() { report.ok("no Depends") } else { report.note("Depends: $depends: a static program needs nothing") }
+    // Carrel never makes itself the default reader. Both lists say what may be
+    // there, as a list of what may not cannot be complete.
+    let extra: Vec<str> = []
+    for e in about {
+        let name = without_dot(e.path)
+        if !(name == "" || name == "control" || name == "md5sums") { extra.push(name) }
+    }
+    if extra.is_empty() { report.ok("no maintainer scripts, triggers or conffiles") } else { report.note("its control archive also holds: ${std.text.join(extra, " ")}") }
+
+    let allowed: Vec<str> = [scripts.deb.COPYRIGHT.clone()]
+    for f in packed { allowed.push(f.path.clone()) }
+    for file in allowed {
+        let program = packed.any { f => f.path == file && f.mode == 0o755 }
+        let want = if program { "-rwxr-xr-x 0/0" } else { "-rw-r--r-- 0/0" }
+        let got: Vec<str> = []
+        for e in entries {
+            if without_dot(e.path) == file { got.push("${e.mode} ${e.owner}") }
+        }
+        let found = std.text.join(got, " ")
+        if found == want { report.ok(file) } else { report.note("$file is '$found', not '$want'") }
+    }
+    for e in entries {
+        let name = without_dot(e.path)
+        let named = if e.mode.starts_with("-") {
+            allowed.contains(name)
+        } else {
+            name.is_empty() || (e.mode.starts_with("d") && allowed.any({ f => f.starts_with("$name/") }))
+        }
+        if !named { report.note("$name (${e.mode}) is in the package and nothing names it") }
+    }
+    // `gzip -9n`: no name, no time, best compression.
+    let page = unpacked(data, "./usr/share/man/man1/carrel.1.gz", work)?
+    let head = [std.text.show(b) for b in page.slice(0, if page.len() < 9 { page.len() } else { 9 })]
+    report.same("the man page's gzip header", std.text.join(head, " "), "31 139 8 0 0 0 0 0 2")
+}
+
+/// `./usr/bin/` as `usr/bin`, and `./` as nothing.
+priv fn without_dot(path: str) -> str {
+    let p = std.text.strip_suffix(path, "/") ?? path.clone()
+    if p == "." { return "" }
+    std.text.strip_prefix(p, "./") ?? p
+}
+
+/// The archive `control` or `data` of a .deb, uncompressed, in `folder`: by
+/// dpkg-deb where that exists, and by ar elsewhere.
+priv fn part(deb: str, name: str, folder: str) -> str needs { scripts.repo.Needs } fails { scripts.Stop } {
+    let out = "$folder/$name.tar"
+    if scripts.files.on_path("dpkg-deb") {
+        let which = if name == "control" { "--ctrl-tarfile" } else { "--fsys-tarfile" }
+        to_file(scripts.files.command("dpkg-deb", [which.clone(), deb.clone()], ""), out)?
+        return out
+    }
+    for member in scripts.text.lines(scripts.files.output(scripts.files.command("ar", ["t", deb.clone()], ""))?) {
+        if !member.starts_with("$name.tar") { continue }
+        to_file(scripts.files.command("ar", ["p", deb.clone(), member.clone()], ""), "$folder/$member")?
+        let unpacker = match std.path.extension(member) ?? "" { "xz" => "xz", "zst" => "zstd", "gz" => "gzip", _ => "" }
+        if !unpacker.is_empty() { scripts.files.run(scripts.files.command(unpacker, ["-dqf", "$folder/$member"], ""))? }
+    }
+    out
+}
+
+priv fn to_file(move c: std.sys.Command, path: str) needs { std.sys.Process } fails { scripts.Stop } {
+    c.stdout = .File { path: path.clone() }
+    scripts.files.run(move c)?
+}
+
+/// `Name: value` of a control file.
+priv fn field(control: str, name: str) -> str { scripts.text.value(control, "$name:", "").trim() }

@@ -1,5 +1,5 @@
 /target
-# What scripts/build.sh --dist leaves for dist.
+# What `blood run -- build --dist` leaves for dist.
 /carrel
 /carrel-blood-packages.tar.xz
 *.pdb

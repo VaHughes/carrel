@@ -1,0 +1,119 @@
+/// Files, and other programs, for tasks that have nothing to do when one of them
+/// fails but to say so and stop.
+namespace scripts.files
+
+priv fn stop(e: std.sys.IoError) -> scripts.Stop { scripts.Stop { why: "$e" } }
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { scripts.Stop } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: at } => fail stop(std.sys.io(kind, at)),
+        std.Malformed { .. } => fail scripts.Stop { why: "$path is not UTF-8" },
+    }
+}
+
+pub fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { scripts.Stop } {
+    std.sys.Fs.read(path) catch { e => fail stop(e) }
+}
+
+pub fn write(path: str, text: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    std.sys.write_text(path, text) catch { e => fail stop(e) }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Is there a file at `path` with something in it?
+pub fn has_content(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) { .Ok(s) => s.len > 0, .Err(_) => false }
+}
+
+pub fn make_folder(path: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    std.sys.Fs.make_dir_all(path) catch { e => fail stop(e) }
+}
+
+/// The folder `path` is in.
+pub fn parent(path: str) -> str { std.path.parent(path) ?? "/" }
+
+pub fn name(path: str) -> str { std.path.file_name(path) ?? "" }
+
+/// A new file at `path` with just the bits of `mode`, whatever the umask, in the
+/// place of any that is there: as install(1) does it.
+pub fn put(path: str, bytes: Vec<u8>, mode: u32) needs { std.sys.Fs } fails { scripts.Stop } {
+    make_folder(parent(path))?
+    remove(path)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode) catch { e => fail stop(e) }
+    defer std.sys.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes) catch { e => fail stop(e) }
+    std.sys.set_file_mode(fd, mode) catch { e => fail stop(e) }
+}
+
+/// Removes a file or a folder with all that is in it, if it is there and can be.
+pub fn remove(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) ?? () }
+
+/// A new folder that whoever asks for it removes.
+pub fn temporary() -> str needs { std.sys.Fs, std.sys.Env } fails { scripts.Stop } {
+    let made = std.test.TempDir.with_prefix("carrel") catch { e => fail stop(e) }
+    std.test.TempDir.keep(move made)
+}
+
+/// Every file under `folder`, by its path from there, in order.
+pub fn under(folder: str) -> Vec<str> needs { std.sys.Fs } fails { scripts.Stop } {
+    let all = std.fs_ops.walk_dir(folder) catch { e => fail stop(e) }
+    let out: Vec<str> = []
+    for e in all {
+        if !e.is_dir { out.push(e.path[folder.len() + 1..].clone()) }
+    }
+    scripts.text.sorted(move out)
+}
+
+/// The names in `folder`, in order, none if it is no folder.
+pub fn names(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    match try std.sys.Fs.list(folder) {
+        .Ok(found) => scripts.text.sorted([e.name.clone() for e in found]),
+        .Err(_) => [],
+    }
+}
+
+/// Copies a file, or the one that a link leads to.
+pub fn copy(from: str, to: str) needs { std.sys.Fs } fails { scripts.Stop } { put(to, read_bytes(from)?, 0o644)? }
+
+/// `program` with `args`, to be run in `folder`.
+pub fn command(program: str, args: Vec<str>, folder: str) -> std.sys.Command {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.cwd = folder.clone()
+    c
+}
+
+/// Runs `c` and gives what it wrote and its status, whatever that is.
+pub fn ask(c: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { scripts.Stop } {
+    std.sys.Process.run_status(c) catch { e => fail scripts.Stop { why: "cannot run ${c.program}: $e" } }
+}
+
+pub fn succeeded(o: std.sys.Output) -> bool { o.status is .Code(code) && code == 0 }
+
+/// What `c` wrote. That it failed stops the task, with what it said.
+pub fn output(c: std.sys.Command) -> str needs { std.sys.Process } fails { scripts.Stop } {
+    let o = ask(c)?
+    if !succeeded(o) { fail scripts.Stop { why: "${c.program} failed: ${o.stderr.trim()}" } }
+    o.stdout
+}
+
+/// Runs `c` with its output where ours goes.
+pub fn run(move c: std.sys.Command) needs { std.sys.Process } fails { scripts.Stop } {
+    if c.stdout is .Capture { c.stdout = .Inherit }
+    c.stderr = .Inherit
+    let o = ask(c)?
+    let code: u8 = match o.status { .Code(code) => code, _ => 1 }
+    if code != 0 { fail scripts.Stop { why: "${c.program} ${if c.args.len() > 0 { c.args[0] } else { "" }} failed", code } }
+}
+
+/// Is there a program of this name on PATH?
+pub fn on_path(program: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    for folder in std.path.split_paths(std.sys.Env.var("PATH") ?? "") {
+        if exists(std.path.join(folder, program)) { return true }
+    }
+    false
+}
+
+pub fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out_no_sigpipe("$line\n") ?? () }
+pub fn complain(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") ?? () }

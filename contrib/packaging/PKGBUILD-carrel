@@ -24,29 +24,30 @@ sha256sums=('0000000000000000000000000000000000000000000000000000000000000000'
 sha256sums_x86_64=('0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84')
 sha256sums_aarch64=('68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249')
 
-# No step after the download needs a network. The scripts check that the
+# No step after the download needs a network. install-toolchain.sh checks that the
 # toolchain is the one this version of Carrel pins, and Blood checks each package
-# against blood/package.lock.
+# against blood/package.lock. `blood run` is scripts/, which does the rest.
 _ready() {
   local host=x86_64; [ "$CARCH" = aarch64 ] && host=arm64
   export HOME="$srcdir/home" XDG_CACHE_HOME="$srcdir/cache"
-  export CARREL_PACKAGES="$srcdir/carrel-blood-packages-$pkgver.tar.xz" BLOOD_TOOLCHAIN=local
+  export CARREL_PACKAGES="$srcdir/carrel-blood-packages-$pkgver.tar.xz" BLOOD_TOOLCHAIN=local BLOOD_CPU=generic
   export PATH="$(scripts/install-toolchain.sh "$srcdir/blood" "$srcdir/blood-$_blood-linux-$host.tar.gz"):$PATH"
 }
 
 build() {
   cd "$pkgname-$pkgver"
   _ready
-  scripts/build.sh
+  blood run -- build
 }
 
 check() {
   cd "$pkgname-$pkgver"
   _ready
-  scripts/test.sh
+  blood run -- test
 }
 
 package() {
   cd "$pkgname-$pkgver"
-  DESTDIR="$pkgdir" PREFIX=/usr scripts/install.sh
+  _ready
+  DESTDIR="$pkgdir" PREFIX=/usr blood run -- install
 }

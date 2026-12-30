@@ -1,0 +1,103 @@
+/// The repository a task works on, and the Blood it is built with.
+namespace scripts.repo
+
+pub bundle Needs = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process }
+
+pub struct Repo {
+    root: str,
+    /// Where the task was started, which paths in its arguments are seen from.
+    from: str,
+    /// Carrel's, as `blood/VERSION` has it.
+    version: str,
+    /// The version of Blood that `blood/workspace.blood` pins.
+    toolchain: str,
+}
+
+/// The repository around the folder we were started in.
+pub fn here() -> Repo needs { std.sys.Fs } fails { scripts.Stop } {
+    let from = std.sys.Fs.resolve(".") catch { e => fail scripts.Stop { why: "$e" } }
+    let root = from.clone()
+    while !scripts.files.exists("$root/blood/VERSION") {
+        root = std.path.parent(root) ?? fail scripts.Stop { why: "no blood/VERSION above $from" }
+    }
+    at(root, from)?
+}
+
+/// The repository in `root`.
+pub fn at(root: str, from: str) -> Repo needs { std.sys.Fs } fails { scripts.Stop } {
+    let version = scripts.files.read("$root/blood/VERSION")?.trim()
+    if !scripts.text.is_version(version) { fail scripts.Stop { why: "blood/VERSION holds '$version'" } }
+    let toolchain = pinned(scripts.files.read("$root/blood/workspace.blood")?)
+    if toolchain.is_empty() { fail scripts.Stop { why: "blood/workspace.blood pins no toolchain" } }
+    Repo { root: root.clone(), from: from.clone(), version, toolchain }
+}
+
+/// The toolchain that a workspace or a package asks for.
+pub fn pinned(manifest: str) -> str {
+    let mark = "toolchain: \""
+    let at = manifest.find(mark) ?? return ""
+    scripts.text.between(manifest[at..].clone(), mark, "\"") ?? ""
+}
+
+/// The whole path of one given in the arguments.
+pub fn Repo.whole(r: Repo, path: str) -> str { std.path.join(r.from, path) }
+
+pub fn Repo.read(r: Repo, path: str) -> str needs { std.sys.Fs } fails { scripts.Stop } {
+    scripts.files.read("${r.root}/$path")?
+}
+
+/// The environment `blood` is to run in, for building Carrel.
+pub struct Blood {
+    env: Vec<str>,
+    /// The packages unpacked from `CARREL_PACKAGES`, ours to remove.
+    unpacked: Option<str>,
+}
+
+pub fn Blood.close(b: Blood) needs { std.sys.Fs } {
+    if b.unpacked is .Some(folder) { scripts.files.remove(folder) }
+}
+
+/// Finds the pinned Blood and the packages Carrel is built with. `CARREL_PACKAGES`
+/// names an archive that `fetch-packages` wrote, for a build without a network;
+/// without it Blood's own cache is used, and filled first.
+pub fn Repo.blood(r: Repo) -> Blood needs { Needs } fails { scripts.Stop } {
+    let inside = "${r.root}/blood"
+    let said = scripts.files.output(scripts.files.command("blood", ["--version"], inside))?
+    let words = std.text.split_whitespace(said)
+    let found = if words.len() > 1 { words[1].clone() } else { "" }
+    if found != r.toolchain { fail scripts.Stop { why: "blood is $found; Carrel is built with ${r.toolchain}" } }
+    let b = Blood { env: environment(), unpacked: .None }
+    // Blood's default is x86-64-v3 (AVX2), armv8.2 or apple-m1, and such a program
+    // stops on an older processor with "illegal instruction".
+    if std.sys.Env.var_non_empty("BLOOD_CPU") is .None { b.env = with(b.env, "BLOOD_CPU", "generic") }
+    if std.sys.Env.var_non_empty("CARREL_PACKAGES") is .Some(archive) {
+        let folder = scripts.files.temporary()?
+        b.unpacked = .Some(folder.clone())
+        errdefer scripts.files.remove(folder)
+        scripts.files.run(scripts.files.command("tar", ["xJf", r.whole(archive), "-C", folder.clone()], ""))?
+        b.env = with(with(b.env, "BLOOD_PKG_CACHE", folder), "BLOOD_OFFLINE", "1")
+    } else if std.sys.Env.var_non_empty("BLOOD_OFFLINE") is .None {
+        let c = scripts.files.command("blood", ["pkg", "fetch"], inside)
+        c.stdout = .Null
+        c.env = .Some(b.env.clone())
+        scripts.files.run(move c)?
+    }
+    b
+}
+
+/// Our own environment, as `NAME=value`.
+pub fn environment() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { out.push("$name=$value") }
+    out
+}
+
+/// `env` with `name` set to `value`.
+pub fn with(env: Vec<str>, name: str, value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in env {
+        if !e.starts_with("$name=") { out.push(e.clone()) }
+    }
+    out.push("$name=$value")
+    out
+}

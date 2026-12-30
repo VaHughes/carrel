@@ -1,0 +1,230 @@
+/// Breaks each rule of the two checks in a copy, and sees that rule reported.
+namespace scripts.breaks
+
+pub const HELP: str = """
+    breaks every rule of the two checks, and sees each reported
+
+      break-checks [discipline|packaging]
+
+    It works in a copy of what git knows of and does not ignore. Run it after
+    changing check-discipline or check-packaging.
+    """
+
+/// How a file of the copy is changed.
+priv enum Edit {
+    /// Something more at the end.
+    Add { text: str },
+    /// The first `old` is `new`.
+    Swap { old: str, new: str },
+    /// The first line that starts with this is another, or none.
+    Line { start: str, new: Option<str> },
+    /// There is no such file.
+    Gone,
+    /// The .deb is packed without this. That list is in this program, not in the
+    /// copy.
+    Unpacked,
+}
+
+/// A rule broken, and what is to be said of it. Nothing, if `want` is empty: it is
+/// no break but looks like one.
+priv struct Case { what: str, file: str, edit: Edit, want: str }
+
+priv fn add(what: str, file: str, text: str, want: str) -> Case {
+    Case { what: what.clone(), file: file.clone(), edit: .Add(text.clone()), want: want.clone() }
+}
+
+priv fn swap(what: str, file: str, old: str, new: str, want: str) -> Case {
+    Case { what: what.clone(), file: file.clone(), edit: .Swap { old: old.clone(), new: new.clone() }, want: want.clone() }
+}
+
+priv fn line(what: str, file: str, start: str, new: str, want: str) -> Case {
+    Case { what: what.clone(), file: file.clone(), edit: .Line { start: start.clone(), new: .Some(new.clone()) }, want: want.clone() }
+}
+
+priv fn no_line(what: str, file: str, start: str, want: str) -> Case {
+    Case { what: what.clone(), file: file.clone(), edit: .Line { start: start.clone(), new: .None }, want: want.clone() }
+}
+
+priv fn gone(what: str, file: str, want: str) -> Case {
+    Case { what: what.clone(), file: file.clone(), edit: .Gone, want: want.clone() }
+}
+
+priv const CORE: str = "blood/core/src/search.blood"
+priv const CORE_PACKAGE: str = "blood/core/package.blood"
+priv const STATE: str = "blood/state/src/links.blood"
+priv const INTENT: str = "blood/state/src/intent.blood"
+priv const VIEW: str = "blood/carrel/src/view.blood"
+
+priv fn discipline_cases() -> Vec<Case> {
+    [
+        swap("core: a cap", CORE_PACKAGE, "\n    caps: []", "\n    caps: [std.sys.Fs]", "asks for something outside"),
+        add("core: C", CORE_PACKAGE, "// x\nallow_ffi: true", "asks for something outside"),
+        swap("core: a frontend", CORE_PACKAGE, "deps: [", "deps: [Dep { name: \"term\", source: .Path(\"../term\") }, ", "built with a frontend"),
+        add("core: an effect", CORE, "pub fn zz() needs { std.sys.Stdio } {}", "has an effect"),
+        add("core: an escape", CORE, "pub const ZZ: str = \"\\u{1b}[1m\"", "holds a terminal escape"),
+        add("core: a height", CORE, "pub fn height(w: u16) -> u16 { w }", "depends on the width"),
+        add("core: a method's height", CORE, "pub fn Matches.rows(m: Matches) -> u16 { 1 }", "depends on the width"),
+        add("core: a sized type", CORE, "pub struct Rect { x: u16 }", "layout type with a size"),
+        add("core: characters", CORE, "pub fn char_to_byte(s: str) -> u64 { 0 }", "counts characters"),
+        swap(
+            "program_tests: built with", "blood/program/package.blood", "deps: [", "deps: [Dep { name: \"program_tests\", source: .Path(\"../program_tests\") }, ",
+            "is built with program_tests",
+        ),
+        swap("generate: built with", "blood/state/package.blood", "deps: [", "deps: [Dep { name: \"generate\", source: .Path(\"../generate\") }, ", "is built with generate"),
+        swap("the tasks: built with", "blood/term/package.blood", "caps: [", "deps: [Dep { name: \"scripts\", source: .Path(\"../..\") }], caps: [", "is built with scripts"),
+        swap("program_tests: a cap", "blood/program_tests/package.blood", "\n    caps: []", "\n    caps: [.Process]", "caps outside of its tests"),
+        swap("state: a frontend", "blood/state/package.blood", "deps: [", "deps: [Dep { name: \"gtk\", source: .Path(\"../gtk\") }, ", "carrel_state is built with a frontend"),
+        add("state: an escape", STATE, "pub const ZZ: str = \"\\u{1b}[1m\"", "carrel_state holds a terminal escape"),
+        add("state: a cell", STATE, "pub fn zz(col: u16) {}", "terminal geometry"),
+        add("state: a pair of cells", STATE, "pub fn zz(at: (u16, u16)) {}", "terminal geometry"),
+        add("state: an intent of cells", INTENT, "pub struct Zz { pub n: u16 }", "an intent carries a u16"),
+        gone("state: no intents", INTENT, "intent.blood is gone"),
+        gone("app: a listed file gone", VIEW, "a file on the list is not there"),
+        add("app: names term", VIEW, "priv fn zz() -> term.Key { term.KEY }", "names `term`"),
+        add("app: names term in a string's value", VIEW, "priv fn zz() -> str { \"$${term.width()}\" }", "names `term`"),
+        add("app: needs more", VIEW, "pub fn zz() needs { carrel_state.Disk, std.sys.Env } {}", "needs or provides more"),
+        add("app: needs a bundle", VIEW, "pub fn zz() needs { carrel.command.Needs } {}", "needs or provides more"),
+        add("app: reaches term", VIEW, "priv fn zz(t: carrel.theme.Theme) {}", "reaches one that does"),
+        add("fine: said in a comment", VIEW, "// term.Key, needs { std.sys.Env }", ""),
+        add("fine: said in a string", VIEW, "priv const ZZ: str = \"term.Key needs { std.sys.Env }\"", ""),
+    ]
+}
+
+priv const BIN: str = "contrib/packaging/PKGBUILD-carrel-bin"
+priv const SRC: str = "contrib/packaging/PKGBUILD-carrel"
+priv const SPEC: str = "contrib/packaging/carrel.spec"
+priv const NIX: str = "contrib/packaging/carrel-package.nix"
+priv const INFO: str = "contrib/packaging/SRCINFO-carrel"
+priv const MAN: str = "contrib/carrel.1"
+priv const KEYMAP: str = "blood/carrel/src/keymap.blood"
+
+priv fn packaging_cases() -> Vec<Case> {
+    let cases = [
+        swap("a file gone from the include list", "dist-workspace.toml", "\"contrib/carrel.1\", ", "", "carrel.1: carrel-bin .deb installs it"),
+        no_line("a file carrel-bin forgets", BIN, "  install -Dm644 \"$$dir/carrel.fish\"", "carrel.fish is in the archive, and carrel-bin"),
+        Case { what: "a file the .deb forgets", file: "carrel.png", edit: .Unpacked, want: "carrel.png is in the archive, and .deb" },
+        gone("an included file gone", "contrib/carrel.png", "contrib/carrel.png is to be in it"),
+        line("the version alone", "blood/VERSION", "20", "2027.1.3", "pages.blood is stale"),
+        swap("a palette", "blood/carrel/palettes.toml", "0x7AA874", "0x7AA875", "palettes.blood is stale"),
+        add("a hyphenation pattern", "blood/hyphen/patterns/hyph-da.pat.txt", "zzz", "hyphen/src/data.blood is stale"),
+        swap("a man page's version", "contrib/carrel-gtk.1", "\"carrel 20", "\"carrel 19", "carrel-gtk.1 is"),
+        line("dist.toml's version", "dist.toml", "version = ", "version = \"2020.1.1\"", "dist.toml is"),
+        line("a PKGBUILD's version", SRC, "pkgver=", "pkgver=2020.1.1", "PKGBUILD-carrel is '2020"),
+        line("carrel-bin's version", BIN, "pkgver=", "pkgver=2020.1.1", "PKGBUILD-carrel-bin is"),
+        line("the spec's version", SPEC, "Version:", "Version: 2020.1.1", "carrel.spec is"),
+        line("the spec's changelog", SPEC, "* ", "* Fri Jan 03 2020 x - 2020.1.3-1", "newest %changelog entry is"),
+        line("the nix version", NIX, "  version = ", "  version = \"2020.1.1\";", "carrel-package.nix is"),
+        swap("a flag fish does not know", "contrib/completions/carrel.fish", "-l tasks", "-l taks", "carrel.fish lacks: --tasks"),
+        add("a new flag", "blood/carrel/text/usage.txt", "  --brand-new", "carrel.1 lacks: --brand-new"),
+        swap("a key the man page lacks", MAN, "\n.B X\n", "\n.B Y\n", "reader's keys and gestures: nothing on “X”"),
+        line("a gesture the man page lacks", MAN, "Under every code block", "Copy.", "nothing on “click copy”"),
+        swap("a new key", KEYMAP, "row(\"L\",", "row(\"L Ctrl-X\",", "nothing on “Ctrl-X”"),
+        swap("a new gesture", KEYMAP, "note(\"hover\",", "note(\"triple squeeze\",", "“triple”, “squeeze”"),
+        swap("a gesture no sheet has", KEYMAP, "note(\"hover\",", "note(\"triple squeeze\",", "“hover” is in the table"),
+        swap("a help sheet in another shape", KEYMAP, "    row(\"L\",", "    line(\"L\",", "69 rows read"),
+        swap("a key troff shows as nothing", MAN, "\n.B \\(dq", "\n.B \"", "lines that troff shows wrongly"),
+        swap("a sign troff does not know", MAN, "\n.B X\n", "\n.B X\n\\(u25b8\n", "lines that troff shows wrongly"),
+        swap("a setting the man page lacks", MAN, ".TP\n.B titles\n", ".PP\n", "settings in FILES: nothing on titles"),
+        swap("a setting the README lacks", "README.md", "\n| `titles` |", "\n| `titel` |", "README's table: nothing on titles"),
+        swap("an option SYNOPSIS lacks", MAN, "\\-\\-no\\-mouse", "x", "options in SYNOPSIS: nothing on --no-mouse"),
+        line("a recipe's toolchain", SRC, "_blood=", "_blood=0.0.24", "PKGBUILD-carrel is '0.0.24'"),
+        swap("the tasks' toolchain", "workspace.blood", "toolchain: \"", "toolchain: \"9", "workspace.blood is '9"),
+        swap("a toolchain's sum", SRC, "\nsha256sums_x86_64=('0", "\nsha256sums_x86_64=('f", "x86_64 sum is"),
+        swap("nix's toolchain sum", NIX, "sha256 = \"0", "sha256 = \"f", "linux-x86_64 sum is"),
+        swap("the pin alone", "blood/workspace.blood", "toolchain: \"", "toolchain: \"9", "carrel.spec is '"),
+        no_line("a file the spec forgets", SPEC, "%{_datadir}/fish", "carrel.spec's %files and `install` differ"),
+        no_line("a file the spec's gtk forgets", SPEC, "%{_bindir}/carrel-gtk", "carrel.spec's %files gtk and `install` differ"),
+        swap("a recipe with no tests", SPEC, "blood run -- test", "true", "carrel.spec does not: it runs the tests"),
+        swap("a recipe that installs by hand", SRC, "blood run -- install", "true", "PKGBUILD-carrel does not: it installs with `install`"),
+        swap("a recipe that needs a network", NIX, "CARREL_PACKAGES=", "X=", "carrel-package.nix does not: it builds without"),
+        add("a changed notice", "blood/notices/musl.txt", "x", "THIRD-PARTY-NOTICES"),
+        line("a license", SPEC, "License:", "License: MIT", "carrel.spec is 'MIT'"),
+        no_line("nix's licenses", NIX, "        bsd3", "lacks: bsd3"),
+        swap(".SRCINFO's source", INFO, "\tsource = carrel-20", "\tsource = carrel-19", "they differ"),
+        add("a relative link", "README.md", "[x](docs/ARCHITECTURE.md)", "relative, on lines"),
+        add("a relative image", "README.md", "<img width=\"9\" src=\"assets/demo.gif\">", "relative, on lines"),
+        add("a dead link", "README.md", "[x](https://github.com/VaHughes/carrel/blob/main/gone.md)", "links to gone.md"),
+    ]
+    cases.to_vec()
+}
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    let which = if args.is_empty() { "" } else { args[0].clone() }
+    if args.len() > 1 || !(which == "" || which == "discipline" || which == "packaging") { fail scripts.Stop { why: "usage: break-checks [discipline|packaging]" } }
+    let copy = scripts.files.temporary()?
+    defer scripts.files.remove(copy)
+    copy_tracked(scripts.repo.here()?.root, copy)?
+    let missed: u64 = 0
+    if which != "packaging" { missed += try_all("discipline", copy, discipline_cases())? }
+    if which != "discipline" { missed += try_all("packaging", copy, packaging_cases())? }
+    if missed > 0 { fail scripts.Stop { why: "$missed not caught" } }
+    scripts.files.say("Every break was reported.")
+}
+
+/// Copies what git knows of in `root`, and what it would add, as it is now.
+priv fn copy_tracked(root: str, to: str) needs { std.sys.Fs, std.sys.Process } fails { scripts.Stop } {
+    let listed = scripts.files.output(scripts.files.command("git", ["ls-files", "-co", "--exclude-standard", "-z"], root))?
+    for f in listed.split("\0") {
+        if !f.is_empty() && scripts.files.exists("$root/$f") { scripts.files.copy("$root/$f", "$to/$f")? }
+    }
+}
+
+/// Everything that a check has against the repository in `root`.
+priv fn complaints(check: str, root: str, packed: Vec<scripts.deb.Packed>) -> Vec<str> needs { scripts.repo.Needs } {
+    let report = scripts.report.new()
+    let done = try {
+        if check == "discipline" {
+            scripts.discipline.check(root, mut report)?
+        } else {
+            scripts.packaging.check(scripts.repo.at(root, root)?, .None, packed, mut report)?
+        }
+    }
+    if done is .Err(e) { report.note(e.why) }
+    report.wrong
+}
+
+/// Tries every case in `root` and gives how many were missed.
+priv fn try_all(check: str, root: str, cases: Vec<Case>) -> u64 needs { scripts.repo.Needs } fails { scripts.Stop } {
+    let packed = scripts.deb.packed()
+    let before = complaints(check, root, packed)
+    if !before.is_empty() { fail scripts.Stop { why: "check-$check fails before anything is broken: ${std.text.join(before, "; ")}" } }
+    let missed: u64 = 0
+    for c in cases {
+        let said = if c.edit is .Unpacked {
+            complaints(check, root, packed.filter { f => f.name != c.file })
+        } else {
+            let path = "$root/${c.file}"
+            let kept = scripts.files.read_bytes(path)?
+            if c.edit is .Gone { scripts.files.remove(path) } else { scripts.files.write(path, edited(scripts.files.read(path)?, c)?)? }
+            let said = complaints(check, root, packed)
+            scripts.files.put(path, kept, 0o644)?
+            said
+        }
+        let good = if c.want.is_empty() { said.is_empty() } else { said.any { s => s.contains(c.want) } }
+        if good {
+            scripts.files.say("  ✓ $check: ${c.what}")
+        } else {
+            missed += 1
+            scripts.files.say("  ✗ $check: ${c.what}: ${std.text.join(said, "; ")}")
+        }
+    }
+    missed
+}
+
+/// The text of a file with the rule broken.
+priv fn edited(text: str, c: Case) -> str fails { scripts.Stop } {
+    match c.edit {
+        .Add(more) => "$text\n$more\n",
+        .Swap { old, new } => {
+            let at = text.find(old) ?? fail scripts.Stop { why: "nothing to break in ${c.file}: $old" }
+            "${text[0..at]}$new${text[at + old.len()..]}"
+        },
+        .Line { start, new } => {
+            let lines = text.split("\n")
+            let at = lines.find_index({ l => l.starts_with(start) }) ?? fail scripts.Stop { why: "nothing to break in ${c.file}: $start" }
+            if new is .Some(n) { lines[at] = n.clone() } else { let _ = lines.try_remove(at) }
+            std.text.join(lines, "\n")
+        },
+        .Gone | .Unpacked => text.clone(),
+    }
+}

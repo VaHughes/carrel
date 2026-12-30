@@ -3,7 +3,7 @@ namespace generate
 
 priv const INKS: str = "bg fg heading_hi heading_lo code_fg code_bg link dim status_fg status_bg match_bg cur_fg cur_bg sel lsel_fg lsel_bg wordmark kw string comment number func ty punct ins del"
 
-fn palettes(root: str) -> Vec<Made> needs { std.sys.Fs } fails { Failed } {
+pub fn palettes(root: str) -> Vec<Made> needs { std.sys.Fs } fails { Failed } {
     [Made { path: "carrel/src/palettes.blood", text: palette_file(read("${root}carrel/palettes.toml")?)? }]
 }
 

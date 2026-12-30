@@ -1,0 +1,107 @@
+/// Reading and changing files that are made of lines: the recipes, the
+/// manifests, a man page.
+namespace scripts.text
+
+/// The lines of `s`, without the empty one after its last newline.
+pub fn lines(s: str) -> Vec<str> {
+    let out: Vec<str> = s.split("\n")
+    if out.len() > 0 && out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+    out
+}
+
+/// What a line has between `before`, which it starts with, and the next `after`.
+/// An empty `after` is the end of the line.
+pub fn between(line: str, before: str, after: str) -> Option<str> {
+    if !line.starts_with(before) { return .None }
+    let end = if after.is_empty() { line.len() } else { line.find_from(after, before.len()) ?? return .None }
+    .Some(line[before.len()..end].clone())
+}
+
+/// That of every line that has it: two where one is wanted equal neither.
+pub fn value(s: str, before: str, after: str) -> str {
+    let found: Vec<str> = []
+    for line in lines(s) {
+        if between(line, before, after) is .Some(v) { found.push(v.clone()) }
+    }
+    std.text.join(found, " ")
+}
+
+/// The version a man page names, from `.TH CARREL 1 "date" "carrel VERSION" ..`.
+pub fn man_version(page: str) -> str {
+    let found: Vec<str> = []
+    for line in lines(page) {
+        if !line.starts_with(".TH ") { continue }
+        let at = line.find(" \"carrel ") ?? continue
+        found.push(between(line[at..].clone(), " \"carrel ", "\"") ?? "")
+    }
+    std.text.join(found, " ")
+}
+
+pub fn is_word(c: u8) -> bool { c == '_' || is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+pub fn is_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        if !is_digit(s.byte(i)) { return false }
+    }
+    !s.is_empty()
+}
+
+/// Is `s` so many lowercase hexadecimal digits?
+pub fn is_hex(s: str, len: u64) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(is_digit(c) || (c >= 'a' && c <= 'f')) { return false }
+    }
+    s.len() == len
+}
+
+/// `YYYY.M.D`, as every tag has it: dist refuses a leading zero.
+pub fn is_version(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 3 || parts[0].len() != 4 || !parts[0].starts_with("20") { return false }
+    for i in 0..parts.len() {
+        if !is_digits(parts[i]) || parts[i].len() > 4 { return false }
+        if i > 0 && (parts[i].len() > 2 || parts[i].starts_with("0")) { return false }
+    }
+    true
+}
+
+/// `s` with every version in it, `2026.12.26` or the like, made `new`.
+pub fn with_version(s: str, new: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let end = i
+        while end < s.len() && (is_digit(s.byte(end)) || (end > i && s.byte(end) == '.')) { end += 1 }
+        while end > i && s.byte(end - 1) == '.' { end -= 1 }
+        if end == i { end = next_char(s, i) }
+        let part = s[i..end].clone()
+        out.push(if part.split(".").len() == 3 { new } else { part })
+        i = end
+    }
+    out
+}
+
+/// Where the character after the one at `i` starts.
+pub fn next_char(s: str, i: u64) -> u64 {
+    let end = i + 1
+    while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+    end
+}
+
+/// `found` with each of its values once, in the order of their bytes.
+pub fn sorted(move found: Vec<str>) -> Vec<str> {
+    found.sort()
+    found.dedup()
+    found
+}
+
+/// The first `most` characters of `s`.
+pub fn shortened(s: str, most: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..most {
+        if end < s.len() { end = next_char(s, end) }
+    }
+    s[0..end].clone()
+}

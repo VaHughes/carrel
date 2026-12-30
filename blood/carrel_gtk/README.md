@@ -11,12 +11,12 @@ development files. From the repository root:
 
 ```sh
 export PATH="$(scripts/install-toolchain.sh ~/.cache/carrel-blood):$PATH"
-scripts/build.sh --desktop
+blood run -- build --desktop
 target/blood/carrel-gtk README.md
 ```
 
 The first line fetches the Blood compiler that Carrel is built with and checks it.
-`scripts/install.sh --desktop` installs the program with its desktop entry, icon, man page and
+`blood run -- install --desktop` installs the program with its desktop entry, icon, man page and
 license texts; `PREFIX` says where.
 
 Launch it without a filename to see the home page, with a folder to read in that folder,

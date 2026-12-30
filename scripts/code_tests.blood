@@ -1,0 +1,39 @@
+/// What the search for names must not see, and must.
+namespace scripts.code_tests
+
+priv fn said(text: str) -> str {
+    std.text.join([t.text.clone() for t in scripts.code.source("x.blood", text).tokens], " ")
+}
+
+test "comments and strings are not code" {
+    assert said("a // term.x\nb") == "a b"
+    assert said("a \"term.x \\\" term\" b") == "a b"
+    assert said("a '\"' term '\"' b") == "a term b"
+    assert said("a \"\"\"\n  term \"x\"\n\"\"\" b") == "a b"
+    assert said("a r##\"term \"# x\"## b") == "a b"
+    assert said("\"https://x\" b") == "b"
+}
+
+test "what a string works out is code" {
+    assert said("\"é $${term.x} y\"") == "term . x"
+}
+
+test "a quote that its line does not end is only a quote" {
+    assert said("a \" b\nc") == "a b c"
+}
+
+test "every name keeps its line" {
+    let s = scripts.code.source("x.blood", "a\n\"\"\"\n\n\"\"\"\n// b\nr#\"\n\"# c")
+    assert s.tokens[1].line == 6u64
+}
+
+test "a phrase is of whole names" {
+    let s = scripts.code.source("x.blood", "pub fn width_of(x)\npub fn A.width(x)\npub fn width (x)\nstd.os.args_raw()")
+    assert s.lines_with(["pub fn width (", "pub fn * . width ("]) == [1u64, 2]
+    assert s.lines_with(["std . os . args*"]) == [3u64]
+}
+
+test "a package's name is not a part of another's" {
+    let s = scripts.code.source("x.blood", "term.a() carrel.term.b() term .c")
+    assert [t.text.clone() for t in s.names_in("term")] == ["a", "c"]
+}

@@ -1,6 +1,6 @@
 # Attach Debian packages to a GitHub Release that `release.yml` has finished.
 #
-# The .deb is a REPACK of dist's static musl archives (scripts/build-deb.sh),
+# The .deb is a REPACK of dist's static musl archives (`blood run -- build-deb`),
 # so it carries the exact binary of the release, and needs no Depends.
 #
 # Why a separate workflow, and not a dist custom publish job
@@ -46,6 +46,12 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push')
     runs-on: ["self-hosted", "linux", "x64", "ghostmachine", "build"]
+    # A container, so that the machine itself needs nothing but docker: the one
+    # of gate.yml.
+    container: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: write
     # GH_TOKEN is NOT job-wide, as it can write to the repository's contents.
@@ -60,13 +66,22 @@ jobs:
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
 
+      - name: What the packaging uses
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates clang curl gh git libc6-dev python3 xz-utils
+
       # The tree must be the TAGGED tree: the version on the .deb comes from
-      # its blood/VERSION, and build-deb.sh refuses an archive whose man page
+      # its blood/VERSION, and build-deb refuses an archive whose man page
       # names a different version.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           ref: ${{ env.TAG }}
+
+      - name: Blood (pinned)
+        run: scripts/install-toolchain.sh /opt/blood >> "$GITHUB_PATH"
 
       - name: Fetch the musl archives and check them against their own sums
         env:
@@ -83,7 +98,7 @@ jobs:
       - name: Build the packages
         run: |
           for t in x86_64 aarch64; do
-            ./scripts/build-deb.sh "dl/carrel-$t-unknown-linux-musl.tar.xz" debs
+            blood run -- build-deb "dl/carrel-$t-unknown-linux-musl.tar.xz" debs
           done
           # Same `HASH *NAME` form dist writes for the archives.
           (cd debs && for f in *.deb; do sha256sum --binary "$f" > "$f.sha256"; done)
@@ -93,7 +108,7 @@ jobs:
       # before anything is uploaded.
       - name: Check the packages against the recipe
         run: |
-          for f in debs/*.deb; do ./scripts/check-packaging.sh "$f"; done
+          for f in debs/*.deb; do blood run -- check-packaging "$f"; done
 
       - name: Attach to the release
         env:

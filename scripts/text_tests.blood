@@ -1,0 +1,32 @@
+/// The edges that no file here has today.
+namespace scripts.text_tests
+
+test "a version is as a tag has it" {
+    for good in ["2026.12.26", "2027.1.3", "2099.10.1"] { assert scripts.text.is_version(good) }
+    for bad in ["", "2026.12", "2026.012.3", "2026.1.03", "26.1.3", "1026.1.3", "2026.1.3.4", "2026.1.x", "2026.1.3\n", "v2026.1.3"] {
+        assert !scripts.text.is_version(bad)
+    }
+}
+
+test "every version in a line is replaced, and nothing else" {
+    let line = "\tsource = carrel-2026.12.26.tar.gz::https://x.com/v2026.12.26.tar.gz 1.2 x86_64 é."
+    assert scripts.text.with_version(line, "2027.1.3") == "\tsource = carrel-2027.1.3.tar.gz::https://x.com/v2027.1.3.tar.gz 1.2 x86_64 é."
+    assert scripts.text.with_version("2026.1.2.3", "9.9.9") == "2026.1.2.3"
+}
+
+test "a value found twice is not one value" {
+    assert scripts.text.value("a=1\nb=2\n", "a=", "") == "1"
+    assert scripts.text.value("a=1\nb=2\na=1", "a=", "") == "1 1"
+    assert scripts.text.value("a='1'\na='2", "a='", "'") == "1"
+    assert scripts.text.value(" a=1", "a=", "") == ""
+    assert scripts.text.man_version(".TH C 1 \"d\" \"carrel 2.1\" \"x\"\n.TH C 1 \"d\" \"carrel 2.2\"\n") == "2.1 2.2"
+}
+
+test "text is cut between characters" {
+    assert scripts.text.shortened("aéb", 2) == "aé"
+    assert scripts.text.shortened("aé", 9) == "aé"
+}
+
+test "a list is sorted by its bytes, with nothing twice" {
+    assert scripts.text.sorted(["b", "a", "B", "a"]) == ["B", "a", "b"]
+}
