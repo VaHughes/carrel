@@ -756,6 +756,9 @@ shares `core` and `state`; what it does is in its
 
 ## Recent decisions
 
+- 2026-12-30: **The rewrite in Blood is complete, and these files stay as they are**
+  (owner): `scripts/install-toolchain.sh`, the shell completions, the stylesheets, the
+  package recipes and the workflows. Other programs read them, each in its own format.
 - 2026-12-29: **No JavaScript, Python or Rust is left.** `controller.js` is replaced by a Blood library
   that WebKit loads beside the page (`blood/page`). The desktop reader is no longer one
   file: the library goes in `lib/carrel-gtk/VERSION/`. Scrolling a 1 MB document costs
