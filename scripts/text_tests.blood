@@ -26,3 +26,7 @@ test "text is cut between characters" {
     assert scripts.text.shortened("aéb", 2) == "aé"
     assert scripts.text.shortened("aé", 9) == "aé"
 }
+
+test "a list is sorted by its bytes, with nothing twice" {
+    assert scripts.text.sorted(["b", "a", "B", "a"]) == ["B", "a", "b"]
+}

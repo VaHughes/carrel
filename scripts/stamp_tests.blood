@@ -16,6 +16,8 @@ test "nix wants a sum of 32 bytes in base64" {
     let given = sri(zero.repeat(64))
     assert given == "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
     assert is_sri(given)
+    let short = "A"
+    assert !is_sri("sha256-${short.repeat(42)}==")
     for bad in ["", "sha256-", "sha256-AAAA", "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA A="] {
         assert !is_sri(bad)
     }
