@@ -1,27 +1,8 @@
-# The five gates CONTRIBUTING names, plus compilation and tooling checks.
+# Every push to main and every pull request: the gate, and the desktop reader in
+# a window.
 #
-# `cargo check --workspace --all-targets` compiles the benches. They are
-# not RUN here — that is the packaging cycle's business, and a timing number
-# from a shared runner would be noise anyway — but nothing else compiles them,
-# and a bench that stopped compiling should not reach main.
-#
-# Clippy is spelled with `-D warnings`, which is the machine form of
-# CONTRIBUTING's "ZERO warnings is the bar": the same bar, enforced instead of
-# read. A local run without it prints the warnings and exits 0.
-#
-# The project has required "CI must run check-discipline.sh" since the first
-# commit; this is that requirement made real.
-#
-# The toolchain is PINNED, not `stable`: clippy runs with -D warnings, and a
-# moving stable grows new lints that would break CI on days nobody changed
-# anything. Bump the pin deliberately, together with the local toolchain.
-#
-# Release-artifact builds belong to the packaging cycle, not here.
-#
-# Note that `push: branches: [main]` does NOT match a tag push. release.yml
-# therefore carries its own `gate` job running these same five, and that job is
-# the only thing standing between a tag and six published archives — keep the
-# two toolchain pins equal.
+# `push: branches: [main]` does NOT match a tag push, so release.yml calls the
+# same gate itself.
 
 name: ci
 
@@ -30,109 +11,43 @@ on:
     branches: [main]
   pull_request:
 
-env:
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
 
 jobs:
-  gates:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted", "linux", "x64", "ghostmachine", "build"]') }}
-    steps:
-      # Third-party actions pinned to commit SHAs: tags and branches are
-      # mutable refs, and a compromised action repo can rewrite them. The
-      # comment records the human-readable version each SHA corresponds to.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+  gate:
+    uses: ./.github/workflows/gate.yml
 
-      - name: Toolchain (pinned)
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08
-        with:
-          toolchain: "1.97"
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-
-      - name: Tests
-        run: cargo test --workspace
-
-      - name: Clippy (zero warnings is the bar)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Formatting
-        run: cargo fmt --all --check
-
-      - name: Benches still compile
-        run: cargo check --workspace --all-targets
-
-      - name: Public API documentation has no broken links
-        run: cargo doc --workspace --no-deps --locked
-        env:
-          RUSTDOCFLAGS: "-D warnings"
-
-      - name: Local build helper keeps cleanup within the checkout
-        run: python3 scripts/check-build-helper.py
-
-      - name: Architectural discipline
-        run: ./scripts/check-discipline.sh
-
-      # Nothing else builds the packaging recipes, so a recipe that installs a
-      # file the release archive does not contain fails for the first time on
-      # a USER's machine. That happened: carrel-bin named five files `include`
-      # never shipped. This is the static half of the check; the release
-      # runbook runs the same script against the real artifact before
-      # publishing a binary package.
-      - name: Packaging recipes match what ships
-        run: ./scripts/check-packaging.sh
-
-  # The MSRV is a claim in three files (Cargo.toml, the README, the Fedora
-  # spec) and until now was built by nothing — it said 1.90, which `merman`'s
-  # own 1.95 floor made impossible, so a `cargo install` on 1.90 failed for a
-  # user rather than here. `--locked` because the point is the committed
-  # resolve, not whatever cargo would pick today.
-  msrv:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted", "linux", "x64", "ghostmachine", "build"]') }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - name: Toolchain (the declared MSRV)
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08
-        with:
-          toolchain: "1.95"
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-
-      - name: It builds on the version we tell people to have
-        run: cargo check --workspace --all-targets --locked
-
-  desktop-preview:
+  desktop:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+      # Third-party actions pinned to commit SHAs; see gate.yml.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          toolchain: "1.97"
-          components: rustfmt
+          persist-credentials: false
+
       - name: Desktop development libraries
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev xvfb xauth python3-xlib dbus-x11
-      - name: Build desktop reader
-        run: cargo build --locked --manifest-path frontends/carrel-gtk/Cargo.toml
-      - name: Desktop file handling
-        run: cargo test --locked --manifest-path frontends/carrel-gtk/Cargo.toml
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libgtk-4-dev libwebkitgtk-6.0-dev xvfb xauth python3-xlib dbus-x11
+
+      - name: Blood (pinned)
+        run: scripts/install-toolchain.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      # The whole workspace again, now with the packages that need GTK.
+      - name: Check, test and lint, with the desktop reader
+        run: scripts/test.sh --desktop
+
+      - name: Build the desktop reader
+        run: scripts/build.sh --desktop
+
       # WebKit's sandbox (bwrap) needs unprivileged user namespaces, which the
       # hosted Ubuntu image restricts through AppArmor.
       - name: Allow the WebKit sandbox on the runner
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Desktop window navigation and lifecycle
-        run: GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run -a dbus-run-session -- /usr/bin/python3 frontends/carrel-gtk/tests/window.py frontends/carrel-gtk/target/debug/carrel-gtk
-      - name: Desktop formatting
-        run: cargo fmt --manifest-path frontends/carrel-gtk/Cargo.toml --check
 
-  dependency-audit:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-      - run: cargo install cargo-audit --version 0.23.0 --locked
-      - run: cargo audit --file Cargo.lock
-      - run: cargo audit --file frontends/carrel-gtk/Cargo.lock
+      # The script gives it a display, a session bus and a home of its own.
+      - name: Its window
+        run: |
+          mkdir "$RUNNER_TEMP/window"
+          python3 blood/carrel_gtk/tools/window.py target/blood/carrel-gtk "$RUNNER_TEMP/window"

@@ -1,5 +1,7 @@
 /target
-**/*.rs.bk
+# What scripts/build.sh --dist leaves for dist.
+/carrel
+/carrel-blood-packages.tar.xz
 *.pdb
 
 # Local editor / tooling state
@@ -16,4 +18,3 @@ flamegraph.svg
 # Brainstorming-session scratch (visual companion server state)
 .superpowers/
 
-/frontends/carrel-gtk/target/

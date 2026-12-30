@@ -4,6 +4,17 @@ Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
 ## Unreleased
 
+- **Carrel is rewritten in Blood.** It reads the same documents, keys, settings, reading
+  places, bookmarks and notes. `cargo install carrel` stays at 2026.12.26; use the
+  installer, Homebrew or a package.
+- Search across files finds matches it used to pass over, such as a tag that wraps inside a
+  quote, and takes about a tenth of the time for two common words. A search no longer mixes in
+  what the words typed before had found.
+- Your global git ignore file no longer hides documents from the file list. A folder with a
+  named pipe called `.gitignore` no longer stops the reader, and neither does a color such
+  as `#aébcd` in a formula.
+- The page's bold and underlines no longer show through menus and panes, and pictures stay
+  whole after a link from a document to itself.
 - **The desktop reader has a home page and a folder sidebar.** It opens on what you were
   reading, what you read lately, the folder at a glance and what changed last. The sidebar
   lists every Markdown document in the folder and in the folders below it, indented, with a

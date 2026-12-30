@@ -1,208 +1,213 @@
-#!/usr/bin/env bash
-# Mechanically enforce the architectural rules that make a second frontend possible.
-#
-# Every project examined during research that planned a second frontend for
-# "later" never got one, because the first frontend's assumptions calcified into
-# the shared core. Helix's own docs record it: "The `view` layer was supposed to
-# be a frontend-agnostic imperative library... Currently it's tied to the
-# terminal UI." Its frontend-agnostic layer defines a style bitflag including
-# terminal BLINK.
-#
-# This script is the guard. CI runs it. See architecture.md (private notes repo) §0.
+#!/usr/bin/env python3
+"""Enforces the rules that let two readers stand on one core.
 
-set -uo pipefail
-cd "$(dirname "$0")/.." || exit 1
+Every project surveyed that planned a second frontend for "later" never got one,
+because the first one's assumptions had set in the shared core. So these are
+checked and not remembered; docs/ARCHITECTURE.md has the reasons.
 
-CORE=crates/carrel-core
-fail=0
+Blood names everything in full and has no imports, so `carrel.theme.Theme` is
+written wherever it is used, and a search for names, with comments and strings
+taken out, sees all there is. Effects are part of a signature and spread to
+callers, so what a file `needs` includes what it calls. The compiler refuses the
+rest: `blood check` holds each package to the caps of its manifest.
 
-note() { printf '  \033[31m✗\033[0m %s\n' "$1"; fail=1; }
-ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
+break-checks.py breaks each rule in a copy and sees it reported.
+"""
+from pathlib import Path
+import re
+import sys
 
-# Search carrel-core's source, skipping comment lines — the docs necessarily
-# *name* the things the rules forbid.
-scan() { grep -rnE "$1" "$CORE/src" 2>/dev/null | grep -vP '^[^:]+:[0-9]+:\s*(//|/\*|\*)'; }
+ROOT = next(p for p in Path(__file__).resolve().parents if (p / "blood/VERSION").exists())
+BLOOD = ROOT / "blood"
 
-# Rule 1, and rule 7's half of it, asked of cargo rather than grepped from a
-# manifest: `[dependencies.ratatui]`, a renamed `tui = { package = "ratatui" }`
-# and a UI crate pulled in by another dependency all show up here, under their
-# real package names. A cargo that cannot answer is a failure, never a pass
-# on an empty list.
-ui_tree() { # DIR CRATE
-  local tree hits
-  tree=$(cargo tree -p "$2" -e normal,build --prefix none --format '{p}' --offline 2>/dev/null \
-         || cargo tree -p "$2" -e normal,build --prefix none --format '{p}' --locked 2>&1)
-  if ! printf '%s\n' "$tree" | grep "^$2 " >/dev/null; then
-    note "could not list $2's dependencies (cargo tree):"; printf '%s\n' "$tree" | tail -3
-  elif hits=$(printf '%s\n' "$tree" | grep -v "^$2 " | grep -E '^(ratatui|ratatui-core|ratatui-image|crossterm|termion|termwiz|gtk4|gtk|webkit6|iced|egui|winit|carrel|carrel-state) '); then
-    note "$2 depends, directly or not, on a UI crate or a frontend"; echo "$hits" | sort -u
-  else
-    ok "no UI or frontend crate anywhere in its dependency tree"
-  fi
-}
+# What the terminal reader's state is made of. Each is the module carrel.NAME,
+# or a file of that name; none may reach the terminal.
+PURE = """action app layout view home keymap menu footer breadcrumb status peek cli plain ansi images
+          diagrams math_art annotation_state""".split()
 
-echo "carrel-core discipline check"
+failed = False
 
-# --- Rule 1: no UI crates, ever. ---------------------------------------------
-ui_tree "$CORE" carrel-core
 
-hits=$(scan '\b(use|extern crate)\s+(ratatui|ratatui_core|crossterm|termion|termwiz|gtk4|webkit6|iced|egui)\b')
-if [ -n "$hits" ]; then
-  note "carrel-core imports a UI crate"; echo "$hits"
-else
-  ok "no UI crate imported"
-fi
+def say(ok, what, where=()):
+    global failed
+    failed |= not ok
+    print(f"  \033[3{2 if ok else 1}m{'✓' if ok else '✗'}\033[0m {what}")
+    for line in where:
+        print(f"      {line}")
 
-# --- Rule 2: no ANSI escapes. The core emits semantic scopes, never colours. --
-hits=$(scan '\\x1[bB]|\\033|\\e\[')
-if [ -n "$hits" ]; then
-  note "carrel-core contains an ANSI escape sequence"; echo "$hits"
-else
-  ok "no ANSI escapes"
-fi
 
-# --- Rule 3: no width-dependent layout results in the public API. ------------
-# `indent: u16` is fine — it is a property of list/quote nesting, not of layout.
-# A HEIGHT or a ROW COUNT is not: `fn height() -> u16` is the exact API shape
-# that ended Helix's frontend-agnostic view layer.
-hits=$(scan 'pub\s+fn\s+(height|row_count|rows|total_rows|line_count|scroll_row)\s*\(')
-if [ -n "$hits" ]; then
-  note "carrel-core exposes a width-dependent layout quantity"; echo "$hits"
-else
-  ok "no width-dependent layout quantity in the public API"
-fi
+def rule(found, broken, kept):
+    say(not found, broken if found else kept, found)
 
-# --- Rule 4: positions are byte offsets. There is no char_to_byte. -----------
-hits=$(scan 'char_to_byte|byte_to_char|char_indices\(\)\s*\.\s*nth')
-if [ -n "$hits" ]; then
-  note "carrel-core converts between char and byte indices (see architecture.md §1.3)"
-  echo "$hits"
-else
-  ok "positions are byte offsets throughout"
-fi
 
-# --- Rule 6: the TUI's terminal-free modules stay terminal-free. ----------
-# These are the modules the state machine is built from: testable with no
-# terminal, and what a second frontend can read for how carrel behaves. If a
-# terminal library reaches them, nobody notices for a year — which is exactly
-# what Helix's architecture doc records happening to its "frontend-agnostic"
-# view layer.
-#
-# Until 2026-10-31 this rule was one grep for `^\s*use\s+ratatui` over this
-# list, and it passed while `app`, `footer` and `menu` reached crossterm
-# through `crate::keys` (research.md Q29): a grep sees direct imports only.
-# So it is two checks now, and together they cover the closure:
-#   6a. no file on the list names a terminal crate on any non-comment line,
-#       in a `use` or inline (`ratatui::crossterm::event::KeyCode`);
-#   6b. every module a listed file reaches through `crate::` is itself on
-#       the list — so nothing on it can reach a terminal crate second-hand.
-echo
-echo "carrel terminal-free module check"
-SRC=crates/carrel/src
-PURE="action annotation_state ansi app breadcrumb cli diagrams footer \
-      home images keymap layout math_art menu peek plain status stream view"
-# Modules this crate re-exports from carrel-state (`pub use carrel_state::{…}`
-# in lib.rs): `crate::state` is one of those, and the compiler — not this
-# script — keeps it terminal-free, because carrel-state cannot depend on a
-# terminal crate (rule 7). An edge to one of them is an edge into the list.
-SHARED=$(perl -0777 -ne 'print "$1\n" while /pub use carrel_state::\{([^}]*)\}/g' "$SRC/lib.rs" | tr ',' ' ')
-TERM_CRATES='ratatui|ratatui_core|ratatui_image|crossterm|termion|termwiz|signal_hook'
-deps() {
-  # The top-level modules a file reaches through `crate::`, comments
-  # stripped, `use crate::{a, b::{c, d}}` groups included.
-  perl -e '
-    local $/; my $s = <STDIN>;
-    $s =~ s{//[^\n]*}{}g; $s =~ s{/\*.*?\*/}{}gs;
-    my %m;
-    # `super::x` in a top-level module is `crate::x`. Inside a nested module
-    # (`mod tests`) it names the file module itself, whose item names the
-    # caller filters out: only a name that is a module file counts.
-    $m{"super:$1"} = 1 while $s =~ /\bsuper::([a-z_][a-z0-9_]*)/g;
-    while ($s =~ /\bcrate::(\{|[a-z_][a-z0-9_]*)/g) {
-      if ($1 ne "{") { $m{$1} = 1; next }
-      my ($d, $i, $tok, @top) = (1, pos($s), "");
-      while ($d > 0 && $i < length $s) {
-        my $c = substr($s, $i++, 1);
-        if ($c eq "{") { push @top, $tok if $d == 1; $tok = ""; $d++; next }
-        if ($c eq "}") { push @top, $tok if $d == 1; $tok = ""; $d--; next }
-        if ($c eq "," && $d == 1) { push @top, $tok; $tok = ""; next }
-        $tok .= $c if $d == 1;
-      }
-      for (@top) { $m{$1} = 1 if /^\s*([a-z_][a-z0-9_]*)/ }
-    }
-    print "$_\n" for sort keys %m;' < "$1"
-}
-leak=""; reach=""
-for m in $PURE; do
-  f="$SRC/$m.rs"
-  [ -f "$f" ] || { note "rule 6 lists $m, which does not exist — update the list"; continue; }
-  h=$(grep -nE "\b($TERM_CRATES)::|\buse\s+($TERM_CRATES)\b" "$f" \
-      | grep -vP '^[0-9]+:\s*(//|/\*|\*)' | sed "s|^|$f:|")
-  [ -n "$h" ] && leak="$leak$h"$'\n'
-  for d in $(deps "$f"); do
-    case $d in
-      super:*) d=${d#super:}; [ -f "$SRC/$d.rs" ] || [ -d "$SRC/$d" ] \
-                 || case " $(echo $SHARED) " in *" $d "*) ;; *) continue ;; esac ;;
-    esac
-    case " $(echo $PURE $SHARED) " in *" $d "*) ;; *) reach="$reach  $m -> crate::$d"$'\n' ;; esac
-  done
-done
-if [ -n "$leak" ]; then
-  note "a terminal-free module names a terminal crate"; printf '%s' "$leak"
-else
-  ok "no terminal crate named in the terminal-free modules"
-fi
-if [ -n "$reach" ]; then
-  note "a terminal-free module reaches a module that is not (list it, or cut the edge)"
-  printf '%s' "$reach"
-else
-  ok "the terminal-free modules reach only each other"
-fi
+def code(path, strings=False):
+    """The file without its comments, and without what its strings say unless
+    asked, line for line."""
+    out, text, i = [], path.read_text(), 0
+    # A raw string, a string (what `${}` holds stays), a character, a comment.
+    token = re.compile(r'r(#+)"(?:.|\n)*?"\1|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.[^\'\n]*)\'|//[^\n]*')
+    for m in token.finditer(text):
+        out.append(text[i:m.start()])
+        i, got = m.end(), m[0]
+        if got.startswith("//"):
+            got = ""
+        elif not strings:
+            got = " ".join(re.findall(r"\$\{([^}]*)\}", got)) + "\n" * got.count("\n") if got[0] == '"' else "\n" * got.count("\n")
+        out.append(got)
+    return "".join(out) + text[i:]
 
-# --- Rule 7: carrel-state is shared, so it is UI-free and geometry-free. ---
-# The crate every frontend links (Q29: in-process core + an app per toolkit).
-# The compiler holds its dependencies, given this Cargo.toml; the script
-# holds the Cargo.toml, and the SHAPES no compiler sees — Helix's shared
-# crate had no terminal dependency and still defined `Rect { width: u16 }`.
-echo
-echo "carrel-state discipline check"
-STATE=crates/carrel-state
-ui_tree "$STATE" carrel-state
-sscan() { grep -rnE "$1" "$STATE/src" 2>/dev/null | grep -vP '^[^:]+:[0-9]+:\s*(//|/\*|\*)'; }
-hits=$(sscan '\\x1[bB]|\\033|\\e\[')
-if [ -n "$hits" ]; then
-  note "carrel-state contains an ANSI escape sequence"; echo "$hits"
-else
-  ok "no ANSI escapes"
-fi
-# A terminal cell is a pair of u16s, a rectangle, or a u16 named for a cell.
-# One exemption, and it is marked where it is: a config key that belongs to
-# the terminal (config.rs, "Whose key is it") is stored in the shared file,
-# in the terminal's unit. Such an item is preceded by the line
-# `// discipline: terminal key`, and nothing else is exempt.
-marked() { # FILE:LINE:… -> succeed when the line above carries the marker
-  local f=${1%%:*} rest=${1#*:}; local n=${rest%%:*}
-  [ "$n" -gt 1 ] && sed -n "$((n - 1))p" "$f" | grep -E '^\s*// discipline: terminal key$' >/dev/null
-}
-hits=$(sscan '\(\s*u16\s*,\s*u16\s*\)|\bRect\b|\b(col|cols|row|rows|x|y|width|height|w|h)\s*:\s*(Option<)?u16\b' \
-       | while IFS= read -r h; do marked "$h" || printf '%s\n' "$h"; done)
-if [ -n "$hits" ]; then
-  note "carrel-state carries terminal geometry"; echo "$hits"
-else
-  ok "no cells, rows or rectangles"
-fi
-# The intents a GUI inherits carry no u16 of any kind: every number in them
-# is a doc byte, a list index, or a signed step.
-hits=$(grep -nE '\bu16\b' "$STATE/src/intent.rs" | grep -vP '^[0-9]+:\s*(//|/\*|\*)')
-if [ -n "$hits" ]; then
-  note "an intent carries a u16 — a cell, not a document position"; echo "$hits"
-else
-  ok "intents are addressed by the document"
-fi
 
-echo
-if [ "$fail" -ne 0 ]; then
-  echo "DISCIPLINE CHECK FAILED — see architecture.md (private notes repo) §0 and §8"
-  exit 1
-fi
-echo "All discipline checks passed."
+def sources(package):
+    files = sorted(p for p in (BLOOD / package / "src").rglob("*.blood") if not p.stem.endswith("_tests"))
+    if not files:
+        say(False, f"blood/{package}/src has no files: has it moved?")
+    return files
+
+
+def hits(files, pattern, strings=False):
+    found = []
+    for f in files:
+        for n, line in enumerate(code(f, strings).split("\n"), 1):
+            if re.search(pattern, line):
+                found.append(f"{f.relative_to(ROOT)}:{n}: {line.strip()[:120]}")
+    return found
+
+
+def manifest(package):
+    return re.sub(r"//[^\n]*", "", (BLOOD / package / "package.blood").read_text())
+
+
+def deps(package):
+    """Each dependency's name and what of its manifest entry follows it."""
+    body = re.search(r"\bdeps: \[(.*?)\n    \]|\bdeps: \[(.*)\]", manifest(package), re.S)
+    body = (body[1] or body[2]) if body else ""
+    return re.findall(r'Dep \{\s*name: "(\w+)"', body)
+
+
+def reaches(package):
+    """Every package this one is built with, by the name it has in deps."""
+    names = {re.search(r'name: "(\w+)"', manifest(p.parent.name))[1]: p.parent.name
+             for p in BLOOD.glob("*/package.blood")}
+    seen, todo = set(), deps(package)
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo += deps(names[name]) if name in names else []
+    return seen
+
+
+UI = {"term", "gtk", "carrel", "carrel_gtk", "images", "program", "ui", "terminal", "tui"}
+ESCAPE = r"\\x1[bB]|\\u\{0*1[bB]\}|\\e\[|\\033|\b0x1[bB]\b|\x1b"
+SIZE_FN = r"\bpub fn (\w+\.)?(height|width|cols|columns|row_count|rows|total_rows|line_count|scroll_row)\("
+
+print("carrel_core")
+core = sources("core")
+rule([f"blood/core/package.blood: caps: [{c}]" for c in re.findall(r"^    caps: \[(.*)\]", manifest("core"), re.M) if c.strip()]
+     + ([] if re.search(r"^    caps: \[\]", manifest("core"), re.M) else ["blood/core/package.blood has no `caps: []`"])
+     + [f"blood/core/package.blood: {w}" for w in ("allow_ffi", "ffi:") if w in manifest("core")],
+     "carrel_core asks for something outside itself", "no caps and no C")
+rule(sorted(reaches("core") & (UI | {"carrel_state"})), "carrel_core is built with a frontend, or what only one has",
+     "no frontend among what it is built with")
+rule(hits(core, r"\bneeds\b *\{|\bprovide\b *\{"), "carrel_core has an effect", "no effects")
+rule(hits(core, ESCAPE, strings=True), "carrel_core holds a terminal escape: it says what a thing is, never its color",
+     "no terminal escapes")
+rule(hits(core, SIZE_FN), "carrel_core gives out a size that depends on the width", "no width-dependent size in its API")
+rule(hits(core, r"\bpub struct (Rect|Size|Area|Viewport|Cell)\b"), "carrel_core has a layout type with a size", "no sized layout type")
+rule(hits(core, r"\bchar_to_byte\b|\bbyte_to_char\b|\.chars\(\)\.(nth|skip)\("), "carrel_core counts characters; positions are bytes",
+     "positions are bytes")
+
+print("\ncarrel_state")
+state = sources("state")
+rule(sorted(reaches("state") & UI), "carrel_state is built with a frontend, or what only one has",
+     "no frontend among what it is built with")
+# quoted.blood spells out what a character is, that one among them.
+rule(hits([f for f in state if f.name != "quoted.blood"], ESCAPE, strings=True), "carrel_state holds a terminal escape", "no terminal escapes")
+cell = r"\(u16, u16\)|\bRect\b|\b(col|cols|row|rows|x|y|width|height|w|h): (Option<)?u16\b"
+found = []
+for f in state:
+    lines = f.read_text().split("\n")
+    for h in hits([f], cell):
+        n = int(h.split(":")[1])
+        # One exemption, marked where it is: a setting of the terminal's own that
+        # the shared file keeps in the terminal's unit.
+        if lines[n - 2].strip() != "// discipline: terminal key":
+            found.append(h)
+rule(found, "carrel_state carries terminal geometry", "no cells, rows or rectangles")
+intent = [f for f in state if f.stem == "intent"]
+if not intent:
+    say(False, "blood/state/src/intent.blood is gone: the shared intents are checked by that name")
+rule(hits(intent, r"\bu16\b"), "an intent carries a u16: a cell, not a place in the document", "intents are addressed by the document")
+
+print("\nthe terminal reader's state")
+files = sources("carrel")
+texts = {f: code(f) for f in files}
+module = {}
+for f, text in texts.items():
+    name = re.search(r"^namespace carrel(?:\.(\w+))?\s*$", text, re.M)
+    if not name:
+        say(False, f"{f.relative_to(ROOT)} is in no namespace of carrel")
+    # `namespace carrel` itself is one file by name: action, trim.
+    module[f] = name[1] if name and name[1] else f.stem
+is_pure = {f: f.stem in PURE or module[f] in PURE for f in files}
+missing = [n for n in PURE if not any((f.stem == n or module[f] == n) for f in files)]
+rule([f"carrel.{n}" for n in missing], "a file on the list is not there: write it, or change the list with its name",
+     "every file on the list is there")
+
+pure = [f for f in files if is_pure[f]]
+TERM = r"(?<![\w.])term\.\w"
+rule(hits(pure, TERM), "a file that must not know the terminal names `term`", "none names `term`")
+found = []
+for f in pure:
+    for m in re.finditer(r"\bneeds\s*\{([^}]*)\}", texts[f]):
+        extra = [n.strip() for n in m[1].split(",") if n.strip() and n.strip() != "carrel_state.Disk"]
+        if extra:
+            line = texts[f][:m.start()].count("\n") + 1
+            found.append(f"{f.relative_to(ROOT)}:{line}: needs {', '.join(extra)}")
+    found += hits([f], r"\bprovide\b *\{|\bpub bundle\b|\bstd\.os\.(args|env)")
+rule(found, "a file that may need only carrel_state.Disk needs or provides more", "none needs more than carrel_state.Disk")
+
+# What a listed file reaches must not name `term` either, however many steps on.
+defines = {}
+for f, text in texts.items():
+    if re.search(r"^namespace carrel\s*$", text, re.M):
+        for name in re.findall(r"^\s*(?:pub |priv )?(?:shareable )?(?:fn|struct|enum|const|type|trait|bundle) (\w+)", text, re.M):
+            defines[name] = f
+of = {}
+for f in files:
+    of.setdefault(module[f], []).append(f)
+
+
+def next_from(f):
+    near = set(of[module[f]])
+    for name in re.findall(r"(?<![\w.])carrel\.(\w+)", texts[f]):
+        near |= set(of.get(name, [])) | ({defines[name]} if name in defines else set())
+    return near
+
+
+found = []
+for f in pure:
+    seen, todo = {f: None}, [f]
+    while todo:
+        at = todo.pop(0)
+        if at != f and re.search(TERM, texts[at]):
+            path = [at]
+            while seen[path[-1]]:
+                path.append(seen[path[-1]])
+            found.append(" -> ".join(p.name for p in reversed(path)))
+            break
+        for n in sorted(next_from(at)):
+            if n not in seen:
+                seen[n] = at
+                todo.append(n)
+rule(found, "a file that must not know the terminal reaches one that does", "and none reaches a file that does")
+
+print("\nprogram_tests")
+# It starts processes and calls C, for its tests alone.
+rule([p.parent.name for p in BLOOD.glob("*/package.blood") if "program_tests" in deps(p.parent.name)], "something is built with program_tests",
+     "nothing is built with it")
+rule([] if re.search(r"^    caps: \[\]", manifest("program_tests"), re.M) else ["blood/program_tests/package.blood has no `caps: []`"],
+     "program_tests has caps outside of its tests", "no caps but its tests'")
+
+print("\nDISCIPLINE CHECK FAILED: docs/ARCHITECTURE.md says why these are rules" if failed else "\nAll discipline checks passed.")
+sys.exit(failed)

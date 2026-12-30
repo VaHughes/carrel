@@ -1,8 +1,7 @@
 # Attach Debian packages to a GitHub Release that `release.yml` has finished.
 #
-# The .deb is a REPACK of dist's static musl archives (scripts/build-deb.sh,
-# metadata in crates/carrel/Cargo.toml), so it carries the exact binary the
-# shell installer ships, and needs no Depends.
+# The .deb is a REPACK of dist's static musl archives (scripts/build-deb.sh),
+# so it carries the exact binary of the release, and needs no Depends.
 #
 # Why a separate workflow, and not a dist custom publish job
 # (`publish-jobs = ["./publish-deb"]`): release.yml is hand-edited and dist
@@ -49,16 +48,11 @@ jobs:
     runs-on: ["self-hosted", "linux", "x64", "ghostmachine", "build"]
     permissions:
       contents: write
-    # GH_TOKEN is NOT job-wide. It can write to the repository's contents,
-    # and this job runs third-party code on a self-hosted runner: `cargo
-    # install cargo-deb` compiles and runs its dependencies' build scripts,
-    # and build-deb.sh runs cargo-deb. Only the two steps that talk to the
-    # release are given it.
+    # GH_TOKEN is NOT job-wide, as it can write to the repository's contents.
+    # Only the two steps that talk to the release are given it.
     env:
       # For a tag push, a workflow_run's head_branch is the tag name.
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
-      # Pinned like the toolchain: a cargo-deb upgrade changes the package.
-      CARGO_DEB_VERSION: "3.8.0"
     steps:
       # A release tag and nothing else. A Release run from a branch push
       # would have no release to attach to.
@@ -67,20 +61,12 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
 
       # The tree must be the TAGGED tree: the version on the .deb comes from
-      # its Cargo.toml, and build-deb.sh refuses an archive whose man page
+      # its blood/VERSION, and build-deb.sh refuses an archive whose man page
       # names a different version.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           ref: ${{ env.TAG }}
-
-      - name: Toolchain (pinned)
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08
-        with:
-          toolchain: "1.97"
-
-      - name: Install cargo-deb
-        run: cargo install cargo-deb --version "$CARGO_DEB_VERSION" --locked
 
       - name: Fetch the musl archives and check them against their own sums
         env:

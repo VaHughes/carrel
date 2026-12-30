@@ -1,70 +1,46 @@
 #!/usr/bin/env bash
 # Stamp the post-tag checksums into the packaging recipes.
 #
-#   scripts/stamp-release.sh VERSION TARBALL_SHA256 X86_64_SHA256 AARCH64_SHA256 \
-#                            [NIX_SRC_HASH NIX_CARGO_HASH]
+#   stamp-release.sh VERSION TARBALL_SHA256 PACKAGES_SHA256 X86_64_SHA256 AARCH64_SHA256 [NIX_SRC_HASH]
 #
-# A checksum cannot exist before the artifact it sums, so this is the one part
-# of a release that has to follow the tag. Versions are NOT touched: they go in
-# the release commit, before the tag, and check-packaging.sh holds every recipe
-# to Cargo.toml's. This script refuses to stamp recipes that name a different
+# A checksum cannot exist before the artifact it sums, so this is the one part of
+# a release that has to follow the tag. Versions are NOT touched: they go in the
+# release commit (stamp-version.sh). This refuses recipes that name a different
 # version, because that means main has already moved on to the next release.
 #
 # publish.yml runs it after every Release run; it can be run by hand with the
-# same arguments. The sums are the tag tarball's (PKGBUILD-carrel and its
-# .SRCINFO), the two musl archives' (PKGBUILD-carrel-bin), and the two SRI
-# hashes nix printed (carrel-package.nix).
-#
-# .SRCINFO is edited in place rather than regenerated with makepkg, which the
-# CI runner does not have. Only its sha256sums line changes, and
-# check-packaging.sh fails if that line disagrees with the PKGBUILD's.
+# same arguments: the sums of the tag's tarball, of the release's
+# carrel-blood-packages.tar.xz and of its two musl archives, and the hash nix
+# printed for `src`. The toolchain's sums are not stamped: they are those of
+# blood/toolchain.sha256, whatever Carrel's version.
 set -euo pipefail
-
-[ $# -eq 4 ] || [ $# -eq 6 ] || {
-  echo "usage: $0 VERSION TARBALL_SHA256 X86_64_SHA256 AARCH64_SHA256 [NIX_SRC NIX_CARGO]" >&2
+[ $# -eq 5 ] || [ $# -eq 6 ] || {
+  echo "usage: $0 VERSION TARBALL_SHA256 PACKAGES_SHA256 X86_64_SHA256 AARCH64_SHA256 [NIX_SRC]" >&2
   exit 2
 }
-version=$1 tar_sum=$2 x86_sum=$3 arm_sum=$4
-nix_src=${5:-} nix_cargo=${6:-}
-
-cd "$(dirname "$0")/../contrib/packaging"
-
-for s in "$tar_sum" "$x86_sum" "$arm_sum"; do
-  [[ $s =~ ^[0-9a-f]{64}$ ]] || { echo "not a sha256: '$s'" >&2; exit 1; }
-done
-for s in "$nix_src" "$nix_cargo"; do
-  [ -z "$s" ] || [[ $s =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]] || { echo "not an SRI sha256: '$s'" >&2; exit 1; }
-done
-
+. "$(dirname "$0")/lib.sh"
+want=$1 nix_src=${6:-}
+export T=$2 P=$3 X=$4 A=$5 N=$nix_src
+for s in "$T" "$P" "$X" "$A"; do [[ $s =~ ^[0-9a-f]{64}$ ]] || die "not a sha256: '$s'"; done
+[ -z "$N" ] || [[ $N =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]] || die "not an SRI sha256: '$N'"
+cd "$(at contrib/packaging)"
 for f in PKGBUILD-carrel PKGBUILD-carrel-bin; do
   v=$(sed -n 's/^pkgver=//p' "$f")
-  [ "$v" = "$version" ] || { echo "$f is at $v, not $version; refusing to stamp" >&2; exit 3; }
+  [ "$v" = "$want" ] || { echo "$f is at $v, not $want; refusing to stamp" >&2; exit 3; }
 done
-v=$(sed -n 's/^[[:space:]]*version = "\([^"]*\)".*/\1/p' carrel-package.nix | head -1)
-[ "$v" = "$version" ] || { echo "carrel-package.nix is at $v, not $version; refusing to stamp" >&2; exit 3; }
+v=$(sed -n 's/^  version = "\([^"]*\)".*/\1/p' carrel-package.nix | head -1)
+[ "$v" = "$want" ] || { echo "carrel-package.nix is at $v, not $want; refusing to stamp" >&2; exit 3; }
 
-sed -i "s/^sha256sums=('[0-9a-f]*')/sha256sums=('$tar_sum')/" PKGBUILD-carrel
-# The first source is the release archive. Later sums belong to local patches.
-sed -i "0,/^\tsha256sums = /s/^\tsha256sums = [0-9a-f]*$/\tsha256sums = $tar_sum/" SRCINFO-carrel
-sed -i "s/^sha256sums_x86_64=('[0-9a-f]*')/sha256sums_x86_64=('$x86_sum')/" PKGBUILD-carrel-bin
-sed -i "s/^sha256sums_aarch64=('[0-9a-f]*')/sha256sums_aarch64=('$arm_sum')/" PKGBUILD-carrel-bin
-
-if [ -n "$nix_src" ]; then
-  # `hash` is the fetchFromGitHub one (the only `hash =` in the file);
-  # `cargoHash` is matched separately. Either may be lib.fakeHash or a stale
-  # hash from the previous release.
-  sed -i -E "s|^([[:space:]]*hash = ).*;|\1\"$nix_src\";|" carrel-package.nix
-  sed -i -E "s|^([[:space:]]*cargoHash = ).*;|\1\"$nix_cargo\";|" carrel-package.nix
-fi
-
-# Every edit must have landed: a recipe whose shape changed would otherwise be
-# left unstamped with nothing said.
-grep -q "^sha256sums=('$tar_sum')" PKGBUILD-carrel
-grep -q "^	sha256sums = $tar_sum$" SRCINFO-carrel
-grep -q "^sha256sums_x86_64=('$x86_sum')" PKGBUILD-carrel-bin
-grep -q "^sha256sums_aarch64=('$arm_sum')" PKGBUILD-carrel-bin
-if [ -n "$nix_src" ]; then
-  grep -q "hash = \"$nix_src\";" carrel-package.nix
-  grep -q "cargoHash = \"$nix_cargo\";" carrel-package.nix
-fi
-echo "stamped $version"
+# Each edit must land once: a recipe whose shape changed would otherwise be left
+# unstamped with nothing said.
+edit() { perl -0777 -i -pe '$n += '"$2"'; END { exit($n != 1) }' "$1" || die "$1 did not take its checksum: has its shape changed?"; }
+edit PKGBUILD-carrel 's/^(sha256sums=\(\x27)[0-9a-f]{64}(\x27\s+\x27)[0-9a-f]{64}\x27/$1$ENV{T}$2$ENV{P}\x27/m'
+edit SRCINFO-carrel 's/^(\tsha256sums = )[0-9a-f]{64}(\n\tsha256sums = )[0-9a-f]{64}$/$1$ENV{T}$2$ENV{P}/m'
+edit PKGBUILD-carrel-bin 's/^(sha256sums_x86_64=\(\x27)[0-9a-f]{64}/$1$ENV{X}/m'
+edit PKGBUILD-carrel-bin 's/^(sha256sums_aarch64=\(\x27)[0-9a-f]{64}/$1$ENV{A}/m'
+# nix wants the same sum in base64.
+P64=sha256-$(perl -MMIME::Base64 -e 'print encode_base64(pack("H*", $ENV{P}), "")')
+export P64
+edit carrel-package.nix 's/(carrel-blood-packages\.tar\.xz";\n\s*hash = )[^;]*;/$1"$ENV{P64}";/'
+[ -z "$N" ] || edit carrel-package.nix 's/(tag = "v\$\{finalAttrs\.version\}";\n\s*hash = )[^;]*;/$1"$ENV{N}";/'
+echo "stamped $want"

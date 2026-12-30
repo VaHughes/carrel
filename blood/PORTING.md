@@ -1115,6 +1115,10 @@ changes**, and copy again what it names.
 
 ### The switch
 
+Steps 1 to 5 were done on 2026-12-29, on the local branch `blood-port`, where the tag
+`rust-final` is too. Nothing has been pushed. `switch-over.sh` and `check-copies.sh` are
+in that tag.
+
 1. The tables in "The finished program, from outside" say where each test of
    `crates/carrel/tests` went. They have done their work once those files are gone.
 2. `release/scripts/check-copies.sh`, `test.sh --desktop`, `check-discipline.sh`,
@@ -1134,8 +1138,6 @@ changes**, and copy again what it names.
    `dist-workspace.toml` on that branch.
 7. Try the Mac and ARM programs on such machines. Then release as
    `docs/DEVELOPMENT.md` says.
-
-`switch-over.sh --rehearsal` does step 4 in a scratch clone at any time.
 
 ### The oracles, afterwards
 

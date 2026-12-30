@@ -1,83 +1,91 @@
 #!/usr/bin/env bash
-# Repack a dist release archive as a Debian package.
+# Repack a release archive as a Debian package.
 #
 #   build-deb.sh carrel-x86_64-unknown-linux-musl.tar.xz  [OUTDIR]
 #   build-deb.sh carrel-aarch64-unknown-linux-musl.tar.xz [OUTDIR]
 #
 # Writes carrel_<version>-1_<amd64|arm64>.deb into OUTDIR (default
-# target/debian). Needs cargo-deb on PATH; compiles nothing.
+# target/debian). Needs dpkg-deb; compiles nothing.
 #
-# The package is built from the ARCHIVE, not from a compile, so the binary in
-# the .deb is the one the shell installer and `carrel-bin` ship, byte for byte,
-# and every other file is the flattened `include` copy dist put next to it. The
-# asset list is `[package.metadata.deb]` in crates/carrel/Cargo.toml; it names
-# files under `target/release/`, which is where this script unpacks the
-# archive, inside a private CARGO_TARGET_DIR so it can never overwrite a
-# developer's own cross build.
-#
-# Only the musl archives are accepted. They are static, so the package needs
-# no Depends at all and one .deb serves every supported Debian and Ubuntu; the
-# gnu archives would carry a libc6 floor from the release container.
-
+# The program in the .deb is the one the shell installer and `carrel-bin` ship,
+# byte for byte. Only the musl archives are accepted: they are static, so the
+# package depends on nothing and one .deb serves every supported Debian and
+# Ubuntu. There are no maintainer scripts: carrel never makes itself anyone's
+# default reader, and desktop-file-utils' own trigger refreshes the menus.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-
-die() { printf 'build-deb: %s\n' "$1" >&2; exit 1; }
-
-[ $# -ge 1 ] || die "usage: build-deb.sh ARCHIVE.tar.xz [OUTDIR]"
-archive=$(realpath "$1")
+archive=$(realpath "${1:?usage: build-deb.sh ARCHIVE.tar.xz [OUTDIR]}")
 out=$(realpath -m "${2:-target/debian}")
-[ -f "$archive" ] || die "no such archive: $1"
-command -v cargo-deb >/dev/null || die "cargo-deb is not on PATH (cargo install cargo-deb --locked)"
+. "$(dirname "$0")/lib.sh"
+command -v dpkg-deb >/dev/null || die "dpkg-deb is not on PATH"
 
 name=$(basename "$archive")
 case $name in
-carrel-x86_64-unknown-linux-musl.tar.xz) triple=x86_64-unknown-linux-musl ;;
-carrel-aarch64-unknown-linux-musl.tar.xz) triple=aarch64-unknown-linux-musl ;;
+carrel-x86_64-unknown-linux-musl.tar.xz) arch=amd64 ;;
+carrel-aarch64-unknown-linux-musl.tar.xz) arch=arm64 ;;
 *) die "$name is not a musl Linux release archive (x86_64 or aarch64)" ;;
 esac
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-stage="$work/target/$triple/release"
-mkdir -p "$stage"
-# dist wraps everything in one top-level directory; drop it, which leaves the
-# same flat names `include` produced.
-tar xf "$archive" -C "$stage" --strip-components=1
+mkdir "$work/in" "$work/deb" "$work/deb/DEBIAN"
+tar xf "$archive" -C "$work/in" --strip-components=1
 
-# Every asset the metadata names, read from the metadata itself. `carrel.1.gz`
-# is made below from `carrel.1`, so it is the uncompressed page that must be in
-# the archive.
-assets=$(grep -oE '"target/release/[^"]+"' crates/carrel/Cargo.toml \
-  | sed -E 's|"target/release/||; s|"$||; s|\.1\.gz$|.1|' | sort -u)
-[ -n "$assets" ] || die "no target/release/ assets in crates/carrel/Cargo.toml — did its shape change?"
-for f in $assets; do
-  [ -f "$stage/$f" ] || die "$name has no $f — has dist-workspace.toml's include list changed?"
-done
+# The tree and the archive must be the same release: the version of the .deb is
+# blood/VERSION, its contents are the archive's. The man page's .TH line can be
+# read whatever the architecture.
+man_ver=$(sed -n 's/^\.TH .* "carrel \([^"]*\)".*/\1/p' "$work/in/carrel.1" | head -1)
+[ "$man_ver" = "$version" ] || die "$name is carrel ${man_ver:-?}, this checkout is $version: check out the matching tag"
 
-# The tree and the archive must be the same release: the version on the .deb
-# comes from Cargo.toml, the contents from the archive. The man page's .TH line
-# is stamped with the version (check-packaging.sh enforces it), and unlike the
-# binary it can be read on any architecture.
-ws_ver=$(awk '/^\[workspace\.package\]/{f=1; next} /^\[/{f=0}
-              f && /^version = /{gsub(/["[:space:]]/, "", $3); print $3; exit}' Cargo.toml)
-man_ver=$(sed -n 's/^\.TH .* "carrel \([^"]*\)".*/\1/p' "$stage/carrel.1" | head -1)
-[ "$man_ver" = "$ws_ver" ] \
-  || die "$name is carrel ${man_ver:-?}, this checkout is $ws_ver — check out the matching tag"
+put() { # MODE NAME PATH
+  [ -f "$work/in/$2" ] || die "$name has no $2: has dist-workspace.toml's include list changed?"
+  install -D -m "$1" "$work/in/$2" "$work/deb/$3"
+}
+# Debian policy 12.1: `gzip -9n`, no name and no time, so it is reproducible.
+gzip -9n "$work/in/carrel.1"
+put 755 carrel usr/bin/carrel
+put 644 carrel.1.gz usr/share/man/man1/carrel.1.gz
+put 644 carrel.bash usr/share/bash-completion/completions/carrel
+put 644 carrel.zsh usr/share/zsh/vendor-completions/_carrel
+put 644 carrel.fish usr/share/fish/vendor_completions.d/carrel.fish
+put 644 carrel.desktop usr/share/applications/carrel.desktop
+put 644 carrel.png usr/share/icons/hicolor/256x256/apps/carrel.png
+for f in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES; do put 644 $f usr/share/doc/carrel/$f; done
 
-# Debian policy 12.1: man pages compressed with `gzip -9n` (no name, no
-# timestamp, so the result is reproducible). Done here rather than left to
-# cargo-deb, which skips compression for anything under the target directory.
-gzip -9n "$stage/carrel.1"
+license=$(sed -n 's/^license = "\(.*\)"$/\1/p' "$(at dist.toml)")
+[ -n "$license" ] || die "dist.toml names no license"
+cat >"$work/deb/usr/share/doc/carrel/copyright" <<END
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: carrel
+Source: https://github.com/VaHughes/carrel
 
-# A stable timestamp for every member, so rebuilding from the same archive
-# gives the same .deb: the binary's own mtime, as dist recorded it.
-export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(stat -c %Y "$stage/carrel")}
-
+Files: *
+Copyright: Joshua Hughes, and those THIRD-PARTY-NOTICES names
+License: $license
+ Carrel's own code is under MIT or Apache-2.0, at your choice: LICENSE-MIT and
+ LICENSE-APACHE beside this file. The code and data of others in it are under the
+ licenses in THIRD-PARTY-NOTICES, also beside this file.
+END
+(cd "$work/deb" && find usr -type f | LC_ALL=C sort | xargs md5sum) >"$work/deb/DEBIAN/md5sums"
+maintainer=$(sed -n 's/^# Maintainer: //p' "$(at contrib/packaging/PKGBUILD-carrel)")
+cat >"$work/deb/DEBIAN/control" <<END
+Package: carrel
+Version: $version-1
+Architecture: $arch
+Section: text
+Priority: optional
+Maintainer: $maintainer
+Homepage: https://github.com/VaHughes/carrel
+Installed-Size: $(du -sk --apparent-size "$work/deb/usr" | cut -f1)
+Description: A quiet place to read your markdown
+ carrel is a markdown reader for the terminal, not an editor. Search survives
+ reflow and resize, tables too wide for the window turn into cards, and
+ diagrams, math and images render in place. It reads files, directories and
+ piped input, and works with the mouse as well as the keyboard.
+END
+find "$work/deb" -type d -exec chmod 755 {} +
+chmod 644 "$work/deb/DEBIAN"/* "$work/deb/usr/share/doc/carrel/copyright"
+# The same archive gives the same package: its times are the program's.
+SOURCE_DATE_EPOCH=$(stat -c %Y "$work/in/carrel")
+export SOURCE_DATE_EPOCH
+find "$work/deb" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 mkdir -p "$out"
-# --no-strip: dist already stripped it, and a host `strip` cannot read the
-# other architecture anyway. --deb-revision 1 is spelled out because it is
-# part of the version users see.
-CARGO_TARGET_DIR="$work/target" cargo-deb \
-  -p carrel --target "$triple" --no-build --no-strip --no-dbgsym \
-  --deb-revision 1 --output "$out"
+dpkg-deb --root-owner-group -Zxz --build "$work/deb" "$out/carrel_$version-1_$arch.deb"

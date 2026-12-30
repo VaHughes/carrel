@@ -1,6 +1,4 @@
 # AUR package: carrel-bin (repacks the static musl release artifact).
-# Build-tested with `makepkg -f` against the v2026.9.23 x86_64 release archive.
-# Re-run against each release artifact after refreshing checksums.
 # Publishing still waits on AUR account registration reopening.
 # Maintainer: Joshua Hughes <hughes238@gmail.com>
 pkgname=carrel-bin
@@ -11,18 +9,16 @@ arch=('x86_64' 'aarch64')
 # Install the upstream release executable byte for byte.
 options=('!strip' '!debug')
 url="https://github.com/VaHughes/carrel"
-license=('(MIT OR Apache-2.0) AND MIT AND BSD-3-Clause AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN')
+license=('(MIT OR Apache-2.0) AND MIT AND Apache-2.0 AND BSD-3-Clause AND Unicode-3.0 AND Unicode-DFS-2016 AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN')
 provides=('carrel')
 conflicts=('carrel')
 source_x86_64=("$url/releases/download/v$pkgver/carrel-x86_64-unknown-linux-musl.tar.xz")
 source_aarch64=("$url/releases/download/v$pkgver/carrel-aarch64-unknown-linux-musl.tar.xz")
-sha256sums_x86_64=('65907551628b608dd035c2df4785b7bc9cda2cfa3f7b1f873d944f06f420e06f')
-sha256sums_aarch64=('8ffa356649b37062409a8e0575d87739a4ade1402b4c2f53b270cd6f83994e47')
+sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
 
 # dist FLATTENS every `include` entry to the archive root: `contrib/carrel.1`
-# arrives as `carrel.1`. The flat paths below were verified against the real
-# v2026.8.17 artifact — the earlier `$dir/contrib/...` paths did not exist
-# and would have failed the build.
+# arrives as `carrel.1`.
 package() {
   local dir="carrel-${CARCH}-unknown-linux-musl"
   install -Dm755 "$dir/carrel" "$pkgdir/usr/bin/carrel"
@@ -31,6 +27,7 @@ package() {
   install -Dm644 "$dir/carrel.bash" "$pkgdir/usr/share/bash-completion/completions/carrel"
   install -Dm644 "$dir/carrel.zsh" "$pkgdir/usr/share/zsh/site-functions/_carrel"
   install -Dm644 "$dir/carrel.fish" "$pkgdir/usr/share/fish/vendor_completions.d/carrel.fish"
+  install -Dm644 "$dir/carrel.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/carrel.png"
   install -Dm644 "$dir/LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 "$dir/LICENSE-APACHE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
   install -Dm644 "$dir/THIRD-PARTY-NOTICES" "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES"

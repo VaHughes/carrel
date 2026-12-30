@@ -46,9 +46,11 @@ permissions:
 #   1. the `gate` job below, and the `needs: gate` on `plan` and on
 #      `build-local-artifacts`;
 #   2. every third-party action pinned to a commit SHA rather than a tag;
-#   3. Ghostmachine routing and the Ubuntu 22.04 x64 release container.
+#   3. Ghostmachine routing, and the containers of the Linux builds.
 #      Keep external fork checks and native macOS/ARM builds on hosted runners.
-#   4. `gh release create` without `--target` (see the step for why).
+#   4. `gh release create` without `--target` (see the step for why);
+#   5. Blood, which dist knows nothing of: the steps that install it, in the
+#      jobs that build. dist runs scripts/build.sh, by dist.toml.
 on:
   pull_request:
   push:
@@ -56,59 +58,23 @@ on:
       - '**[0-9]+.[0-9]+.[0-9]+*'
 
 jobs:
-  # The gates, run against the tagged commit, before anything is built.
+  # The gate, run against the tagged commit, before anything is built.
   #
   # ci.yml triggers on `push: branches: [main]`, and a TAG push matches no
-  # branch — so until this job existed, tagging went straight to `dist`, which
-  # built and published six target archives without a single test having run.
-  # The tag is the one push where that matters most: it is the artifact
-  # strangers download. These are the five gates CONTRIBUTING names, in its
-  # order, and `plan` waits on them.
+  # branch, so without this job a tag would go straight to `dist`, which would
+  # build and publish six archives without a single test having run. `plan` and
+  # `build-local-artifacts` wait on it.
   #
   # On a pull request this repeats what ci.yml already ran. That duplication
   # is deliberate: the alternative is an `if:` here plus skip-tolerant `needs:`
   # on two downstream jobs, and a mistake in that arithmetic silently restores
-  # the ungated release this job exists to prevent. A few duplicated minutes on
-  # PRs buys an unconditional dependency that cannot be read two ways.
-  #
-  # The toolchain is PINNED, for the reason ci.yml gives: clippy runs with
-  # -D warnings, and a moving stable grows new lints. Keep it equal to ci.yml's.
+  # the ungated release this job exists to prevent.
   gate:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted", "linux", "x64", "ghostmachine", "build"]') }}
     # The workflow-wide token is `contents: write`, because `host` creates the
     # release. Nothing here writes anything.
     permissions:
       contents: read
-    steps:
-      # Third-party actions pinned to commit SHAs: tags and branches are
-      # mutable refs, and a compromised action repo can rewrite them. The
-      # comment records the human-readable version each SHA corresponds to.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Toolchain (pinned)
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08
-        with:
-          toolchain: "1.97"
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-
-      - name: Tests
-        run: cargo test --workspace
-
-      - name: Clippy (zero warnings is the bar)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Formatting
-        run: cargo fmt --all --check
-
-      - name: Architectural discipline
-        run: ./scripts/check-discipline.sh
-
-      - name: Packaging recipes match what ships
-        run: ./scripts/check-packaging.sh
+    uses: ./.github/workflows/gate.yml
 
   # Run 'dist plan' (or host) to determine what tasks we need to do
   plan:
@@ -126,10 +92,6 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Toolchain (pinned)
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08
-        with:
-          toolchain: "1.97"
       - name: Install dist
         # we specify bash to get pipefail; it guards against the `curl` command
         # failing. otherwise `sh` won't catch that `curl` returned non-0
@@ -179,33 +141,33 @@ jobs:
       # - N "local" tasks that build each platform's binaries and platform-specific installers
       matrix: ${{ fromJson(needs.plan.outputs.val).ci.github.artifacts_matrix }}
     runs-on: ${{ matrix.runner == 'ubuntu-22.04' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["self-hosted", "linux", "x64", "ghostmachine", "build"]') || matrix.runner }}
-    container: ${{ matrix.runner == 'ubuntu-22.04' && 'ubuntu:22.04@sha256:b8b6ee6aa931ecd9d0d952abc34dc0e5f7c6a30c6bb71b079fe399fde0329c02' || (matrix.container && matrix.container.image || null) }}
+    # The GNU programs are built against glibc 2.28, in AlmaLinux 8: it is the
+    # oldest system still kept up whose Clang is new enough for Blood. The musl
+    # ones are static, and Ubuntu's musl will do. Both images are for x86-64
+    # and ARM alike. The Macs have no container.
+    container: ${{ contains(join(matrix.targets, ','), 'linux-gnu') && 'almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342' || contains(join(matrix.targets, ','), 'linux-musl') && 'ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09' || null }}
+    defaults:
+      run:
+        shell: bash
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/${{ join(matrix.targets, '-') }}-dist-manifest.json
     steps:
-      # Keep the previous GNU ABI baseline while the VM itself runs Ubuntu 24.04.
-      - name: Prepare Ubuntu 22.04 release container
-        if: ${{ matrix.runner == 'ubuntu-22.04' }}
+      - name: Prepare the GNU build's container
+        if: ${{ contains(join(matrix.targets, ','), 'linux-gnu') }}
+        run: dnf install -y clang curl git-core tar xz
+      - name: Prepare the musl build's container
+        if: ${{ contains(join(matrix.targets, ','), 'linux-musl') }}
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl git build-essential pkg-config libssl-dev \
-            musl-tools sudo xz-utils jq
-      - name: enable windows longpaths
-        run: |
-          git config --global core.longpaths true
+            ca-certificates clang curl git musl-dev xz-utils
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Install Rust non-interactively if not already installed
-        if: ${{ matrix.container || matrix.runner == 'ubuntu-22.04' }}
-        run: |
-          if ! command -v cargo > /dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-            echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-          fi
+      - name: Blood (pinned)
+        run: scripts/install-toolchain.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
       # Get the dist-manifest
@@ -215,9 +177,8 @@ jobs:
           pattern: artifacts-*
           path: target/distrib/
           merge-multiple: true
-      - name: Install dependencies
-        run: |
-          ${{ matrix.packages_install }}
+      # dist's own `packages_install` is not run: it asks for musl-gcc, which
+      # nothing here uses, and for sudo, which the containers do not have.
       - name: Build artifacts
         run: |
           # Actually do builds and make zips and whatnot
@@ -258,10 +219,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Toolchain (pinned)
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08
-        with:
-          toolchain: "1.97"
+      # For the archive of Blood packages, which is fetched here (dist-workspace.toml).
+      - name: Blood (pinned)
+        run: scripts/install-toolchain.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - name: Install cached dist
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
@@ -314,10 +274,6 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Toolchain (pinned)
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08
-        with:
-          toolchain: "1.97"
       - name: Install cached dist
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:

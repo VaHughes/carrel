@@ -1,4 +1,4 @@
-/* The window's print. Inks are defined in look.rs, once for daylight and
+/* The window's print. Inks are defined in look.blood, once for daylight and
    once for lamplight. Everything here is under window.carrel, so dialogs and
    tooltips stay the desktop's own.
 

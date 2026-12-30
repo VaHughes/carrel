@@ -1,18 +1,33 @@
 # Fedora COPR spec. Build with `copr-cli buildscm` — NOT `copr-cli build`, which wants an
 # .src.rpm and so needs rpmbuild locally. The exact command is in ../packaging/README.md.
-# rust2rpm-shaped but hand-trimmed: carrel vendors nothing and needs no C toolchain.
+#
+# Nothing here needs a network once the sources are down. Fedora has no Blood, so
+# the pinned release of it is a source, checked against blood/toolchain.sha256;
+# so are the four Blood packages Carrel uses, which blood/package.lock checks.
+%global blood 0.0.25
+# `rpmbuild --with desktop` also makes carrel-gtk.
+%bcond desktop 0
 Name:           carrel
 Version:        2026.12.26
 Release:        1%{?dist}
 Summary:        A quiet place to read your markdown — a terminal markdown reader
-# Carrel's code, plus the hyphenation data carrel-core embeds: THIRD-PARTY-NOTICES.
-License:        (MIT OR Apache-2.0) AND MIT AND BSD-3-Clause AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN
+# Carrel's code, and that ported or embedded in it: THIRD-PARTY-NOTICES.
+License:        (MIT OR Apache-2.0) AND MIT AND Apache-2.0 AND BSD-3-Clause AND Unicode-3.0 AND Unicode-DFS-2016 AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN
 URL:            https://github.com/VaHughes/carrel
 Source0:        %{url}/archive/v%{version}/carrel-%{version}.tar.gz
-BuildRequires:  cargo
-BuildRequires:  rust >= 1.95
-# The live-resize pty test run by the check section is driven by a Python script.
-BuildRequires:  python3
+Source1:        %{url}/releases/download/v%{version}/carrel-blood-packages.tar.xz
+Source2:        https://github.com/anomalyco/blood/releases/download/v%{blood}/blood-%{blood}-linux-x86_64.tar.gz
+Source3:        https://github.com/anomalyco/blood/releases/download/v%{blood}/blood-%{blood}-linux-arm64.tar.gz
+# What Blood runs on.
+ExclusiveArch:  x86_64 aarch64
+BuildRequires:  clang >= 16
+BuildRequires:  xz
+%if %{with desktop}
+BuildRequires:  gtk4-devel >= 4.10
+BuildRequires:  webkitgtk6.0-devel >= 2.44
+%endif
+# Blood strips the program itself and writes no debug information.
+%global debug_package %{nil}
 
 %description
 Carrel is a free and open-source terminal markdown reader: search that
@@ -20,45 +35,62 @@ survives reflow and terminal resize, 17 themes, card view for wide tables,
 mermaid box art, wikilinks, and a home screen that lists the markdown
 around you.
 
+%if %{with desktop}
+%package gtk
+Summary:        A quiet place to read your markdown — a desktop markdown reader
+License:        (MIT OR Apache-2.0) AND MIT AND Apache-2.0 AND BSD-3-Clause AND Unicode-3.0 AND Unicode-DFS-2016 AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN AND OFL-1.1
+
+%description gtk
+Carrel's desktop reader: markdown in a window, with the same search, folder and
+reading places as the terminal one.
+%endif
+
 %prep
 %autosetup -n carrel-%{version} -p1
 
+%global ready %{expand:
+export HOME=%{_builddir}/home XDG_CACHE_HOME=%{_builddir}/cache BLOOD_TOOLCHAIN=local
+export CARREL_PACKAGES=%{SOURCE1}
+%ifarch x86_64
+export PATH=$(scripts/install-toolchain.sh %{_builddir}/blood %{SOURCE2}):$PATH
+%else
+export PATH=$(scripts/install-toolchain.sh %{_builddir}/blood %{SOURCE3}):$PATH
+%endif
+}
+
 %build
-# --locked, because this build has NETWORK ACCESS: COPR needs `--enable-net on`
-# to fetch the dependency tree at all (see the packaging README), and without
-# --locked cargo happily re-resolves against crates.io and ignores the
-# Cargo.lock that ships in the source tarball. That is how a Fedora package
-# ends up built from a dependency set nobody tested — a semver-compatible
-# release of any transitive crate is enough. PKGBUILD-carrel uses --frozen for
-# the same reason; --locked is its half that does not also forbid the fetch.
-cargo build --release --locked -p carrel
+%{ready}
+scripts/build.sh
+%{?with_desktop:scripts/build.sh --desktop}
 
 %install
-install -Dm755 target/release/carrel %{buildroot}%{_bindir}/carrel
-install -Dm644 contrib/carrel.desktop %{buildroot}%{_datadir}/applications/carrel.desktop
-install -Dm644 contrib/carrel.1 %{buildroot}%{_mandir}/man1/carrel.1
-install -Dm644 contrib/completions/carrel.bash %{buildroot}%{_datadir}/bash-completion/completions/carrel
-install -Dm644 contrib/completions/carrel.zsh %{buildroot}%{_datadir}/zsh/site-functions/_carrel
-install -Dm644 contrib/completions/carrel.fish %{buildroot}%{_datadir}/fish/vendor_completions.d/carrel.fish
-# The licences are NOT installed here. `%%license` in %%files below copies them
-# out of the build directory itself, to %%{_defaultlicensedir}/%%{name} — the
-# same /usr/share/licenses/carrel/ these two lines used to write by hand. Both
-# is not belt and braces: it is two writers to one path, and the only reason it
-# never broke is that the paths happened to agree. `%%license` is the one that
-# also marks the files as licence text for `rpm -qL`.
+export DESTDIR=%{buildroot} PREFIX=%{_prefix}
+scripts/install.sh
+%{?with_desktop:scripts/install.sh --desktop}
 
 %check
-cargo test --locked --workspace
+%{ready}
+scripts/test.sh %{?with_desktop:--desktop}
 
 %files
 %{_bindir}/carrel
 %{_datadir}/applications/carrel.desktop
+%{_datadir}/icons/hicolor/256x256/apps/carrel.png
 %{_mandir}/man1/carrel.1*
 %{_datadir}/bash-completion/completions/carrel
 %{_datadir}/zsh/site-functions/_carrel
 %{_datadir}/fish/vendor_completions.d/carrel.fish
-%license LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES
+%license %{_datadir}/licenses/carrel/
 %doc README.md CHANGELOG.md
+
+%if %{with desktop}
+%files gtk
+%{_bindir}/carrel-gtk
+%{_datadir}/applications/org.carrel.Reader.desktop
+%{_datadir}/icons/hicolor/256x256/apps/org.carrel.Reader.png
+%{_mandir}/man1/carrel-gtk.1*
+%license %{_datadir}/licenses/carrel-gtk/
+%endif
 
 %changelog
 * Sat Dec 26 2026 Joshua Hughes <hughes238@gmail.com> - 2026.12.26-1

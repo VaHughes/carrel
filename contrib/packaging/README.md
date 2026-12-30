@@ -1,46 +1,50 @@
 # Packaging templates
 
-**All five recipes are stamped for v2026.12.26**, and `scripts/check-packaging.sh` now
-asserts every one of them against `[workspace.package] version` in `Cargo.toml`.
-`carrel-package.nix` had not been touched since the commit that added it, and six stamp
-commits walked straight past it: the only version check here compared `.SRCINFO` to its own
-PKGBUILD, so a recipe compared to nothing could drift for a fortnight without one ✗.
-
-**The version stamp goes in the release commit, before the tag. Only the checksums are
-stamped after it** — a sha256 of a tarball GitHub does not serve until the tag exists
-cannot be computed any earlier, and nothing else in the recipes has that excuse. Stamping
-the version afterwards left the tagged tree naming the *previous* release, which is what
-the check above now refuses; it is also the tree `release.yml`'s gate runs this script
-against. COPR still builds `--commit main` rather than the tag, because the spec is read
-from the commit while `Source0` is fetched from the tag tarball — the two agree once the
-stamp is in the release commit.
+**The version is `blood/VERSION`**, and `scripts/stamp-version.sh` writes it into every recipe in
+the release commit, before the tag. Only checksums follow the tag: the sum of a tarball GitHub
+does not serve until the tag exists cannot be had any earlier. `scripts/check-packaging.sh`
+holds every recipe to the version, the pinned toolchain, the license expression, and what
+`scripts/install.sh` installs.
 
 **After the tag, `.github/workflows/publish.yml` does the rest with no hand step.** It runs
-when `Release` succeeds: `cargo publish` (core, then carrel) with a check of the rendered
-crate page and an unlocked `cargo install`; the Homebrew formula committed to the tap; the
-nix hashes computed and built with on a hosted runner; the checksum stamp committed to
-`main` (`scripts/stamp-release.sh`); and the COPR build submitted from the tag and waited
-on. Every job is idempotent, so a failure is retried by re-running it, or by running the
-workflow from Actions with the tag.
+when `Release` succeeds: the Homebrew formula committed to the tap; the nix hashes computed and
+built with on a hosted runner; the checksum stamp committed to `main`
+(`scripts/stamp-release.sh`); and the COPR build submitted from the tag and waited on. Every
+job is idempotent, so a failure is retried by re-running it, or by running the workflow from
+Actions with the tag.
 
-`carrel` (AUR) and
-`carrel.spec` (COPR) build from the GitHub **source** tarball, which carries `contrib/` and
-`Cargo.lock`. `carrel-bin` (AUR, prebuilt) is no longer blocked: v2026.8.17 is the first
-release whose archives carry the man page and completions it installs. Note that **dist
-flattens `include` paths to the archive root**: `contrib/carrel.1` arrives as `carrel.1`.
-AUR publishing itself still waits on an AUR account for carrel.
+## Building without a network
 
-**`carrel-package.nix`** is the nixpkgs by-name package. `publish.yml` fills its two
-hashes after each release and builds it with them, so use the stamped copy on `main`.
+COPR, nix and Arch's clean chroots build with no network, and none of them has Blood. So the
+source recipes (`PKGBUILD-carrel`, `carrel.spec`, `carrel-package.nix`) have three sources:
+
+1. the tag's tarball of Carrel;
+2. **Blood itself**, its prebuilt archive for the builder's processor, from Blood's releases.
+   `scripts/install-toolchain.sh DIR ARCHIVE` checks it against `blood/toolchain.sha256`;
+3. **`carrel-blood-packages.tar.xz`**, a release asset of ours, with the packages
+   `blood/package.lock` names. `scripts/fetch-packages.sh` makes it, and `CARREL_PACKAGES=FILE`
+   has `build.sh` and `test.sh` use it. Blood checks each package against the lock.
+
+Building Blood from source is not an option in a recipe: it is written in Blood.
+
+nix wants two things more: `BLOOD_CC` set to its wrapped clang, as Blood prefers a `clang-23` on
+PATH to a `clang`, and there that is the unwrapped one, which finds no C library; and
+`autoPatchelfHook` for the prebuilt `blood`.
+
+The desktop reader is not in the packages that ship. `rpmbuild --with desktop` makes
+`carrel-gtk`, `withDesktop = true` adds it in nix, and `scripts/install.sh --desktop` installs it
+from a build.
+
+AUR publishing still waits on an AUR account for carrel.
 
 ## `release.yml` is hand-edited, and dist must be told so
 
 `dist-workspace.toml` carries **`allow-dirty = ["ci"]`**. Without it `dist host
 --steps=create` exits 255 with "release.yml is out of date" and a diff that would revert
-both edits the 2026-09-01 audit made to that file: the `gate` job, which runs the five
-gates against the *tagged* commit, and every third-party action pinned to a commit SHA
-rather than a mutable tag — in the one workflow holding `contents: write`. This failed the
-first v2026.9.1 tag: the gates passed, then dist refused to plan.
+every edit listed at the top of that file: the `gate` job, which runs the gate against the
+*tagged* commit, every third-party action pinned to a commit SHA rather than a mutable tag,
+the containers, and the steps that install Blood. This failed the first v2026.9.1 tag: the
+gate passed, then dist refused to plan.
 
 **`dist init` is not the fix.** It "resolves" the complaint by unpinning those actions and
 deleting the gate job, which is the opposite of what is wanted.
@@ -89,32 +93,27 @@ uvx --from copr-cli copr-cli whoami        # token lives in ~/.config/copr, chmo
                                            #   /tmp/copr/bin/pip install copr-cli
 uvx --from copr-cli copr-cli buildscm carrel \
   --clone-url https://github.com/VaHughes/carrel \
-  --commit main \
+  --commit v<VERSION> \
   --spec contrib/packaging/carrel.spec \
   --type git --method rpkg \
-  --enable-net on
+  --enable-net off
 ```
 
-Three things the earlier draft of this file got wrong, each found the hard way:
+Three things to know:
 
 1. **`copr-cli build <project> <spec>` does not work** — `build` wants an `.src.rpm`, which
    needs `rpmbuild` locally. **`buildscm` is the one to use**: COPR clones the repo and builds
    the SRPM itself, so no Fedora tooling is needed on the dev machine.
-2. **`--enable-net on` is required.** COPR builds have no network by default and `cargo build`
-   must fetch the dependency tree. (The Fedora-proper answer is vendoring every crate into the
-   source tarball; that is a much larger change and is not done.)
+2. **No network is needed** (`--enable-net off`): the sources above are all there is. COPR
+   fetches them by URL when it makes the SRPM, which is always done with a network.
 3. **Never pass `--repo` to `copr-cli create` meaning "homepage".** `--repo` adds an extra DNF
    *package* repository to every build root — pointing it at the GitHub URL made all four
    chroots fail trying to fetch repo metadata from GitHub before compiling anything. Clear it
    with `copr-cli modify carrel --repo ""`.
 
-Also note **`--commit` must point at a revision whose spec has the right `Version:`.** Building
-`v2026.8.16` produced a `2026.8.12` package, because the spec was stamped on `main` after that
-tag was cut. Building `main` is correct: the spec's `Source0` still points at the *tagged*
-release tarball, so the package is built from a release even though the recipe came from the
-branch.
+**`--commit` must name a revision whose spec has the right `Version:`**, which the tag does.
 
-The flip side (2026-08-17): **the source is tag-frozen**, so a fix pushed to `main` after
+**The source is tag-frozen**, so a fix pushed to `main` after
 tagging never reaches the build. If it must ship, carry it as a `Patch0` file next to the
 spec (rpkg packs local sources from the spec's directory), bump `Release:`, and drop the
 patch at the next release — keeping its hunks to files unchanged since the tag, dry-run
@@ -137,18 +136,15 @@ release from three weeks ago and looks exactly like a failure.
 
 ## `.SRCINFO`
 
-`SRCINFO-carrel` is a mechanical flattening of `PKGBUILD-carrel` — **if you edit the PKGBUILD
-you must edit it too.** It was once hand-written, because `makepkg --printsrcinfo` needs Arch
-and the maintainer's machine was not; it is, so regenerate rather than hand-edit:
+`SRCINFO-carrel` is a mechanical flattening of `PKGBUILD-carrel`. If you edit the PKGBUILD,
+regenerate it (`check-packaging.sh` compares the two):
 
 ```bash
 mkdir -p /tmp/srcinfo && cp contrib/packaging/PKGBUILD-carrel /tmp/srcinfo/PKGBUILD
 (cd /tmp/srcinfo && makepkg --printsrcinfo) > contrib/packaging/SRCINFO-carrel
 ```
 
-It must be named `PKGBUILD` in that directory or makepkg will not read it. Diffing the
-generated file against the committed one is the check worth having — at 2026.9.1 they came
-out byte-identical, which is the result you want and not a reason to skip the step.
+It must be named `PKGBUILD` in that directory or makepkg will not read it.
 
 - **`PKGBUILD-carrel`** — AUR source package. Publish: create the AUR package via
   `ssh aur@aur.archlinux.org`, clone `ssh://aur@aur.archlinux.org/carrel.git`, copy this file
@@ -172,24 +168,17 @@ There is no apt repository, so there are no automatic updates.
 **What it is:** a repack of the static **musl** release archive, the same model as
 `carrel-bin`. The binary inside is the archive's binary, byte for byte, which is why the
 package has no `Depends` at all and one file installs on every supported Debian and Ubuntu.
-The gnu archives would need a `libc6 (>= 2.35)` floor from the Ubuntu 22.04 release
-container and would gain nothing for it.
+The gnu archives would need a `libc6 (>= 2.28)` floor and would gain nothing for it.
 
-- **Recipe:** `[package.metadata.deb]` in `crates/carrel/Cargo.toml`, read by
-  [cargo-deb](https://crates.io/crates/cargo-deb) (pinned in `deb.yml`). Its asset
-  sources are the flat archive names under `target/release/`. `scripts/build-deb.sh
-  ARCHIVE [OUTDIR]` unpacks the archive there, in a private `CARGO_TARGET_DIR`, and runs
-  `cargo deb --no-build`. **A plain `cargo deb` in the repo does not work, on purpose:**
-  the package is never built from a fresh compile.
-- **Paths:** `/usr/bin/carrel`, `/usr/share/man/man1/carrel.1.gz` (`gzip -9n`, done by
-  the script, because cargo-deb skips compressing anything under the target directory),
+- **Recipe:** `scripts/build-deb.sh ARCHIVE [OUTDIR]`, which unpacks the archive, lays the
+  files out and runs `dpkg-deb`. It builds nothing.
+- **Paths:** `/usr/bin/carrel`, `/usr/share/man/man1/carrel.1.gz` (`gzip -9n`),
   `/usr/share/bash-completion/completions/carrel`,
   `/usr/share/zsh/vendor-completions/_carrel` (Debian's zsh path, not `site-functions`),
   `/usr/share/fish/vendor_completions.d/carrel.fish`,
-  `/usr/share/applications/carrel.desktop`, plus the licence texts, `THIRD-PARTY-NOTICES`
-  (the embedded hyphenation data's licences) and a generated DEP-5
+  `/usr/share/applications/carrel.desktop`, the icon, the license texts, `THIRD-PARTY-NOTICES` and a DEP-5
   `copyright` under `/usr/share/doc/carrel/`.
-- **Version:** `<Cargo.toml version>-1`. CalVer sorts correctly under dpkg
+- **Version:** `<blood/VERSION>-1`. CalVer sorts correctly under dpkg
   (`2026.10.8-1` > `2026.9.23-1`, `2027.1.1-1` > `2026.12.31-1`), so there is no epoch.
   Neither Debian nor Ubuntu has a package named `carrel` (checked 2026-10-19), so nothing
   is declared to conflict with. If a distro package ever appears, theirs will likely be
@@ -224,13 +213,12 @@ Check a built package without dpkg (`ar` is enough) or with it:
 ```
 
 
-## Ghostmachine release execution
+## Where releases are built
 
-`release.yml` routes x64 Linux builds to `ghost-ci-public`, with an Ubuntu 22.04
-container preserving the GNU ABI baseline. Its container bootstrap installs the
-compiler, Git, curl, OpenSSL headers and musl tools before the normal dist steps.
-Native ARM and macOS artifacts still use GitHub's hosted runners. Keep all six
-targets, the gate dependency and action SHA pins when regenerating the workflow.
-The plan/global/host jobs also use Ghostmachine for owner events; external-fork
-PRs retain hosted checks. See `docs/DEVELOPMENT.md` for the required fork approval
+`release.yml` runs the x86-64 Linux builds on `ghost-ci-public`, the ARM and Mac ones on GitHub's
+hosted runners. GNU programs are built in AlmaLinux 8 (glibc 2.28), musl ones in Ubuntu 24.04,
+each image pinned by digest. Both Mac programs come from Apple silicon, since Blood has no
+toolchain for an Intel Mac. Keep all six targets, the gate dependency and action SHA pins when
+porting a new dist's workflow. The plan/global/host jobs also use Ghostmachine for owner events;
+external-fork PRs retain hosted checks. See `docs/DEVELOPMENT.md` for the required fork approval
 policy before enabling any public self-hosted runner.

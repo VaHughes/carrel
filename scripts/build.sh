@@ -1,72 +1,45 @@
 #!/usr/bin/env bash
-# Build in this checkout, resetting oversized Cargo output before the next build.
-# Usage: ./scripts/build.sh [cargo build options, e.g. --release or --locked]
+# Builds Carrel.
+#
+#   build.sh [--desktop] [--dev] [--target TRIPLE] [-o FILE]
+#   build.sh --dist        as dist calls it: for $CARGO_DIST_TARGET, to ./carrel
+#
+# Without --desktop, the terminal reader; with it, the GTK one, which wants
+# GTK 4.10 and WebKitGTK 6 and their development files, and a build for this
+# system. Writes target/blood/carrel or carrel-gtk, or FILE.
+#
+# Needs the Blood that blood/workspace.blood pins, on PATH (install-toolchain.sh)
+# or already known to `blood`, and Clang 16 or later. The same source, Blood,
+# Clang and C library give the same program, to the byte.
+#
+#   CARREL_PACKAGES=ARCHIVE   build without a network, from the archive
+#                             fetch-packages.sh writes
+#   BLOOD_CPU=native          build for this processor; the default runs on any
 set -euo pipefail
+start=$PWD
+. "$(dirname "$0")/lib.sh"
 
-# A convenience symlink must still build/clean the script's own checkout,
-# not a different target/ beside the symlink. Plain readlink is portable to
-# macOS too; resolve relative links against each link's physical directory.
-build_script_path=${BASH_SOURCE[0]}
-if [[ "$build_script_path" != /* ]]; then
-  build_script_path="$PWD/$build_script_path"
-fi
-while [[ -L "$build_script_path" ]]; do
-  build_script_dir=$(cd -P "$(dirname "$build_script_path")" && pwd)
-  build_script_path=$(readlink "$build_script_path")
-  if [[ "$build_script_path" != /* ]]; then
-    build_script_path="$build_script_dir/$build_script_path"
-  fi
-done
-cd -P "$(dirname "$build_script_path")/.."
-
-# Keep cleanup confined to this workspace, even with a shared CARGO_TARGET_DIR.
-for arg in "$@"; do
-  case "$arg" in
-    --target-dir|--target-dir=*|--manifest-path|--manifest-path=*|-m|-m?*|--config|--config=*)
-      echo 'build.sh uses this checkout and its target/; use cargo build for path or config overrides.' >&2
-      exit 2
-      ;;
-    -h|--help)
-      echo 'Usage: ./scripts/build.sh [cargo build options]'
-      echo 'Cleans target/ before building when it exceeds CARREL_BUILD_CACHE_MIB (default 4096).'
-      echo 'Uses this checkout and its target/ regardless of CARGO_TARGET_DIR.'
-      exit 0
-      ;;
+entry=program.main name=carrel mode=--release out='' target=()
+while [ $# -gt 0 ]; do
+  case $1 in
+  --desktop) entry=carrel_gtk.main name=carrel-gtk ;;
+  --dev) mode=--dev ;;
+  --target) target=(--target "${2:?--target wants a triple}"); shift ;;
+  --dist) target=(--target "${CARGO_DIST_TARGET:?--dist is for dist, which sets CARGO_DIST_TARGET}"); out=$root/carrel ;;
+  -o) out=${2:?-o wants a file}; shift ;;
+  -h | --help) sed -n '2,/^set -/{/^set -/d;s/^# \{0,1\}//;p;}' "$here/build.sh"; exit 0 ;;
+  *) die "unknown option $1" ;;
   esac
+  shift
 done
+case $out in '') out=$root/target/blood/$name ;; /*) ;; *) out=$start/$out ;; esac
+[ "$name" = carrel ] || [ ${#target[@]} -eq 0 ] || die "the desktop reader is built for this system only"
 
-limit_mib=${CARREL_BUILD_CACHE_MIB:-4096}
-if [[ ! "$limit_mib" =~ ^[1-9][0-9]{0,6}$ ]]; then
-  echo 'CARREL_BUILD_CACHE_MIB must be a positive integer (at most 7 digits).' >&2
-  exit 2
-fi
+ready_blood
 
-# A symlink could point to another checkout's cache; never clean through it.
-if [[ -L target ]]; then
-  echo 'build.sh requires a local target/ directory; use cargo build for a symlinked target.' >&2
-  exit 2
-fi
-
-# Cargo can keep intermediate artifacts in a separate build directory. A
-# full clean removes that too, so pin it as well as the final target directory.
-# --config is rejected above because it could override this environment value.
-export CARGO_BUILD_BUILD_DIR="$PWD/target"
-
-if [[ -d target ]]; then
-  used_kib=$(du -sk target | awk '{print $1}')
-  if (( used_kib > limit_mib * 1024 )); then
-    printf 'Build cache is %s MiB (limit %s MiB); checking before cleanup.\n' \
-      "$((used_kib / 1024))" "$limit_mib"
-    # Cargo validates this marker before an explicit-target cleanup. Older
-    # output may lack it; do not invent one or bypass Cargo's deletion guard.
-    signature='Signature: 8a477f597d28d172789f06886806bc55'
-    if [[ ! -f target/CACHEDIR.TAG || -L target/CACHEDIR.TAG ]] \
-      || [[ $(head -c 43 target/CACHEDIR.TAG 2>/dev/null) != "$signature" ]]; then
-      echo 'Skipping automatic cleanup: target/ has no valid Cargo cache marker.' >&2
-    else
-      cargo clean --target-dir "$PWD/target"
-    fi
-  fi
-fi
-
-exec cargo build --target-dir "$PWD/target" "$@"
+cd blood
+for f in carrel/src/pages.blood carrel_gtk/src/data.blood; do
+  grep -F "VERSION: str = \"$version\"" "$f" >/dev/null || die "blood/$f is not at $version: run stamp-version.sh"
+done
+mkdir -p "$(dirname "$out")"
+blood build "$entry" "$mode" --frozen ${target[@]+"${target[@]}"} -o "$out"
