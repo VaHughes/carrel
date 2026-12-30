@@ -354,7 +354,7 @@ priv fn open_stdin(options: Options) -> u8 needs { Needs } {
             let from = std.os.Libc.fcntl(0, if std.os.linux() { DUP_LINUX } else { DUP_MACOS }, 3) catch {
                 std.os.Errno { code } => { return refuse(carrel_state.os_fault(code).text) },
             }
-            term.hold_size_signals()
+            term.hold_signals()
             match try carrel.stream.spawn(std.os.from_raw(from)) {
                 .Ok(piped) => show(options, .Pipe, carrel.pipe.Pipe.new(move piped)),
                 .Err(e) => refuse(e.text),

@@ -147,7 +147,9 @@ Blood is pre-alpha. This port is written against 0.0.25.
   a trap, a crash or a signal. The library asks `needs { std.os.ExitCleanup }`,
   and the **program's own package must say `ffi: Ffi {}`**.
 - `ExitCleanup` handles SIGQUIT by dying of it, which leaves a core file, so
-  `term` takes that signal through `std.sys.Signals`.
+  `term` takes that signal through `std.sys.Signals`. The watcher holds the
+  signal back in the thread that opens it, and a thread started earlier still
+  dies of it: `term.hold_signals` comes before the first (not on macOS yet).
 - `priv fn T.f` cannot be called from another file of the namespace, though a
   free `priv fn` can.
 - Returning a `const` byte array from the arms of a `match` is refused as

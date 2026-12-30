@@ -95,6 +95,8 @@ def ways_out():
                 took = gone(t)
                 while t.read_some(0.02): pass
                 check(f"{name} {screen} {way}: ends with {code} in {took * 1000:.0f} ms", t.exit == code, t.exit)
+                # Dying of it leaves a core file.
+                if way == "SIGQUIT": check(f"{name} {screen} {way}: exits by itself", not t.killed)
                 check(f"{name} {screen} {way}: terminal as it was", not t.left_on(), t.left_on())
                 t.end()
                 for fd in feed or (): os.close(fd)

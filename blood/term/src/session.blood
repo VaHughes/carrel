@@ -68,12 +68,13 @@ priv fn just_winch() -> std.sys.SigSet {
     std.sys.SigSet { words: words }
 }
 
-/// Hold back SIGWINCH, for a session to read. A thread that does not hold it
-/// back would take it and drop it, so this comes before the first is started;
-/// they do as the thread that starts them.
-pub fn hold_size_signals() needs { std.sys.ProcSys } {
+/// Hold back SIGWINCH and SIGQUIT, for a session to read. A thread that does not
+/// would take them, and drop the one or die of the other, so this comes before
+/// the first is started; they do as the thread that starts them.
+pub fn hold_signals() needs { std.sys.ProcSys } {
     if !std.os.linux() { return }
     let set = just_winch()
+    set.words[0] |= 1u64 << (std.os.SIGQUIT - 1).to_u64()
     let old = std.sys.SigSet { words: [0u64; 16] }
     // SIG_BLOCK.
     let _ = std.sys.ProcSys.sigmask(0, mut set, mut old)
@@ -81,7 +82,7 @@ pub fn hold_size_signals() needs { std.sys.ProcSys } {
 
 /// A descriptor that tells of them.
 priv fn size_signals() -> i32 needs { std.os.EpollSys, std.sys.ProcSys } {
-    hold_size_signals()
+    hold_signals()
     (try std.os.EpollSys.signalfd(-1, just_winch(), std.os.SFD_NONBLOCK_CLOEXEC)).ok() ?? -1
 }
 

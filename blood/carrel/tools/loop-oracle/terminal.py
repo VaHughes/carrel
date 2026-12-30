@@ -78,7 +78,7 @@ def as_a_job(terminal):
 
 class Terminal:
     def __init__(self, program, args, root, cols, rows, stdin=None, job=False, more={}, pixels=(0, 0)):
-        self.cols, self.rows, self.raw, self.held, self.exit = cols, rows, b"", b"", None
+        self.cols, self.rows, self.raw, self.held, self.exit, self.killed = cols, rows, b"", b"", None, 0
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, *pixels))
         self.before = termios.tcgetattr(self.slave)
@@ -154,6 +154,7 @@ class Terminal:
                 code = os.waitstatus_to_exitcode(status)
                 # Blood dies of a signal where the Rust exits as a shell would say it.
                 self.exit = 128 - code if code < 0 else code
+                self.killed = max(0, -code)
         return self.exit
 
     def end(self):
