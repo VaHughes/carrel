@@ -1,7 +1,7 @@
 # %f, not %F: carrel's SECOND argument is a search PATTERN, not a second
 # document — `carrel a.md b.md` searches a.md for the string "b.md" and exits
 # without ever opening a reader. Handed a multi-file selection, %F made that
-# the behaviour of double-clicking two documents in a file manager: a window
+# the behavior of double-clicking two documents in a file manager: a window
 # that flashed and vanished. %f asks the launcher for one file per invocation,
 # which is what a reader that opens one document at a time can honestly accept.
 #

@@ -1,5 +1,5 @@
 diff --git a/AGENTS.md b/AGENTS.md
-index c9faf04..6561da9 100644
+index c9faf04..7fa2130 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
 @@ -1,20 +1,24 @@
@@ -20,7 +20,7 @@ index c9faf04..6561da9 100644
 +`carrel_gtk` and `gtk` (the GTK4 + WebKitGTK desktop reader, not yet packaged). Search
 +survives reflow by construction because every position is a byte offset into one flattened
 +display text. Published to GitHub releases, Homebrew and Fedora COPR under CalVer. Until
-+2026.12.26 it was written in Rust; that tree is in the tag `v2026.12.26`.
++2026.12.26 it was written in Rust; that tree is in the tag `rust-final`.
 +
 +Blood is pre-alpha and newer than most training data: read `blood guide` before writing it.
  

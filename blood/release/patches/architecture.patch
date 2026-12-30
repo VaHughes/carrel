@@ -1,5 +1,5 @@
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 63f947c..f12c887 100644
+index 63f947c..dea682b 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
 @@ -1,30 +1,34 @@
@@ -30,7 +30,7 @@ index 63f947c..f12c887 100644
 -exactly — the shape research.md Q29/Q33 (private notes) found holding up wherever two
 -frontends ship.
 +They are one workspace with one version (`blood/VERSION`) and are built and released together.
-+Until 2026.12.26 Carrel was written in Rust; the tag `v2026.12.26` has that tree. Sizes and
++Until 2026.12.26 Carrel was written in Rust; the tag `rust-final` has that tree. Sizes and
 +times in this file were measured on it unless they say otherwise. `blood/PORTING.md` says
 +where the two differ on purpose and what is peculiar to Blood.
  
