@@ -74,8 +74,9 @@ strings taken out, which in Blood is enough: there are no imports, so whatever i
 written in full. Rule 6 follows every name on to the files behind it, so a listed file that
 reaches `term` through three others is caught too. The compiler does the rest: `core` has
 `caps: []`, so it cannot read a file or a clock, and an effect anywhere shows as `needs` in
-the signature of everything above it. No package may be built with `generate`, `program_tests` or the
-tasks in `scripts/`. `blood run -- break-checks` breaks each rule in a copy and sees it reported. Color (rule 3's RGBA half) is a convention, not a check.
+the signature of everything above it. No package may be built with `generate`,
+`program_tests` or the tasks in `scripts/`. `blood run -- break-checks` breaks each rule in a
+copy and sees it reported. Color (rule 3's RGBA half) is a convention, not a check.
 
 ## Decisions already made — do not relitigate
 
