@@ -1,0 +1,15 @@
+# %U, not %f: unlike the terminal reader this one opens every file it is given,
+# each in a window of its own. The name of this file is the program's
+# application id, which is how a desktop finds the icon for its windows.
+[Desktop Entry]
+Type=Application
+Name=Carrel Desktop Reader
+GenericName=Markdown Reader
+Comment=A quiet place to read your markdown
+Exec=carrel-gtk %U
+Icon=org.carrel.Reader
+Terminal=false
+StartupNotify=true
+Categories=Office;Viewer;
+MimeType=text/markdown;text/x-markdown;
+Keywords=markdown;reader;viewer;md;

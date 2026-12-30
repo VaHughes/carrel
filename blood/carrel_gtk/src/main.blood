@@ -18,6 +18,7 @@ enum Command {
     /// These files and folders, by name or address; the home page when none.
     Show(Vec<Vec<u8>>),
     Help,
+    Version,
     Unknown(str),
 }
 /// Whatever begins with a dash is an option, up to a bare `--`.
@@ -32,12 +33,13 @@ fn command(args: [Vec<u8>]) -> Command {
         match std.text.from_utf8_lossy(a) {
             "--" => { plain = true }
             "-h" | "--help" => { return .Help }
+            "-V" | "--version" => { return .Version }
             _ => { return .Unknown(shown(a)) }
         }
     }
     .Show(files)
 }
-priv const USAGE: str = "Usage:\n  carrel-gtk [OPTION…] [FILE_OR_FOLDER…]\n\nEach opens in a window of its own; without one there is the home page.\n\nOptions:\n  -h, --help   Show this help\n"
+priv const USAGE: str = "Usage:\n  carrel-gtk [OPTION…] [FILE_OR_FOLDER…]\n\nEach opens in a window of its own; without one there is the home page.\n\nOptions:\n  -h, --help      Show this help\n  -V, --version   Show the version\n"
 
 priv fn run() -> u8 needs { Desktop, std.sys.Env } {
     let given: Vec<Vec<u8>> = []
@@ -45,6 +47,10 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
     let args: Vec<Vec<u8>> = match command(given) {
         .Help => {
             std.sys.Stdio.write_out(std.bytes.of_str(USAGE)) ?? ()
+            return 0
+        }
+        .Version => {
+            std.sys.Stdio.write_out(std.bytes.of_str("carrel-gtk $VERSION\n")) ?? ()
             return 0
         }
         .Unknown(what) => {

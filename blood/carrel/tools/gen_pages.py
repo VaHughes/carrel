@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
-"""Writes src/pages.blood from the Rust: the help text, the built-in document
-and the version.
+"""Writes src/pages.blood: the help text and the built-in document, from text/,
+and the version, from blood/VERSION.
 
     python3 -I blood/carrel/tools/gen_pages.py [--check]
 """
-import re
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
-REPO = HERE.parent.parent
 OUT = HERE / "src/pages.blood"
 
-usage = (REPO / "crates/carrel/src/main.rs").read_text()
-usage = usage.split('const USAGE: &str = "\\\n', 1)[1].split('";\n', 1)[0].replace('\\"', '"')
-assert "\\" not in usage
-welcome = (REPO / "crates/carrel/src/welcome.md").read_text()
-version = re.search(r'^version = "(.*)"', (REPO / "Cargo.toml").read_text(), re.M)[1]
+usage = (HERE / "text/usage.txt").read_text()
+welcome = (HERE / "text/welcome.md").read_text()
+version = (HERE.parent / "VERSION").read_text().strip()
 
 
 def block(text):
