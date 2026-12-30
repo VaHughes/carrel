@@ -16,6 +16,7 @@ DRAFT = (ROOT / "blood/release").is_dir()
 R = "blood/release/" if DRAFT else ""
 P = R + "contrib/packaging/"
 CONTRIB = "contrib/"
+KEYMAP = "blood/carrel/src/keymap.blood"
 
 
 def add(text):
@@ -71,6 +72,15 @@ PACKAGING = [
     ("the nix version", P + "carrel-package.nix", sub(r'^  version = .*', '  version = "2020.1.1";'), "carrel-package.nix is"),
     ("a flag fish does not know", CONTRIB + "completions/carrel.fish", sub(r"-l tasks", "-l taks"), "carrel.fish lacks: --tasks"),
     ("a new flag", "blood/carrel/text/usage.txt", add("  --brand-new"), "carrel.1 lacks: --brand-new"),
+    ("a key the man page lacks", CONTRIB + "carrel.1", sub(r"^\.B X$", ".B Y"), "reader's keys and gestures: nothing on “X”"),
+    ("a gesture the man page lacks", CONTRIB + "carrel.1", sub(r"^Under every code block.*", "Copy."), "nothing on “click copy”"),
+    ("a new key", KEYMAP, sub(r'row\("L",', 'row("L Ctrl-X",'), "nothing on “Ctrl-X”"),
+    ("a new gesture", KEYMAP, sub(r'note\("hover",', 'note("triple squeeze",'), "“triple”, “squeeze”"),
+    ("a help sheet in another shape", KEYMAP, sub(r'^    row\("L",', '    line("L",'), "69 rows read"),
+    ("a key troff shows as nothing", CONTRIB + "carrel.1", sub(r"^\.B \\\(dq", '.B "'), "lines that troff shows wrongly"),
+    ("a setting the man page lacks", CONTRIB + "carrel.1", sub(r"^\.TP\n\.B titles\n", ".PP\n"), "settings in FILES: nothing on titles"),
+    ("a setting the README lacks", "README.md", sub(r"^\| `titles` \|", "| `titel` |"), "README's table: nothing on titles"),
+    ("an option SYNOPSIS lacks", CONTRIB + "carrel.1", sub(r"\\-\\-no\\-mouse", "x"), "options in SYNOPSIS: nothing on --no-mouse"),
     ("a recipe's toolchain", P + "PKGBUILD-carrel", sub(r"^_blood=.*", "_blood=0.0.24"), "PKGBUILD-carrel is '0.0.24'"),
     ("a toolchain's sum", P + "PKGBUILD-carrel", sub(r"^sha256sums_x86_64=\('.", "sha256sums_x86_64=('f"), "x86_64 sum is"),
     ("nix's toolchain sum", P + "carrel-package.nix", sub(r'sha256 = ".', 'sha256 = "f'), "linux-x86_64 sum is"),

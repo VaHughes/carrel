@@ -281,16 +281,6 @@ Blood is pre-alpha. This port is written against 0.0.25.
   where whole paths are searched must type one that no such name holds, as `é`.
 - `Show` prints `Pane.Notes` where Rust's `Debug` prints `Notes`.
 - `std.text.fmt_f64_fixed_ties_even(x, n)` prints as Rust's `{:.n}`.
-- A pattern has no `mut`. To change one field of what an `Option` holds, take it
-  out and put back `.Some(T { field: v, ..move m })`.
-- An element of a loop cannot be lent in two parts, `f.app.on_resize(mut f.words)`:
-  `aliased_call_arguments`. Give it a method.
-- A `[..]` literal has `for` and no `.contains`, `.iter` or `.extend`.
-- `u16` has no `saturating_sub`: `carrel.layout.less16` and `plus16`.
-- A comprehension has one `for`.
-- `if`-chains that end in `.None` need `let x: Option<T> = ..`.
-- `std.text.trim` gives a view of its argument where a view is wanted, so what it
-  got must have a name: `let l = s.replace(..)`, then `trim(l)`.
 - `blood build` makes a program for a recent processor (AVX2 on x86-64), which
   stops with "illegal instruction" on an older one. Set `BLOOD_CPU=generic`.
 - `blood test NAME` runs whatever *depends on* NAME, not NAME alone, and refuses
@@ -314,6 +304,16 @@ Blood is pre-alpha. This port is written against 0.0.25.
   "none" does not silence one. Run the window test on the oldest GTK too: a second
   drop on the window aborted there, and not with 4.22.
 - Tests that expand `~` see the home of whoever runs them. Hand the folder in.
+- A pattern has no `mut`. To change one field of what an `Option` holds, take it
+  out and put back `.Some(T { field: v, ..move m })`.
+- An element of a loop cannot be lent in two parts, `f.app.on_resize(mut f.words)`:
+  `aliased_call_arguments`. Give it a method.
+- A `[..]` literal has `for` and no `.contains`, `.iter` or `.extend`.
+- `u16` has no `saturating_sub`: `carrel.layout.less16` and `plus16`.
+- A comprehension has one `for`.
+- `if`-chains that end in `.None` need `let x: Option<T> = ..`.
+- `std.text.trim` gives a view of its argument where a view is wanted, so what it
+  got must have a name: `let l = s.replace(..)`, then `trim(l)`.
 
 ## Shared state (`state/`)
 
@@ -653,9 +653,8 @@ after each, for what a click means depends on what the one before it did.
   by `News.Failed`.
 - `tools/loop-oracle/sessions.py WORK SEED COUNT` plays random sessions to both
   programs and compares screens, links, what was copied, the files they wrote and
-  how they ended. `leaving.py WORK` checks every way out, what is sent for
-  pictures by terminal, times quitting under
-  load, and measures what both cost. Both shut the programs in a root of their
+  how they ended. `leaving.py WORK` checks every way out and what is sent for
+  pictures by terminal, times quitting under load, and measures what both cost. Both shut the programs in a root of their
   own: a random `/` in the folder picker walks the whole disk.
 - On a page, idle and scrolling cost the same processor time as the Rust, with
   half to two thirds of its wake-ups. Idle on a list of 4,000 files it is 6 ms a
@@ -947,8 +946,8 @@ changes**, and copy again what it names.
 
 1. The terminal reader is whole. `against.sh` compiles the Rust's `pty.rs` and
    `command_line.rs` from `crates/carrel/tests`, so decide where those live once
-   the Rust is gone. Among them are the guards that hold the man page to the help
-   sheet and the settings: `check-packaging.sh` compares flags only.
+   the Rust is gone. The guards among them that hold the man page to the help
+   sheets, gestures included, and to the settings are `release/scripts/man-page.py`.
 2. `release/scripts/check-copies.sh`, `test.sh --desktop`, `check-discipline.sh`,
    `check-packaging.sh`, `break-checks.py`, and the oracles a last time.
 3. Tag the last commit with the Rust `rust-final` and push the tag. `main` is

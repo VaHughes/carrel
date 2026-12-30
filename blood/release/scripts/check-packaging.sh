@@ -152,6 +152,20 @@ for f in contrib/carrel.1 contrib/completions/carrel.bash contrib/completions/ca
   if [ -z "$missing" ]; then ok "$f"; else note "$f lacks:$missing"; fi
 done
 
+# --- what the man page has to say -------------------------------------------
+echo
+echo "the man page and the README, against what the program does"
+mkdir -p "$tmp/pages/contrib"
+cp contrib/carrel.1 "$tmp/pages/contrib/"
+cp README.md "$tmp/pages/"
+# Until the switch what will be published is the page with its patch.
+if [ -d blood/release ]; then
+  for p in man readme; do (cd "$tmp/pages" && git apply "$here/../patches/$p.patch") || note "$p.patch does not apply"; done
+fi
+python3 -I "$here/man-page.py" "$tmp/pages/contrib/carrel.1" "$tmp/pages/README.md" >"$tmp/said" 2>&1 || echo "man-page.py failed" >>"$tmp/said"
+[ -s "$tmp/said" ] || note "man-page.py said nothing"
+while IFS= read -r line; do case $line in 'ok '*) ok "${line#ok }" ;; *) note "$line" ;; esac; done <"$tmp/said"
+
 # --- one toolchain ----------------------------------------------------------
 echo
 echo "Blood $toolchain, which blood/workspace.blood pins"

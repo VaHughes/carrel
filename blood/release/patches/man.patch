@@ -1,5 +1,5 @@
 diff --git a/contrib/carrel.1 b/contrib/carrel.1
-index 3e1d267..790a541 100644
+index 3e1d267..b1a26a3 100644
 --- a/contrib/carrel.1
 +++ b/contrib/carrel.1
 @@ -1,5 +1,4 @@
@@ -9,7 +9,19 @@ index 3e1d267..790a541 100644
  .TH CARREL 1 "2026-12-26" "carrel 2026.12.26" "User Commands"
  .SH NAME
  carrel \- a quiet place to read your markdown
-@@ -1053,12 +1052,16 @@ shows that one file until carrel exits. Nothing is written down,
+@@ -333,6 +332,11 @@ the highlighted row \(em booleans flip, the text width steps \(em and
+ steps it back. Every row is clickable. The margin outline has no key of its
+ own and this pane is its only way in from inside carrel.
+ .TP
++.BR + ", " \-
++Text width: wider, narrower. It is the setting
++.B max_width
++and is kept.
++.TP
+ .BR h ", " F1
+ Help.
+ .TP
+@@ -1053,12 +1057,16 @@ shows that one file until carrel exits. Nothing is written down,
  so the next launch asks again; a symlink is followed to the file it names,
  and that file is the only one shown.
  .SH SEE ALSO
