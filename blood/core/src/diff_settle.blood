@@ -64,12 +64,12 @@ priv fn seen_in(text: str) -> Vec<Seen> {
 }
 priv fn opening(tag: cmark.Tag) -> Mark {
     match tag {
-        .Link(l) => match l.link_type {
+        .Link(l) => match l.view().link_type {
             .WikiLink { .. } => .WikiLink,
             .Autolink | .Email => .AutoLink,
             .Inline | .Reference | .Collapsed | .Shortcut => .Link,
         },
-        .Image(l) => if l.link_type is .WikiLink { .. } { .Embed } else { .Image },
+        .Image(l) => if l.view().link_type is .WikiLink { .. } { .Embed } else { .Image },
         .CodeBlock(_) => .CodeBlock,
         .Paragraph | .Heading(_) | .BlockQuote(_) | .HtmlBlock | .List(_) | .Item | .FootnoteDefinition(_) => .Open,
         .DefinitionList | .DefinitionListTitle | .DefinitionListDefinition => .Open,

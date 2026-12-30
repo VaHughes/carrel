@@ -87,3 +87,34 @@ priv fn held(mut ptr: carrel.pointer.Pointer, app: carrel.app.App) -> Option<(u1
     if !ptr.selecting || app.sel_anchor is .None || app.pane() is .Some(_) || app.peek is .Some(_) { ptr.edge = .None }
     ptr.edge
 }
+
+/// How long nothing large may have been done before memory is given back.
+pub const TIDY_AFTER_NS: u64 = 500 * carrel.pointer.MS
+
+/// When to hand the memory of finished work back to the system.
+///
+/// A parse needs several times what the document is kept in, and the allocator
+/// keeps what is freed for the next one, which for most documents never comes.
+/// Handing it back takes a millisecond or less, but the next parse then has to
+/// ask for all of it again: so once, when it has been quiet for a while, and
+/// never between two parses of a pipe that grows.
+@derive(Copy)
+pub struct Tidy {
+    /// `App.parses` when last asked.
+    priv parses: u64 = 0,
+    priv at: Option<u64> = .None,
+}
+
+pub fn Tidy.new() -> Tidy { Tidy {} }
+
+/// Whether it is time. `busy` is that something large is being worked on.
+pub fn Tidy.is_due(mut t: Tidy, parses: u64, busy: bool, now: u64) -> bool {
+    if busy || parses != t.parses {
+        t.parses = parses
+        t.at = .Some(now + TIDY_AFTER_NS)
+        return false
+    }
+    let due = match t.at { .Some(at) => now >= at, .None => false }
+    if due { t.at = .None }
+    due
+}

@@ -672,7 +672,30 @@ after each, for what a click means depends on what the one before it did.
   own: a random `/` in the folder picker walks the whole disk.
 - On a page, idle and scrolling cost the same processor time as the Rust, with
   half to two thirds of its wake-ups. Idle on a list of 4,000 files it is 6 ms a
-  second to 4. A page of 1 MB takes 27 MB of memory to the Rust's 8.
+  second to 4.
+- A 1 MB page needs little more memory than in the Rust (MB, `leaving.py WORK 5`;
+  a page of a few lines takes 6.3 here and 5.2 there):
+
+  | 1 MB of | opened, Rust | Blood | after a reload, Rust | Blood |
+  |---|---|---|---|---|
+  | prose | 11.2 | 12.7 | 24.2 | 13.5 |
+  | tables | 12.7 | 13.9 | 30.0 | 14.4 |
+  | code | 17.6 | 9.5 | 19.6 | 9.9 |
+  | Chinese or Japanese | 8.8 | 10.1 | 14.3 | 10.8 |
+  | lists | 17.6 | 18.3 | 38.0 | 19.7 |
+
+  It was 10 to 49 before a reload. Most of that was the allocator's: a parse
+  takes several times what the document is kept in, and glibc keeps what is
+  freed. So `clocks.Tidy` calls `std.mem.trim_heap` once it has been quiet for
+  half a second (at most 1.5 ms). The rest was room that lists had grown by, which
+  `document.fitted` gives up at the end of a parse, and links held in every
+  event, now in a box (events of 48 bytes, not 104).
+- Quitting while an endless pipe streams in waits for the parse that runs: 0.26 s
+  in the middle and 0.8 at most (the Rust 0.23 and 0.7). It was left so. A key
+  is read by the loop, the parse is one call into `core`, which has no effects
+  and so cannot be told to stop, and nearly all of the wait is that call. Only a
+  parse on a thread would bound it: `reload_from` in two halves, with every key
+  between them acting on a document about to be replaced.
 
 ## Pictures in the terminal (`images/`)
 
@@ -829,6 +852,12 @@ counts the pixels that differ: run it after a change to anything seen.
 - A build with `--asan` runs under `window.py` with
   `ASAN_OPTIONS=detect_leaks=0`. With leaks on, what is told is what fontconfig,
   Pango, Mesa and JavaScriptCore keep for the life of the program.
+- With a 1 MB document the reader itself takes 107 to 140 MB, the Rust 109 to 142;
+  tables and lists take 8 to 12 more than there, a page of a few lines the
+  same. That is the allocator's: a document is made on a worker, and
+  `trim_heap` leaves the free end of a worker's arena alone. With
+  `MALLOC_ARENA_MAX=1` it is 6 to 9 less than the Rust. Setting that from here
+  would change every allocation of GTK's too, so it is not done.
 - Text that goes away can leave a row of specks under GTK 4.24: what it redraws
   is a pixel short. It is gone with the next redraw.
 

@@ -41,6 +41,7 @@ priv linear struct Stage {
     keys: carrel.keys.Keys,
     ptr: carrel.pointer.Pointer,
     clocks: carrel.clocks.Clocks,
+    tidy: carrel.clocks.Tidy,
     resize: carrel.resize.Resize,
     reloader: carrel.nearby.Reloader,
     /// The file list was in front at the last turn.
@@ -135,6 +136,7 @@ pub fn run(what: carrel.start.Opening, options: Options, move pipe: carrel.pipe.
         keys: carrel.keys.Keys.new(),
         ptr: carrel.pointer.Pointer.new(),
         clocks: carrel.clocks.Clocks.new(),
+        tidy: carrel.clocks.Tidy.new(),
         resize: carrel.resize.Resize.new(),
         reloader: carrel.nearby.Reloader.new(now),
         was_home: app.is_home(),
@@ -320,6 +322,7 @@ priv fn Stage.go_home(mut s: Stage, mut app: carrel.app.App, dir: [u8]) needs { 
     app.search_history = move searches
     // Another `App` counts its parses from one again.
     s.tokens_of = .None
+    s.tidy = carrel.clocks.Tidy.new()
     s.gallery.turn(mut s.pictures, mut app, mut s.words)
     s.diagrams.turn(mut app, mut s.words)
     s.reloader = carrel.nearby.Reloader.new(std.sys.Clock.now())
@@ -346,6 +349,9 @@ priv fn Stage.tick(mut s: Stage, mut app: carrel.app.App) -> Next needs { Needs 
     if s.clocks.auto_tick(app, now) is .Some(a) && s.act(mut app, a) { return .Leave(0) }
     if s.clocks.edge_tick(mut s.ptr, app, now) is .Some(a) && s.act(mut app, a) { return .Leave(0) }
     if s.resize.settle(mut app, mut s.words, now) { s.forget_geometry() }
+    // Not the walk of the folder: it comes again and again, and needs little.
+    let large = s.grep.is_busy() || s.tags.is_busy() || s.backlinks.is_busy() || s.pictures.is_busy() || s.diagrams.is_busy()
+    if s.tidy.is_due(app.parses, large, now) { let _ = std.mem.trim_heap() }
     .Go
 }
 
