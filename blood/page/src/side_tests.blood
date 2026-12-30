@@ -1,5 +1,5 @@
 /// What the page's side works out by itself. The rest wants a page:
-/// carrel_gtk/tools/window.py.
+/// program_tests/src/window_tests.blood.
 namespace carrel_page
 
 test "the page's number is read from the address the program gave it" {

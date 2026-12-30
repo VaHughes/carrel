@@ -31,6 +31,7 @@ instruction" on an older machine.
 blood run -- test                      # blood check, test and lint: the gate
 blood run -- test --program            # only the tests that drive the built program
 blood run -- test --desktop            # with the desktop reader; wants GTK 4 and WebKitGTK 6
+blood run -- test --window             # only the tests that drive the built desktop reader
 blood run -- check-discipline          # the architectural guard
 blood run -- check-packaging [FILE]    # recipes, versions, notices and pins against each
                                        # other; FILE is a release archive or a .deb
@@ -52,14 +53,10 @@ a second or two. The one shell script is `scripts/install-toolchain.sh`, which f
 
 `.github/workflows/gate.yml` runs `test` and the two checks. `ci.yml` calls it on
 `main` and on pull requests, and `release.yml` on the tagged commit before building anything.
-`ci.yml` also runs `test --desktop` and drives the desktop reader's window:
-
-```bash
-mkdir /tmp/window && python3 blood/carrel_gtk/tools/window.py target/blood/carrel-gtk /tmp/window
-```
-
-It starts a display and a session bus of its own (Xvfb, dbus, python-xlib), so nothing of the
-desktop you sit at is touched.
+`ci.yml` also runs `test --desktop` and `test --window`. Each window test starts a display
+and a session bus of its own (Xvfb and dbus-daemon, and setpriv to end them with the test),
+so nothing of the desktop you sit at is touched. With `CARREL_SHOTS=/whole/folder` they leave
+pictures there, one of every failure among them.
 
 While working on one package, `blood test NAME` from `blood/` is quicker, but it runs whatever
 *depends on* NAME too, the desktop reader included. `blood lint` exits 1 on a warning and 0 on
@@ -126,8 +123,15 @@ real programs, on a pseudo-terminal and in a window.
   pseudo-terminal of the test's own size, with its own `HOME` and folder, by keys, clicks,
   signals and pipes. `blood run -- test` builds it first. For one test:
   `CARREL_PROGRAM=/whole/path blood test --tag program -k 'words of its name'`. Without
-  that variable each of them fails, so a bare `blood test` wants `--skip-tag program`. How the
-  harness works is in `blood/PORTING.md`, under "The finished program, from outside".
+  that variable each of them fails, so a bare `blood test` wants `--skip-tag program`, and
+  `--skip-tag window --skip-tag built` too. How the harness works is in `blood/PORTING.md`,
+  under "The finished program, from outside".
+- **The desktop reader is tested from outside** in the same package, tag `window`: keys, clicks
+  and drops in, and window titles, the clipboard, files, pixels and its debug log out. One test:
+  `CARREL_GTK_PROGRAM=/whole/path blood test --tag window -k 'words of its name'`.
+- **After a change to `term/` or `gtk/`** run `blood test --tag built` in `blood/`. It builds two
+  small programs and tries what a reader cannot be made to do: a trap, a signal while it is
+  busy, a hostile page, 150 windows made and thrown away. No task and no CI job runs it.
 - **To try a build by hand without a terminal**, set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and
   `XDG_CACHE_HOME` to a scratch folder and run
   `( sleep 1; printf 'q' ) | script -qec "stty rows 20 cols 76; ./target/blood/carrel README.md" /dev/null`.
@@ -235,7 +239,7 @@ real programs, on a pseudo-terminal and in a window.
 2. `blood run -- stamp-version VERSION` writes the version wherever it stands: `blood/VERSION`,
    the programs, both man pages, `dist.toml` and the recipes. Add the `%changelog` entry in
    `carrel.spec` by hand.
-3. Run the commands in **Commands** above and the window test. Confirm the `ci` run on
+3. Run the commands in **Commands** above. Confirm the `ci` run on
    `main`'s head is green before tagging: the release gate does not run the desktop job.
 4. Commit, and tag that commit `v{version}`. Push the commit and the tag. Follow the Release
    workflow for that SHA through its gate, six builds and publication.

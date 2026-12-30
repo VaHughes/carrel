@@ -13,8 +13,10 @@ Last updated: 2026-12-29 (Carrel is rewritten in Blood on the branch `blood-port
   - Compared with the Rust by programs that run both: documents, layouts, searches,
     pictures, diagrams, math, the state files, and every cell of the screen through
     millions of random steps.
-  - Tests: 2,189 of the code, 65 that drive the finished program from outside, and the
-    desktop reader's own. `blood run -- test --desktop` runs them all.
+  - Tests: 2,282 of the code, 66 that drive the finished terminal reader, 17 that drive
+    the desktop reader on a private display, 8 of the bindings and the terminal layer, 29 of
+    the tasks. `blood run -- test --desktop` and `test --window` run all but the 8, which
+    are `blood test --tag built` in `blood/`.
   - Memory with a 1 MB document open: 10 to 19 MB, which is 1 to 2 MB more than the
     Rust, or less. While it is read in, prose, tables and lists take 3 to 11 MB more.
     Searching across files takes about a tenth of the time for two common words.
@@ -27,7 +29,7 @@ Last updated: 2026-12-29 (Carrel is rewritten in Blood on the branch `blood-port
   ARCHITECTURE. `carrel-state` gained the `viewed` state file and `gtk.` settings.
   Measured on the maintainer's machine at 60 Hz: every transition runs at 16 to 17 ms a frame
   (95th percentile), also with 50,000 documents in the folder; an idle window draws nothing.
-  `tests/window.py` now drives the home page too.
+  The window tests (`blood run -- test --window`) drive the home page too.
 
 - **Audit fixes (2026-12-10), released in 2026.12.26.** Both readers enforce size limits on decoded
   documents. The terminal checks image paths against the resolved library folder, bounds
@@ -754,12 +756,12 @@ shares `core` and `state`; what it does is in its
 
 ## Recent decisions
 
-- 2026-12-29: **No JavaScript is left.** `controller.js` is replaced by a Blood library
+- 2026-12-29: **No JavaScript, Python or Rust is left.** `controller.js` is replaced by a Blood library
   that WebKit loads beside the page (`blood/page`). The desktop reader is no longer one
   file: the library goes in `lib/carrel-gtk/VERSION/`. Scrolling a 1 MB document costs
   the page's process 4 to 20% more processor time than the script did, and a live
-  reload may take up to 0.1 s longer. The tasks in `scripts/` and the generators are
-  Blood too; `scripts/install-toolchain.sh` stays shell, as it fetches Blood.
+  reload may take up to 0.1 s longer. The tasks in `scripts/`, the generators and the
+  test drivers are Blood too; `scripts/install-toolchain.sh` stays shell, as it fetches Blood.
 - 2026-12-29: **Defects found in the Rust while porting are fixed in Blood only** (owner).
   They are listed in PORTING.md. Do not port them back to make a comparison agree.
 - 2026-12-26: **the desktop has a look of its own**, the logo's screen print, instead of the

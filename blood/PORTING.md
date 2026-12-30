@@ -451,9 +451,9 @@ that carrel uses. Nothing at hand had the behavior:
   machine, and the screen stayed blank.
 
 `carrel/tools/oracle/run.sh WORK` compares it, the math art and the themes with
-the Rust, and `golden.py WORK` rewrites the golden tests. `term/tools/smoke/run.sh
-WORK` runs a small program on a real pseudo-terminal and checks that every way
-out gives the terminal back.
+the Rust, and `golden.py WORK` rewrites the golden tests. `term/tools/smoke/program`
+is a small program for what the reader cannot be made to do on a real
+pseudo-terminal, as a trap: `blood test --tag built -k terminal` tries it.
 
 ## The terminal app (`carrel/`)
 
@@ -768,7 +768,7 @@ place changes. There is no resize worker, for the Rust has none.
 writes. `blood run -- test`, in the root, builds it and runs them, and `test --program` does
 only that. By hand: `CARREL_PROGRAM=/whole/path blood test --tag program`; without the
 variable, or with a file that is not there, every one of them fails. So a bare
-`blood test` fails too: add `--skip-tag program`.
+`blood test` fails too: add `--skip-tag program --skip-tag window --skip-tag built`.
 
 - `harness_tests.blood` starts it with `posix_spawn` in a session of its own, on pipes or
   on a pseudo-terminal, with seven variables and a folder of its own and no
@@ -986,15 +986,30 @@ drops events past 1,024.
   - "There is no Markdown in this folder yet" stays up there after the first
     document appears.
 
-`gtk/tools/probe/probe.py FOLDER [ROUNDS]` tries the bindings: what a page can
-reach, what is left of windows made and thrown away, a stale handle.
-`carrel_gtk/tools/window.py BINARY FOLDER [SHOTS]` tries the reader by keys,
-clicks and drops, and fails on any complaint of GTK's and on anything kept at the
-end. `carrel_gtk/tools/beside.py` drives the Rust reader and this one alike and
-counts the pixels that differ: run it after a change to anything seen.
-`gtk/tools/headless.py` keeps all three off the real desktop.
+Two sets of tests in `program_tests` try it from outside. `desktop_tests.blood`
+starts Xvfb and a D-Bus daemon for each test, with a new environment and a folder of
+its own, and `x_tests.blood` speaks the X protocol to that display: no library, so the
+package links none.
 
-- A build with `--asan` runs under `window.py` with
+- `--tag window` (`window_tests`, `window_home_tests`): the reader that
+  `CARREL_GTK_PROGRAM` names, by keys, clicks and drops. Name it where it was built, for
+  a lone copy lacks its library. Each ends by closing it, and fails on any complaint of
+  GTK's and on anything kept.
+- `--tag built` (`built_tests`): the bindings, by `gtk/tools/probe/program`: what a page
+  can reach, what is left of windows made and thrown away, a stale handle. The tests
+  build it themselves.
+- Never start `Xvfb -displayfd` without a number. It takes the socket of display 0 from an
+  Xwayland that is in use, and programs started on that desktop find the wrong display.
+- The bus knows no services. With the usual session's bus a portal, a settings daemon and
+  an accessibility bus start on it, and outlive the test.
+- Wait for a change with `changes`, which wants the look from before, and for a way back
+  with `returns`. A look taken while something still moves makes either wrong: take it
+  with `still`. Places are pixels of the first window, and a new font or margin moves them.
+- To see whether something moves, look at both ends of it in one `look`. The time since a
+  key says nothing on a busy machine.
+- A child started by `launch` gets SIGTERM from the kernel when the test's thread goes. A
+  test that traps or is killed runs no `defer`.
+- A build with `--asan` runs under the window tests with
   `ASAN_OPTIONS=detect_leaks=0`. With leaks on, what is told is what fontconfig,
   Pango, Mesa and JavaScriptCore keep for the life of the program.
 - With a 1 MB document the reader itself takes 107 to 140 MB, the Rust 109 to 142;

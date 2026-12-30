@@ -29,7 +29,7 @@ jobs:
       - name: Desktop development libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libgtk-4-dev libwebkitgtk-6.0-dev xvfb xauth python3-xlib dbus-x11
+          sudo apt-get install -y clang libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-daemon
 
       - name: Blood (pinned)
         run: scripts/install-toolchain.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
@@ -46,8 +46,6 @@ jobs:
       - name: Allow the WebKit sandbox on the runner
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      # The script gives it a display, a session bus and a home of its own.
+      # Each test gives it a display, a session bus and a home of its own.
       - name: Its window
-        run: |
-          mkdir "$RUNNER_TEMP/window"
-          python3 blood/carrel_gtk/tools/window.py target/blood/carrel-gtk "$RUNNER_TEMP/window"
+        run: CARREL_GTK_PROGRAM=$GITHUB_WORKSPACE/target/blood/carrel-gtk blood run -- test --window

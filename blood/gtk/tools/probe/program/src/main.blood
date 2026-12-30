@@ -1,5 +1,5 @@
 /// Tries the bindings against a real GTK and WebKit, on a private display:
-/// see ../probe.py, which starts it and judges what it prints.
+/// see program_tests/src/built_tests.blood, which starts it and judges what it prints.
 ///
 /// Each begins with the folder of the page's library, which is in ../page.
 ///

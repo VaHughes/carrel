@@ -1,20 +1,21 @@
 /// Pictures, which are asked for before a file outside of the folder is opened.
 namespace program_tests
 
-/// A PNG of one color, `COLOR`.
-fn picture(w: u32, h: u32) -> Vec<u8> {
+/// A PNG of one color, `COLOR`: eight bits a pixel, each the number of a color.
+fn picture(w: u32, h: u32) -> Vec<u8> { png(w, h, 3, [201, 41, 43], Vec.filled((w.to_u64() + 1) * h.to_u64(), 0u8)) }
+/// A PNG of `rows`, each with a zero before it; `kind` says what a pixel is.
+fn png(w: u32, h: u32, kind: u8, palette: [u8], rows: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_bytes([0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'])
     let size = std.bytes.Bytes.new()
     size.push_u32_be(w)
     size.push_u32_be(h)
-    // Eight bits a pixel, each the number of a color.
-    size.push_bytes([8u8, 3, 0, 0, 0])
-    let rows: Vec<u8> = Vec.filled((w.to_u64() + 1) * h.to_u64(), 0u8)
-    for (kind, data) in [("IHDR", size.view_of().to_vec()), ("PLTE", [201u8, 41, 43].to_vec()), ("IDAT", std.compress.deflate.deflate_zlib(rows)), ("IEND", Vec.new<u8>())] {
+    size.push_bytes([8u8, kind, 0, 0, 0])
+    for (name, data) in [("IHDR", size.view_of().to_vec()), ("PLTE", palette.to_vec()), ("IDAT", std.compress.deflate.deflate_zlib(rows)), ("IEND", Vec.new<u8>())] {
+        if name == "PLTE" && data.is_empty() { continue }
         out.push_u32_be(data.len().to_u32())
         let from = out.len()
-        out.push_bytes(kind)
+        out.push_bytes(name)
         out.push_bytes(data)
         out.push_u32_be(std.hash.crc32(out.view_of()[from..]))
     }

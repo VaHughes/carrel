@@ -23,10 +23,24 @@ test "the reader takes the screen and paints and gives it back" {
             // The lamp of the footer, lit where nothing is configured.
             p.shows("╭●")?
             let e = p.quit("q")?
-            for mode in ["1049", "1000", "1002", "1003", "1006", "2004", "25"] {
+            for mode in ["1049", "1000", "1002", "1003", "1015", "1006", "2004", "25"] {
                 // Set and reset, so that `left_on` had something to see.
                 check(e.raw.contains("\x1b[?${mode}h") && e.raw.contains("\x1b[?${mode}l"), "mode $mode is never used", e.shown())?
             }
+        }?
+    }
+}
+
+@tag("program")
+test "without the mouse no report of it is asked for" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# Title\n\nbody text\n")?
+            let p = start(d, on(["--no-mouse", "doc.md"]))?
+            defer p.end()
+            p.shows("body text")?
+            let e = p.quit("q")?
+            for mode in ["1000", "1002", "1003", "1015", "1006"] { e.has_no("\x1b[?${mode}h")? }
         }?
     }
 }

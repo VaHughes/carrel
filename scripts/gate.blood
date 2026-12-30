@@ -7,8 +7,11 @@ pub const HELP: str = """
       test [--desktop]    with the three packages that need GTK and WebKitGTK
       test --program      only the tests that drive the terminal reader, which is
                           built first
+      test --window       only the tests that drive the desktop reader, which is
+                          built first; wants Xvfb, dbus-daemon and setpriv
 
-    CARREL_PROGRAM=FILE tests that program instead of building one.
+    CARREL_PROGRAM=FILE tests that program instead of building one, and
+    CARREL_GTK_PROGRAM=FILE that desktop reader.
 
     The gate, here and in CI. Reads CARREL_PACKAGES as build does. Lint may say one
     thing as a warning: sleep_in_test, twice, for two tests in state/ that wait for
@@ -20,11 +23,13 @@ priv const KNOWN: str = "warning lint[sleep_in_test] (carrel_state."
 
 pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
     let which = if args.is_empty() { "" } else { args[0].clone() }
-    if args.len() > 1 || !(which == "" || which == "--desktop" || which == "--program") {
+    if args.len() > 1 || !(which == "" || which == "--desktop" || which == "--program" || which == "--window") {
         fail scripts.Stop { why: "unknown option ${args[args.len() - 1]}" }
     }
-    let program = std.sys.Env.var_non_empty("CARREL_PROGRAM")
-    if program is .Some(p) && !p.starts_with("/") { fail scripts.Stop { why: "CARREL_PROGRAM is to be a whole path" } }
+    let window = which == "--window"
+    let named = if window { "CARREL_GTK_PROGRAM" } else { "CARREL_PROGRAM" }
+    let program = std.sys.Env.var_non_empty(named)
+    if program is .Some(p) && !p.starts_with("/") { fail scripts.Stop { why: "$named is to be a whole path" } }
     let repo = scripts.repo.here()?
     let blood = repo.blood()?
     defer blood.close()
@@ -32,7 +37,7 @@ pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
     defer scripts.files.remove(work)
 
     let folder = "${repo.root}/blood"
-    if which != "--desktop" {
+    if which != "--desktop" && !window {
         folder = "$work/blood"
         without_gtk(repo, folder)?
     }
@@ -41,7 +46,8 @@ pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
     // machine, as the builders of the distributions are.
     if std.sys.Env.var_non_empty("BLOOD_TEST_TIMEOUT_MS") is .None { env = scripts.repo.with(env, "BLOOD_TEST_TIMEOUT_MS", "300000") }
 
-    if which != "--program" {
+    let whole = which != "--program" && !window
+    if whole {
         scripts.files.say("== the tasks")
         check(repo.root, env)?
         tests(repo.root, env, 10, [])?
@@ -49,18 +55,18 @@ pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
         scripts.files.say("== blood check")
         check(folder, env)?
         scripts.files.say("== blood test")
-        tests(folder, env, 1000, ["--skip-tag", "program"])?
+        tests(folder, env, 1000, ["--skip-tag", "program", "--skip-tag", "window", "--skip-tag", "built"])?
     }
 
     scripts.files.say("== the program, from outside")
     let built = match program { .Some(p) => p.clone(), .None => "$work/carrel" }
-    if program is .None { scripts.build.build(repo, blood, scripts.build.Plan { out: .Some(built.clone()) })? }
+    if program is .None { scripts.build.build(repo, blood, scripts.build.Plan { out: .Some(built.clone()), desktop: window })? }
     // Blood keeps the verdict of a test whose code has not changed, and it does not
     // know of the program.
-    let driven = scripts.repo.with(scripts.repo.with(env, "CARREL_PROGRAM", built), "BLOOD_NO_VERDICT_CACHE", "1")
-    tests(folder, driven, 60, ["--tag", "program"])?
+    let driven = scripts.repo.with(scripts.repo.with(env, named, built), "BLOOD_NO_VERDICT_CACHE", "1")
+    if window { tests(folder, driven, 17, ["--tag", "window"])? } else { tests(folder, driven, 60, ["--tag", "program"])? }
 
-    if which != "--program" {
+    if whole {
         scripts.files.say("== blood lint")
         lint(folder, env, 2)?
     }

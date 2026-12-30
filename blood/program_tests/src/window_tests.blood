@@ -1,0 +1,497 @@
+/// The desktop reader's window, by keys, clicks and files dropped on it. Places are
+/// those of its first window at its first size, 1180 by 820 in the display's corner.
+///
+/// What is asked is what a person or another program could see: a window's title, the
+/// clipboard, a file, the pixels, and what the reader says on stderr when
+/// `CARREL_GTK_DEBUG` is set. How the page does its part is no business of these.
+namespace program_tests
+
+/// This is what keeps the others off the desktop of whoever runs them, so look:
+/// where a program on it would find a display, a bus and its folders.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "the display and the bus and every folder are the test's own" {
+    provide { Live } {
+        on_desktop("private") { d =>
+            let mine: Vec<str> = [std.sys.Env.var("DISPLAY") ?? "", std.sys.Env.var("HOME") ?? "-", std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "-"]
+            d.reader = launch(d.dir, d.env, ["env"], "${d.dir}/log", -1)?
+            let end = patience()
+            while !d.reader.ended() { if std.sys.Clock.now() > end { fail wrong("env does not end", "") } }
+            let seen = d.log()
+            for v in ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XAUTHORITY"] {
+                check("\n$seen".contains("\n$v=${d.dir}/"), "$v is somewhere else", seen)?
+            }
+            check(seen.contains("DBUS_SESSION_BUS_ADDRESS=unix:path=${d.dir}/run/bus\n"), "it is another bus", seen)?
+            check(!seen.contains("WAYLAND_DISPLAY") && !seen.contains("DISPLAY=${mine[0]}\n") && !seen.contains("${mine[1]}\n") && !seen.contains(mine[2]), "something of whoever runs this", seen)?
+            let number = std.num.parse_u64(seen.split("\nDISPLAY=:")[1].split("\n")[0])?
+            check(number >= 1000, "a display that somebody could have", seen)?
+            check(d.x.windows()?.is_empty(), "the display is somebody's", "")?
+        }?
+    }
+}
+
+// --- a document ---
+
+// Where the links of first.md are.
+const SECOND: (i16, i16) = (400, 195)
+const WEB: (i16, i16) = (506, 195)
+const OUTSIDE: (i16, i16) = (612, 195)
+const GONE: (i16, i16) = (705, 195)
+
+const FIRST: str = "first.md — Carrel"
+const TOP_LEFT: Area = Area { x: 0, y: 0, w: 580, h: 120 }
+const DRAWER: Area = Area { x: 0, y: 100, w: 290, h: 700 }
+const PAGE: Area = Area { x: 320, y: 110, w: 780, h: 600 }
+/// The find bar's left end, where the page has a blank margin without it.
+const FIND_BAR: Area = Area { x: 320, y: 56, w: 40, h: 40 }
+/// “1 of 3”, beside what is typed.
+const FIND_COUNT: Area = Area { x: 850, y: 64, w: 90, h: 28 }
+
+/// A folder of documents, and one beside it.
+fn documents(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = ""
+    for i in 1..12 { parts.push(std.text.repeat("## Part $i\n\nThe reader keeps the place. Needle $i is here.\n\n", 3)) }
+    put(dir, "docs/first.md", "# First document\n\n[Second](second.md#deep) and [the web](https://example.org/page) and [outside](../outside.md) and [gone](nowhere.md)\n\n$parts")?
+    put(dir, "docs/second.md", "# Second\n\n${std.text.repeat("Words.\n\n", 80)}## Deep\n\nHere.\n\n${std.text.repeat("More.\n\n", 80)}")?
+    put(dir, "docs/typed.md", "# Typed\n\nOpened by name.\n")?
+    put_named("$dir/docs", "blob.md", [0u8, 1, 2])?
+    put(dir, "outside.md", "# Outside\n\nNot in the folder.\n")?
+}
+/// first.md open, and at rest.
+fn Desktop.first(mut d: Desktop) -> u32 needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
+    documents(d.dir)?
+    d.open(["${d.dir}/docs/first.md"])?
+    let w = d.page(FIRST, 1)?
+    d.shot("open")?
+    w
+}
+
+/// Follow the link out of the folder, and say yes. So many pages have come then.
+fn Desktop.leave(mut d: Desktop, times: u64) needs { Real } fails { Wrong } {
+    let before = d.still(TOP_LEFT)?
+    d.x.click(OUTSIDE, 1)?
+    let _ = d.changes(TOP_LEFT, before, "asking")?
+    d.x.keys(["Tab"])?
+    d.x.keys(["Return"])?
+    let _ = d.page("outside.md — Carrel", times)?
+}
+
+/// A URL is copied and nothing is opened. A link to another document lands on its
+/// heading, and Back returns. Out of the folder it goes only by leave.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "links copy a URL and open a neighbor and ask before they leave the folder" {
+    provide { Live } {
+        on_desktop("links") { d =>
+            let main = d.first()?
+            d.x.click(WEB, 1)?
+            d.says("Copied https://example.org/page", 1)?
+            let pasted = d.x.clipboard()? ?? "nothing"
+            check(pasted == "https://example.org/page", "another program pastes “$pasted”", "")?
+            d.shot("copied")?
+            d.x.click(GONE, 1)?
+            d.says("nowhere.md", 1)?
+
+            d.x.click(SECOND, 1)?
+            let _ = d.page("second.md — Carrel", 2)?
+            check(d.top() > 500, "it is at ${d.top()} and not at the heading", "")?
+            d.shot("second")?
+            d.x.keys(["Alt", "Left"])?
+            let _ = d.page(FIRST, 3)?
+            check(d.top() == 0, "Back went to ${d.top()}", "")?
+
+            // Escape stays.
+            d.x.move_to(900, 600)?
+            let before = d.still(TOP_LEFT)?
+            d.x.click(OUTSIDE, 1)?
+            let _ = d.changes(TOP_LEFT, before, "asking")?
+            d.shot("outside")?
+            check(d.find("outside.md — Carrel")?.is_none(), "it left the folder without asking", "")?
+            d.x.keys(["Escape"])?
+            d.returns(TOP_LEFT, before, "taking the question away")?
+            check(d.find(FIRST)?.is_some() && d.find("outside.md — Carrel")?.is_none(), "it left the folder all the same", "")?
+            check(d.said("ready: ") == 3, "it loaded something", "")?
+            // Open goes.
+            d.x.focus(main)?
+            d.leave(4)?
+            d.x.keys(["Alt", "Left"])?
+            let _ = d.page(FIRST, 5)?
+            d.close()?
+        }?
+    }
+}
+
+/// See that this and nothing else is typed there, by copying it all.
+fn Desktop.typed(mut d: Desktop, text: str) needs { Real } fails { Wrong } {
+    d.x.keys(["Control", "a"])?
+    d.copies(text)?
+}
+
+fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+/// How far this point of a look at the count is from the bare bar.
+fn ink(seen: [u8], x: u64, y: u64) -> u64 { apart(seen[(y * FIND_COUNT.w.to_u64() + x) * 4 + 1].to_u64(), seen[1].to_u64()) }
+/// Whether the count ends with the figure it begins with, as “3 of 3” does. Figures are
+/// told apart by how much ink each of their rows has, wherever between two pixels they are.
+fn last_of_all(seen: [u8]) -> bool {
+    let w = FIND_COUNT.w.to_u64()
+    let h = FIND_COUNT.h.to_u64()
+    // Where each run of columns with ink begins and ends.
+    let runs: Vec<(u64, u64)> = []
+    let from: Option<u64> = .None
+    for x in 0..w {
+        let any = false
+        for y in 0..h { if ink(seen, x, y) > 8 { any = true } }
+        if any && from.is_none() { from = .Some(x) }
+        if !any && from is .Some(a) { runs.push((a, x)); from = .None }
+    }
+    if runs.len() < 3 { return false }
+    let first = runs[0]
+    let last = runs[runs.len() - 1]
+    let all: u64 = 0
+    let other: u64 = 0
+    for y in 0..h {
+        let a: u64 = 0
+        let b: u64 = 0
+        for x in first.0..first.1 { a += ink(seen, x, y) }
+        for x in last.0..last.1 { b += ink(seen, x, y) }
+        all += a
+        other += apart(a, b)
+    }
+    other * 8 < all
+}
+
+/// By the same marks as the terminal's. There are three of “needle 5”, so the third
+/// step comes back to the first, in the count and on the page.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "find goes from match to match and a slash can be looked for" {
+    provide { Live } {
+        on_desktop("find") { d =>
+            let _ = d.first()?
+            let shut = d.still(FIND_BAR)?
+            let plain = d.still(PAGE)?
+            d.x.keys(["Control", "f"])?
+            let _ = d.changes(FIND_BAR, shut, "the find bar")?
+            d.x.word("needle 5")?
+            let marked = d.changes(PAGE, plain, "marks")?
+            check(d.top() > 0, "it stayed at the top", "")?
+            d.shot("typed")?
+            let one = d.still(FIND_COUNT)?
+            d.x.keys(["Return"])?
+            let two = d.changes(FIND_COUNT, one, "the second match")?
+            check(!alike(d.still(PAGE)?, marked), "the second match looks like the first", "")?
+            d.x.keys(["Shift", "Return"])?
+            d.returns(FIND_COUNT, one, "the first match again")?
+            d.x.keys(["Return"])?
+            d.returns(FIND_COUNT, two, "the second match again")?
+            d.x.keys(["Return"])?
+            let three = d.changes(FIND_COUNT, two, "the third match")?
+            check(!alike(three, one), "there are but two matches", "")?
+            d.shot("third")?
+            check(!last_of_all(one) && !last_of_all(two) && last_of_all(three), "the count does not go from 1 to 3 of 3", "")?
+            d.x.keys(["Return"])?
+            d.returns(FIND_COUNT, one, "the first match after the third")?
+            d.typed("needle 5")?
+            d.x.keys(["Escape"])?
+            d.returns(FIND_BAR, shut, "putting the find bar away")?
+
+            d.x.keys(["/"])?
+            let _ = d.changes(FIND_BAR, shut, "the find bar for a slash")?
+            d.x.word("a/b")?
+            let _ = d.still(DISPLAY)?
+            d.shot("slash")?
+            d.typed("a/b")?
+            d.x.keys(["Escape"])?
+            d.returns(FIND_BAR, shut, "putting the find bar away again")?
+            d.close()?
+        }?
+    }
+}
+
+/// The outline moves the page; the drawer is dragged wider, goes and returns.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "the outline moves the page and the drawer is dragged and put away" {
+    provide { Live } {
+        on_desktop("drawer") { d =>
+            let _ = d.first()?
+            // A document of one heading turns the drawer to the folder, where it stays.
+            let headings = d.still(DRAWER)?
+            d.leave(2)?
+            d.x.keys(["Alt", "Left"])?
+            let _ = d.page(FIRST, 3)?
+            let folder = d.still(DRAWER)?
+            check(!alike(folder, headings), "the drawer is at the headings", "")?
+            d.x.click((150, 90), 1)?
+            let _ = d.changes(DRAWER, folder, "the headings")?
+            d.x.click((60, 700), 1)?
+            let end = patience()
+            while d.top() < 500 { d.turn(end, "the outline to move the page")? }
+
+            // Beside the tabs, where its border stands and nothing else: what is below has
+            // a scroll bar that fades, and a row that moves with the page.
+            let edge = Area { x: 330, y: 54, w: 100, h: 40 }
+            let narrow = d.still(edge)?
+            d.x.drag((303, 400), 420)?
+            let wide = d.changes(edge, narrow, "a wider drawer")?
+            d.shot("dragged")?
+            d.x.keys(["F9"])?
+            let _ = d.changes(edge, wide, "putting the drawer away")?
+            d.shot("away")?
+            d.x.keys(["F9"])?
+            d.returns(edge, wide, "the drawer as wide as it was dragged")?
+            d.close()?
+        }?
+    }
+}
+
+/// Lamp and size are remembered, and the keys are in a window of their own.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "the lamp and the text size are kept and the keys have a window" {
+    provide { Live } {
+        on_desktop("lamp") { d =>
+            let main = d.first()?
+            let config = "config/carrel/config"
+            let day = d.still(PAGE)?
+            d.x.keys(["Control", "l"])?
+            d.keeps(config, "gtk.lamp = on\n")?
+            let night = d.changes(PAGE, day, "the dark")?
+            check(lightness(day) > 180 && lightness(night) < 80, "from ${lightness(day)} to ${lightness(night)}", "")?
+            d.x.keys(["Control", "="])?
+            d.keeps(config, "gtk.zoom = 110\n")?
+            let _ = d.changes(PAGE, night, "larger text")?
+            d.shot("dark-larger")?
+            d.x.keys(["Control", "0"])?
+            d.keeps(config, "gtk.zoom = 100\n")?
+            d.x.keys(["Control", "l"])?
+            d.keeps(config, "gtk.lamp = off\n")?
+            d.returns(PAGE, day, "the page as it was")?
+
+            d.x.keys(["F1"])?
+            let _ = d.window("Keyboard shortcuts")?
+            let _ = d.still(DISPLAY)?
+            d.shot("keys")?
+            d.x.keys(["Escape"])?
+            d.no_window("Keyboard shortcuts")?
+            d.x.focus(main)?
+            d.close()?
+        }?
+    }
+}
+
+/// Written in place, then replaced, then deleted, then back.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "a file that changes is read again" {
+    provide { Live } {
+        on_desktop("reload") { d =>
+            let _ = d.first()?
+            let file = "${d.dir}/docs/first.md"
+            let text = std.sys.Fs.read_text(file)?
+            let first = d.still(PAGE)?
+            put(d.dir, "docs/first.md", text.replace("First document", "Changed document"))?
+            d.says("Reloaded — the file changed", 1)?
+            d.says("ready: true", 2)?
+            let changed = d.changes(PAGE, first, "the change")?
+            put(d.dir, "docs/new.tmp", text.replace("First document", "Replaced document"))?
+            std.sys.Fs.rename("${d.dir}/docs/new.tmp", file)?
+            d.says("Reloaded — the file changed", 2)?
+            d.says("ready: true", 3)?
+            let _ = d.changes(PAGE, changed, "the replacement")?
+            d.shot("replaced")?
+            std.sys.Fs.remove(file)?
+            d.says("was deleted or moved", 1)?
+            put(d.dir, "docs/first.md", text)?
+            d.says("Reloaded — the file changed", 3)?
+            d.says("ready: true", 4)?
+            d.returns(PAGE, first, "the first page again")?
+            d.close()?
+        }?
+    }
+}
+
+/// A double click marks a word, and the menu over it is there and goes. The file
+/// dialog is left once, and then used.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "a word is marked and the menu opens and a file is chosen" {
+    provide { Live } {
+        on_desktop("dialog") { d =>
+            let main = d.first()?
+            // “Needle”, in the second paragraph.
+            let word = (620i16, 456i16)
+            d.x.move_to(word.0, word.1)?
+            let plain = d.still(PAGE)?
+            d.x.click(word, 1)?
+            d.x.click(word, 1)?
+            let marked = d.changes(PAGE, plain, "a word marked")?
+            d.x.click(word, 3)?
+            let _ = d.changes(PAGE, marked, "the menu")?
+            d.shot("menu")?
+            d.x.keys(["Escape"])?
+            d.returns(PAGE, marked, "the menu to close")?
+            d.copies("Needle")?
+
+            let dialog = "Open a Markdown file"
+            d.x.keys(["Control", "o"])?
+            let _ = d.window(dialog)?
+            let _ = d.still(DISPLAY)?
+            d.shot("dialog")?
+            d.x.keys(["Escape"])?
+            d.no_window(dialog)?
+            d.x.focus(main)?
+            d.x.keys(["Control", "o"])?
+            let _ = d.window(dialog)?
+            let _ = d.still(DISPLAY)?
+            // Its working folder, then docs in it, then typed.md: by clicks, because the
+            // dialog completes names while they are typed. Both are the fourth row.
+            let rows = Area { x: 150, y: 70, w: 680, h: 190 }
+            let recent = d.still(rows)?
+            d.x.click((60, 137), 1)?
+            let here = d.changes(rows, recent, "the working folder")?
+            d.x.click((200, 191), 1)?
+            d.x.click((200, 191), 1)?
+            let _ = d.changes(rows, here, "docs")?
+            d.shot("docs")?
+            d.x.click((200, 191), 1)?
+            d.x.click((200, 191), 1)?
+            let _ = d.page("typed.md — Carrel", 2)?
+            d.shot("chosen")?
+            d.close()?
+        }?
+    }
+}
+
+/// WebKit's own process can die at any moment. The file is still watched, and what
+/// changes in it is shown by a new one.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "a page whose process was killed comes back with the next change" {
+    provide { Live } {
+        on_desktop("killed") { d =>
+            let _ = d.first()?
+            let before = d.still(PAGE)?
+            let .Some(pid) = d.page_process() else { fail wrong("the page has no process", "") }
+            let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL)
+            // The last picture of the page may stay.
+            let end = patience()
+            while d.page_process() == .Some(pid) { d.turn(end, "the end of the page's process")? }
+            let text = std.sys.Fs.read_text("${d.dir}/docs/first.md")?
+            put(d.dir, "docs/first.md", text.replace("First document", "Changed document"))?
+            d.says("Reloaded — the file changed", 1)?
+            d.says("ready: true", 2)?
+            let changed = d.still(PAGE)?
+            put(d.dir, "docs/first.md", text)?
+            d.says("ready: true", 3)?
+            let _ = d.changes(PAGE, changed, "the first document")?
+            d.returns(PAGE, before, "the page as it was")?
+            d.shot("back")?
+            // Its side of the page is there too.
+            d.x.click(SECOND, 1)?
+            let _ = d.page("second.md — Carrel", 4)?
+            check(d.top() > 500, "it is at ${d.top()} and not at the heading", "")?
+            d.close()?
+        }?
+    }
+}
+
+/// A program that was copied alone, or beside the library of another version, shows
+/// the document, says that a part is missing, and keeps no place.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "without its library the reader shows the document and says what is missing" {
+    provide { Live } {
+        for other in [false, true] {
+            on_desktop(if other { "other-version" } else { "no-library" }) { d =>
+                documents(d.dir)?
+                let program = the_desktop_program()?
+                std.sys.Fs.make_dir_all("${d.dir}/app")?
+                let _ = std.sys.Fs.copy_file(program, "${d.dir}/app/carrel-gtk")?
+                if other {
+                    // The library itself, in a folder that is named for another version.
+                    std.sys.Fs.make_dir_all("${d.dir}/app/carrel-gtk-page/2000.1.1")?
+                    let from = "${program[..std.text.rfind(program, "/") ?? 0]}/carrel-gtk-page"
+                    for f in std.sys.Fs.list(from)? { let _ = std.sys.Fs.copy_file("$from/${f.name}/libcarrel_page.so", "${d.dir}/app/carrel-gtk-page/2000.1.1/libcarrel_page.so")? }
+                }
+                d.start("${d.dir}/app/carrel-gtk", ["${d.dir}/docs/first.md"])?
+                let _ = d.window(FIRST)?
+                d.says("is not installed with this program", 1)?
+                d.says("Part of Carrel is missing", 1)?
+                let shown = d.still(PAGE)?
+                d.shot("open")?
+                check(d.said("ready: true") == 0, "something of the library is there", "")?
+                // It is read all the same.
+                d.x.keys(["Next"])?
+                let _ = d.changes(PAGE, shown, "the next page")?
+                d.close()?
+                check(!d.read("state/carrel/positions").contains("first.md"), "a place was kept", d.read("state/carrel/positions"))?
+            }?
+        }
+    }
+}
+
+/// Two windows; one closes and the other goes on. Files that will not open say so.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "each file has a window and one closes without the others" {
+    provide { Live } {
+        on_desktop("together") { d =>
+            documents(d.dir)?
+            d.open(["${d.dir}/docs/$n" for n in ["second.md", "typed.md", "blob.md", "none.md"]])?
+            let _ = d.window("second.md — Carrel")?
+            let _ = d.window("typed.md — Carrel")?
+            d.says("ready: true", 2)?
+            d.says("Could not open blob.md: this is not text", 1)?
+            d.says("Could not open none.md: there is no such file", 1)?
+            let _ = d.window("second.md — Carrel")?
+            let _ = d.still(DISPLAY)?
+            d.x.keys(["Control", "w"])?
+            d.no_window("second.md — Carrel")?
+            let _ = d.window("typed.md — Carrel")?
+            d.x.keys(["Control", "r"])?
+            d.says("Reloaded.", 1)?
+            d.says("ready: true", 3)?
+            d.shot("other")?
+            d.x.keys(["Control", "w"])?
+            d.no_window("typed.md — Carrel")?
+            d.says("closed at", 2)?
+            for n in [3u64, 4] {
+                let _ = d.window("Carrel")?
+                d.x.keys(["Control", "q"])?
+                d.says("closed at", n)?
+            }
+            d.ends_well()?
+        }?
+    }
+}
+
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "a hostile document is shown and does nothing" {
+    provide { Live } {
+        on_desktop("hostile") { d =>
+            put(d.dir, "docs/hostile.md", "# Hostile\n\n<script>document.title='ran'</script>\n\n<meta http-equiv=refresh content='0;url=https://example.org'>\n\n<img src=x onerror=alert(1)>\n\n![remote](https://example.org/a.png)\n\n![up](../../secret.png)\n\n[js](javascript:alert(1)) <iframe src='file:///etc/passwd'></iframe>\n")?
+            d.open(["${d.dir}/docs/hostile.md"])?
+            let _ = d.page("hostile.md — Carrel", 1)?
+            d.shot("open")?
+            // Nothing took the page's place, and nothing asked anything.
+            check(d.said("ready: ") == 1 && d.x.windows()?.len() == 1, "something else came up", "")?
+            d.close()?
+        }?
+    }
+}
+
+/// Two documents by turns, each loaded while the last may still be on its way.
+@tag("window") @target(os: "linux") @timeout(ms: 600000)
+test "a hundred documents one after another leave nothing behind" {
+    provide { Live } {
+        on_desktop("churn") { d =>
+            let _ = d.first()?
+            let file = "${d.dir}/docs/first.md"
+            let text = std.sys.Fs.read_text(file)?
+            let sizes: Vec<u64> = []
+            for i in 0..100 {
+                let n = d.said("ready: ")
+                put(d.dir, "docs/first.md", "$text\nRound $i\n")?
+                d.x.keys(["Control", "r"])?
+                if i % 3 == 0 { d.x.keys(["Control", "r"])? }
+                d.says("ready: ", n + 1)?
+                if i % 20 == 19 { sizes.push(std.num.parse_u64(std.sys.Fs.read_text("/proc/${d.reader.pid}/statm")?.split(" ")[1])? * 4 / 1024) }
+            }
+            // A sanitizer keeps what is freed for a while.
+            let watched = for v in d.env { if v.starts_with("ASAN_") { break true } } else { false }
+            check(watched || sizes[4] < sizes[0] + 40, "it grows: $sizes MiB after each 20", "")?
+            d.close()?
+        }?
+    }
+}

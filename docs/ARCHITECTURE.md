@@ -412,8 +412,8 @@ Key facts:
   SIGTSTP and SIGCONT give the terminal back and take it again. `Session.wait` asks for the
   window's size each time round and takes a failure, or an end of input, for a hang-up: whoever
   started carrel may have had it ignore SIGHUP. Session closed, workers are told to stop, and if
-  one has not ended the program exits without it. `blood/term/tools/smoke` tries every way
-  out.
+  one has not ended the program exits without it. `leaving_tests.blood` and
+  `built_tests.blood` in `blood/program_tests` try every way out.
 - **Notes go to the screen that paints them** — `App.set_note` routes between `App.note`
   and `Home.note`.
 - **OSC 8 is a post-draw pass**; it reads the finished frame so overlays and theme colors are

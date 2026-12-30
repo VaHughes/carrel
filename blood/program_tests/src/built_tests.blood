@@ -1,0 +1,301 @@
+/// Two small programs that try what the readers stand on, where a reader itself
+/// cannot be made to: `term/tools/smoke/program`, on a terminal, and
+/// `gtk/tools/probe/program`, on a desktop. Each test builds the program it needs
+/// from the packages beside this one, so `blood` has to be on PATH.
+namespace program_tests
+
+/// Build a program of the folder `from`, whose package is `name`, with these packages.
+/// It goes into `d`, with the library of its side of the page in `d/library` if it has
+/// one, and the store and settings of `blood` are those of whoever runs this.
+fn built(d: str, from: str, name: str, members: [str]) -> str needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
+    let script = """
+        set -eu
+        ws=$$1/ws-$$3
+        mkdir "$$ws"
+        blood=$$PWD out=$$1/$$3 from=$$2 name=$$3
+        shift 3
+        names=
+        for m in "$$@"; do
+            mkdir "$$ws/$$m"
+            cp -r "$$m/src" "$$m/package.blood" "$$ws/$$m/"
+            names="$$names\\"$$m\\", "
+        done
+        find "$$ws" -name '*_tests.blood' -exec rm {} +
+        cp -r "$$from" "$$ws/$$name"
+        side=$${from%/program}/page
+        if [ -d "$$side" ]; then
+            cp -r "$$side" "$$ws/page"
+            names="$$names\\"page\\", "
+        fi
+        cp package.lock "$$ws/"
+        sed "s/members: .*]/members: [$$names\\"$$name\\"]/" workspace.blood > "$$ws/workspace.blood"
+        cd "$$ws"
+        blood check
+        blood build "$$name.main" --dev -o "$$out" $${PROBE_BUILD-}
+        if [ -d page ]; then
+            mkdir "$${out%/*}/library"
+            blood build "$${name}_page" --dev --emit cdylib -o "$${out%/*}/library/lib$${name}_page.so"
+        fi
+        """
+    let argv: Vec<str> = ["sh", "-c", script, "sh", d.clone(), from.clone(), name.clone()]
+    for m in members { argv.push(m.clone()) }
+    let c = launch(std.sys.Fs.resolve(".")?, std.sys.inherited_env(), argv, "$d/build.log", -1)?
+    defer c.stop()
+    // It builds as long as it takes; the test has a limit of its own.
+    while !c.ended() { pause(50) }
+    check(c.exit is .Some(.Code { code: 0 }), "$name was not built", (try std.sys.Fs.read_text("$d/build.log")).ok() ?? "")?
+    "$d/$name"
+}
+
+// --- the terminal layer ---
+
+fn smoke(d: str) -> str needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } { built(d, "term/tools/smoke/program", "smoke", ["core", "cmark", "latex", "hyphen", "grammars", "term"])? }
+
+/// It shows one event a row, by name.
+@tag("built") @timeout(ms: 600000)
+test "what a terminal sends arrives as it was meant" {
+    provide { Live } {
+        in_temp { d =>
+            let p = start(d, How { program: smoke(d)? })?
+            defer p.end()
+            p.shows("ready 76x20")?
+            for (keys, shown) in [
+                // Control and Right, a move, the right button, a drag, a paste.
+                ("\x1b[1;5C", "Key.Right"), ("\x1b[<35;5;6M", "Moved"), ("\x1b[<2;5;6M", "Down"), ("\x1b[<32;5;6M", "Drag"), ("\x1b[200~two\nlines\x1b[201~", "Paste"),
+                ("\x1b", "Key.Esc"),
+            ] {
+                p.send(keys)?
+                p.shows(shown)?
+            }
+            // A character whose bytes come apart.
+            let c = std.bytes.of_str("é")
+            let _ = std.os.Libc.write(p.out, c.view_of()[..1])?
+            p.frames(3)?
+            check(!p.screen.text().contains("233"), "it is there before it is whole", p.shown())?
+            let _ = std.os.Libc.write(p.out, c.view_of()[1..])?
+            p.shows("233")?
+
+            p.resize(40, 10)?
+            p.shows("ready 40x10")?
+            p.frames(3)?
+            // Sizes that end at the old one: it hears of them all the same.
+            if std.os.linux() {
+                let before = p.raw.len()
+                for (cols, rows) in [(12u16, 4u16), (80, 24), (40, 10)] { p.resize(cols, rows)? }
+                p.frames(5)?
+                let heard = std.text.from_utf8_lossy(p.raw.view_of()[before..])
+                check(heard.contains("H"), "nothing was painted for them", std.text.show(heard))?
+            }
+            p.frames(3)?
+            let before = p.raw.len()
+            p.frames(5)?
+            let idle = std.text.from_utf8_lossy(p.raw.view_of()[before..])
+            check(!idle.contains("H"), "an idle frame changes a cell", std.text.show(idle))?
+            p.quits("q")?
+        }?
+    }
+}
+
+/// `b` looks at nothing any more, so that only what is registered with the system can
+/// give the terminal back.
+@tag("built") @timeout(ms: 600000)
+test "a signal ends a busy program and gives the terminal back" {
+    provide { Live } {
+        in_temp { d =>
+            let program = smoke(d)?
+            for n in [std.os.SIGTERM, std.os.SIGHUP] {
+                let p = start(d, How { program: program.clone() })?
+                defer p.end()
+                p.shows("ready")?
+                p.send("b")?
+                p.writes("busy")?
+                p.signal(n)
+                let e = p.finish()?
+                e.with_code(128 + n)?
+                check(e.killed, "it dies of the signal", e.shown())?
+            }
+        }?
+    }
+}
+
+/// Blood says what went wrong before it gives the terminal back, so that line goes with
+/// the alternate screen; where it went wrong is said after.
+@tag("built") @timeout(ms: 600000)
+test "a trap gives the terminal back and says where it was" {
+    provide { Live } {
+        in_temp { d =>
+            let p = start(d, How { program: smoke(d)? })?
+            defer p.end()
+            p.shows("ready")?
+            p.send("t")?
+            let e = p.finish()?
+            e.with_code(101)?
+            e.has("bounds_check")?
+            check(last_of(e.raw, "backtrace:") > last_of(e.raw, "\x1b[?1049l"), "all it says is on the screen that went", e.shown())?
+        }?
+    }
+}
+
+@tag("built") @timeout(ms: 600000)
+test "a session without a terminal is refused and writes nothing" {
+    provide { Live } {
+        in_temp { d =>
+            let e = run(d, How { program: smoke(d)?, size: .None })?
+            check(e.code == 1 && e.raw == "", "refused, with nothing written", e.shown())?
+        }?
+    }
+}
+
+// --- the bindings of GTK and WebKit ---
+
+/// Build the probe and start it with these arguments.
+fn Desktop.probe(mut d: Desktop, args: [str]) needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
+    let argv: Vec<str> = [built(d.dir, "gtk/tools/probe/program", "probe", ["gtk"])?, "${d.dir}/library"]
+    for a in args { argv.push(a.clone()) }
+    d.reader = launch(d.dir, d.env, argv, "${d.dir}/log", -1)?
+}
+/// Wait for its end, with this code, and give what it said.
+fn Desktop.probed(mut d: Desktop, code: u8) -> str needs { Real } fails { Wrong } {
+    let end = patience()
+    while !d.reader.ended() {
+        if std.sys.Clock.now() > end { fail wrong("it does not end", "") }
+        pause(10)
+    }
+    check(d.reader.exit is .Some(.Code { code: c }) && c == code, "it ended with ${d.reader.exit}", "")?
+    d.log()
+}
+
+/// One that called: its socket, and what it has said so far.
+struct Caller { fd: i32, said: std.bytes.Bytes }
+
+/// Answer everyone who calls while the probe runs, and give the addresses that were
+/// asked for. `at` is a socket that listens.
+fn Desktop.asked_for(mut d: Desktop, at: i32) -> Vec<str> needs { Real } fails { Wrong } {
+    let seen: Vec<str> = []
+    let callers: Vec<Caller> = []
+    let end = patience()
+    while !d.reader.ended() {
+        if std.sys.Clock.now() > end { fail wrong("the probe does not end", "") }
+        pause(5)
+        let listener = std.os.from_raw(at)
+        let new = try std.os.accept_nonblocking(listener)
+        let _ = std.os.into_raw(move listener)
+        if move new is .Ok(fd) {
+            let fd = std.os.into_raw(move fd)
+            callers.push(Caller { fd, said: std.bytes.Bytes.new() })
+        }
+        for i in 0..callers.len() {
+            let fds = std.os.poll_batch(callers[i].fd, std.os.POLLIN)
+            if ((try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 0)).ok() ?? 0) <= 0 { continue }
+            let more = read_some(callers[i].fd, mut callers[i].said)
+            let text = std.text.from_utf8_lossy(callers[i].said.view_of())
+            if text.contains("\r\n\r\n") {
+                // Some machines run a scanner that calls every new local port. It is
+                // not WebKit, and says so; all else counts.
+                if !text.contains("User-Agent: Go-http-client/1.1\r\n") { seen.push(text.split(" ")[1].clone()) }
+                let _ = try std.os.Libc.write(callers[i].fd, std.bytes.of_str("HTTP/1.0 200 OK\r\n\r\n"))
+            }
+            if !more || text.contains("\r\n\r\n") { shut(mut callers[i].fd) }
+        }
+        callers.retain({ c => c.fd >= 0 })
+    }
+    for i in 0..callers.len() { shut(mut callers[i].fd) }
+    seen
+}
+
+/// The probe has a page ask for everything a page can, from a server that is here.
+@tag("built") @target(os: "linux") @timeout(ms: 600000)
+test "a page reaches nothing and runs nothing and goes nowhere" {
+    provide { Live } {
+        on_desktop("probe") { d =>
+            let listener = std.os.tcp_listen(0x7F00_0001, 0, 16)?
+            let at = std.os.into_raw(move listener)
+            defer shut(mut at)
+            let name = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
+            let len = std.os.SockLen { len: 128 }
+            let _ = std.os.Libc.getsockname(at, mut name, mut len)?
+            let port = std.os.sockaddr_decode(name, len.len)?.port()
+            never_wait(at)?
+            d.probe(["security", "http://127.0.0.1:$port"])?
+            let seen = d.asked_for(at)?
+            let out = d.probed(0)?
+            check(complaints(out).is_empty(), "something was complained of", std.text.join(complaints(out), "\n"))?
+            check(out.contains("settings scripts=true markup=false inspector=false"), "the settings", out)?
+            // The control, which has no content policy, reached the server. So did
+            // `fetch` in the program's own world: WebKit holds that world to no content
+            // policy, only to keeping the answer from it. A page has no such way.
+            check(seen == ["/fetch", "/control"], "the server was asked for $seen", out)?
+            // No script of the page ran, before or in the control.
+            check(!out.contains("\"ran\""), "a script ran", out)?
+            let places: u64 = 0
+            for line in out.split("\n") {
+                if !line.starts_with("  at ") { continue }
+                places += 1
+                let page = "  at file:///nowhere/page.md?page="
+                let rest = if line.starts_with(page) { line[page.len()..].clone() } else { "" }
+                check(rest.len() > 0 && "123".contains(rest[..1]) && (rest.len() == 1 || rest.byte(1) == '#'), "the view was moved", line)?
+            }
+            check(places == 17, "$places looks at where it is", out)?
+            check(out.contains("carrel-link-4") && out.contains("Fragment"), "a link within the page is not told", out)?
+            check(!out.contains("fetched") && std.text.count(out, "name: refused") == 2, "a file or an answer was read", out)?
+            // What the two sides send each other arrives whole, and what the page's side
+            // does not know is said to be so.
+            check(out.contains("é and more") && out.contains("4294967295") && out.contains("was not handled"), "a message arrived otherwise", out)?
+        }?
+    }
+}
+
+@tag("built") @target(os: "linux") @timeout(ms: 600000)
+test "a window that has gone cannot be used" {
+    provide { Live } {
+        on_desktop("stale") { d =>
+            d.probe(["stale"])?
+            // It stops itself, by a trap and not by a fault.
+            let out = d.probed(101)?
+            check(out.contains("has false") && !out.contains("not reached"), "it went on", out)?
+        }?
+    }
+}
+
+@tag("built") @target(os: "linux") @timeout(ms: 600000)
+test "the clipboard keeps its text and a stopped timer is silent" {
+    provide { Live } {
+        on_desktop("answers") { d =>
+            d.probe(["answers"])?
+            let out = d.probed(0)?
+            check(out.contains("two\nlines, é and 🦀"), "the text came back otherwise", out)?
+            check("\n$out".contains("\n2 ") && !"\n$out".contains("\n3 "), "the timers", out)?
+        }?
+    }
+}
+
+/// `CARREL_PROBE_ROUNDS` makes it more or fewer than 150.
+@tag("built") @target(os: "linux") @timeout(ms: 1800000)
+test "all that windows are made of is let go with them" {
+    provide { Live } {
+        on_desktop("windows") { d =>
+            d.probe(["churn", std.sys.Env.var("CARREL_PROBE_ROUNDS") ?? "150"])?
+            let rounds: u64 = 0
+            let end = patience()
+            // Each 25 rounds it says how it stands, and has a minute to come to it.
+            while !d.reader.ended() {
+                let now = d.said("round ")
+                if now > rounds {
+                    rounds = now
+                    end = patience()
+                    let status = std.text.from_utf8_lossy((try std.sys.Fs.read("/proc/${d.reader.pid}/status")).ok() ?? [])
+                    for line in status.split("\n") { if line.starts_with("VmRSS") || line.starts_with("Threads") { std.sys.Stdio.eprintln("$now: $line") } }
+                }
+                if std.sys.Clock.now() > end { fail wrong("it stands still", "") }
+                pause(20)
+            }
+            let out = d.probed(0)?
+            check(complaints(out).is_empty(), "something was complained of", std.text.join(complaints(out), "\n"))?
+            let made = out.split("made ")
+            check(made.len() == 2, "it did not come to its end", out)?
+            let n = made[1].split("\n")[0].split(" gone ")
+            check(n[0] == n[1] && n[0] != "0", "${n[1]} objects of ${n[0]} were let go", out)?
+            check(out.contains("left 0"), "something is left", out)?
+        }?
+    }
+}
