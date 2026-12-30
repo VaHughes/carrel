@@ -992,8 +992,9 @@ its own, and `x_tests.blood` speaks the X protocol to that display: no library, 
 package links none.
 
 - `--tag window` (`window_tests`, `window_home_tests`): the reader that
-  `CARREL_GTK_PROGRAM` names, by keys, clicks and drops. Each ends by closing it, and
-  fails on any complaint of GTK's and on anything kept.
+  `CARREL_GTK_PROGRAM` names, by keys, clicks and drops. Name it where it was built, for
+  a lone copy lacks its library. Each ends by closing it, and fails on any complaint of
+  GTK's and on anything kept.
 - `--tag built` (`built_tests`): the bindings, by `gtk/tools/probe/program`: what a page
   can reach, what is left of windows made and thrown away, a stale handle. The tests
   build it themselves.
