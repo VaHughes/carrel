@@ -88,9 +88,12 @@ Images load only from inside the folder you are reading (the git work tree when 
 is one, otherwise the document's folder; a loose file in your home folder is read on its
 own); any other image shows its alt text, and a link out of that folder asks first.
 
-WebKit's page API is only reachable from JavaScript, so the reader injects one small
-fixed script, `assets/controller.js`, into an isolated world: it paints search matches,
-scrolls to positions the program computes, and reports the reading position back.
+The reader has no script of its own either. Its side of the page is a small library in Blood,
+`blood/page`, which WebKit loads into the page's process. It works in an isolated world: it
+paints search matches, scrolls to positions the program computes, and reports the reading
+position back. The library is a file beside the program, so `carrel-gtk` alone does not make a
+whole installation: `blood run -- build --desktop` leaves it in `target/blood/carrel-gtk-page`, and
+`blood run -- install --desktop` puts it in `PREFIX/lib/carrel-gtk`.
 
 ## What it keeps
 

@@ -31,7 +31,6 @@ fn block(text: str) -> str fails { Failed } {
 pub fn data(root: str) -> Vec<Made> needs { std.sys.Fs } fails { Failed } {
     let assets = "${root}carrel_gtk/assets"
     let version = read("${root}VERSION")?.trim()
-    let script = quoted(read("$assets/controller.js")?)
     let page = quoted(read("$assets/reader.css")?)
     let window = quoted(read("$assets/window.css")?)
     let icons = carried("$assets/icons", "", ".svg")?
@@ -43,12 +42,11 @@ pub fn data(root: str) -> Vec<Made> needs { std.sys.Fs } fails { Failed } {
     }
     [
         Made { path: "carrel_gtk/src/data.blood", text: """
-            /// The page script, the style sheets and the icons of the desktop reader.
+            /// The style sheets and the icons of the desktop reader.
             /// Written by `generate data`: do not edit.
             namespace carrel_gtk
 
             pub const VERSION: str = "$version"
-            pub const CONTROLLER: str = $script
             pub const PAGE_STYLE: str = $page
             pub const WINDOW_STYLE: str = $window
 

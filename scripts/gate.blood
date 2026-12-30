@@ -4,7 +4,7 @@ namespace scripts.gate
 pub const HELP: str = """
     checks, tests and lints Carrel, and drives the finished program
 
-      test [--desktop]    with the two packages that need GTK and WebKitGTK
+      test [--desktop]    with the three packages that need GTK and WebKitGTK
       test --program      only the tests that drive the terminal reader, which is
                           built first
       test --window       only the tests that drive the desktop reader, which is
@@ -64,7 +64,7 @@ pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
     // Blood keeps the verdict of a test whose code has not changed, and it does not
     // know of the program.
     let driven = scripts.repo.with(scripts.repo.with(env, named, built), "BLOOD_NO_VERDICT_CACHE", "1")
-    if window { tests(folder, driven, 15, ["--tag", "window"])? } else { tests(folder, driven, 60, ["--tag", "program"])? }
+    if window { tests(folder, driven, 17, ["--tag", "window"])? } else { tests(folder, driven, 60, ["--tag", "program"])? }
 
     if whole {
         scripts.files.say("== blood lint")
@@ -74,13 +74,13 @@ pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
 }
 
 /// Copies `blood/` to `to`, but for what needs GTK: naming packages to `blood
-/// test` also runs what depends on them, so the two are left out of the workspace.
+/// test` also runs what depends on them, so the three are left out of the workspace.
 priv fn without_gtk(repo: scripts.repo.Repo, to: str) needs { std.sys.Fs } fails { scripts.Stop } {
     let from = "${repo.root}/blood"
     for f in scripts.files.under(from)? {
-        if !f.starts_with("gtk/") && !f.starts_with("carrel_gtk/") { scripts.files.copy("$from/$f", "$to/$f")? }
+        if !f.starts_with("gtk/") && !f.starts_with("carrel_gtk/") && !f.starts_with("page/") { scripts.files.copy("$from/$f", "$to/$f")? }
     }
-    let members = repo.read("blood/workspace.blood")?.replace(", \"gtk\"", "").replace(", \"carrel_gtk\"", "")
+    let members = repo.read("blood/workspace.blood")?.replace(", \"gtk\"", "").replace(", \"carrel_gtk\"", "").replace(", \"page\"", "")
     if members.contains("gtk") { fail scripts.Stop { why: "blood/workspace.blood has changed its shape" } }
     scripts.files.write("$to/workspace.blood", members)?
 }

@@ -1,0 +1,85 @@
+/// What WebKit calls. The library has no loop of its own in the page's
+/// process, so its work is done in here; `side.blood` says what that is.
+///
+/// A mistake that stops a function ends that call alone: Blood returns from
+/// it with nothing, and the page goes on.
+namespace carrel_page
+
+pub shareable extern service Calls {
+    @c_symbol("blood_page_made") fn made() -> std.ffi.CFn<fn(gtk.Obj, gtk.Obj, u64) -> ()>
+    @c_symbol("blood_page_gone") fn gone() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_page_cleared") fn cleared() -> std.ffi.CFn<fn(gtk.Obj, gtk.Obj, gtk.Obj, u64) -> ()>
+    @c_symbol("blood_page_loaded") fn loaded() -> std.ffi.CFn<fn(gtk.Obj, u64) -> ()>
+    @c_symbol("blood_page_asked") fn asked() -> std.ffi.CFn<fn(gtk.Obj, gtk.Obj, u64) -> i32>
+    @c_symbol("blood_page_scrolled") fn scrolled() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_page_rested") fn rested() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_page_framed") fn framed() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_page_touched") fn touched() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_page_grown") fn grown() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_page_drawing") fn drawing() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_page_drawn") fn drawn() -> std.ffi.CFn<fn(u64) -> ()>
+}
+pub bundle Page = { gtk.Toolkit, Calls }
+pub layer Linked = { gtk.Linked, Calls }
+
+/// WebKit looks for this name in every library of the folder it was given.
+@export("webkit_web_process_extension_initialize_with_user_data")
+pub fn initialize(extension: gtk.Obj, _data: Option<gtk.Obj>) {
+    provide { Linked } {
+        let world = gtk.world(c"carrel")
+        // Both outlive all pages, so the box is never freed.
+        let data = std.hot.box_new<gtk.Obj>(world)
+        gtk.hear_from(world, c"window-object-cleared", Calls.cleared().raw(), 0)
+        gtk.hear_from(extension, c"page-created", Calls.made().raw(), data)
+    }
+}
+
+@c_fn("blood_page_made")
+pub fn on_made(_extension: gtk.Obj, page: gtk.Obj, data: u64) {
+    let .Some(world) = std.hot.try_with_box<gtk.Obj, gtk.Obj>(data, { w => w }) else { return }
+    provide { Linked } {
+        let side = std.hot.box_new<Side>(Side { page, world })
+        gtk.number(page, side, Calls.gone())
+        gtk.hear_from(page, c"document-loaded", Calls.loaded().raw(), side)
+        gtk.hear_from(page, c"user-message-received", Calls.asked().raw(), side)
+    }
+}
+
+/// The page has gone, and any function of ours that is still about finds
+/// nothing under its number.
+@c_fn("blood_page_gone")
+pub fn on_gone(data: u64) {
+    provide { Linked } { leave(data) }
+    let _ = std.hot.try_box_drop<Side>(data)
+}
+
+/// Another document comes into the page: let the last one go before it is made.
+@c_fn("blood_page_cleared")
+pub fn on_cleared(_world: gtk.Obj, page: gtk.Obj, _frame: gtk.Obj, _data: u64) { provide { Linked } { leave(gtk.number_of(page)) } }
+
+@c_fn("blood_page_loaded")
+pub fn on_loaded(_page: gtk.Obj, data: u64) { provide { Linked } { let _ = attach(data) } }
+
+@c_fn("blood_page_asked")
+pub fn on_asked(_page: gtk.Obj, message: gtk.Obj, data: u64) -> i32 {
+    provide { Linked } {
+        let .Some(said) = heed(data, gtk.unsealed(message)) else { return 0 }
+        gtk.answer(message, said)
+        1
+    }
+}
+
+@c_fn("blood_page_scrolled")
+pub fn on_scrolled(data: u64) { provide { Linked } { scrolled(data) } }
+@c_fn("blood_page_rested")
+pub fn on_rested(data: u64) { provide { Linked } { report(data) } }
+@c_fn("blood_page_framed")
+pub fn on_framed(data: u64) { provide { Linked } { framed(data) } }
+@c_fn("blood_page_touched")
+pub fn on_touched(data: u64) { change(data, { s => s.moved = true }) }
+@c_fn("blood_page_grown")
+pub fn on_grown(data: u64) { provide { Linked } { grown(data) } }
+@c_fn("blood_page_drawing")
+pub fn on_drawing(data: u64) { provide { Linked } { drawing(data) } }
+@c_fn("blood_page_drawn")
+pub fn on_drawn(data: u64) { provide { Linked } { drawn(data) } }

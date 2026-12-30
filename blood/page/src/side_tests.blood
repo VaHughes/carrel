@@ -1,0 +1,29 @@
+/// What the page's side works out by itself. The rest wants a page:
+/// program_tests/src/window_tests.blood.
+namespace carrel_page
+
+test "the page's number is read from the address the program gave it" {
+    assert number_in("?carrel-page=7") == 7 && number_in("?carrel-page=4294967295") == 4294967295
+    for other in ["", "?", "?carrel-page=", "?carrel-page=x", "?page=7", "carrel-page=7"] { assert number_in(other) == 0 }
+}
+
+test "how far down is a share of what can be scrolled" {
+    assert permille(0.0, 1000.0) == 0 && permille(1000.0, 1000.0) == 1000 && permille(333.6, 1000.0) == 334
+    // A page with nothing to scroll is read to its end, and a pull past an
+    // end is that end.
+    assert permille(0.0, 0.0) == 1000 && permille(0.0, -40.0) == 1000
+    assert permille(-20.0, 1000.0) == 0 && permille(1300.0, 1000.0) == 1000
+}
+
+test "what the page calls a number and is none counts as 0" {
+    let none = 0.0 / 0.0
+    assert whole(none) == 0 && whole(-3.0) == 0 && whole(2.9) == 2 && whole(1.0e30) == 4294967295
+    assert permille(none, 10.0) == 0 && permille(1.0, none) == 1000
+}
+
+test "matches come as four numbers each" {
+    let a = Reach { from_: Point { node: 1, off: 2 }, to: Point { node: 3, off: 4 } }
+    assert reaches([1, 2, 3, 4]) == [a] && reaches([1, 2, 3, 4, 5]) == [a]
+    assert reaches([1, 2, 3]).is_empty()
+    assert first_reach([1, 1, 2, 3, 4]) == .Some(a) && first_reach([0, 1, 2, 3, 4]) is .None
+}

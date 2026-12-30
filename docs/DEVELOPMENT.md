@@ -36,7 +36,8 @@ blood run -- check-discipline          # the architectural guard
 blood run -- check-packaging [FILE]    # recipes, versions, notices and pins against each
                                        # other; FILE is a release archive or a .deb
 blood run -- break-checks              # break every rule of those two, and see it reported
-blood run -- build [--desktop] [--dev] # target/blood/carrel, target/blood/carrel-gtk
+blood run -- build [--desktop] [--dev] # target/blood/carrel, or target/blood/carrel-gtk and
+                                       # its library in target/blood/carrel-gtk-page
 blood run -- install [--desktop]       # into PREFIX, DESTDIR
 target/blood/carrel <FILE> [PATTERN]
 vhs contrib/screenshot.tape            # re-render assets/screenshot.png
@@ -68,7 +69,7 @@ Do not run the tests as root: one makes a folder it may not read, and root may.
 ```bash
 blood run generate.main -- pages       # usage text, tutorial, version
 blood run generate.main -- palettes    # from carrel/palettes.toml
-blood run generate.main -- data        # the desktop reader's style, script, icons, fonts
+blood run generate.main -- data        # the desktop reader's style, icons, fonts
 blood run generate.main -- hyphens     # from hyphen/patterns
 blood run generate.main -- bindings    # GTK's C functions, from gtk/symbols.txt and the GIR files
 blood run generate.main -- unicode     # from three Rust crates in cargo's registry
@@ -97,6 +98,9 @@ Symlink, never copy: a copied binary goes stale on the next rebuild while still 
 blood run -- build
 ln -sfn "$PWD/target/blood/carrel" ~/.local/bin/carrel
 ```
+
+`carrel-gtk` finds its library from where the program really is, so a link to it works too.
+A bare `blood build` of either half leaves the other as it was: use `blood run -- build --desktop`.
 
 Deleting `target/` breaks the link until the next build. The maintainer field-tests
 continuously, so rebuild after every user-facing change.

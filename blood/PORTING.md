@@ -939,10 +939,24 @@ drops events past 1,024.
 - A `Scope` is a window and all in it. Ending it disconnects handlers, stops
   timers, calls off dialogs and drops the references. Dialogs come first and
   are waited for: GTK destroys one twice if its window goes before its answer.
-- No code of the program runs inside a C callback. Callbacks put an `Event` in a
+- No code of the program runs inside a C callback, but for its side of the page. Callbacks put an `Event` in a
   queue and `Ui.next` hands them over. What must be answered at once is data the
   callback reads: the `Gate` of a web view, `KeyRule`s, layouts (`Plan`) and
   drawings (`Stroke`, `Layer`).
+- The Rust reader's page script is a library here, `blood/page`, which WebKit
+  loads into the page's process: a web process extension, a `cdylib` with an
+  `@export`. WebKitGTK 6 has no DOM functions in C, only JavaScriptCore's, so it
+  works by getting, setting and calling properties (`gtk/src/page.blood`). The two
+  sides send each other a name and a list of `u32`.
+  - Its work is done inside C callbacks, as it has no loop of its own. Blood stops
+    a trap at the edge of a `@c_fn`, which then returns 0, but a `std.hot` box that
+    was lent at that moment stays lent, and every later callback finds nothing in
+    it. So the state is copied out, and changed in closures that call nothing.
+  - A call costs about a microsecond and a range of text some four, where a script
+    has them for a tenth of that. What goes over all text nodes is therefore one
+    call that is given the page's own functions (`index` in `side.blood`).
+  - WebKit loads every `.so` in the folder it is told, and says nothing if there is
+    none. The folder is named for the version, and holds that one file.
 - `gtk.decide` is the whole navigation policy, and it is pure. It allows the one
   load the program just asked for, once, and refuses the rest.
 - Only `gtk.wake` may be called off the first thread. The compiler does not hold
@@ -1076,7 +1090,7 @@ package links none.
 | `carrel/render.rs`, `annotation_render.rs` | `carrel/src/render*.blood` | done, all tests, and those of `tests/` that look at a frame; see "Drawing" |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
 | `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood`, `carrel/src/diagrams.blood` | done; the worker is `art.blood` |
-| `carrel-gtk` | `gtk/`, `carrel_gtk/` | done, all tests, and looked at beside the Rust; see "The desktop reader" |
+| `carrel-gtk` | `gtk/`, `carrel_gtk/`, `page/` | done, all tests, and looked at beside the Rust; see "The desktop reader" |
 | packaging, CI | `release/` | waits for the switch; see "Releases and the switch" |
 
 ## The document (`core/src/document*.blood`)

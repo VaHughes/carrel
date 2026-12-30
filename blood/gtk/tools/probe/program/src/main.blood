@@ -1,6 +1,8 @@
 /// Tries the bindings against a real GTK and WebKit, on a private display:
 /// see program_tests/src/built_tests.blood, which starts it and judges what it prints.
 ///
+/// Each begins with the folder of the page's library, which is in ../page.
+///
 ///     program security HTTP-ADDRESS   what a page and its links can reach
 ///     program churn ROUNDS            windows made and thrown away
 ///     program stale                   a use of a window that has gone
@@ -11,18 +13,19 @@ bundle All = { gtk.Toolkit, std.sys.Stdio, std.sys.Clock }
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) ?? () }
 
-const SCRIPT: str = "window.probe = { post: (x) => window.webkit.messageHandlers.probe.postMessage(x) };"
 const POLICY: str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src file:; font-src file:; style-src 'unsafe-inline'\">"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
-    let mode = if args.len() > 0 { args[0].clone() } else { "" }
-    let with = if args.len() > 1 { args[1].clone() } else { "" }
+    let folder = if args.len() > 0 { args[0].clone() } else { "" }
+    let mode = if args.len() > 1 { args[1].clone() } else { "" }
+    let with = if args.len() > 2 { args[2].clone() } else { "" }
     provide { gtk.Linked } {
         let ui = match try gtk.open("org.carrel.Probe", "probe") {
             .Ok(ui) => move ui,
             .Err(e) => { say("no display: ${e.why}"); return 1 }
         }
+        gtk.page_library(std.bytes.of_str(folder))
         match mode {
             "security" => security(mut ui, with),
             "churn" => churn(mut ui, std.num.parse_u64(with) ?? 10),
@@ -66,11 +69,11 @@ fn load(mut ui: gtk.Ui, web: gtk.Id<gtk.Web>, html: str, uri: str) needs { All }
     say("loaded $loaded")
 }
 
-/// Run `script` and say what it was, and what happened in the half second
+/// Have the page's side do `doing` and say what it was, and what happened in the half second
 /// after it.
-fn run(mut ui: gtk.Ui, web: gtk.Id<gtk.Web>, what: str, script: str) needs { All } {
+fn run(mut ui: gtk.Ui, web: gtk.Id<gtk.Web>, what: str, doing: str) needs { All } {
     say("try $what")
-    ui.run_script(web, "probe", script, 9)
+    ui.tell_page(web, doing, [], 9)
     during(mut ui, 500, { e => show(e) })
     say("  at ${ui.address(web)}")
 }
@@ -78,7 +81,7 @@ fn run(mut ui: gtk.Ui, web: gtk.Id<gtk.Web>, what: str, script: str) needs { All
 fn security(mut ui: gtk.Ui, http: str) needs { All } {
     let s = ui.scope()
     let w = ui.window(s, "probe", 600, 400)
-    let web = ui.web(s, "probe", SCRIPT, 5)
+    let web = ui.web(s, 5)
     ui.fill_window(w, web)
     ui.present(w)
     let (scripts, markup, inspector) = ui.web_settings(web)
@@ -88,32 +91,31 @@ fn security(mut ui: gtk.Ui, http: str) needs { All } {
 
     // The reader's own policy: nothing of this may be asked for.
     load(mut ui, web, "<!doctype html><html><head>$POLICY</head><body>$nasty</body></html>", "${page}1")
-    run(mut ui, web, "title", "document.title")
-    run(mut ui, web, "worlds", "typeof window.probe")
-    run(mut ui, web, "link", "document.getElementById('away').click(); 1")
-    run(mut ui, web, "new window", "document.getElementById('tab').click(); 1")
-    run(mut ui, web, "open", "String(window.open('$http/open'))")
-    run(mut ui, web, "form", "document.getElementById('f').submit(); 1")
-    run(mut ui, web, "go", "location.href = '$http/go'; 1")
-    run(mut ui, web, "go to a file", "location.href = 'file:///etc/hostname'; 1")
-    run(mut ui, web, "reload", "location.reload(); 1")
-    run(mut ui, web, "script address", "location.href = 'javascript:document.title=\"ran\"'; 1")
-    run(mut ui, web, "title again", "document.title")
-    run(mut ui, web, "fetch", "fetch('$http/fetch').then(() => probe.post('fetched'), () => probe.post('refused')); 1")
-    run(mut ui, web, "read a file", "fetch('file:///etc/hostname').then(() => probe.post('read'), () => probe.post('refused')); 1")
-    run(mut ui, web, "within", "document.getElementById('in').click(); 1")
-    run(mut ui, web, "message", "probe.post({a: [1, 'é', null]}); 1")
-    run(mut ui, web, "a mistake", "nothing.here")
+    run(mut ui, web, "title", "title")
+    run(mut ui, web, "link", "click away")
+    run(mut ui, web, "new window", "click tab")
+    run(mut ui, web, "open", "open $http/open")
+    run(mut ui, web, "form", "submit f")
+    run(mut ui, web, "go", "go $http/go")
+    run(mut ui, web, "go to a file", "go file:///etc/hostname")
+    run(mut ui, web, "reload", "reload")
+    run(mut ui, web, "script address", "go javascript:document.title=\"ran\"")
+    run(mut ui, web, "title again", "title")
+    run(mut ui, web, "fetch", "fetch $http/fetch")
+    run(mut ui, web, "read a file", "fetch file:///etc/hostname")
+    run(mut ui, web, "within", "click in")
+    run(mut ui, web, "message", "say é and more")
+    run(mut ui, web, "a mistake", "nonsense")
 
     // A page that sends itself away.
     load(mut ui, web, "<!doctype html><html><head><meta http-equiv=refresh content=\"0;url=$http/refresh\"></head><body>x</body></html>", "${page}2")
-    run(mut ui, web, "refresh", "1")
+    run(mut ui, web, "refresh", "title")
 
     // The control: with no content policy the images are fetched, so the
     // server would have seen the others; scripts in the page still do not run.
     say("control")
     load(mut ui, web, "<!doctype html><html><head></head><body><script>document.title='ran'</script><img src=\"$http/control\"></body></html>", "${page}3")
-    run(mut ui, web, "title", "document.title")
+    run(mut ui, web, "title", "title")
     ui.destroy(w)
 }
 
@@ -124,7 +126,7 @@ fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
     for i in 0..rounds {
         let s = ui.scope()
         let w = ui.window(s, "round $i", 500, 400)
-        let web = ui.web(s, "probe", SCRIPT, 5)
+        let web = ui.web(s, 5)
         let stage = ui.stage(s)
         let split = ui.laid_out(s, .Split { width: 210, share: 1.0, shown: true, narrow: 100, handle: 8, least: 100 })
         ui.append(split, web)
@@ -182,7 +184,7 @@ fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
         ui.present(w)
         let watch = ui.watch(s, std.bytes.of_str("/etc/hostname"), 8)
         // Two rounds of three wait for the page; the third throws it away
-        // while it loads, with a script and a question on their way.
+        // while it loads, with a message and a question on their way.
         for doc in 0..3 {
             ui.load(web, "<!doctype html><html><head>$POLICY</head><body><p>document $doc</p></body></html>", "file:///nowhere/$i?page=$doc")
             if i % 3 != 2 {
@@ -200,7 +202,7 @@ fn churn(mut ui: gtk.Ui, rounds: u64) needs { All } {
                 ui.set_scene(stage, [gtk.Layer.Child { n: 0 }, gtk.Layer.Fade { opacity: 0.5 }, gtk.Layer.Picture { n: 0, at: gtk.Rect { x: 0.0, y: 0.0, w: 90.0, h: 60.0 }, w: 90.0, h: 60.0 }, gtk.Layer.End], [p])
                 ui.let_go(p)
             }
-            ui.run_script(web, "probe", "probe.post($doc); document.title", 9)
+            ui.tell_page(web, "title", [], 9)
         }
         ui.after(s, 1, 1)
         // Asked and left: a question, a file or a folder, some with time to

@@ -134,6 +134,7 @@ priv fn packaging_cases() -> Vec<Case> {
         swap("the pin alone", "blood/workspace.blood", "toolchain: \"", "toolchain: \"9", "carrel.spec is '"),
         no_line("a file the spec forgets", SPEC, "%{_datadir}/fish", "carrel.spec's %files and `install` differ"),
         no_line("a file the spec's gtk forgets", SPEC, "%{_bindir}/carrel-gtk", "carrel.spec's %files gtk and `install` differ"),
+        no_line("the desktop reader's library", SPEC, "%{_prefix}/lib/carrel-gtk/", "carrel.spec's %files gtk and `install` differ"),
         swap("a recipe with no tests", SPEC, "blood run -- test", "true", "carrel.spec does not: it runs the tests"),
         swap("a recipe that installs by hand", SRC, "blood run -- install", "true", "PKGBUILD-carrel does not: it installs with `install`"),
         swap("a recipe that needs a network", NIX, "CARREL_PACKAGES=", "X=", "carrel-package.nix does not: it builds without"),

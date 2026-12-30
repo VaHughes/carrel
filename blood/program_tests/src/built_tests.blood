@@ -5,7 +5,8 @@
 namespace program_tests
 
 /// Build a program of the folder `from`, whose package is `name`, with these packages.
-/// It goes into `d`, and the store and settings of `blood` are those of whoever runs this.
+/// It goes into `d`, with the library of its side of the page in `d/library` if it has
+/// one, and the store and settings of `blood` are those of whoever runs this.
 fn built(d: str, from: str, name: str, members: [str]) -> str needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
     let script = """
         set -eu
@@ -21,11 +22,20 @@ fn built(d: str, from: str, name: str, members: [str]) -> str needs { Real } fai
         done
         find "$$ws" -name '*_tests.blood' -exec rm {} +
         cp -r "$$from" "$$ws/$$name"
+        side=$${from%/program}/page
+        if [ -d "$$side" ]; then
+            cp -r "$$side" "$$ws/page"
+            names="$$names\\"page\\", "
+        fi
         cp package.lock "$$ws/"
         sed "s/members: .*]/members: [$$names\\"$$name\\"]/" workspace.blood > "$$ws/workspace.blood"
         cd "$$ws"
         blood check
         blood build "$$name.main" --dev -o "$$out" $${PROBE_BUILD-}
+        if [ -d page ]; then
+            mkdir "$${out%/*}/library"
+            blood build "$${name}_page" --dev --emit cdylib -o "$${out%/*}/library/lib$${name}_page.so"
+        fi
         """
     let argv: Vec<str> = ["sh", "-c", script, "sh", d.clone(), from.clone(), name.clone()]
     for m in members { argv.push(m.clone()) }
@@ -140,7 +150,7 @@ test "a session without a terminal is refused and writes nothing" {
 
 /// Build the probe and start it with these arguments.
 fn Desktop.probe(mut d: Desktop, args: [str]) needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
-    let argv: Vec<str> = [built(d.dir, "gtk/tools/probe/program", "probe", ["gtk"])?]
+    let argv: Vec<str> = [built(d.dir, "gtk/tools/probe/program", "probe", ["gtk"])?, "${d.dir}/library"]
     for a in args { argv.push(a.clone()) }
     d.reader = launch(d.dir, d.env, argv, "${d.dir}/log", -1)?
 }
@@ -225,9 +235,12 @@ test "a page reaches nothing and runs nothing and goes nowhere" {
                 let rest = if line.starts_with(page) { line[page.len()..].clone() } else { "" }
                 check(rest.len() > 0 && "123".contains(rest[..1]) && (rest.len() == 1 || rest.byte(1) == '#'), "the view was moved", line)?
             }
-            check(places == 18, "$places looks at where it is", out)?
+            check(places == 17, "$places looks at where it is", out)?
             check(out.contains("carrel-link-4") && out.contains("Fragment"), "a link within the page is not told", out)?
-            check(!out.contains("fetched") && !out.contains("\"read\""), "a file or an answer was read", out)?
+            check(!out.contains("fetched") && std.text.count(out, "name: refused") == 2, "a file or an answer was read", out)?
+            // What the two sides send each other arrives whole, and what the page's side
+            // does not know is said to be so.
+            check(out.contains("é and more") && out.contains("4294967295") && out.contains("was not handled"), "a message arrived otherwise", out)?
         }?
     }
 }

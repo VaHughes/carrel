@@ -1,0 +1,81 @@
+/// The probe's side of the page: it does what a script there might try, and
+/// tells what came of it. A message's name is a verb, a space and what the
+/// verb is for.
+namespace probe_page
+
+shareable extern service Calls {
+    @c_symbol("probe_page_made") fn made() -> std.ffi.CFn<fn(gtk.Obj, gtk.Obj, u64) -> ()>
+    @c_symbol("probe_page_asked") fn asked() -> std.ffi.CFn<fn(gtk.Obj, gtk.Obj, u64) -> i32>
+    @c_symbol("probe_page_went") fn went() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("probe_page_refused") fn refused() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("probe_page_gone") fn gone() -> std.ffi.CFn<fn(u64) -> ()>
+}
+layer Linked = { gtk.Linked, Calls }
+
+@derive(Copy)
+struct Side { page: gtk.Obj, world: gtk.Obj }
+
+@export("webkit_web_process_extension_initialize_with_user_data")
+pub fn initialize(extension: gtk.Obj, _data: Option<gtk.Obj>) {
+    provide { Linked } { gtk.hear_from(extension, c"page-created", Calls.made().raw(), std.hot.box_new<gtk.Obj>(gtk.world(c"probe"))) }
+}
+
+@c_fn("probe_page_made")
+pub fn on_made(_extension: gtk.Obj, page: gtk.Obj, data: u64) {
+    let .Some(world) = std.hot.try_with_box<gtk.Obj, gtk.Obj>(data, { w => w }) else { return }
+    provide { Linked } {
+        let side = std.hot.box_new<Side>(Side { page, world })
+        gtk.number(page, side, Calls.gone())
+        gtk.hear_from(page, c"user-message-received", Calls.asked().raw(), side)
+    }
+}
+
+@c_fn("probe_page_gone")
+pub fn on_gone(data: u64) { let _ = std.hot.try_box_drop<Side>(data) }
+
+fn tell(data: u64, what: str, body: [u32]) needs { gtk.Toolkit } {
+    if std.hot.try_with_box<Side, Side>(data, { s => s }) is .Some(s) { gtk.tell_view(s.page, what, body) }
+}
+@c_fn("probe_page_went")
+pub fn on_went(data: u64) { provide { Linked } { tell(data, "fetched", []) } }
+@c_fn("probe_page_refused")
+pub fn on_refused(data: u64) { provide { Linked } { tell(data, "refused", []) } }
+
+@c_fn("probe_page_asked")
+pub fn on_asked(_page: gtk.Obj, message: gtk.Obj, data: u64) -> i32 {
+    let .Some(s) = std.hot.try_with_box<Side, Side>(data, { s => s }) else { return 0 }
+    provide { Linked } {
+        let said = gtk.unsealed(message).name
+        let at = std.text.find_byte_in(said, 0, said.len(), ' ')
+        let verb = said[..at].clone()
+        let what = if at < said.len() { said[at + 1..].clone() } else { "" }
+        let context = gtk.context(s.page, s.world)
+        let h = gtk.Hands.of(context)
+        let window = h.window()
+        let document = h.get(window, c"document")
+        let known = true
+        match verb {
+            "title" => tell(data, "title is '${gtk.to_text(h.get(document, c"title"))}'", []),
+            "click" => { let _ = h.call(h.call(document, c"getElementById", [h.word(what)]), c"click", []) }
+            "submit" => { let _ = h.call(h.call(document, c"getElementById", [h.word(what)]), c"submit", []) }
+            "open" => {
+                let other = h.call(window, c"open", [h.word(what)])
+                tell(data, if gtk.is_there(other) { "opened" } else { "not opened" }, [])
+            }
+            "go" => h.set(h.get(window, c"location"), c"href", h.word(what)),
+            "reload" => { let _ = h.call(h.get(window, c"location"), c"reload", []) }
+            "fetch" => {
+                let went = h.function(Calls.went().raw(), data)
+                let refused = h.function(Calls.refused().raw(), data)
+                let _ = h.call(h.call(window, c"fetch", [h.word(what)]), c"then", [went, refused])
+            }
+            "say" => tell(data, what, [1, std.u32.MAX]),
+            _ => { known = false }
+        }
+        h.end()
+        gtk.let_go(context)
+        if !known { return 0 }
+        gtk.answer(message, [1])
+        1
+    }
+}

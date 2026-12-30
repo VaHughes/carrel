@@ -239,6 +239,7 @@ priv fn installed(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.repor
     let work = scripts.files.temporary()?
     defer scripts.files.remove(work)
     for name in ["carrel", "carrel-gtk"] { scripts.files.put("$work/built/$name", b"x", 0o755)? }
+    scripts.files.put(scripts.install.built_library(repo, "$work/built"), b"x", 0o755)?
     for (name, title) in [("carrel", "files"), ("carrel-gtk", "files gtk")] {
         let places = scripts.install.Places { destdir: "$work/$name", prefix: "/usr" }
         match try scripts.install.install(repo, places, name == "carrel-gtk", "$work/built") {
@@ -269,8 +270,10 @@ priv fn has(mut report: scripts.report.Report, file: str, text: str, wanted: str
     if text.contains(wanted) { report.ok("$file $what") } else { report.note("$file does not: it $what") }
 }
 
-/// A file's place as the spec lists it, which names the folder of the licenses.
+/// A file's place as the spec lists it, which names the folder of the licenses and
+/// that of the library.
 priv fn in_spec(file: str) -> str {
+    if file.starts_with("usr/lib/carrel-gtk/") { return "/usr/lib/carrel-gtk/" }
     let parts = file.split("/")
     if file.starts_with("usr/share/licenses/") && parts.len() > 4 { "/usr/share/licenses/${parts[3]}/" } else { "/$file" }
 }
@@ -283,7 +286,7 @@ priv fn listed_in(spec: str, title: str) -> Vec<str> {
         if !path.starts_with("%{_") { continue }
         out.push(
             path.split(" ")[0].replace("%{_bindir}", "/usr/bin").replace("%{_datadir}", "/usr/share").replace("%{_mandir}", "/usr/share/man")
-                .replace("*", ""),
+                .replace("%{_prefix}", "/usr").replace("*", ""),
         )
     }
     scripts.text.sorted(move out)

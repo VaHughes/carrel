@@ -188,7 +188,10 @@ fn the_desktop_program() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
 
 /// Start the reader with these files.
 fn Desktop.open(mut d: Desktop, files: [str]) needs { Real } fails { Wrong, std.os.Errno } {
-    let argv: Vec<str> = [the_desktop_program()?]
+    d.start(the_desktop_program()?, files)?
+}
+fn Desktop.start(mut d: Desktop, program: str, files: [str]) needs { Real } fails { Wrong, std.os.Errno } {
+    let argv: Vec<str> = [program.clone()]
     for f in files { argv.push(f.clone()) }
     d.reader = launch(d.dir, d.env, argv, "${d.dir}/log", -1)?
 }
@@ -225,6 +228,25 @@ fn Desktop.top(d: Desktop) -> u64 needs { std.sys.Fs } {
         if (try line.split_once("carrel-gtk: top=")) is .Ok(p) { top = std.num.parse_u64(p.after.split(" ")[0]) ?? 0 }
     }
     top
+}
+
+/// The process that has the page: WebKit's, and a descendant of this reader. Others'
+/// readers may be open on this machine.
+fn Desktop.page_process(d: Desktop) -> Option<i32> needs { Real } {
+    for f in (try std.sys.Fs.list("/proc")).ok() ?? [] {
+        let pid = std.num.parse_i32(f.name) ?? continue
+        if !status_of(pid, "Name").starts_with("WebKitWebProc") { continue }
+        let above = pid
+        while above > 1 && above != d.reader.pid { above = std.num.parse_i32(status_of(above, "PPid")) ?? 0 }
+        if above == d.reader.pid { return .Some(pid) }
+    }
+    .None
+}
+fn status_of(pid: i32, what: str) -> str needs { std.sys.Fs } {
+    for line in std.text.from_utf8_lossy((try std.sys.Fs.read("/proc/$pid/status")).ok() ?? []).split("\n") {
+        if line.starts_with("$what:") { return std.text.trim(line[what.len() + 1..]).clone() }
+    }
+    ""
 }
 
 // --- its windows ---

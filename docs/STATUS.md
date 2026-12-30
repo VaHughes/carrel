@@ -754,6 +754,12 @@ shares `core` and `state`; what it does is in its
 
 ## Recent decisions
 
+- 2026-12-29: **No JavaScript is left.** `controller.js` is replaced by a Blood library
+  that WebKit loads beside the page (`blood/page`). The desktop reader is no longer one
+  file: the library goes in `lib/carrel-gtk/VERSION/`. Scrolling a 1 MB document costs
+  the page's process 4 to 20% more processor time than the script did, and a live
+  reload may take up to 0.1 s longer. The tasks in `scripts/` and the generators are
+  Blood too; `scripts/install-toolchain.sh` stays shell, as it fetches Blood.
 - 2026-12-29: **Defects found in the Rust while porting are fixed in Blood only** (owner).
   They are listed in PORTING.md. Do not port them back to make a comparison agree.
 - 2026-12-26: **the desktop has a look of its own**, the logo's screen print, instead of the

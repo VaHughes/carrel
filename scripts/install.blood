@@ -13,6 +13,9 @@ pub const HELP: str = """
       DESTDIR=   put before every path                PREFIX=/usr/local
       BINDIR, DATADIR, MANDIR, LICENSEDIR, BASHDIR, ZSHDIR, FISHDIR
       --from     the folder the program is in (target/blood)
+
+    The desktop reader looks for its library in ../lib from its own folder, so with
+    --desktop BINDIR has to be a folder of PREFIX, whatever it is called.
     """
 
 /// Where things go. `.None` is the usual place under `prefix`.
@@ -58,6 +61,13 @@ pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
     install(repo, places, desktop, from)?
 }
 
+/// The desktop reader's side of the page. The program looks for that of its own
+/// version, in the two places that are named here.
+priv const LIBRARY: str = "libcarrel_page.so"
+
+/// Where `build` puts it: beside the program, which is in `folder`.
+pub fn built_library(repo: scripts.repo.Repo, folder: str) -> str { "$folder/carrel-gtk-page/${repo.version}/$LIBRARY" }
+
 priv struct Item { mode: u32, from: str, to: str }
 
 /// All that goes with one of the programs, `from` being the folder it is in.
@@ -70,6 +80,7 @@ priv fn items(repo: scripts.repo.Repo, p: Places, desktop: bool, from: str) -> V
         Item { mode: 0o644, from: "$contrib/$name.1", to: "${or(p.man, "$data/man")}/man1/$name.1" },
     ].to_vec()
     if desktop {
+        out.push(Item { mode: 0o755, from: built_library(repo, from), to: "${p.prefix}/lib/carrel-gtk/${repo.version}/$LIBRARY" })
         out.push(Item { mode: 0o644, from: "$contrib/org.carrel.Reader.desktop", to: "$data/applications/org.carrel.Reader.desktop" })
         // Its own copy under its own name, so that the two packages share no file.
         out.push(Item { mode: 0o644, from: "$contrib/carrel.png", to: "$data/icons/hicolor/256x256/apps/org.carrel.Reader.png" })

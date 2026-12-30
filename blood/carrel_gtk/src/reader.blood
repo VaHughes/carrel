@@ -5,8 +5,6 @@
 /// time, each with one of the tags below.
 namespace carrel_gtk
 
-const WORLD: str = "carrel"
-
 // What an event is about.
 const T_WEB: u32 = 1
 const T_CLOSE: u32 = 2
@@ -31,7 +29,7 @@ const T_FRAME_DRAWER: u32 = 20
 const T_FRAME_GO: u32 = 21
 const T_FRAME_RIBBON: u32 = 22
 const T_PATIENCE: u32 = 23
-const T_JS: u32 = 24
+const T_TOLD: u32 = 24
 const T_FOLDER: u32 = 25
 /// A window of its own over this one closes, in its own scope.
 const T_SHEET: u32 = 26
@@ -67,6 +65,8 @@ pub linear struct App {
     pub config: Option<Vec<u8>>,
     pub state: Option<Vec<u8>>,
     pub debug: bool,
+    /// The library for the page's side was found.
+    pub library: bool,
     /// What outlives every window: its timer is the writer's.
     pub all: gtk.Scope,
     pub writer: Writer,
@@ -242,7 +242,7 @@ priv fn Reader.dress_lamp(r: Reader, a: App) needs { Desktop } {
 /// The lamp was turned, here or in another window.
 pub fn Reader.relight(mut r: Reader, mut a: App) needs { Desktop } {
     a.ui.paper(r.w.web, ink("paper", a.lit))
-    r.js(mut a, "document.documentElement.classList.toggle('dark', ${a.lit})")
+    r.tell(mut a, "lamp", [if a.lit { 1 } else { 0 }])
     r.desk.turn_lamp(mut a.ui, a.lit)
     r.tree.relight(a.ui, a.lit)
     r.dress_lamp(a)
@@ -251,11 +251,16 @@ pub fn Reader.relight(mut r: Reader, mut a: App) needs { Desktop } {
 
 // ---- the page
 
-/// Run `script` in the page there is now. One still queued when the next page
-/// comes finds that it is not its own, and does nothing.
-priv fn Reader.js(r: Reader, mut a: App, script: str) needs { Desktop } {
-    if r.page_uri.is_empty() { return }
-    a.ui.run_script(r.w.web, WORLD, "if (location.search === '?carrel-page=${r.page_id}') { $script }", T_JS)
+/// Tell the page there is now. A message still on its way when the next page
+/// comes carries the number of its own, and does nothing. What each means is in
+/// page/src/side.blood.
+priv fn Reader.tell(r: Reader, mut a: App, name: str, body: [u32]) needs { Desktop } {
+    if !r.page_uri.is_empty() { r.ask(mut a, name, body, T_TOLD) }
+}
+priv fn Reader.ask(r: Reader, mut a: App, name: str, body: [u32], tag: u32) needs { Desktop } {
+    let all: Vec<u32> = [r.page_id]
+    for n in body { all.push(n) }
+    a.ui.tell_page(r.w.web, name, all, tag)
 }
 priv fn Reader.scroll_to(mut r: Reader, mut a: App, at: u32) needs { Desktop } {
     if !r.mapped {
@@ -263,7 +268,7 @@ priv fn Reader.scroll_to(mut r: Reader, mut a: App, at: u32) needs { Desktop } {
         return
     }
     let p = match r.opened { .Some(o) => point_of(o, at), .None => Option<Point>.None }
-    if p is .Some(p) { r.js(mut a, "carrel.to(${p.seg},${p.off},0)") }
+    if p is .Some(p) { r.tell(mut a, "to", [p.seg, p.off]) }
 }
 
 /// Give up older reads, dialogs and queued reloads together.
@@ -425,8 +430,8 @@ priv fn Reader.leave_behind(mut r: Reader) {
     if r.opened is .Some(o) { r.history.push(Been { path: o.path.clone(), root: o.root.clone(), at: r.top }) }
 }
 
-priv fn Reader.report(mut r: Reader, mut a: App, json: str) needs { Desktop } {
-    let .Some(report) = report_of(json, r.page_id) else { return }
+priv fn Reader.report(mut r: Reader, mut a: App, name: str, body: [u32]) needs { Desktop } {
+    let .Some(report) = report_of(name, body, r.page_id) else { return }
     match report {
         .Painted => r.stage.page_ready(mut a.ui),
         .Far { permille } => { if r.mapped { r.move_ribbon(mut a, permille) } }
@@ -452,20 +457,22 @@ priv fn Reader.report(mut r: Reader, mut a: App, json: str) needs { Desktop } {
     }
 }
 
-priv fn Reader.ready(mut r: Reader, mut a: App, said: Result<str, str>) needs { Desktop } {
-    a.debug(match said { .Ok(v) => "ready: $v", .Err(why) => "not ready: $why" })
-    r.mapped = said is .Ok("true")
+priv fn Reader.ready(mut r: Reader, mut a: App, said: Result<Vec<u32>, str>) needs { Desktop } {
+    r.mapped = match said { .Ok(v) => v == [1], .Err(_) => false }
+    a.debug(match said { .Ok(_) => "ready: ${r.mapped}", .Err(why) => "not ready: $why" })
     if !r.mapped {
-        r.note(mut a, "This page did not match its text, so find, the outline and links within it cannot move the view. Ctrl+R reloads it.")
+        r.note(mut a, if a.library {
+            "This page did not match its text, so find, the outline and links within it cannot move the view. Ctrl+R reloads it."
+        } else { "Part of Carrel is missing, so find, the outline and links within the page do not work, and your place is not kept. Install Carrel again." })
     }
     if r.pending > 0 { r.scroll_to(mut a, r.pending) }
     // After the scroll, so that what is uncovered is the place that was left,
     // already drawn.
-    r.js(mut a, "carrel.painted()")
+    r.tell(mut a, "painted", [])
     // The allocator keeps what a parse frees, several times the document's
     // size. Handed back later, so as not to be in the way of the first scroll.
     a.ui.after(r.scope, 1000, T_TIDY)
-    if r.mapped { r.js(mut a, "carrel.report()") }
+    if r.mapped { r.tell(mut a, "report", []) }
     if a.ui.is_searching(r.w.bar) && !a.ui.typed(r.w.entry).is_empty() { r.search(mut a, true) } else { r.matches = .None }
     r.idle_status(mut a)
 }
@@ -479,13 +486,13 @@ priv fn Reader.search(mut r: Reader, mut a: App, keep: bool) needs { Desktop } {
     if keep && r.matches is .Some(m) && m.current is .Some(i) { was = .Some(m.ranges[i]) }
     let found: Option<carrel_core.Matches> = .None
     let count = ""
-    let script = MARK_NOTHING.clone()
+    let painted = MARK_NONE.to_vec()
     match r.opened {
         .Some(o) => {
             if !query.is_empty() {
                 let m = find(o, query, r.top, was)
                 count = count_of(m)
-                script = mark_script(o, m, r.mapped)
+                painted = marks(o, m, r.mapped)
                 found = .Some(m)
             }
         }
@@ -496,7 +503,7 @@ priv fn Reader.search(mut r: Reader, mut a: App, keep: bool) needs { Desktop } {
     }
     r.matches = found
     a.ui.say(r.w.count, count)
-    r.js(mut a, script)
+    r.tell(mut a, "mark", painted)
 }
 priv fn Reader.step(mut r: Reader, mut a: App, forward: bool) needs { Desktop } {
     let .Some(m) = std.mem.replace(mut r.matches, Option<carrel_core.Matches>.None) else { return }
@@ -506,7 +513,7 @@ priv fn Reader.step(mut r: Reader, mut a: App, forward: bool) needs { Desktop } 
     if !some { return }
     a.ui.say(r.w.count, count)
     if !r.mapped { return }
-    if r.opened is .Some(o) && r.matches is .Some(m) { r.js(mut a, current_script(o, m)) }
+    if r.opened is .Some(o) && r.matches is .Some(m) { r.tell(mut a, "current", mark_current(o, m)) }
 }
 
 // ---- links
@@ -621,7 +628,7 @@ priv fn Reader.close(mut r: Reader, mut a: App) needs { Desktop } {
     // still let the window close.
     a.ui.enable(r.w.window, false)
     a.ui.after(r.scope, 500, T_DEADLINE)
-    a.ui.run_script(r.w.web, WORLD, "carrel.position()", T_LAST)
+    r.ask(mut a, "where", [], T_LAST)
 }
 priv fn Reader.destroy(mut r: Reader, mut a: App) needs { Desktop } {
     r.close_sheet(mut a)
@@ -711,7 +718,7 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
     if r.closing {
         // Only the last word of the page, or that it is late, still counts.
         if e.tag == T_LAST {
-            if e.what is .Answer { value: .Ok(json) } { r.report(mut a, json) }
+            if e.what is .Answer { value: .Ok(body) } { r.report(mut a, "top", body) }
             r.destroy(mut a)
         }
         if e.tag == T_DEADLINE { r.destroy(mut a) }
@@ -752,13 +759,12 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
     match e.what {
         .Loaded { page } => {
             if page != r.page_uri || r.opened.is_none() { return }
-            let lengths = match r.opened { .Some(o) => list_of(o.utf16), .None => "[]" }
-            a.ui.run_script(r.w.web, WORLD, "carrel.ready($lengths,${r.page_id})", T_READY)
+            if r.opened is .Some(o) { r.ask(mut a, "ready", o.utf16, T_READY) }
         }
         .Answer { value } => {
-            if e.tag == T_READY { r.ready(mut a, value) } else if value is .Err(why) { a.debug("script: $why") }
+            if e.tag == T_READY { r.ready(mut a, value) } else if value is .Err(why) { a.debug("page: $why") }
         }
-        .Message { json } => r.report(mut a, json),
+        .Said { message } => r.report(mut a, message.name, message.body),
         .Fragment { page, name } => {
             if page != r.page_uri { return }
             if carrel_core.html.link_of_fragment(name) is .Some(id) { r.link(mut a, id) }
@@ -865,7 +871,7 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
                 } else {
                     r.matches = .None
                     a.ui.say(r.w.count, "")
-                    r.js(mut a, MARK_NOTHING)
+                    r.tell(mut a, "mark", MARK_NONE)
                     a.ui.focus(r.w.web)
                 }
             }

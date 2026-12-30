@@ -356,6 +356,72 @@ test "a word is marked and the menu opens and a file is chosen" {
     }
 }
 
+/// WebKit's own process can die at any moment. The file is still watched, and what
+/// changes in it is shown by a new one.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "a page whose process was killed comes back with the next change" {
+    provide { Live } {
+        on_desktop("killed") { d =>
+            let _ = d.first()?
+            let before = d.still(PAGE)?
+            let .Some(pid) = d.page_process() else { fail wrong("the page has no process", "") }
+            let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL)
+            // The last picture of the page may stay.
+            let end = patience()
+            while d.page_process() == .Some(pid) { d.turn(end, "the end of the page's process")? }
+            let text = std.sys.Fs.read_text("${d.dir}/docs/first.md")?
+            put(d.dir, "docs/first.md", text.replace("First document", "Changed document"))?
+            d.says("Reloaded — the file changed", 1)?
+            d.says("ready: true", 2)?
+            let changed = d.still(PAGE)?
+            put(d.dir, "docs/first.md", text)?
+            d.says("ready: true", 3)?
+            let _ = d.changes(PAGE, changed, "the first document")?
+            d.returns(PAGE, before, "the page as it was")?
+            d.shot("back")?
+            // Its side of the page is there too.
+            d.x.click(SECOND, 1)?
+            let _ = d.page("second.md — Carrel", 4)?
+            check(d.top() > 500, "it is at ${d.top()} and not at the heading", "")?
+            d.close()?
+        }?
+    }
+}
+
+/// A program that was copied alone, or beside the library of another version, shows
+/// the document, says that a part is missing, and keeps no place.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "without its library the reader shows the document and says what is missing" {
+    provide { Live } {
+        for other in [false, true] {
+            on_desktop(if other { "other-version" } else { "no-library" }) { d =>
+                documents(d.dir)?
+                let program = the_desktop_program()?
+                std.sys.Fs.make_dir_all("${d.dir}/app")?
+                let _ = std.sys.Fs.copy_file(program, "${d.dir}/app/carrel-gtk")?
+                if other {
+                    // The library itself, in a folder that is named for another version.
+                    std.sys.Fs.make_dir_all("${d.dir}/app/carrel-gtk-page/2000.1.1")?
+                    let from = "${program[..std.text.rfind(program, "/") ?? 0]}/carrel-gtk-page"
+                    for f in std.sys.Fs.list(from)? { let _ = std.sys.Fs.copy_file("$from/${f.name}/libcarrel_page.so", "${d.dir}/app/carrel-gtk-page/2000.1.1/libcarrel_page.so")? }
+                }
+                d.start("${d.dir}/app/carrel-gtk", ["${d.dir}/docs/first.md"])?
+                let _ = d.window(FIRST)?
+                d.says("is not installed with this program", 1)?
+                d.says("Part of Carrel is missing", 1)?
+                let shown = d.still(PAGE)?
+                d.shot("open")?
+                check(d.said("ready: true") == 0, "something of the library is there", "")?
+                // It is read all the same.
+                d.x.keys(["Next"])?
+                let _ = d.changes(PAGE, shown, "the next page")?
+                d.close()?
+                check(!d.read("state/carrel/positions").contains("first.md"), "a place was kept", d.read("state/carrel/positions"))?
+            }?
+        }
+    }
+}
+
 /// Two windows; one closes and the other goes on. Files that will not open say so.
 @tag("window") @target(os: "linux") @timeout(ms: 300000)
 test "each file has a window and one closes without the others" {

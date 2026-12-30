@@ -81,6 +81,12 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
         }
     }
     if data is .Some(d) { ui.add_icons(carrel_state.path.join(d, "icons")) }
+    // Before the first web view, whose process loads it.
+    let library = page_library()
+    match library {
+        .Some(folder) => gtk.page_library(folder),
+        .None => std.sys.Stdio.eprintln("carrel-gtk: $PAGE_LIBRARY of $VERSION is not installed with this program: find, the outline and reading places will not work"),
+    }
     let config = carrel_state.config.config_dir()
     let lamp: Option<str> = match config { .Some(d) => carrel_state.config.load_gtk_in(d, "lamp"), .None => .None }
     let zoom: Option<str> = match config { .Some(d) => carrel_state.config.load_gtk_in(d, "zoom"), .None => .None }
@@ -100,6 +106,7 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
         config,
         state: carrel_state.state.state_dir(),
         debug: std.sys.Env.var("CARREL_GTK_DEBUG").is_some(),
+        library: library.is_some(),
         all,
         writer: Writer {},
         waiting: false,
@@ -164,6 +171,23 @@ priv fn run() -> u8 needs { Desktop, std.sys.Env } {
     let left = ui.close()
     if debug { std.sys.Stdio.eprintln("carrel-gtk: ended with $left kept") }
     0
+}
+
+priv const PAGE_LIBRARY: str = "libcarrel_page.so"
+
+/// The folder of the library that is this program's side of the page. It
+/// stands beside the program in a build tree and in PREFIX/lib when installed,
+/// in a folder named for the version, so no other version's is ever taken.
+priv fn page_library() -> Option<Vec<u8>> needs { carrel_state.Disk } {
+    let program = (try carrel_state.read_link(std.bytes.of_str("/proc/self/exe"))).ok()?
+    library_folders(program).find({ f => carrel_state.is_file(carrel_state.path.join(f, PAGE_LIBRARY)) })
+}
+/// Where to look for it, for the program at `program`.
+fn library_folders(program: [u8]) -> Vec<Vec<u8>> {
+    let here = carrel_state.path.parent_or_dot(program)
+    let out: Vec<Vec<u8>> = [carrel_state.path.join(here, "carrel-gtk-page/$VERSION")]
+    if carrel_state.path.parent(here) is .Some(prefix) { out.push(carrel_state.path.join(prefix, "lib/carrel-gtk/$VERSION")) }
+    out
 }
 
 /// What an answer means for the program, whatever its window makes of it.

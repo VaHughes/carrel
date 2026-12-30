@@ -1,0 +1,416 @@
+/// The page's side of the desktop reader: a library that WebKit loads into the
+/// process of the page. The document itself runs no script at all, and neither
+/// does this: it works on the page's objects from outside (gtk/src/page.blood).
+///
+/// It holds no reading state. The program sends page positions as text-node
+/// number plus UTF-16 offset (the emitter's segment table, converted there),
+/// and this only paints them, scrolls to them, and reports the position at
+/// the top of the view back.
+///
+/// Each message begins with the number of the page it is for or from. What
+/// the program says, and what it is answered, if anything:
+///
+///     ready PAGE LENGTH..               index the page: 1, or 0 when its text
+///                                       nodes are not of those lengths
+///     where PAGE                        as `top`
+///     report PAGE                       `top` is wanted, now
+///     painted PAGE                      `painted` is wanted, once it is so
+///     to PAGE NODE OFFSET               scroll there
+///     mark PAGE HAS N O N O (N O N O).. paint all these, and one as current
+///     current PAGE HAS N O N O          only another is current
+///     lamp PAGE LIT
+///
+/// And what it says itself:
+///
+///     top PAGE HAS NODE OFFSET PERMILLE
+///     far PAGE PERMILLE
+///     painted PAGE
+namespace carrel_page
+
+/// What is known of one page. It is copied out of its box and changed there,
+/// so that nothing is held while WebKit is called, which may call back.
+@derive(Copy)
+pub struct Side {
+    page: gtk.Obj,
+    world: gtk.Obj,
+    doc: Option<Doc> = .None,
+    /// Where the view was last sent.
+    target: Option<Point> = .None,
+    /// The reader has moved it since.
+    moved: bool = false,
+    /// The number of the timer that waits for the view to rest.
+    timer: f64 = 0.0,
+    /// How far down it is will be told with the next frame.
+    framing: bool = false,
+}
+
+/// The document in the page, and what of it is in use all the time.
+@derive(Copy)
+struct Doc {
+    context: gtk.Obj,
+    /// The number the program gave the page in its address.
+    id: u32,
+    window: gtk.Obj,
+    document: gtk.Obj,
+    text: Option<Text> = .None,
+    rested: gtk.Obj,
+    framed: gtk.Obj,
+    drawing: gtk.Obj,
+    drawn: gtk.Obj,
+}
+
+/// Its text nodes in reading order, and their lengths, as the page's arrays.
+@derive(Copy)
+struct Text { nodes: gtk.Obj, lengths: gtk.Obj, count: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct Point { node: u32, off: u32 }
+@derive(Copy, Eq, Show)
+pub struct Reach { from_: Point, to: Point }
+
+const REST_MS: f64 = 350.0
+const ADDRESS: str = "?carrel-page="
+
+pub fn change(data: u64, f: (mut Side) -> ()) { let _ = std.hot.try_with_box_mut<Side, ()>(data, f) }
+priv fn side(data: u64) -> Option<Side> { std.hot.try_with_box<Side, Side>(data, { s => s }) }
+
+/// Let the document go.
+pub fn leave(data: u64) needs { Page } {
+    let .Some(s) = side(data) else { return }
+    let .Some(d) = s.doc else { return }
+    change(data, { s => s.doc = .None })
+    if d.text is .Some(t) { for o in [t.nodes, t.lengths] { gtk.let_go(o) } }
+    for o in [d.window, d.document, d.rested, d.framed, d.drawing, d.drawn, d.context] { gtk.let_go(o) }
+}
+
+/// The document in the page now. One not seen before is given our listeners.
+pub fn attach(data: u64) -> Option<Doc> needs { Page } {
+    let s = side(data)?
+    let context = gtk.context(s.page, s.world)
+    if s.doc is .Some(d) && d.context == context {
+        gtk.let_go(context)
+        return .Some(d)
+    }
+    leave(data)
+    let h = gtk.Hands.of(context)
+    let window = h.window()
+    let search = gtk.to_text(h.get(h.get(window, c"location"), c"search"))
+    let rested = h.function(Calls.rested().raw(), data)
+    let framed = h.function(Calls.framed().raw(), data)
+    let drawing = h.function(Calls.drawing().raw(), data)
+    let drawn = h.function(Calls.drawn().raw(), data)
+    let d = Doc {
+        context,
+        id: number_in(search),
+        window: gtk.hold(window),
+        document: gtk.hold(h.get(window, c"document")),
+        rested: gtk.hold(rested),
+        framed: gtk.hold(framed),
+        drawing: gtk.hold(drawing),
+        drawn: gtk.hold(drawn),
+    }
+    change(data, { s =>
+        s.doc = .Some(d)
+        s.target = .None
+        s.moved = false
+        s.framing = false
+    })
+    let scrolled = h.function(Calls.scrolled().raw(), data)
+    let passive = h.json(c"{\"passive\":true}")
+    let _ = h.call(window, c"addEventListener", [h.word("scroll"), scrolled, passive])
+    let touched = h.function(Calls.touched().raw(), data)
+    let first = h.json(c"{\"passive\":true,\"capture\":true}")
+    for kind in ["wheel", "keydown", "mousedown", "touchstart"] { let _ = h.call(window, c"addEventListener", [h.word(kind), touched, first]) }
+    // An image that finishes loading above the target pushes it down.
+    let grown = h.function(Calls.grown().raw(), data)
+    let _ = h.call(window, c"addEventListener", [h.word("load"), grown, first])
+    h.end()
+    .Some(d)
+}
+
+/// The number of the page in the query of its address; 0 for another address.
+fn number_in(search: str) -> u32 {
+    if !search.starts_with(ADDRESS) { return 0 }
+    (std.num.parse_u64(search[ADDRESS.len()..]) ?? 0).to_u32()
+}
+
+/// Do what a message asks. The answer, or nothing for what is not understood.
+pub fn heed(data: u64, m: gtk.Message) -> Option<Vec<u32>> needs { Page } {
+    if m.body.is_empty() { return .None }
+    let d = attach(data)?
+    // Said to a page that has left since, and so to nobody.
+    if m.body[0] != d.id { return .Some([]) }
+    let b = m.body[1..]
+    match m.name {
+        "ready" => { return .Some([if index(data, d, b) { 1 } else { 0 }]) }
+        "where" => { return .Some(position(d)) }
+        "report" => report(data),
+        "painted" => {
+            let h = gtk.Hands.of(d.context)
+            let _ = h.call(d.window, c"requestAnimationFrame", [d.drawing])
+            h.end()
+        }
+        "to" => {
+            if b.len != 2 { return .None }
+            let .Some(t) = d.text else { return .Some([]) }
+            if b[0] >= t.count { return .Some([]) }
+            change(data, { s =>
+                s.target = .Some(Point { node: b[0], off: b[1] })
+                s.moved = false
+            })
+            scroll_to_target(data)
+        }
+        "mark" => {
+            if b.len < 5 { return .None }
+            mark(d, b[5..])
+            current(d, first_reach(b))
+        }
+        "current" => {
+            if b.len != 5 { return .None }
+            current(d, first_reach(b))
+        }
+        "lamp" => {
+            if b.len != 1 { return .None }
+            let h = gtk.Hands.of(d.context)
+            let classes = h.get(h.get(d.document, c"documentElement"), c"classList")
+            let _ = h.call(classes, if b[0] == 1 { c"add" } else { c"remove" }, [h.word("dark")])
+            h.end()
+        }
+        _ => { return .None }
+    }
+    .Some([])
+}
+
+/// The reaches in `b`, four numbers each; what is left over is dropped.
+fn reaches(b: [u32]) -> Vec<Reach> {
+    [Reach { from_: Point { node: b[i * 4], off: b[i * 4 + 1] }, to: Point { node: b[i * 4 + 2], off: b[i * 4 + 3] } } for i in 0u64..b.len / 4]
+}
+/// The one after a number that says whether there is one.
+fn first_reach(b: [u32]) -> Option<Reach> { if b[0] == 1 { .Some(reaches(b[1..5])[0]) } else { .None } }
+
+// ---- the text
+
+/// Find the page's text nodes and check them against the lengths the program
+/// holds. Whether they are the same.
+///
+/// A call into the page costs about a microsecond, and a long document has a
+/// hundred thousand nodes. So the two arrays are each made in one call, by
+/// functions the page has already.
+priv fn index(data: u64, d: Doc, lengths: [u32]) -> bool needs { Page } {
+    let h = gtk.Hands.of(d.context)
+    let body = h.get(d.document, c"body")
+    // WebKit's parser splits a text run past 65,536 units into adjacent
+    // nodes; the emitter wrote one. Join them back before counting.
+    let _ = h.call(body, c"normalize", [])
+    let none = h.null()
+    let found = h.call(d.document, c"evaluate", [h.word(".//text()"), body, none, h.num(ORDERED_NODE_SNAPSHOT), none])
+    let count = h.get(found, c"snapshotLength")
+
+    // Array.from(Array(count).keys(), found.snapshotItem.bind(found))
+    let array = h.get(d.window, c"Array")
+    let keys = h.call(h.make(array, [count]), c"keys", [])
+    let item = h.call(h.get(found, c"snapshotItem"), c"bind", [found])
+    let nodes = h.call(array, c"from", [keys, item])
+
+    // Uint32Array.from(nodes, n => n.length), where `length` is the getter that
+    // every text node has it from.
+    let data_class = h.get(h.get(d.window, c"CharacterData"), c"prototype")
+    let property = h.call(h.get(d.window, c"Reflect"), c"getOwnPropertyDescriptor", [data_class, h.word("length")])
+    let getter = h.get(property, c"get")
+    let length_of = h.call(h.get(getter, c"call"), c"bind", [getter])
+    let their = h.call(h.get(d.window, c"Uint32Array"), c"from", [nodes, length_of])
+
+    let same = gtk.to_words(their)[..] == lengths
+    if d.text is .Some(t) { for o in [t.nodes, t.lengths] { gtk.let_go(o) } }
+    let text = Text { nodes: gtk.hold(nodes), lengths: gtk.hold(their), count: whole(gtk.to_num(count)) }
+    change(data, { s => if s.doc is .Some(old) { s.doc = .Some(Doc { text: .Some(text), ..old }) } })
+    h.end()
+    same
+}
+const ORDERED_NODE_SNAPSHOT: f64 = 7.0
+
+/// The number of the text node `n`, if it is one of ours. They run in reading
+/// order, so a binary search finds it.
+priv fn number_of(mut h: gtk.Hands, t: Text, n: gtk.Obj) -> Option<u32> needs { Page } {
+    if gtk.to_num(h.get(n, c"nodeType")) != TEXT_NODE { return .None }
+    let lo: u32 = 0
+    let hi = t.count
+    loop {
+        if lo >= hi { return .None }
+        let mid = lo + (hi - lo) / 2
+        let way = whole(gtk.to_num(h.call(h.at(t.nodes, mid), c"compareDocumentPosition", [n])))
+        if way == 0 { return .Some(mid) }
+        if way & FOLLOWING != 0 { lo = mid + 1 } else { hi = mid }
+    }
+}
+const TEXT_NODE: f64 = 3.0
+const FOLLOWING: u32 = 4
+
+/// A range over `r`, or nothing when it is not in the text.
+priv fn range(mut h: gtk.Hands, d: Doc, t: Text, lengths: [u32], r: Reach) -> Option<gtk.Obj> needs { Page } {
+    let last = lengths.len
+    if r.from_.node.to_u64() >= last || r.to.node.to_u64() >= last { return .None }
+    let made = h.call(d.document, c"createRange", [])
+    for (p, edge) in [(r.from_, c"setStart"), (r.to, c"setEnd")] {
+        let most = lengths[p.node.to_u64()]
+        let _ = h.call(made, edge, [h.at(t.nodes, p.node), h.num((if p.off < most { p.off } else { most }).to_f64())])
+    }
+    .Some(made)
+}
+
+// ---- where the view is
+
+/// `n` as a whole number: the nearest there is, and 0 for what is none.
+fn whole(n: f64) -> u32 { n.to_u32() }
+
+/// How far down the view is, in thousandths, with `room` to scroll in.
+fn permille(scrolled: f64, room: f64) -> u32 {
+    if !(room > 0.0) { return 1000 }
+    let n = whole(1000.0 * scrolled / room + 0.5)
+    if n > 1000 { 1000 } else { n }
+}
+priv fn far(mut h: gtk.Hands, d: Doc) -> u32 needs { Page } {
+    let tall = gtk.to_num(h.get(h.get(d.document, c"documentElement"), c"scrollHeight"))
+    permille(gtk.to_num(h.get(d.window, c"scrollY")), tall - gtk.to_num(h.get(d.window, c"innerHeight")))
+}
+
+/// The text position at the top of the view, or nothing above the first text.
+priv fn top(mut h: gtk.Hands, d: Doc) -> Option<Point> needs { Page } {
+    let t = d.text?
+    let left = gtk.to_num(h.get(h.call(h.get(d.document, c"body"), c"getBoundingClientRect", []), c"left"))
+    for x in [left + 40.0, gtk.to_num(h.get(d.window, c"innerWidth")) / 2.0] {
+        for y in [8.0f64, 24.0, 48.0] {
+            let caret = h.call(d.document, c"caretRangeFromPoint", [h.num(x), h.num(y)])
+            if !gtk.is_there(caret) { continue }
+            if number_of(mut h, t, h.get(caret, c"startContainer")) is .Some(node) {
+                return .Some(Point { node, off: whole(gtk.to_num(h.get(caret, c"startOffset"))) })
+            }
+        }
+    }
+    // Nothing but an image, a rule or a gap under the probe: the first text
+    // whose box ends below the top edge.
+    let lo: u32 = 0
+    let hi = t.count
+    loop {
+        if lo >= hi { break }
+        let mid = lo + (hi - lo) / 2
+        if bottom(mut h, d, h.at(t.nodes, mid)) > 0.0 { hi = mid } else { lo = mid + 1 }
+    }
+    if lo < t.count { return .Some(Point { node: lo, off: 0 }) }
+    if t.count == 0 { return .None }
+    .Some(Point { node: t.count - 1, off: whole(gtk.to_num(h.at(t.lengths, t.count - 1))) })
+}
+/// Where the last line of the text node `n` ends; far above when it has none.
+priv fn bottom(mut h: gtk.Hands, d: Doc, n: gtk.Obj) -> f64 needs { Page } {
+    let r = h.call(d.document, c"createRange", [])
+    let _ = h.call(r, c"selectNodeContents", [n])
+    let lines = h.call(r, c"getClientRects", [])
+    let count = whole(gtk.to_num(h.get(lines, c"length")))
+    if count == 0 { -1.0 } else { gtk.to_num(h.get(h.at(lines, count - 1), c"bottom")) }
+}
+
+priv fn position(d: Doc) -> Vec<u32> needs { Page } {
+    let h = gtk.Hands.of(d.context)
+    let at = top(mut h, d)
+    let down = far(mut h, d)
+    h.end()
+    match at { .Some(p) => [d.id, 1, p.node, p.off, down], .None => [d.id, 0, 0, 0, down] }
+}
+
+priv fn now(data: u64) -> Option<(Side, Doc)> {
+    let s = side(data)?
+    let d = s.doc?
+    .Some((s, d))
+}
+
+/// Say where the view is now.
+pub fn report(data: u64) needs { Page } { if now(data) is .Some((s, d)) { gtk.tell_view(s.page, "top", position(d)) } }
+
+/// The view moved: say where it is once it rests, and how far down with the
+/// next frame. The ribbon in the window follows that.
+pub fn scrolled(data: u64) needs { Page } {
+    let .Some((s, d)) = now(data) else { return }
+    let h = gtk.Hands.of(d.context)
+    let _ = h.call(d.window, c"clearTimeout", [h.num(s.timer)])
+    let timer = gtk.to_num(h.call(d.window, c"setTimeout", [d.rested, h.num(REST_MS)]))
+    if !s.framing { let _ = h.call(d.window, c"requestAnimationFrame", [d.framed]) }
+    h.end()
+    change(data, { s =>
+        s.timer = timer
+        s.framing = true
+    })
+}
+pub fn framed(data: u64) needs { Page } {
+    change(data, { s => s.framing = false })
+    let .Some((s, d)) = now(data) else { return }
+    let h = gtk.Hands.of(d.context)
+    let down = far(mut h, d)
+    h.end()
+    gtk.tell_view(s.page, "far", [d.id, down])
+}
+
+/// Say when the page as it is now has been drawn: a frame callback runs
+/// before its frame is, so the second one follows the first frame.
+pub fn drawing(data: u64) needs { Page } {
+    let .Some((_, d)) = now(data) else { return }
+    let h = gtk.Hands.of(d.context)
+    let _ = h.call(d.window, c"requestAnimationFrame", [d.drawn])
+    h.end()
+}
+pub fn drawn(data: u64) needs { Page } { if now(data) is .Some((s, d)) { gtk.tell_view(s.page, "painted", [d.id]) } }
+
+/// Something loaded: put the target back, unless the reader has moved since.
+pub fn grown(data: u64) needs { Page } { if side(data) is .Some(s) && !s.moved { scroll_to_target(data) } }
+
+priv fn scroll_to_target(data: u64) needs { Page } {
+    let .Some((s, d)) = now(data) else { return }
+    let .Some(p) = s.target else { return }
+    let .Some(t) = d.text else { return }
+    let h = gtk.Hands.of(d.context)
+    if range(mut h, d, t, gtk.to_words(t.lengths), Reach { from_: p, to: p }) is .Some(r) {
+        let at = gtk.to_num(h.get(h.call(r, c"getBoundingClientRect", []), c"top"))
+        // Landing at the top keeps a little air above the line, so a heading
+        // is not clipped by the edge; the probe in `top` still finds it.
+        let _ = h.call(d.window, c"scrollTo", [h.num(0.0), h.num(gtk.to_num(h.get(d.window, c"scrollY")) + at - 12.0)])
+    }
+    h.end()
+}
+
+// ---- what was found
+
+/// Paint every match, and nothing that was painted before.
+priv fn mark(d: Doc, all: [u32]) needs { Page } {
+    let h = gtk.Hands.of(d.context)
+    let painted = h.get(h.get(d.window, c"CSS"), c"highlights")
+    let _ = h.call(painted, c"clear", [])
+    let ranges: Vec<gtk.Obj> = []
+    if d.text is .Some(t) && all.len > 0 {
+        let lengths = gtk.to_words(t.lengths)
+        for r in reaches(all) {
+            // What each took goes with it: there may be thousands.
+            let few = gtk.Hands.of(d.context)
+            if range(mut few, d, t, lengths, r) is .Some(made) { ranges.push(gtk.hold(made)) }
+            few.end()
+        }
+    }
+    if !ranges.is_empty() { let _ = h.call(painted, c"set", [h.word("carrel-match"), h.make(h.get(d.window, c"Highlight"), ranges)]) }
+    h.end()
+    for r in ranges { gtk.let_go(r) }
+}
+
+/// Paint `at` as the current match, and bring it into view.
+priv fn current(d: Doc, at: Option<Reach>) needs { Page } {
+    let h = gtk.Hands.of(d.context)
+    let painted = h.get(h.get(d.window, c"CSS"), c"highlights")
+    let _ = h.call(painted, c"delete", [h.word("carrel-current")])
+    if at is .Some(r) && d.text is .Some(t) {
+        if range(mut h, d, t, gtk.to_words(t.lengths), r) is .Some(made) {
+            let _ = h.call(painted, c"set", [h.word("carrel-current"), h.make(h.get(d.window, c"Highlight"), [made])])
+            let box_ = h.call(made, c"getBoundingClientRect", [])
+            let above = gtk.to_num(h.get(box_, c"top"))
+            let tall = gtk.to_num(h.get(d.window, c"innerHeight"))
+            if above < 0.0 || gtk.to_num(h.get(box_, c"bottom")) > tall { let _ = h.call(d.window, c"scrollBy", [h.num(0.0), h.num(above - tall / 3.0)]) }
+        }
+    }
+    h.end()
+}
