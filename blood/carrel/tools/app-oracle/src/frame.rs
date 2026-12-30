@@ -57,6 +57,21 @@ impl Look {
     }
 }
 
+impl Look {
+    /// What `draw` does to the frame, with nothing said.
+    pub fn time(&mut self, app: &App) {
+        let mut painted = Painted::default();
+        let mut buf = None;
+        let mut t = Terminal::new(TestBackend::new(app.cols, app.rows)).unwrap();
+        t.draw(|f| {
+            draw_full(f, app, &mut painted, &mut self.pictures);
+            declare_wide_cells(f);
+            buf = Some(f.area());
+        }).unwrap();
+        std::hint::black_box((painted, buf));
+    }
+}
+
 fn ink(o: &mut String, c: Color) {
     match c {
         Color::Reset => o.push('r'),

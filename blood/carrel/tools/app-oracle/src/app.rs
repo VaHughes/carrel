@@ -622,7 +622,33 @@ fn text(o: &mut String, name: &str, s: Option<&str>) {
 fn pane_name(p: Option<Pane>) -> String { p.map_or_else(|| "none".into(), |p| format!("{p:?}")) }
 
 /// What someone waits for, over one document: the best of 15.
+/// Frames of one document: the first there is, one drawn again, those of pages
+/// not seen before, and one with a search.
+fn time_frames(src: &str) {
+    let mut a = App::new("t.md".into(), Document::parse(src), 120, 40);
+    let mut look = Look::default();
+    let one = |a: &App, look: &mut Look| {
+        let t = std::time::Instant::now();
+        look.time(a);
+        t.elapsed().as_nanos() as f64 / 1000.0
+    };
+    println!("the first frame: {} us", one(&a, &mut look));
+    println!("a frame again: {} us", (0..15).map(|_| one(&a, &mut look)).fold(f64::MAX, f64::min));
+    let r = a.layout.total_rows() / 2;
+    app::update(&mut a, A::ScrollTo(r));
+    let mut all = 0.0;
+    for _ in 0..200 {
+        app::update(&mut a, A::Scroll(carrel::action::Span::Page, 1));
+        all += one(&a, &mut look);
+    }
+    println!("a page not seen: {} us", all / 200.0);
+    println!("a frame again: {} us", (0..15).map(|_| one(&a, &mut look)).fold(f64::MAX, f64::min));
+    a.matches = Some(carrel_core::search(&a.doc, "e", false));
+    println!("a frame of matches: {} us", (0..15).map(|_| one(&a, &mut look)).fold(f64::MAX, f64::min));
+}
+
 pub fn time_app(src: &str) {
+    time_frames(src);
     let mut a = App::new("t.md".into(), Document::parse(src), 80, 40);
     let best = |name: &str, a: &mut App, before: &dyn Fn(&mut App), f: &dyn Fn(&mut App)| {
         let mut best = u128::MAX;
