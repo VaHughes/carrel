@@ -1,0 +1,49 @@
+/// The terminal is sent a run of cells without the cursor being placed again,
+/// one column for each. A glyph wider than that would shift every one after it
+/// until the next move: `automated` was seen as `automatd`. From
+/// tests/wide_cells.rs.
+namespace carrel.frames
+
+/// Walk the changes as the screen sends them, but let the cursor go on by the
+/// true width, and count the cells that would not land where they belong.
+priv fn misplaced(prev: term.Buffer, next: term.Buffer) -> u64 {
+    let wrong: u64 = 0
+    let last: Option<(u16, u16)> = .None
+    let col: u16 = 0
+    let row: u16 = 0
+    term.each_change(prev, next, { x, y, cell =>
+        // Only a cell that does not follow the last one is moved to.
+        if !(last is .Some(p) && p.0 + 1 == x && p.1 == y) {
+            col = x
+            row = y
+        }
+        if col != x || row != y { wrong += 1 }
+        last = .Some((x, y))
+        col += std.num.max(carrel_core.layout.display_width(cell.symbol), 1)
+    })
+    wrong
+}
+
+/// Every cell of the frame before holds a letter, so the second column of a
+/// wide glyph always differs. Scrolling comes to that by accident.
+test "a wide glyph never shifts what is written after it" {
+    provide { carrel_state.RealDisk } {
+        let src = "# Wide glyph drift\n\n"
+        for i in 1..16u64 {
+            src.push("⚠️ warning $i returned HTTP 403 to automated fetch and bot-protected monitoring\n\n")
+            src.push("dense filler paragraph $i packed with words so every column of the row holds a letter\n\n")
+        }
+        let r = carrel.fixture.reader(src, 78, 12)
+        let warned: u64 = 0
+        for _ in 0..40 {
+            let s = shot(mut r)
+            let dense = term.Buffer.empty(s.buf.area)
+            for y in 0u16..12 { dense.set_string(0, y, std.text.repeat("x", 78), 78, term.Style.new()) }
+            term.declare_wide_cells(mut s.buf)
+            if s.text().contains("⚠️") { warned += 1 }
+            assert misplaced(dense, s.buf) == 0
+            let _ = r.go(.Scroll(.Line, 1))
+        }
+        assert warned > 20
+    }
+}

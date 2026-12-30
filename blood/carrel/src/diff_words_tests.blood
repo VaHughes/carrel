@@ -1,23 +1,30 @@
-/// The changed words of a diff. From tests/diff_words.rs; what is
-/// painted waits for the renderer.
+/// The changed words of a diff. From tests/diff_words.rs.
 namespace carrel.app
 
-test "changed word styles survive wrapping and search overrides them (what is drawn waits)" {
+test "changed word styles survive wrapping and search overrides them" {
     let highlighter = carrel_core.highlight.Highlighter.new()
+    let theme = carrel.theme.Theme.new()
     for cols in [80u16, 24] {
         let r = carrel.fixture.named("diff.md", "```diff\n-The quiet reader works.\n+The quick reader works.\n```\n", cols, 14)
         let tokens = carrel_core.Tokens.new()
         let rows = carrel.pointer.rows_of(mut r, 0)
+        let s = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
+        let left = r.app.block_span_x(carrel.pointer.block(0)).x
         let seen: u64 = 0
         for t in tokens.get(r.app.doc, mut highlighter, carrel.pointer.block(0)) {
             if !(t.kind is .InsertedWord | .DeletedWord) { continue }
-            for row in rows {
+            for i in 0..rows.len() {
+                let row = rows[i]
                 // The part of the word that this row shows.
                 let from = std.num.max(t.doc.start, row.doc.start)
                 let to = std.num.min(t.doc.end, row.doc.end)
                 if from >= to { continue }
                 let at = carrel_core.layout.cols_for_doc_range(carrel.pointer.text_of(r.app, row), row.doc.start, row.indent, carrel_core.Span { start: from, end: to })
                 assert at.end > at.start
+                for x in at.start..at.end {
+                    let style = s.style(left + x, r.app.text_y() + i.to_u16())
+                    assert style.bg == theme.token(t.kind).bg && style.add_modifier.contains(term.UNDERLINED)
+                }
                 seen += 1
             }
         }
@@ -29,7 +36,9 @@ test "changed word styles survive wrapping and search overrides them (what is dr
         let h = r.app.text_h()
         r.app.reveal_byte(mut r.words, byte, h, .Top)
         // The match is on screen, at or under the top row.
-        let (_, y) = carrel.pointer.cell_of(mut r, byte)
+        let (x, y) = carrel.pointer.cell_of(mut r, byte)
         assert y >= r.app.text_y() && y < carrel.pointer.status_row(r.app)
+        let s = provide { carrel_state.RealDisk } { carrel.frames.shot(mut r) }
+        assert s.style(x, y).bg == theme.match_current().bg
     }
 }

@@ -89,15 +89,24 @@ def shrink(case):
     return b"\n".join(head + rest) + b"\n"
 
 
+def wraps(case):
+    """Whether they part where the Rust has a card far off the screen."""
+    i, a, b = first_difference(case)
+    return i is not None and a[i].startswith("f ") and any(l.startswith("target 32") for l in a[i].split("\n"))
+
+
 def show(case, limit=12):
     i, a, b = first_difference(case)
     if i is None: return "the same"
     x, y = (a[i] if i < len(a) else "").split("\n"), (b[i] if i < len(b) else "").split("\n")
     out = [f"step {i} of {len(a) - 1}: {x[0]}"]
-    for l in x:
-        if l not in y: out.append("  R " + l[:300])
-    for l in y:
-        if l not in x: out.append("  B " + l[:300])
+    for name, one, other in (("R", x, y), ("B", y, x)):
+        for l in one:
+            if l in other: continue
+            # A row is long: from a little before where they part.
+            twin = next((m for m in other if m.split(" ")[0] == l.split(" ")[0]), "") if l[:1] == "r" else ""
+            same = len(os.path.commonprefix([l, twin]))
+            out.append(f"  {name} " + (l.split(" ")[0] + " …" + l[same - 60 :] if same > 80 else l)[:300])
     return "\n".join(out[:limit])
 
 
@@ -110,8 +119,15 @@ if __name__ == "__main__":
         sys.exit()
     r, b = hashes(RUST, cases), hashes(BLOOD, cases)
     bad = [i for i in range(len(cases)) if r[i] != b[i] or b[i] == "trap"]
-    n = sum(len(x.split(",")) - 2 for x in r)
-    print(f"{sys.argv[2]}: {len(cases)} scripts of {n} steps, {len(cases) - len(bad)} the same, {len(bad)} differ")
+    # The minute can turn between the two, and a frame can say it: once more.
+    bad = [i for i in bad if first_difference(cases[i])[0] is not None]
+    # A frame smaller than the app was told panics the Rust, or wraps where its
+    # information card is, and must not trap here: nothing to compare.
+    lost = [i for i in bad if b[i] != "trap" and (r[i] == "panic" or wraps(cases[i]))]
+    bad = [i for i in bad if i not in lost]
+    n = sum(len(x.split(",")) - 2 for i, x in enumerate(r) if i not in lost)
+    said = f", {len(lost)} lost to the Rust" if lost else ""
+    print(f"{sys.argv[2]}: {len(cases)} scripts of {n} steps, {len(cases) - len(bad) - len(lost)} the same, {len(bad)} differ{said}")
     kinds = collections.Counter()
     for i in bad[: int(os.environ.get("SHOW", "8"))]:
         at = [k for k, (x, y) in enumerate(zip(r[i].split(","), b[i].split(","))) if x != y]

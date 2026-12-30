@@ -294,6 +294,16 @@ Blood is pre-alpha. This port is written against 0.0.25.
   "none" does not silence one. Run the window test on the oldest GTK too: a second
   drop on the window aborted there, and not with 4.22.
 - Tests that expand `~` see the home of whoever runs them. Hand the folder in.
+- A pattern has no `mut`. To change one field of what an `Option` holds, take it
+  out and put back `.Some(T { field: v, ..move m })`.
+- An element of a loop cannot be lent in two parts, `f.app.on_resize(mut f.words)`:
+  `aliased_call_arguments`. Give it a method.
+- A `[..]` literal has `for` and no `.contains`, `.iter` or `.extend`.
+- `u16` has no `saturating_sub`: `carrel.layout.less16` and `plus16`.
+- A comprehension has one `for`.
+- `if`-chains that end in `.None` need `let x: Option<T> = ..`.
+- `std.text.trim` gives a view of its argument where a view is wanted, so what it
+  got must have a name: `let l = s.replace(..)`, then `trim(l)`.
 
 ## Shared state (`state/`)
 
@@ -461,10 +471,14 @@ things and lends them down, and nothing below it keeps a view of another's.
   `Hyphenators`, wanted wherever text is laid out; a `Layout` keeps only the
   language it was made for and takes the patterns from `words` itself, so no
   caller can lay out one way and draw another.
-- A frame: `draw(app, theme, mut words, mut tokens, mut highlighter, mut frame,
-  mut painted)`. `App` is lent to be read, so paint cannot change state. What it
-  finds out goes into `Painted` (links and `Targets`), which the loop hands back
-  as actions.
+- A frame: `carrel.render.draw(app, theme, mut words, mut tokens, mut highlighter,
+  mut pictures, mut frame, mut painted)`, `frame` being `Screen.frame` after
+  `begin`. `App` is lent to be read, so paint cannot change state. It needs
+  `carrel_state.Disk`: a refused picture's folder is resolved, and a file list
+  says how long ago. What it finds out goes into `Painted`: `targets`, which the
+  loop hands back as actions, and `links`, settled, for `Screen.finish`, which
+  also declares the wide cells. What the Rust calls `OscLink` is `term.Link`,
+  and `Painted.sent` is kept by `Screen`.
 - Effects show in signatures, so rule 6 is `needs` and a list of names. A pure
   file (`action app layout view home keymap menu footer breadcrumb status peek
   cli plain ansi images diagrams math_art annotation_state`) may need
@@ -537,8 +551,62 @@ things and lends them down, and nothing below it keeps a view of another's.
   reads it with `carrel_state`'s `read_regular`.
 - `release/scripts/check-discipline.sh` holds the list of pure files to the rule, and
   follows every name in them on to the files behind it.
-- `theme_switching.rs`: its three looks at a drawn frame need `render`. The rest is
-  ported.
+
+### Drawing
+
+| File | What it paints |
+|---|---|
+| `render` | `draw`: which screen, in which order, and the links read back at the end |
+| `render_page`, `render_row`, `render_table` | the blocks in view, one row of one, and what is drawn on a table and a frontmatter card |
+| `render_status` | the status row, the hints, the heading bar, the menu |
+| `render_panes`, `render_peek`, `render_overlays` | the cards over a screen, the footnote's box, the image viewer and the notes |
+| `render_home` | the file list, its preview and the folder chooser |
+| `render_parts` | what the others are made of |
+
+- A painter asks `App`, `layout`, `home`, `menu` and `peek` where a thing is, the
+  same functions that turn a click back into it, and works nothing out anew.
+- A color comes from `Theme` only. A cell changes by a new style laid over it.
+- Paint in the Rust's order: what is laid over a cell adds to its modifiers, so
+  another order gives another cell.
+- A target's layer says what is on top. A pane first registers its whole
+  rectangle as `.Absorb`, so that no click falls through it.
+- The links are settled last, from the finished frame (`term.settle_link`): what
+  an overlay covers is no link, and each keeps the style that its cells got.
+- `draw` never traps on a frame of another size than `App` was told, as in the
+  moment between a resize and its layout. The Rust panics there; see below.
+- The status row gives `carrel.status.row` the window's width less 2, for the
+  menu's button and a blank, and less 5 while the lamp is folded onto it.
+
+Tests look at a frame through `carrel.frames` (`frame_tests.blood`): `shot(mut rig)`
+draws, and `Shot` finds words, styles and what a click does.
+
+The oracle draws after each step of a script that has a `look` line, and says
+every cell (character, colors, modifiers, the width it declares), link and click
+target. `FRAMES=1 scripts.py` makes such scripts: `paint` changes the palette,
+`f W H` draws at a size the app was not told, `refuse` and `pic` are pictures.
+`compare_app.py` counts as "lost to the Rust" a script in which the Rust panics or
+its numbers wrap round. The golden frames leave out the file list, since it shows
+the folder's path; its hand-written tests and the oracle cover it.
+
+On 1 MB of made-up Markdown at 120 by 40 (`time`): the first frame
+takes 1.5 ms (the Rust 19 to 24), one drawn again 0.12
+(0.3 to 0.4), a page not seen before 0.28 (1.4 to 1.8), and one with 88,000
+matches 3.7 (2.8 to 5.3).
+
+Seen in the Rust, and kept here so that frames can be compared:
+
+- The modifiers of the page show through a pane. A row of the help sheet over a
+  link is underlined where the link was, over `~~gone~~` struck through, and
+  the notes stand on the lines of a highlight. `Buffer::set_stringn` and
+  `set_style` add modifiers and take none away.
+- The rows between groups of a menu have the page's background, not the menu's.
+
+Seen in the Rust, and not kept:
+
+- A frame shorter than `App.rows` panics in the status row or the hints, and a
+  narrower one gives the info card a target past column 32,000.
+  The oracle draws at such sizes. By the code, a window that changes just before
+  a draw would do it; that was not tried in the real program.
 
 ## Pictures in the terminal (`images/`)
 
@@ -604,24 +672,15 @@ place changes. There is no resize worker, for the Rust has none.
 
 ### Tests that wait
 
-A test ported but for one part says so in its name: "(what is drawn waits)",
-"(the worker waits)", "(the decoder waits)", "(the pipe's loop waits)". Search for
-`waits)`. These wait whole:
+A test ported but for one part says so in its name: "(the worker waits)", "(the
+decoder waits)", "(the pipe's loop waits)". Search for `waits)`. These wait whole:
 
 | Rust tests | How many | For |
 |---|---|---|
-| `outline.rs`, `status_row.rs`, `card_legend.rs`, `wide_cells.rs` | all: 6, 4, 5, 1 | a frame |
-| `measure.rs` | 22 of 43 | a frame and its targets |
-| `small_terminals.rs` | 13 of 21 | a frame |
-| `metadata.rs` | 9 of 11 | a frame |
-| `home_list.rs`, `help_sheet.rs` | 3 of 26, 3 of 7 | a frame |
-| `home.rs`, `navigation.rs`, `copying.rs`, `table_scroll.rs`, `outside_images.rs`, `margin_marks.rs` | 2 each | a frame |
-| `marginalia.rs`, `tags.rs`, `footnotes.rs`, `hyphenation.rs`, `lightbox.rs` | 1 each | a frame |
 | `command_line.rs` | 7 of 13 | five a terminal, one a limit on memory, one reads the man page |
 | `pty.rs` | all 52 | a terminal and the loops |
 | `main.rs`: pointer, wheel and clicks | 16 | the pointer's dispatcher |
 | `main.rs`: pipe, pace, diagrams, reloader, images, `came_home` | 16 | the loops |
-| `main.rs`: hyperlinks | 2 | a frame |
 
 ## The grammar engine (`grammars/`)
 
@@ -765,7 +824,7 @@ counts the pixels that differ: run it after a change to anything seen.
 | `carrel-state`: grep, tags | `state/src/{grep,tags,tag_page,crew,job}.blood` | done, all tests; that dropping a search cancels it is tested as `leave` |
 | `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
-| `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done but for the frame checks of `theme_switching.rs`; palettes from `carrel/tools/gen_palettes.py` |
+| `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done, all tests; palettes from `carrel/tools/gen_palettes.py` |
 | `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
 | `carrel/layout.rs` | `carrel/src/layout{,_tables,_ui}.blood` | done, all tests |
 | `carrel/view.rs`, `action.rs` | `carrel/src/{view,action}.blood` | done, all tests |
@@ -778,7 +837,7 @@ counts the pixels that differ: run it after a change to anything seen.
 | `carrel/main.rs`: the loops, the pointer, the reloader | | to do, with 34 tests; see "Tests that wait" |
 | `carrel/images.rs`, `Images` in `main.rs` | `images/src/{plan,pictures}.blood`, `carrel/src/images.blood` | done but for the tests of `Images` in `main.rs`; `sync_key`, `plan` and `plan_consented` are in `carrel` |
 | `image` 0.25.10 (PNG, JPEG, GIF, WebP), `ratatui-image` 11.0.6 | `images/` | done; see "Pictures in the terminal" |
-| `carrel` (terminal), the rest | | to do |
+| `carrel/render.rs`, `annotation_render.rs` | `carrel/src/render*.blood` | done, all tests, and those of `tests/` that look at a frame; see "Drawing" |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
 | `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood`, `carrel/src/diagrams.blood` | done but for the worker, which is the loop's |
 | `carrel-gtk` | `gtk/`, `carrel_gtk/` | done, all tests, and looked at beside the Rust; see "The desktop reader" |

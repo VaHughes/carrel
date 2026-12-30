@@ -1,6 +1,5 @@
 /// Malformed and mixed markdown must stay readable at every terminal size. From
-/// tests/reader_documents.rs. Painting each of these screens waits for the
-/// painter.
+/// tests/reader_documents.rs.
 namespace carrel.app
 
 /// Joined on purpose without balancing the delimiters: a document that is still
@@ -58,7 +57,7 @@ priv fn mixed_needle(text: str) -> Option<str> {
 
 priv fn mixed_ranges(app: App) -> Option<Vec<carrel_core.Span>> { if app.matches is .Some(m) { .Some(m.ranges.clone()) } else { .None } }
 
-test "mixed markdown keeps valid bytes and searches through layout changes (what is drawn waits)" (seed: u64) {
+test "mixed markdown keeps valid bytes and searches through layout changes" (seed: u64) {
     let rng = std.rand.seeded(seed)
     provide { carrel_state.RealDisk } {
         for _ in 0..32 {
@@ -94,13 +93,14 @@ test "mixed markdown keeps valid bytes and searches through layout changes (what
                     // Nor does layout change the text, or what was found in it.
                     assert r.app.doc.text == text
                     assert mixed_ranges(r.app) == ranges
+                    let _ = carrel.frames.shot(mut r)
                 }
             }
         }
     }
 }
 
-test "partial rewrites keep search and bookmarks inside the current text (what is drawn waits)" (seed: u64) {
+test "partial rewrites keep search and bookmarks inside the current text" (seed: u64) {
     let rng = std.rand.seeded(seed)
     provide { carrel_state.RealDisk } {
         for _ in 0..32 {
@@ -143,6 +143,7 @@ test "partial rewrites keep search and bookmarks inside the current text (what i
                 assert mixed_ranges(r.app) == Option.Some(carrel_core.Document.search(r.app.doc, pattern, true).ranges)
                 if r.app.matches is .Some(m) && m.current is .Some(at) { assert at < m.ranges.len() }
                 r.app.on_resize(mut r.words, width, height)
+                let _ = carrel.frames.shot(mut r)
             }
             let _ = r.go(.SearchKey(.Cancel))
             assert r.app.doc.text.is_char_boundary(r.app.view.anchor.to_u64())

@@ -216,10 +216,14 @@ test "an empty filter offers the neighborhood in browsing order" {
 test "a bare word filters fuzzily not as a prefix" {
     provide { carrel.temp.OnDisk } {
         in_tree { d =>
-            assert picker_contents_in(d, "worsh", [], [], bytes("/")) == [dir(d, "workshop")]
+            assert picker_contents_in(d, "worsh", [], [], bytes("/")).contains(dir(d, "workshop"))
             // `wk` is no prefix of it, and finds it.
             assert picker_contents_in(d, "wk", [], [], bytes("/")).contains(dir(d, "work"))
-            assert picker_contents_in(d, "zzz", [], [], bytes("/")).is_empty()
+            // What finds one only has letters that the temporary folder's own
+            // random name cannot hold: the whole path is looked through.
+            carrel_state.make_dirs(dir(d, "één-ö"))?
+            assert picker_contents_in(d, "éö", [], [], bytes("/")) == [dir(d, "één-ö")]
+            assert picker_contents_in(d, "éöé", [], [], bytes("/")).is_empty()
         }?
     }
 }

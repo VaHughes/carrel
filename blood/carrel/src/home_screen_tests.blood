@@ -1,9 +1,5 @@
 /// From the file list to a document and back, across the seams that matter to a
 /// person. From tests/home.rs.
-///
-/// What needs a drawn frame waits for `render`: "every path segment target
-/// covers its own label", "a long path elides from the shallow end", and the
-/// parts named at their tests.
 namespace carrel.home
 
 priv fn write(dir: [u8], name: str, text: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
@@ -503,10 +499,9 @@ test "results read as a document and each match jumps to its line" {
 
 // --- what a click lands on ---
 
-/// That the name painted on a row is that of the file a click there opens waits
-/// for `render`. Here each file has one row that finds it, in a window with the
-/// banner and in one too small for it, where the list starts elsewhere.
-test "clicking a row resolves to the file painted on it (what is drawn waits)" {
+/// In a window with the banner and in one too small for it, where the list starts
+/// elsewhere.
+test "clicking a row resolves to the file painted on it" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             for n in ["alpha.md", "beta.md", "gamma.md", "delta.md"] { write(d, n, "# x")? }
@@ -514,8 +509,11 @@ test "clicking a row resolves to the file painted on it (what is drawn waits)" {
             for size in sizes {
                 let r = walked_list(d, size.0, size.1)
                 let found: Vec<u64> = []
+                let s = carrel.frames.shot(mut r)
                 for row in 0..size.1 {
-                    if r.app.home.row_at(row, size.0, size.1, r.app.hints) is .Some(i) { found.push(i) }
+                    let .Some(i) = r.app.home.row_at(row, size.0, size.1, r.app.hints) else { continue }
+                    found.push(i)
+                    assert s.line(row).contains(words_of(carrel_state.path.file_name(r.app.home.entries[r.app.home.filtered[i]].path) ?? []))
                 }
                 assert found == [0u64, 1, 2, 3]
             }
@@ -523,10 +521,10 @@ test "clicking a row resolves to the file painted on it (what is drawn waits)" {
     }
 }
 
-/// What each row paints waits for `render`. Here every folder that shows has a
-/// row, and the rows under the chooser are left alone. One folder is deeper than
-/// the box is wide, and must still be found.
-test "clicking a picker row resolves to the directory painted on it (what is drawn waits)" {
+/// Every folder that shows has a row, and the rows under the chooser are left
+/// alone. One folder is deeper than the box is wide: it keeps its end, which
+/// tells two deep ones apart, and must still be found.
+test "clicking a picker row resolves to the directory painted on it" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
             write(d, "a.md", "# a")?
@@ -539,8 +537,20 @@ test "clicking a picker row resolves to the directory painted on it (what is dra
             let rows = r.app.pane_rows()
             assert rows < 24
             let found: Vec<u64> = []
+            let s = carrel.frames.shot(mut r)
+            let room = r.app.home.picker_view(80, rows).0.w - 5
             for row in 0..rows {
-                if r.app.home.picker_row_at(40, row, 80, rows) is .Some(i) { found.push(i) }
+                let .Some(i) = r.app.home.picker_row_at(40, row, 80, rows) else { continue }
+                found.push(i)
+                let path = r.app.home.picker.roots[i].clone()
+                // The folder above, the one it is in, and one by its path.
+                if i == 0 {
+                    assert s.line(row).contains("..")
+                } else if path == d {
+                    assert s.line(row).contains(carrel.layout.tail_text(words_of(path), room - 8)) && s.line(row).contains("· here")
+                } else {
+                    assert s.line(row).contains(carrel.layout.tail_text(words_of(path), room))
+                }
             }
             let visible = r.app.home.picker_view(80, rows).2
             assert found.len() == std.num.min(r.app.home.picker.roots.len(), visible)
@@ -595,5 +605,29 @@ test "places are listed in the opened dialog and a choice becomes one" {
             assert places.len() > 0 && places[0] == target
             assert places.contains(fav)
         }? }? }?
+    }
+}
+
+// --- the row of the path ---
+
+test "every part of the path covers its own label" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.at_home("/docs/today/current", [], 100, 24)
+        let s = carrel.frames.shot(mut r)
+        let labels: Vec<str> = []
+        for i in 0..9u64 { for z in s.zones(.Do(.HomeCrumb(i))) { labels.push("$i ${s.label(z)}") } }
+        assert labels == ["0 /", "1 docs", "2 today", "3 current"]
+        let up = s.zones(.Do(.HomeUp))
+        assert up.len() == 1 && s.buf.symbol(up[0].x, up[0].y) == "↑"
+    }
+}
+
+test "a long path gives way at its shallow end" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.at_home("/tmp/somewhere/alpha-directory/beta-directory/gamma-directory/delta-directory", [], 40, 24)
+        let s = carrel.frames.shot(mut r)
+        let row = s.line(s.row_of("delta-directory") ?? 0)
+        assert row.contains("…") && row.contains("delta-directory")
+        for t in s.painted.targets.as_slice() { assert t.zone.x + t.zone.w <= 40 }
     }
 }

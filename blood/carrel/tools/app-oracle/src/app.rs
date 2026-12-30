@@ -11,6 +11,7 @@ use carrel_core::{BlockIdx, Document, LinkId, NodeId};
 use carrel_state::scan::Entry;
 use ratatui::crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers};
 
+use crate::frame::{Look, paint};
 use crate::quoted;
 
 /// Cut out of main.rs by build.sh, for it is private there.
@@ -40,12 +41,12 @@ impl<'a> Script<'a> {
 
 fn numbers(l: &str) -> Vec<i64> { l.split(' ').skip(1).map(|w| w.parse().unwrap_or(0)).collect() }
 
-pub struct World { pub app: App, keys: Keys, files: Vec<PathBuf>, bodies: Vec<String>, docs: PathBuf, home_before: bool, out: Vec<String> }
+pub struct World { pub app: App, keys: Keys, files: Vec<PathBuf>, bodies: Vec<String>, docs: PathBuf, home_before: bool, out: Vec<String>, look: Look, now: u64, steps: u64 }
 
-fn time(n: u64) -> SystemTime { SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + n * 1000) }
+fn time(now: u64, n: u64) -> SystemTime { SystemTime::UNIX_EPOCH + Duration::from_secs(now - 9500 + n * 1000) }
 
-fn entries(files: &[PathBuf]) -> Vec<Entry> {
-    files.iter().enumerate().map(|(i, p)| Entry { path: p.clone(), mtime: time(i as u64) }).collect()
+fn entries(files: &[PathBuf], now: u64) -> Vec<Entry> {
+    files.iter().enumerate().map(|(i, p)| Entry { path: p.clone(), mtime: time(now, i as u64) }).collect()
 }
 
 pub fn said(script: &str) -> String {
@@ -66,6 +67,7 @@ pub fn said(script: &str) -> String {
     let mut s = Script { s: script, at: 0 };
     let (mut size, mut open, mut files, mut bodies, mut steps) = (vec![80, 24], "", vec![], vec![], vec![]);
     let mut opts = vec![1, 1, 0, 1, 90, 0, 0];
+    let mut look = Look::default();
     while let Some(l) = s.line() {
         let w: Vec<&str> = l.split(' ').collect();
         match w[0] {
@@ -77,6 +79,13 @@ pub fn said(script: &str) -> String {
                 std::fs::write(&p, s.body(w[1].parse().unwrap())).unwrap();
                 files.push(p);
             }
+            "pic" => std::fs::write(docs.join(w[1]), "").unwrap(),
+            "look" => {
+                let n = numbers(l);
+                look.on = true;
+                paint(n[0], n[1] == 1);
+                look.kitty = n[2] == 1;
+            }
             "body" => bodies.push(s.body(w[1].parse().unwrap()).to_string()),
             "" => {}
             _ => steps.push(l),
@@ -84,12 +93,14 @@ pub fn said(script: &str) -> String {
     }
     let (cols, rows) = (size[0] as u16, size[1] as u16);
     let mut w = World::start(&root, docs, files, bodies, open, cols, rows, &opts);
+    w.look = look;
     let mut o = String::new();
     w.say(&mut o);
     for l in steps {
         writeln!(o, "== {l}").unwrap();
         let out = w.step(l);
         writeln!(o, "{out:?}").unwrap();
+        if w.app.theme_cycle && w.look.on { w.app.theme_name = carrel::theme::cycle_theme().into() }
         w.say(&mut o);
         w.app.clipboard = None;
         w.app.theme_cycle = false;
@@ -143,8 +154,9 @@ fn byte(doc: &Document, n: i64) -> u32 {
 impl World {
     #[allow(clippy::too_many_arguments)]
     fn start(root: &Path, docs: PathBuf, files: Vec<PathBuf>, bodies: Vec<String>, open: &str, cols: u16, rows: u16, opts: &[i64]) -> Self {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
         let mut app = match open {
-            "home" => App::new_home(docs.clone(), entries(&files), cols, rows),
+            "home" => App::new_home(docs.clone(), entries(&files, now), cols, rows),
             "pipe" => {
                 let mut a = App::new("(stdin — streaming…)".into(), Document::parse(""), cols, rows);
                 a.streaming = true;
@@ -189,7 +201,7 @@ impl World {
             }
         }
         let home_before = app.is_home();
-        Self { app, keys: Keys::new(), files, bodies, docs, home_before, out: vec![] }
+        Self { app, keys: Keys::new(), files, bodies, docs, home_before, out: vec![], look: Look::default(), now, steps: 0 }
     }
 
     fn do_(&mut self, a: A) -> Outcome { app::update(&mut self.app, a) }
@@ -211,6 +223,18 @@ impl World {
             self.app.home_mut().unwrap().resume = rows;
         }
         self.home_before = self.app.is_home();
+        self.steps += 1;
+        let cols = self.app.cols;
+        if self.steps % 2 == 0 && self.look.on {
+            if let Some(h) = self.app.home_mut() {
+                if let (Some((path, mtime)), Some((_, _, pw))) = (h.preview_wanted(cols), carrel::home::preview_split(cols, h.show_preview)) {
+                    let text = carrel::scan::head_of(&path);
+                    let width = pw.saturating_sub(2);
+                    let lines = text.as_deref().map(|t| carrel::home::preview_lines(t, width)).unwrap_or_default();
+                    h.preview = Some(carrel::home::Preview { path, mtime, text, lines, width });
+                }
+            }
+        }
         out
     }
 
@@ -228,6 +252,14 @@ impl World {
             "k" => {
                 let Some(a) = dispatch::key_action(&mut self.keys, &self.app, key(l)) else { return Outcome::Idle };
                 a
+            }
+            "paint" => {
+                paint(g(0), g(1) == 1);
+                return Outcome::Redraw;
+            }
+            "f" => {
+                self.look.size = Some(at(0));
+                return Outcome::Redraw;
             }
             "z" => {
                 self.app.on_resize(g(0) as u16, g(1) as u16);
@@ -290,9 +322,12 @@ impl World {
             "I" => {
                 if self.app.is_home() { return Outcome::Idle }
                 let v = if g(0) == 0 { carrel::images::plan(&mut self.app) } else { carrel::images::plan_consented(&mut self.app) };
+                if g(0) == 0 { self.look.pictures.clear() }
                 for (k, (b, p)) in v.into_iter().enumerate() {
                     self.out.push(format!("load {} {}", b.0, p.display()));
-                    if k % 3 == 2 { self.app.image_errors.insert(b, "bad".into()); } else { self.app.image_dims.insert(b, (300 + 90 * k as u32, 200)); }
+                    if k % 3 == 2 { self.app.image_errors.insert(b, "bad".into()); } else if !self.look.on || k % 5 != 3 {
+                        if self.look.on { self.look.put(b, 300 + 90 * k as u32, 200, k as u32) }
+                         self.app.image_dims.insert(b, (300 + 90 * k as u32, 200)); }
                 }
                 self.app.relayout();
                 return Outcome::Redraw;
@@ -308,10 +343,17 @@ impl World {
                 self.app.relayout();
                 return Outcome::Redraw;
             }
+            "refuse" => {
+                let plan = carrel::diagrams::plan(&self.app.doc);
+                if self.app.is_home() || plan.requests.is_empty() { return Outcome::Idle }
+                let one = plan.requests[g(0) as usize % plan.requests.len()].0;
+                self.app.diagram_refused.insert(one, if g(1) == 0 { carrel::diagrams::Refused::TooLarge } else { carrel::diagrams::Refused::Budget });
+                return Outcome::Redraw;
+            }
             "T" => {
                 if self.app.tags != carrel::tags::Request::Wanted { return Outcome::Idle }
                 let mut index = carrel::tags::Index::default();
-                for e in entries(&self.files) {
+                for e in entries(&self.files, self.now) {
                     index.read += 1;
                     let tags = carrel_state::tags::tags_of(&e.path);
                     if !tags.is_empty() { index.tagged.push(carrel::tags::Tagged { path: e.path, mtime: e.mtime, tags, title: None }) }
@@ -338,7 +380,7 @@ impl World {
                 return Outcome::Redraw;
             }
             "S" => {
-                let v = entries(&self.files);
+                let v = entries(&self.files, self.now);
                 let Some(h) = self.app.home_mut() else { return Outcome::Idle };
                 if h.scanning || g(0) == 0 {
                     h.begin_rescan();
@@ -495,6 +537,7 @@ impl World {
             writeln!(o, "margin {}", a.margin_rows().iter().map(|(b, d, h)| format!("{}.{d}.{h} ", b.0)).collect::<String>()).unwrap();
         }
         self.home(o);
+        if self.look.on { self.look.draw(&self.app, o) }
     }
 
     fn panes(&self, o: &mut String) {
@@ -579,7 +622,33 @@ fn text(o: &mut String, name: &str, s: Option<&str>) {
 fn pane_name(p: Option<Pane>) -> String { p.map_or_else(|| "none".into(), |p| format!("{p:?}")) }
 
 /// What someone waits for, over one document: the best of 15.
+/// Frames of one document: the first there is, one drawn again, those of pages
+/// not seen before, and one with a search.
+fn time_frames(src: &str) {
+    let mut a = App::new("t.md".into(), Document::parse(src), 120, 40);
+    let mut look = Look::default();
+    let one = |a: &App, look: &mut Look| {
+        let t = std::time::Instant::now();
+        look.time(a);
+        t.elapsed().as_nanos() as f64 / 1000.0
+    };
+    println!("the first frame: {} us", one(&a, &mut look));
+    println!("a frame again: {} us", (0..15).map(|_| one(&a, &mut look)).fold(f64::MAX, f64::min));
+    let r = a.layout.total_rows() / 2;
+    app::update(&mut a, A::ScrollTo(r));
+    let mut all = 0.0;
+    for _ in 0..200 {
+        app::update(&mut a, A::Scroll(carrel::action::Span::Page, 1));
+        all += one(&a, &mut look);
+    }
+    println!("a page not seen: {} us", all / 200.0);
+    println!("a frame again: {} us", (0..15).map(|_| one(&a, &mut look)).fold(f64::MAX, f64::min));
+    a.matches = Some(carrel_core::search(&a.doc, "e", false));
+    println!("a frame of matches: {} us", (0..15).map(|_| one(&a, &mut look)).fold(f64::MAX, f64::min));
+}
+
 pub fn time_app(src: &str) {
+    time_frames(src);
     let mut a = App::new("t.md".into(), Document::parse(src), 80, 40);
     let best = |name: &str, a: &mut App, before: &dyn Fn(&mut App), f: &dyn Fn(&mut App)| {
         let mut best = u128::MAX;

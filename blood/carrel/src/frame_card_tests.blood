@@ -1,0 +1,82 @@
+/// The legend of a table shown as cards keeps its `·` between headers on every
+/// row it wraps to. The dots are painted over a gap that is no text, so a row
+/// finds its gaps by byte and not by counting columns from the start of the
+/// line, where only the first row begins. From tests/card_legend.rs.
+namespace carrel.frames
+
+/// A page without the heading bar.
+fn bare(src: str, cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let r = carrel.fixture.reader(src, cols, rows)
+    r.app.breadcrumb = false
+    r.resize(cols, rows)
+    r
+}
+
+/// Every row above the first card's rule, without the scrollbar.
+priv fn legend(src: str, cols: u16, rows: u16) -> Vec<str> needs { carrel_state.Disk } {
+    let r = bare(src, cols, rows)
+    let s = shot(mut r)
+    let out: Vec<str> = []
+    for y in 0..rows {
+        let l = std.text.trim(s.span(y, 0, cols - 1))
+        if l.contains("─") { return out }
+        if !l.is_empty() || !out.is_empty() { out.push(l) }
+    }
+    out
+}
+
+test "a legend that wraps keeps its dots" {
+    provide { carrel_state.RealDisk } {
+        let src = "| alpha | beta | gamma | delta | epsilon | zeta |\n|---|---|---|---|---|---|\n| a | b | c | d | e | f |\n"
+        assert legend(src, 28, 14) == ["alpha · beta · gamma", "delta · epsilon · zeta"]
+    }
+}
+
+/// The row ends inside `国家`, so all four gaps are on the screen.
+test "a CJK legend has its dots in the gaps" {
+    provide { carrel_state.RealDisk } {
+        let rows = legend("| 名前 | 都市 | 国家 | 言語 | 通貨 |\n|---|---|---|---|---|\n| 甲 | 乙 | 丙 | 丁 | 戊 |\n", 20, 14)
+        assert rows.len() > 1 && rows[1].starts_with("家")
+        let dots: u64 = 0
+        for r in rows {
+            let parts = r.split("·")
+            dots += parts.len() - 1
+            for i in 0..parts.len() {
+                assert !std.text.trim(parts[i]).is_empty()
+                if i > 0 { assert parts[i].starts_with(" ") }
+                if i + 1 < parts.len() { assert parts[i].ends_with(" ") }
+            }
+        }
+        assert dots == 4
+    }
+}
+
+/// Every header has a row of its own, so there is nothing to separate.
+test "a dot never hangs at the end of a row" {
+    provide { carrel_state.RealDisk } {
+        assert legend("| alpha | beta | gamma | delta |\n|---|---|---|---|\n| a | b | c | d |\n", 12, 14) == ["alpha", "beta", "gamma", "delta"]
+    }
+}
+
+/// `a` is padded to the width of `short` in the text, for the column view.
+test "a padded header ends its row and its padding is not painted" {
+    provide { carrel_state.RealDisk } {
+        assert legend("| a | b |\n|---|---|\n| short | a much longer value in column b that keeps going for a while |\n| 1 | 2 |\n", 40, 20) == ["a", "b"]
+        // Those that fill their column still share a row.
+        assert legend("| alpha | b | gamma |\n|---|---|---|\n| x | a longer value here | y |\n", 20, 20) == ["alpha · b", "gamma"]
+    }
+}
+
+test "an empty last cell keeps its label like any other" {
+    provide { carrel_state.RealDisk } {
+        let r = bare("| Name | Owner | Notes |\n|---|---|---|\n| alpha | a rather long owner value that overflows | none |\n| beta | | |\n| gamma |\n", 30, 40)
+        let s = shot(mut r)
+        let top = s.row_of("─") ?? 40
+        for label in ["Owner", "Notes"] {
+            let n: u64 = 0
+            // The cells that the last row does not have are empty ones.
+            for y in top..40 { if std.text.trim_start(s.line(y)).starts_with(label) { n += 1 } }
+            assert n == 3
+        }
+    }
+}

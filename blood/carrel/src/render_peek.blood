@@ -1,0 +1,133 @@
+/// The box of a footnote, opened at its mark. Its rows are the footnote's own
+/// rows of the document's text, painted by the page's pieces.
+namespace carrel.render
+
+fn draw_peek(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter, mut buf: term.Buffer, mut targets: carrel.Targets,
+) {
+    let .Some(peek) = app.peek else { return }
+    let z = peek.zone(app, mut words, buf.area.width, app.peek_room())
+    if !carrel.peek.is_drawn(z) { return }
+    targets.push(.Absorb, z, Z_MENU)
+    let inner = z.w - 2
+    draw_box(theme, z, mut buf)
+    blank(mut buf, term.Rect.new(z.x + 1, z.y + 1, inner, z.h - 2), theme.status())
+    put(mut buf, z.x + 2, z.y, " ${short_label(peek.label, carrel.layout.less16(inner, 3))} ", inner - 1, theme.dim())
+
+    let view = peek.view(app, mut words, buf.area.width, app.peek_room())
+    // A blank inside each border, over the row of buttons.
+    let text = term.Rect.new(z.x + 2, z.y + 1, z.w - 4, z.h - 3)
+    let inset = peek.inset(app.doc)
+    let first = peek.first_block(app.doc)
+    for i in 0..std.num.min(view.lines.len(), text.height.to_u64()) {
+        let .Some(row) = view.lines[i].row else { continue }
+        // What is nested in the footnote keeps its nesting, from the box's edge.
+        row.indent = carrel.layout.less16(row.indent, inset)
+        let y = text.y + i.to_u16()
+        if !draw_peek_math(app, theme, row, view.lines[i].nth, inset, text, y, mut buf) {
+            draw_peek_row(app, theme, mut tokens, mut highlighter, row, first, inset, text, y, mut buf, mut targets)
+        }
+    }
+    let y = z.y + z.h - 2
+    let label = "[ go to it ]"
+    let w = label.len().to_u16()
+    let room = text.width
+    if w + 4 <= z.w {
+        let x = z.x + z.w - 2 - w
+        put(mut buf, x, y, label, w, theme.button())
+        targets.push(.PeekGo, carrel.Zone.new(x, y, w, 1), Z_MENU)
+        room = carrel.layout.less16(room, w + 1)
+    }
+    if carrel.peek.more(view) is .Some(more) { draw_peek_scroll(theme, more, text.x, y, room, mut buf, mut targets) }
+}
+
+/// A box with round corners. Its inside is left as it is.
+fn draw_box(theme: carrel.theme.Theme, z: carrel.Zone, mut buf: term.Buffer) {
+    let bar = std.text.repeat("─", carrel.layout.less16(z.w, 2).to_u64())
+    let last = z.y + z.h - 1
+    put(mut buf, z.x, z.y, "╭$bar╮", z.w, theme.status())
+    put(mut buf, z.x, last, "╰$bar╯", z.w, theme.status())
+    for y in z.y + 1..last {
+        put(mut buf, z.x, y, "│", 1, theme.status())
+        put(mut buf, z.x + z.w - 1, y, "│", 1, theme.status())
+    }
+}
+
+/// `[^name]` in `room` cells: cut, it keeps its bracket.
+priv fn short_label(label: str, room: u16) -> str {
+    if carrel_core.layout.display_width(label) <= room { return label.clone() }
+    let at: u64 = 0
+    while at < label.len() {
+        let next = at + std.text.decode_char(label, at).len
+        if carrel_core.layout.display_width(label[..at]) + carrel_core.layout.display_width(label[at..next]) + 2 > room { break }
+        at = next
+    }
+    "${label[..at]}…]"
+}
+
+/// The arrows of a long footnote's box, which do what `↑` and `↓` do while it is
+/// up, and how much of it does not show. The count goes whole, never cut, and
+/// the buttons stay.
+priv fn draw_peek_scroll(theme: carrel.theme.Theme, more: str, from: u16, y: u16, room: u16, mut buf: term.Buffer, mut targets: carrel.Targets) {
+    let x = from
+    let right = carrel.layout.plus16(x, room)
+    let w = carrel_core.layout.display_width(more)
+    let slash = w + 4 <= room || w + 3 > room
+    put_button(mut buf, theme, mut targets, mut x, y, right, "↑", .PeekScroll(0 - 1), Z_MENU)
+    if slash { put_run(mut buf, mut x, y, right, "/", theme.dim()) }
+    put_button(mut buf, theme, mut targets, mut x, y, right, "↓", .PeekScroll(1), Z_MENU)
+    if w + 3 <= room { put_run(mut buf, mut x, y, right, " $more", theme.dim()) }
+}
+
+/// A line of a formula in the footnote, drawn as the page draws it. `false` for
+/// any other row.
+priv fn draw_peek_math(
+    app: carrel.app.App, theme: carrel.theme.Theme, row: carrel.layout.Row, nth: u16, inset: u16, area: term.Rect, y: u16,
+    mut buf: term.Buffer,
+) -> bool {
+    let node = app.doc.node_for_block(row.block)
+    if !(node.kind is .Math) || !row.is_decoration() { return false }
+    let .Some(lines) = math_lines(app, row.block, carrel.layout.less16(area.width + inset, node.indent)) else { return false }
+    if nth.to_u64() < lines.len() {
+        let x = area.x + std.num.min(row.indent, carrel.layout.less16(area.width, 1))
+        put(mut buf, x, y, lines[nth.to_u64()], carrel.layout.less16(area.right(), x), theme.marker())
+    }
+    true
+}
+
+/// A row of the footnote. `area.x + row.indent` is where its text starts.
+priv fn draw_peek_row(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut tokens: carrel_core.Tokens,
+    mut highlighter: carrel_core.highlight.Highlighter, row: carrel.layout.Row, first: carrel_core.BlockIdx, inset: u16,
+    area: term.Rect, y: u16, mut buf: term.Buffer, mut targets: carrel.Targets,
+) {
+    let node = app.doc.node_for_block(row.block)
+    // As on a page of this width. A box does not scroll sideways.
+    let cards = carrel.layout.table_overflows(node, carrel.layout.plus16(area.width, inset))
+    let card_x = carrel.layout.less16(node.indent, inset)
+    if row.is_decoration() {
+        if cards { draw_card_rule(theme, node, row, area, y, card_x, area.width, mut buf) }
+        return
+    }
+    // A quote around the whole definition is the page's, not the footnote's.
+    for col in node.quote_cols {
+        if col >= inset && col - inset < area.width { put(mut buf, area.x + (col - inset), y, "│", 1, bar_style(theme, node)) }
+    }
+    // The first block's marker is the label, which is on the border.
+    draw_prefix(theme, node, row, area, y, row.block != first, mut buf)
+    if cards { draw_card_label(app, theme, node, row, area, y, card_x, mut buf) }
+    let end = draw_text(app, theme, mut tokens, mut highlighter, row, area, y, mut buf)
+    draw_cut_mark(theme, row, end, area, y, mut buf)
+    if node.kind is .Table { .. } {
+        if cards { draw_legend_seps(app, theme, node, row, area, y, mut buf) }
+        else { draw_column_seps(app, theme, node, row, area, y, carrel.layout.plus16(area.x, row.indent), 0, true, mut buf) }
+    }
+    for run in node.inlines {
+        let .Some(id) = run.link else { continue }
+        if span_on(app, row, area, run.doc) is .Some(s) { targets.push(.Do(.LinkOpen(id.raw)), carrel.Zone.new(s.x, y, s.w, 1), Z_MENU) }
+    }
+    if node.kind is .Image(_) { targets.push(.Do(.ImageOpen(.Some(row.block))), carrel.Zone.new(area.x, y, area.width, 1), Z_MENU) }
+    push_footnotes(app, row, area, y, Z_MENU, mut targets)
+    draw_matches(app, theme, row, area, y, mut buf)
+}

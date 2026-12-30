@@ -15,6 +15,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         let words = hyphen.Hyphenators.new()
         if a[0] == "time" {
             time(std.text.from_utf8_slice(b)?, mut words)?
+            time_frames(std.text.from_utf8_slice(b)?, mut words)?
             time_app(std.text.from_utf8_slice(b)?, mut words)?
             return
         }
@@ -93,6 +94,39 @@ fn time(src: str, mut words: hyphen.Hyphenators) needs { std.sys.Stdio, std.sys.
         best = std.num.min(best, std.perf.now_ns() - t)
     }
     o.push("rows of 50 blocks: $best ns\n")
+    std.sys.Stdio.write_out(o)?
+}
+
+fn time_frame(mut l: carrel.oracle.Look, a: carrel.app.App, mut words: hyphen.Hyphenators, mut pictures: images.Pictures) -> u64 needs { carrel_state.Disk, std.sys.Clock } {
+    let t = std.perf.now_ns()
+    l.draw(a, mut words, mut pictures)
+    std.perf.now_ns() - t
+}
+fn time_best(mut l: carrel.oracle.Look, a: carrel.app.App, mut words: hyphen.Hyphenators, mut pictures: images.Pictures) -> u64 needs { carrel_state.Disk, std.sys.Clock } {
+    let best = std.u64.MAX
+    for _ in 0..15 { best = std.num.min(best, time_frame(mut l, a, mut words, mut pictures)) }
+    best / 1000
+}
+
+/// Frames of one document: the first there is, one drawn again, those of pages
+/// not seen before, and one with a search.
+fn time_frames(src: str, mut words: hyphen.Hyphenators) needs { std.sys.Stdio, std.sys.Clock, carrel_state.Disk } fails { std.sys.IoError } {
+    let a = carrel.app.App.new("t.md", carrel_core.Document.parse(src), 120, 40, mut words)
+    let l = carrel.oracle.Look.new()
+    let pictures = images.Pictures.new(images.Picker { protocol: .HalfBlocks, tmux: false, font: images.USUAL_FONT }, 1)
+    let o = "the first frame: ${time_frame(mut l, a, mut words, mut pictures) / 1000} us\n"
+    o.push("a frame again: ${time_best(mut l, a, mut words, mut pictures)} us\n")
+    middle(mut a, mut words)
+    let all: u64 = 0
+    for _ in 0..200 {
+        go(mut a, mut words, .Scroll(.Page, 1))
+        all += time_frame(mut l, a, mut words, mut pictures)
+    }
+    o.push("a page not seen: ${all / 200000} us\n")
+    o.push("a frame again: ${time_best(mut l, a, mut words, mut pictures)} us\n")
+    a.matches = .Some(a.doc.search("e", false))
+    o.push("a frame of matches: ${time_best(mut l, a, mut words, mut pictures)} us\n")
+    pictures.end()
     std.sys.Stdio.write_out(o)?
 }
 

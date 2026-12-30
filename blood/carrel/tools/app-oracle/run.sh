@@ -40,5 +40,10 @@ for seed in $(seq "$((seeds * 10))"); do
     python3 -I "$here/scripts.py" "$work" "$seed" 700 suite.arc docs.arc
     python3 -B "$here/compare_app.py" "$work" "app$seed.arc" && rm "app$seed.arc" || failed=1
 done
+# Every step of these is drawn: all cells, the links and the places to click.
+for seed in $(seq "$((seeds * 5))"); do
+    FRAMES=1 python3 -I "$here/scripts.py" "$work" "$seed" 5000 suite.arc docs.arc
+    python3 -B "$here/compare_app.py" "$work" "frame$seed.arc" && rm "frame$seed.arc" || failed=1
+done
 python3 -I "$here/compare_cli.py" "$work" || failed=1
 exit $failed

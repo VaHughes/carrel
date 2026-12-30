@@ -1,0 +1,118 @@
+/// The file list as it is painted. From the tests of `render.rs`.
+namespace carrel.frames
+
+/// `n` files that are nowhere, the first the newest, still being looked for.
+fn listed(n: u64, cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let found: Vec<carrel_state.scan.Entry> = []
+    for i in 0..n {
+        found.push(carrel_state.scan.Entry {
+            path: std.bytes.of_str("/root/file$i.md"),
+            mtime: carrel_state.scan.Time { secs: 100 - i.to_i64(), nanos: 0 },
+        })
+    }
+    carrel.fixture.at_home(std.bytes.of_str("/root"), move found, cols, rows)
+}
+
+/// A root outside the home folder starts with `/`, which is its own separator.
+test "the root of the disk is not followed by a second slash" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.at_home(std.bytes.of_str("/library/notes"), [], 80, 24)
+        let s = shot(mut r)
+        let row = s.line(s.row_of("notes") ?? 0)
+        assert row.contains("/ library / notes") && !row.contains("/ /")
+    }
+}
+
+test "the file list has hints of its own" {
+    provide { carrel_state.RealDisk } {
+        let r = listed(3, 60, 16)
+        let foot = shot(mut r).line(15)
+        assert foot.starts_with("╭●") && foot.contains("browse") && foot.contains("d folder")
+    }
+}
+
+test "with room the file list opens under the lamp" {
+    provide { carrel_state.RealDisk } {
+        let r = listed(3, 80, 24)
+        let s = shot(mut r)
+        assert s.line(0).contains("●")
+        assert s.line(2).contains("carrel") && s.line(2).contains("░")
+        assert s.line(4).contains("┷") && s.line(4).contains("━")
+        assert s.line(5).contains("quiet place")
+        // The lamp, its light, the word, the wall, and the desk of wood.
+        let theme = carrel.theme.Theme.new()
+        assert s.style(4, 0).fg == theme.lamp().fg
+        assert s.style(3, 2).fg == theme.lamp().fg
+        assert s.style(9, 2).fg == theme.wordmark().fg
+        assert s.style(1, 1).fg == theme.dim().fg
+        assert s.style(1, 4).fg == theme.dim().fg
+        // The wall with its light, and the desk, are as wide as is said.
+        let end = 1 + carrel.home.SPLASH_W
+        assert s.buf.symbol(end - 1, 1) == "░" && s.buf.symbol(end, 1) == " "
+        assert s.buf.symbol(end - 1, 4) == "━" && s.buf.symbol(end, 4) == " "
+    }
+}
+
+test "a small terminal has the name on one line" {
+    provide { carrel_state.RealDisk } {
+        let r = listed(3, 20, 10)
+        let top = shot(mut r).line(0)
+        assert top.contains("carrel") && !top.contains("░") && !top.contains("●")
+    }
+}
+
+test "an empty folder says so and has a button to choose another" {
+    provide { carrel_state.RealDisk } {
+        let r = listed(0, 60, 16)
+        let _ = r.app.home.finish_scan(0)
+        let text = shot(mut r).text()
+        assert text.contains("Nothing to read here") && text.contains("[ choose a folder ]")
+    }
+}
+
+test "a filter that leaves nothing offers to clear itself" {
+    provide { carrel_state.RealDisk } {
+        let r = listed(2, 60, 16)
+        // Ended by hand: the end of a walk would drop files that are nowhere.
+        r.app.home.scanning = false
+        r.app.home.filter = "zzz-no-such-file"
+        r.app.home.refilter()
+        let text = shot(mut r).text()
+        assert text.contains("No file matches that filter") && text.contains("[ clear ]")
+    }
+}
+
+test "one row is marked and a live walk is told" {
+    provide { carrel_state.RealDisk } {
+        let r = listed(4, 60, 16)
+        let s = shot(mut r)
+        let marked: u64 = 0
+        for l in s.lines() { if l.starts_with("▸") { marked += 1 } }
+        assert marked == 1
+        assert s.text().contains("scanning")
+    }
+}
+
+/// `/` is a folder that every machine has.
+test "the folder chooser stands over the list" {
+    provide { carrel_state.RealDisk } {
+        let r = listed(4, 60, 20)
+        let _ = r.go(.PickerOpen)
+        let _ = r.go(.HomeKey(.Char(std.text.Char('/'))))
+        let text = shot(mut r).text()
+        for want in ["choose a folder", "› /▏", "▸", "/bin", "[ open ⏎ ]", "[ cancel ]", "✕"] { assert text.contains(want) }
+    }
+}
+
+test "the folder chooser marks where you are and where you can go" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let root = carrel.temp.at(carrel.temp.at(d, "a-long-parent-directory-that-will-fill-the-path-column"), "library")
+            carrel_state.make_dirs(carrel.temp.at(root, "live"))?
+            let r = carrel.fixture.at_home(root, [], 60, 20)
+            let _ = r.go(.PickerOpen)
+            let text = shot(mut r).text()
+            assert text.contains("..") && text.contains("· here") && text.contains("live")
+        }?
+    }
+}

@@ -1,5 +1,4 @@
-/// The frontmatter card, as it is printed and searched. From tests/metadata.rs; what is
-/// painted waits for the renderer.
+/// The frontmatter card, as it is printed and searched. From tests/metadata.rs.
 namespace carrel.app
 
 test "plain mode renders frontmatter as ascii key value lines" {
