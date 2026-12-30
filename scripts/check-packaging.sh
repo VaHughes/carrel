@@ -26,6 +26,7 @@ same() { if [ -n "$2" ] && [ "$2" = "$3" ]; then ok "$1: $2"; else note "$1 is '
 has() { if grep -F -- "$2" "$1" >/dev/null; then ok "$(basename "$1") $3"; else note "$(basename "$1") does not: it $3"; fi; } # FILE TEXT WHAT
 
 command -v python3 >/dev/null || die "this needs python3"
+command -v blood >/dev/null || die "this needs blood: see install-toolchain.sh"
 P=$(at contrib/packaging)
 DIST=$(at dist-workspace.toml)
 BIN=$P/PKGBUILD-carrel-bin SRC=$P/PKGBUILD-carrel INFO=$P/SRCINFO-carrel SPEC=$P/carrel.spec NIX=$P/carrel-package.nix
@@ -126,8 +127,8 @@ fi
 # --- one version ------------------------------------------------------------
 echo
 echo "blood/VERSION, $version"
-if python3 -I blood/carrel/tools/gen_pages.py --check >/dev/null 2>&1; then ok "carrel's own"; else note "blood/carrel/src/pages.blood is stale: run stamp-version.sh"; fi
-if python3 -I blood/carrel_gtk/tools/gen_data.py --check >/dev/null 2>&1; then ok "carrel-gtk's own"; else note "blood/carrel_gtk/src/data.blood is stale: run stamp-version.sh"; fi
+if (cd blood && blood run generate.main -- pages --check) >/dev/null 2>&1; then ok "carrel's own"; else note "blood/carrel/src/pages.blood is stale: run stamp-version.sh"; fi
+if (cd blood && blood run generate.main -- data --check) >/dev/null 2>&1; then ok "carrel-gtk's own"; else note "blood/carrel_gtk/src/data.blood is stale: run stamp-version.sh"; fi
 same dist.toml "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$(at dist.toml)")" "$version"
 for page in carrel carrel-gtk; do
   same "$page.1" "$(sed -n 's/^\.TH .* "carrel \([^"]*\)".*/\1/p' "$(at "contrib/$page.1")")" "$version"

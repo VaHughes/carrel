@@ -39,8 +39,6 @@ priv struct Held {
 @derive(Copy)
 priv struct Guides { ink: Rgba, step: i32 }
 
-const TYPE_OBJECT: u64 = 80
-
 /// An empty list. `step` is how far each folder indents what is in it.
 pub fn Ui.listing(mut ui: Ui, s: Scope, says: str, step: i32, ink: Rgba) -> Id<Listing> needs { Toolkit } {
     let data = std.hot.box_new<Guides>(Guides { ink, step })
@@ -59,7 +57,7 @@ pub fn Ui.listing(mut ui: Ui, s: Scope, says: str, step: i32, ink: Rgba) -> Id<L
     if C.gtk_get_minor_version() >= 12 {
         let v = Value {}
         let _ = C.g_value_init(mut v, C.g_type_from_name(c"GtkListTabBehavior"))
-        C.g_value_set_enum(mut v, 1)
+        C.g_value_set_enum(mut v, LIST_TAB_ITEM)
         C.g_object_set_property(o, c"tab-behavior", v)
         C.g_value_unset(mut v)
     }

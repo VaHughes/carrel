@@ -59,10 +59,22 @@ advice alone; `test.sh` lets exactly two warnings pass, both `sleep_in_test`.
 
 Do not run the tests as root: one makes a folder it may not read, and root may.
 
-**Generated files** are committed, and each generator has `--check`:
-`blood/carrel/tools/gen_pages.py` (usage text, tutorial, version), `gen_palettes.py`,
-`blood/carrel_gtk/tools/gen_data.py` (page style and script, icons, fonts), and
-`scripts/notices.py` (`THIRD-PARTY-NOTICES`).
+**Generated files** are committed. `blood/generate` writes them, run from `blood/`:
+
+```bash
+blood run generate.main -- pages       # usage text, tutorial, version
+blood run generate.main -- palettes    # from carrel/palettes.toml
+blood run generate.main -- data        # the desktop reader's style, script, icons, fonts
+blood run generate.main -- hyphens     # from hyphen/patterns
+blood run generate.main -- bindings    # GTK's C functions, from gtk/symbols.txt and the GIR files
+blood run generate.main -- unicode     # from three Rust crates in cargo's registry
+blood run generate.main -- words       # from one of them
+blood run generate.main -- layouts     # writes nothing: has Clang hold blood/gtk to C's headers
+```
+
+With `--check` nothing is written, and the status is 1 if a file is stale. `bindings` and
+`layouts` want the development files of WebKitGTK 6 and of GTK 4.22 or later. `scripts/notices.py` writes
+`THIRD-PARTY-NOTICES`.
 
 When scripting the gates, run each as its own `;`-terminated command with an echoed marker and
 gate on exit codes: `set -e` does not abort on the left side of `&&`, and `grep -c` exits 1 on a

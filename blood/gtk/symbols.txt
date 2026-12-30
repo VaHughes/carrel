@@ -1,5 +1,5 @@
-# What the desktop reader calls, and nothing else. gen_bindings.py reads this
-# and the installed GIR files and writes ../src/raw.blood.
+# What the desktop reader calls, and nothing else. `generate bindings`
+# reads this and the installed GIR files and writes src/raw.blood.
 #
 #   name                 a C function
 #   name x               the same, where the C function changes the structure `x`
