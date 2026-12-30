@@ -15,37 +15,44 @@ pinned version by itself. There are toolchains for Linux on x86-64 and ARM and f
 Apple silicon; none for an Intel Mac, which is built for from Apple silicon.
 
 **Bumping it** is one commit: `toolchain` in `blood/workspace.blood`, then `blood pkg update`
-for `blood/package.lock`, the sums of the three archives in `blood/toolchain.sha256`, and the
-version and sums in `PKGBUILD-carrel` (and its `.SRCINFO`), `carrel.spec` and
-`carrel-package.nix`. `check-packaging.sh` names any that was missed. Copy Blood's own license
-texts into `blood/notices/blood/` again and run `scripts/notices.py`. Blood is pre-alpha: expect
+for `blood/package.lock`, the root's `workspace.blood`, the sums of the three
+archives in `blood/toolchain.sha256`, and the version and sums in `PKGBUILD-carrel` (and its `.SRCINFO`), `carrel.spec` and
+`carrel-package.nix`. `check-packaging` names any that was missed. Copy Blood's own license
+texts into `blood/notices/blood/` again and run `blood run -- notices`. Blood is pre-alpha: expect
 the language to have changed, and read its release notes first.
 
-Blood builds for a recent processor unless told otherwise. The scripts here set
+Blood builds for a recent processor unless told otherwise. The tasks below build Carrel with
 `BLOOD_CPU=generic`; a bare `blood build` does not, and what it makes stops with "illegal
 instruction" on an older machine.
 
 ## Commands
 
 ```bash
-scripts/test.sh                        # blood check, test and lint: the gate
-scripts/test.sh --program              # only the tests that drive the built program
-scripts/test.sh --desktop              # with the desktop reader; wants GTK 4 and WebKitGTK 6
-scripts/check-discipline.sh            # the architectural guard
-scripts/check-packaging.sh [FILE]      # recipes, versions, notices and pins against each
+blood run -- test                      # blood check, test and lint: the gate
+blood run -- test --program            # only the tests that drive the built program
+blood run -- test --desktop            # with the desktop reader; wants GTK 4 and WebKitGTK 6
+blood run -- check-discipline          # the architectural guard
+blood run -- check-packaging [FILE]    # recipes, versions, notices and pins against each
                                        # other; FILE is a release archive or a .deb
-scripts/break-checks.py                # break every rule of those two, and see it reported
-scripts/build.sh [--desktop] [--dev]   # target/blood/carrel, or target/blood/carrel-gtk and
+blood run -- break-checks              # break every rule of those two, and see it reported
+blood run -- build [--desktop] [--dev] # target/blood/carrel, or target/blood/carrel-gtk and
                                        # its library in target/blood/carrel-gtk-page
-scripts/install.sh [--desktop]         # into PREFIX, DESTDIR
+blood run -- install [--desktop]       # into PREFIX, DESTDIR
 target/blood/carrel <FILE> [PATTERN]
 vhs contrib/screenshot.tape            # re-render assets/screenshot.png
 vhs contrib/demo.tape                  # re-render assets/demo.gif (needs vhs + ttyd)
 ```
 
-`.github/workflows/gate.yml` runs `test.sh` and the two check scripts. `ci.yml` calls it on
+`blood run` in the root of the repository is the program in `scripts/`; alone it lists its
+tasks, and `blood run -- TASK --help` says more. It is a package of its own, outside the
+workspace in `blood/`, because Blood opens no workspace before its packages are there, and a
+build without a network has to unpack them first. So it may depend on nothing but Blood and
+`blood/generate`, which wants no package, and it is run from the root, not from `blood/`. The first run after a change compiles it, in
+a second or two. The one shell script is `scripts/install-toolchain.sh`, which fetches Blood.
+
+`.github/workflows/gate.yml` runs `test` and the two checks. `ci.yml` calls it on
 `main` and on pull requests, and `release.yml` on the tagged commit before building anything.
-`ci.yml` also runs `test.sh --desktop` and drives the desktop reader's window:
+`ci.yml` also runs `test --desktop` and drives the desktop reader's window:
 
 ```bash
 mkdir /tmp/window && python3 blood/carrel_gtk/tools/window.py target/blood/carrel-gtk /tmp/window
@@ -56,14 +63,26 @@ desktop you sit at is touched.
 
 While working on one package, `blood test NAME` from `blood/` is quicker, but it runs whatever
 *depends on* NAME too, the desktop reader included. `blood lint` exits 1 on a warning and 0 on
-advice alone; `test.sh` lets exactly two warnings pass, both `sleep_in_test`.
+advice alone; `test` lets exactly two warnings pass, both `sleep_in_test`.
 
 Do not run the tests as root: one makes a folder it may not read, and root may.
 
-**Generated files** are committed, and each generator has `--check`:
-`blood/carrel/tools/gen_pages.py` (usage text, tutorial, version), `gen_palettes.py`,
-`blood/carrel_gtk/tools/gen_data.py` (page style, icons, fonts), and
-`scripts/notices.py` (`THIRD-PARTY-NOTICES`).
+**Generated files** are committed. `blood/generate` writes them, run from `blood/`:
+
+```bash
+blood run generate.main -- pages       # usage text, tutorial, version
+blood run generate.main -- palettes    # from carrel/palettes.toml
+blood run generate.main -- data        # the desktop reader's style, icons, fonts
+blood run generate.main -- hyphens     # from hyphen/patterns
+blood run generate.main -- bindings    # GTK's C functions, from gtk/symbols.txt and the GIR files
+blood run generate.main -- unicode     # from three Rust crates in cargo's registry
+blood run generate.main -- words       # from one of them
+blood run generate.main -- layouts     # writes nothing: has Clang hold blood/gtk to C's headers
+```
+
+With `--check` nothing is written, and the status is 1 if a file is stale. `bindings` and
+`layouts` want the development files of WebKitGTK 6 and of GTK 4.22 or later. `check-packaging`
+checks the first four. `blood run -- notices`, in the root, writes `THIRD-PARTY-NOTICES`.
 
 When scripting the gates, run each as its own `;`-terminated command with an echoed marker and
 gate on exit codes: `set -e` does not abort on the left side of `&&`, and `grep -c` exits 1 on a
@@ -79,12 +98,12 @@ Symlink, never copy: a copied binary goes stale on the next rebuild while still 
 `carrel`.
 
 ```bash
-scripts/build.sh
+blood run -- build
 ln -sfn "$PWD/target/blood/carrel" ~/.local/bin/carrel
 ```
 
 `carrel-gtk` finds its library from where the program really is, so a link to it works too.
-A bare `blood build` of either half leaves the other as it was: use `build.sh`.
+A bare `blood build` of either half leaves the other as it was: use `blood run -- build --desktop`.
 
 Deleting `target/` breaks the link until the next build. The maintainer field-tests
 continuously, so rebuild after every user-facing change.
@@ -105,7 +124,7 @@ real programs, on a pseudo-terminal and in a window.
   real way, and every test run wrote `root = /tmp/...` into the developer's config.
 - **The finished program is tested from outside** in `blood/program_tests`: on a
   pseudo-terminal of the test's own size, with its own `HOME` and folder, by keys, clicks,
-  signals and pipes. `scripts/test.sh` builds it first. For one test:
+  signals and pipes. `blood run -- test` builds it first. For one test:
   `CARREL_PROGRAM=/whole/path blood test --tag program -k 'words of its name'`. Without
   that variable each of them fails, so a bare `blood test` wants `--skip-tag program`. How the
   harness works is in `blood/PORTING.md`, under "The finished program, from outside".
@@ -141,7 +160,7 @@ real programs, on a pseudo-terminal and in a window.
   grep all four for the scratch path before and after.
 - **Drift guards that fail the build:** help overlay vs keymap, footer hints (a test presses
   every hinted key through the real dispatcher), menus (shortcuts come from the keymap), and
-  the flags of `--help` vs the man page and the completions (`check-packaging.sh`).
+  the flags of `--help` vs the man page and the completions (`check-packaging`).
 - The conformance corpus is in `blood/carrel/src/conformance_doc_tests.blood`, its tests beside it.
 - **Look at the thing.** A wide table once lost its last two columns with every frame test
   green; it was found by reconstructing a real pty screen.
@@ -213,7 +232,7 @@ real programs, on a pseudo-terminal and in a window.
 
 1. Review the changelog, README, man pages, completions and packaging recipes against the
    changes since the previous tag. Move the release notes out of Unreleased.
-2. `scripts/stamp-version.sh VERSION` writes the version wherever it stands: `blood/VERSION`,
+2. `blood run -- stamp-version VERSION` writes the version wherever it stands: `blood/VERSION`,
    the programs, both man pages, `dist.toml` and the recipes. Add the `%changelog` entry in
    `carrel.spec` by hand.
 3. Run the commands in **Commands** above and the window test. Confirm the `ci` run on
@@ -221,7 +240,7 @@ real programs, on a pseudo-terminal and in a window.
 4. Commit, and tag that commit `v{version}`. Push the commit and the tag. Follow the Release
    workflow for that SHA through its gate, six builds and publication.
 5. Download the musl archive and its checksum, verify it, and run
-   `scripts/check-packaging.sh <archive>`. Verify that the deb workflow attached both Debian
+   `blood run -- check-packaging <archive>`. Verify that the deb workflow attached both Debian
    packages, and that publish finished Homebrew, Nix, the checksum stamp and COPR.
 6. For a failed build, inspect the failed job for that SHA before retrying. For a packaging
    failure after publication, re-run the job, or dispatch the deb or publish workflow with the
@@ -236,15 +255,15 @@ Gotchas:
 
 - `dist` **flattens every `include` entry** to the archive root (`contrib/carrel.1` → `carrel.1`).
 - dist knows nothing of Blood. `dist.toml` describes Carrel to it as a program some command
-  builds, and the command is `scripts/build.sh --dist`.
+  builds, and the command is `blood run -- build --dist`.
 - `release.yml` is hand-edited (SHA-pinned actions, the `gate` job, containers, the steps that
   install Blood). `dist-workspace.toml` has `allow-dirty = ["ci"]`; **never run `dist init`**,
   which undoes all of it and deletes every comment in `dist-workspace.toml`.
   Its release step runs `gh release create --verify-tag` with **no `--target`**: with a
   target, `GITHUB_TOKEN` gets a 403 whenever a commit has landed on `main` since the tag
   (any non-head target needs the `workflows` permission). That failed v2026.10.21's run.
-- **`THIRD-PARTY-NOTICES` ships with every program.** `scripts/notices.py` writes it from the
-  `NOTICES` and license files in `blood/`, and `check-packaging.sh` fails when it is stale or a
+- **`THIRD-PARTY-NOTICES` ships with every program.** `blood run -- notices` writes it from the
+  `NOTICES` and license files in `blood/`, and `check-packaging` fails when it is stale or a
   recipe leaves it out. Whatever is newly ported or embedded brings its notice into `blood/`,
   and its license into `license` in `dist.toml` and the recipes.
 - **Relative links in the README break** wherever it is shown without its repository. Use

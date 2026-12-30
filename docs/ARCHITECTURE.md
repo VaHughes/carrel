@@ -70,13 +70,14 @@ records exactly this). Hence:
    exemption is a terminal config key stored in the shared file in the terminal's unit, and
    it is marked where it is (`// discipline: terminal key`).
 
-`scripts/check-discipline.sh` enforces 1–4, 6 and 7. It looks for names, with comments and
+`blood run -- check-discipline` enforces 1–4, 6 and 7. It looks for names, with comments and
 strings taken out, which in Blood is enough: there are no imports, so whatever is used is
 written in full. Rule 6 follows every name on to the files behind it, so a listed file that
 reaches `term` through three others is caught too. The compiler does the rest: `core` has
 `caps: []`, so it cannot read a file or a clock, and an effect anywhere shows as `needs` in
-the signature of everything above it. `scripts/break-checks.py` breaks each rule in a copy and
-sees it reported. Color (rule 3's RGBA half) is a convention, not a check.
+the signature of everything above it. No package may be built with `generate`,
+`program_tests` or the tasks in `scripts/`. `blood run -- break-checks` breaks each rule in a
+copy and sees it reported. Color (rule 3's RGBA half) is a convention, not a check.
 
 ## Decisions already made — do not relitigate
 
@@ -254,7 +255,7 @@ Key facts that are easy to get wrong:
 
 | Module | What it is |
 |---|---|
-| `command.blood`, `pages.blood`, `start.blood` | `carrel.command.run`: the arguments, and everything that prints and exits. `pages.blood` holds the usage text, the tutorial and the version, written by `tools/gen_pages.py`. `start` reads the surroundings and the config and builds the `App`. |
+| `command.blood`, `pages.blood`, `start.blood` | `carrel.command.run`: the arguments, and everything that prints and exits. `pages.blood` holds the usage text, the tutorial and the version, written by `generate pages`. `start` reads the surroundings and the config and builds the `App`. |
 | `main_loop.blood` | The **one** event loop, for the page and the file list alike. A turn: take in what the background has; paint, if anything changed; wait, if no input is left over; act on one event; let time pass. One event a turn, because what a click means depends on what the one before it did. It alone holds the terminal, starts work and carries out what `App` leaves for it (`clipboard`, `theme_cycle`, `goto_home`). |
 | `dispatch.blood`, `pointer.blood`, `clocks.blood`, `resize.blood` | `key_action`, the ONE key dispatcher; clicks, drags and the wheel; auto-read, drags at an edge and the pauses between walks and parses; the debounce. Pure, the time handed in. |
 | `errand.blood`, `scanning.blood`, `searches.blood`, `nearby.blood`, `glance.blood`, `art.blood`, `pipe.blood` | Background work: the walk; grep, tags and backlinks; the open file's reloader and its folder's `Siblings`; previews and titles; diagrams and pictures; the pipe. Each has a `turn` that the loop calls every time round and that looks at what `App` wants. |
@@ -537,7 +538,7 @@ the core's HTML.
 | `stage.blood`, `motion.blood` | One page becoming another, and the one spring everything uses. Interruptible; jumps when the desktop wants no animations. |
 | `print.blood`, `look.blood`, `assets/window.css` | The printed buttons, lamp, ribbon and book spines; the inks, day and night; the style sheet. |
 | `jobs.blood`, `positions.blood` | Reading, walking and saving on a worker; one ordered writer of reading places for all windows. |
-| `data.blood`, `fonts.blood` | `assets/`, written into the program by `tools/gen_data.py`. |
+| `data.blood`, `fonts.blood` | `assets/`, written into the program by `generate data`. |
 
 - **Transitions are pictures.** `stage.blood` snapshots a widget once and moves the picture, so no
   page is laid out during a transition. A picture needs a ground of its own (`.floor` in
@@ -574,7 +575,7 @@ the core's HTML.
 
 | What | Where it is pinned | Why |
 |---|---|---|
-| Blood | `blood/workspace.blood`, `blood/package.lock`, `blood/toolchain.sha256`, and the recipes | Pre-alpha: each version changes the language and its standard library. `check-packaging.sh` holds them all to one version. |
+| Blood | `blood/workspace.blood`, `blood/package.lock`, `blood/toolchain.sha256`, and the recipes | Pre-alpha: each version changes the language and its standard library. `check-packaging` holds them all to one version. |
 | `regex`, Blood's own package (`verify` is for tests) | `blood/package.lock`, by commit and hash | They come with the toolchain's tag. `carrel-blood-packages.tar.xz`, beside each release, has them for builds without a network. |
 | Unicode | tables in `core`, `state` and `cmark` | A newer Unicode silently changes reflow and search. Measure the **cluster**, never sum the widths of characters. |
 

@@ -16,13 +16,13 @@ pub struct Message { pub name: str, pub body: Vec<u32> }
 
 /// `m` for WebKit; whatever it is handed to takes it over.
 fn sealed(name: str, body: [u32]) -> Obj needs { Toolkit } {
-    provide { std.mem.Arena } { C.webkit_user_message_new(cstr(name), .Some(Own.numbers(c"u", body, body.len, 4))) }
+    provide { std.mem.Arena } { C.webkit_user_message_new(cstr(name), .Some(Own.numbers(Own.kind(c"u"), body, body.len, 4))) }
 }
 
 /// What `message` says. Numbers of another kind are none.
 pub fn unsealed(message: Obj) -> Message needs { Toolkit } {
     let body: Vec<u32> = []
-    if C.webkit_user_message_get_parameters(message) is .Some(all) && Own.is_kind(all, c"au") != 0 {
+    if C.webkit_user_message_get_parameters(message) is .Some(all) && Own.is_kind(all, Own.kind(c"au")) != 0 {
         let n: u64 = 0
         let at = Own.numbers_of(all, mut n, 4)
         body = words_at(at, n)

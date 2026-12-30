@@ -1,0 +1,168 @@
+/// A release archive as a Debian package.
+namespace scripts.deb
+
+pub const HELP: str = """
+    packs a release archive as a Debian package
+
+      build-deb carrel-x86_64-unknown-linux-musl.tar.xz  [OUTDIR]
+      build-deb carrel-aarch64-unknown-linux-musl.tar.xz [OUTDIR]
+
+    Writes carrel_<version>-1_<amd64|arm64>.deb into OUTDIR (default
+    target/debian). Needs dpkg-deb; compiles nothing.
+
+    The program in the .deb is the one the shell installer and `carrel-bin` ship,
+    byte for byte. Only the musl archives are accepted: they are static, so the
+    package depends on nothing and one .deb serves every supported Debian and
+    Ubuntu. There are no maintainer scripts: carrel never makes itself anyone's
+    default reader, and desktop-file-utils' own trigger refreshes the menus.
+    """
+
+/// A file of the archive, and where the package has it.
+pub struct Packed { mode: u32, name: str, path: str }
+
+/// Everything in the package, but for the `copyright` that is written for it.
+/// `check-packaging` holds this to the archive, and a package to this.
+pub fn packed() -> Vec<Packed> {
+    [
+        Packed { mode: 0o755, name: "carrel", path: "usr/bin/carrel" },
+        Packed { mode: 0o644, name: "carrel.1", path: "usr/share/man/man1/carrel.1.gz" },
+        Packed { mode: 0o644, name: "carrel.bash", path: "usr/share/bash-completion/completions/carrel" },
+        Packed { mode: 0o644, name: "carrel.zsh", path: "usr/share/zsh/vendor-completions/_carrel" },
+        Packed { mode: 0o644, name: "carrel.fish", path: "usr/share/fish/vendor_completions.d/carrel.fish" },
+        Packed { mode: 0o644, name: "carrel.desktop", path: "usr/share/applications/carrel.desktop" },
+        Packed { mode: 0o644, name: "carrel.png", path: "usr/share/icons/hicolor/256x256/apps/carrel.png" },
+        Packed { mode: 0o644, name: "LICENSE-MIT", path: "usr/share/doc/carrel/LICENSE-MIT" },
+        Packed { mode: 0o644, name: "LICENSE-APACHE", path: "usr/share/doc/carrel/LICENSE-APACHE" },
+        Packed { mode: 0o644, name: "THIRD-PARTY-NOTICES", path: "usr/share/doc/carrel/THIRD-PARTY-NOTICES" },
+    ]
+}
+
+pub const COPYRIGHT: str = "usr/share/doc/carrel/copyright"
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    if args.is_empty() || args.len() > 2 { fail scripts.Stop { why: "usage: build-deb ARCHIVE.tar.xz [OUTDIR]" } }
+    let repo = scripts.repo.here()?
+    let archive = std.sys.Fs.resolve(repo.whole(args[0])) catch { e => fail scripts.Stop { why: "$e" } }
+    let out = if args.len() == 2 { repo.whole(args[1]) } else { repo.whole("target/debian") }
+    if !scripts.files.on_path("dpkg-deb") { fail scripts.Stop { why: "dpkg-deb is not on PATH" } }
+    let name = scripts.files.name(archive)
+    let arch = match name {
+        "carrel-x86_64-unknown-linux-musl.tar.xz" => "amd64",
+        "carrel-aarch64-unknown-linux-musl.tar.xz" => "arm64",
+        _ => fail scripts.Stop { why: "$name is not a musl Linux release archive (x86_64 or aarch64)" },
+    }
+    let work = scripts.files.temporary()?
+    defer scripts.files.remove(work)
+    let unpacked = "$work/in"
+    let tree = "$work/deb"
+    scripts.files.make_folder(unpacked)?
+    scripts.files.run(scripts.files.command("tar", ["xf", archive.clone(), "-C", unpacked.clone(), "--strip-components=1"], ""))?
+
+    // The tree and the archive must be the same release: the version of the .deb is
+    // blood/VERSION, its contents are the archive's. The man page's .TH line can be
+    // read whatever the architecture.
+    let found = scripts.text.man_version(scripts.files.read("$unpacked/carrel.1")?)
+    if found != repo.version {
+        fail scripts.Stop { why: "$name is carrel ${if found.is_empty() { "?" } else { found }}, this checkout is ${repo.version}: check out the matching tag" }
+    }
+    let made = std.sys.Fs.stat("$unpacked/carrel") catch { e => fail scripts.Stop { why: "$e" } }
+
+    for f in packed() {
+        let source = "$unpacked/${f.name}"
+        if !scripts.files.exists(source) { fail scripts.Stop { why: "$name has no ${f.name}: has dist-workspace.toml's include list changed?" } }
+        if f.path.ends_with(".gz") {
+            // Debian policy 12.1: `gzip -9n`, no name and no time, so it is reproducible.
+            scripts.files.run(scripts.files.command("gzip", ["-9n", source.clone()], ""))?
+            source.push(".gz")
+        }
+        scripts.files.put("$tree/${f.path}", scripts.files.read_bytes(source)?, f.mode)?
+    }
+    put_text("$tree/$COPYRIGHT", copyright(scripts.text.value(repo.read("dist.toml")?, "license = \"", "\""))?)?
+    put_text("$tree/DEBIAN/md5sums", sums(tree)?)?
+    let maintainer = scripts.text.value(repo.read("contrib/packaging/PKGBUILD-carrel")?, "# Maintainer: ", "")
+    put_text("$tree/DEBIAN/control", control(repo.version, arch, maintainer, kilobytes("$tree/usr")?))?
+
+    // The same archive gives the same package: its times are the program's.
+    settle(tree, made.modified)?
+    let built = scripts.files.command("dpkg-deb", ["--root-owner-group", "-Zxz", "--build", tree.clone(), "$out/carrel_${repo.version}-1_$arch.deb"], "")
+    let seconds = made.modified.ns.div_floor(1_000_000_000)
+    built.env = .Some(scripts.repo.with(scripts.repo.environment(), "SOURCE_DATE_EPOCH", "$seconds"))
+    scripts.files.make_folder(out)?
+    scripts.files.run(move built)?
+}
+
+priv fn put_text(path: str, text: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    scripts.files.put(path, std.bytes.of_str(text), 0o644)?
+}
+
+priv fn copyright(license: str) -> str fails { scripts.Stop } {
+    if license.is_empty() { fail scripts.Stop { why: "dist.toml names no license" } }
+    let text = """
+        Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+        Upstream-Name: carrel
+        Source: https://github.com/VaHughes/carrel
+
+        Files: *
+        Copyright: Joshua Hughes, and those THIRD-PARTY-NOTICES names
+        License: $license
+         Carrel's own code is under MIT or Apache-2.0, at your choice: LICENSE-MIT and
+         LICENSE-APACHE beside this file. The code and data of others in it are under the
+         licenses in THIRD-PARTY-NOTICES, also beside this file.
+        """
+    "$text\n"
+}
+
+priv fn control(version: str, arch: str, maintainer: str, size: u64) -> str {
+    let text = """
+        Package: carrel
+        Version: $version-1
+        Architecture: $arch
+        Section: text
+        Priority: optional
+        Maintainer: $maintainer
+        Homepage: https://github.com/VaHughes/carrel
+        Installed-Size: $size
+        Description: A quiet place to read your markdown
+         carrel is a markdown reader for the terminal, not an editor. Search survives
+         reflow and resize, tables too wide for the window turn into cards, and
+         diagrams, math and images render in place. It reads files, directories and
+         piped input, and works with the mouse as well as the keyboard.
+        """
+    "$text\n"
+}
+
+/// The `md5sums` of a package: every file but those that say what it is.
+priv fn sums(tree: str) -> str needs { std.sys.Fs } fails { scripts.Stop } {
+    let out = ""
+    for f in scripts.files.under(tree)? {
+        if f.starts_with("DEBIAN/") { continue }
+        let sum = std.crypto.md5(scripts.files.read_bytes("$tree/$f")?)
+        out.push("${std.enc.hex_str(sum)}  $f\n")
+    }
+    out
+}
+
+/// What the files under `folder` hold, as `du -k --apparent-size` counts it.
+priv fn kilobytes(folder: str) -> u64 needs { std.sys.Fs } fails { scripts.Stop } {
+    let total: u64 = 0
+    for f in scripts.files.under(folder)? {
+        let s = std.sys.Fs.stat("$folder/$f") catch { e => fail scripts.Stop { why: "$e" } }
+        total += s.len
+    }
+    (total + 1023) / 1024
+}
+
+/// Gives everything in `tree`, and itself, one time, and folders one mode.
+priv fn settle(tree: str, time: std.time.Timestamp) needs { std.sys.Fs } fails { scripts.Stop } {
+    let all = std.fs_ops.walk_dir(tree) catch { e => fail scripts.Stop { why: "$e" } }
+    all.push(std.fs_ops.WalkEntry { path: tree.clone(), is_dir: true, depth: 0 })
+    let whole = std.time.Timestamp { ns: time.ns.div_floor(1_000_000_000) * 1_000_000_000 }
+    for e in all {
+        if e.is_dir {
+            let fd = std.sys.Fs.open(e.path, .Read) catch { e => fail scripts.Stop { why: "$e" } }
+            defer std.sys.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o755) catch { e => fail scripts.Stop { why: "$e" } }
+        }
+        std.sys.Fs.set_times_nofollow(e.path, .At { value: whole }, .At { value: whole }) catch { e => fail scripts.Stop { why: "$e" } }
+    }
+}

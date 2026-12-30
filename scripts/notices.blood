@@ -1,0 +1,96 @@
+/// `THIRD-PARTY-NOTICES`, put together from the notices each part of `blood/`
+/// carries.
+namespace scripts.notices
+
+pub const HELP: str = """
+    writes THIRD-PARTY-NOTICES from the notices each part of blood/ carries
+
+      notices [--check]
+
+    Whoever ports or embeds something puts its license beside it, as LICENSE*,
+    NOTICES, notices/*.txt or a font's OFL-*.txt. This finds every one, so a new one
+    needs no list to be edited; --check says whether the file is current.
+    """
+
+priv const HEAD: str = """
+    THIRD-PARTY NOTICES FOR CARREL
+    ==============================
+
+    Carrel's own code is under MIT or Apache-2.0, at your choice: LICENSE-MIT and
+    LICENSE-APACHE. Both of its programs, `carrel` and `carrel-gtk`, also contain
+    code ported from other projects, data taken from them, and parts of the Blood
+    standard library. Their notices follow, each under the name of the file in
+    Carrel's source that holds it. The fonts are in `carrel-gtk` only.
+
+    This file is put together by blood run -- notices. Do not edit it.
+
+    Contents
+    --------
+
+    """
+
+/// What must be in it whatever is found: a license whose file was lost.
+priv const WANTED: [str; 19] = [
+    "Google Inc.", "merman contributors", "Knut Sveidqvist", "Charles Edward Gagnon", "Andrew Gallant", "Florian Dehau", "Timon",
+    "Atanas Yankov", "Tristan Hume", "The Rust Project Developers", "Axel Forsman", "UNICODE LICENSE V3", "Pedro J. de Rezende",
+    "Donald E. Knuth", "Copyright (c) 2026 Anomaly", "Rich Felker", "Literata Project Authors", "Figtree Project Authors",
+    "Caprasimo Project Authors",
+]
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    let repo = scripts.repo.here()?
+    if args.is_empty() {
+        let text = notices(repo.root)?
+        scripts.files.write("${repo.root}/THIRD-PARTY-NOTICES", text)?
+        scripts.files.say("${found(repo.root)?.len()} notices, ${text.len()} bytes")
+    } else if args.len() == 1 && args[0] == "--check" {
+        check(repo.root)?
+    } else {
+        fail scripts.Stop { why: "usage: notices [--check]" }
+    }
+}
+
+/// Stops if the file in `root` is not what would be written.
+pub fn check(root: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    let text = notices(root)?
+    if scripts.files.read("$root/THIRD-PARTY-NOTICES")? != text { fail scripts.Stop { why: "THIRD-PARTY-NOTICES is stale: run `notices`" } }
+}
+
+priv fn notices(root: str) -> str needs { std.sys.Fs } fails { scripts.Stop } {
+    let names = found(root)?
+    let out = "$HEAD\n"
+    for n in names { out.push("  $n\n") }
+    let hash = "#"
+    let rule = hash.repeat(79)
+    for n in names {
+        // One came with the line ends of Windows.
+        let text = std.text.trim_matches(scripts.files.read("$root/$n")?.replace("\r\n", "\n"), "\n")
+        out.push("\n\n$rule\n# $n\n$rule\n\n$text\n")
+    }
+    for want in WANTED {
+        if !out.contains(want) { fail scripts.Stop { why: "no notice names $want" } }
+    }
+    out
+}
+
+/// Every notice in `blood/`, by its path from `root`: the fonts' last.
+priv fn found(root: str) -> Vec<str> needs { std.sys.Fs } fails { scripts.Stop } {
+    let code: Vec<str> = []
+    let fonts: Vec<str> = []
+    for f in scripts.files.under("$root/blood")? {
+        let parts = f.split("/")
+        if !is_notice(parts) { continue }
+        if parts.contains("fonts") { fonts.push("blood/$f") } else { code.push("blood/$f") }
+    }
+    code.append_move(move fonts)
+    code
+}
+
+/// Is a file a notice, by the parts of its path from `blood/`?
+priv fn is_notice(parts: Vec<str>) -> bool {
+    let name = parts[parts.len() - 1].clone()
+    if parts.contains("tools") { return false }
+    if parts.len() == 2 && (name.starts_with("LICENSE") || name.starts_with("NOTICES")) { return true }
+    if parts[0] == "notices" { return parts.len() == 3 || (parts.len() == 2 && name.ends_with(".txt")) }
+    parts.len() == 4 && parts[1] == "assets" && parts[2] == "fonts" && name.starts_with("OFL-") && name.ends_with(".txt")
+}

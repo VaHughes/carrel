@@ -1,4 +1,4 @@
-// Written by blood/scripts/gen_unicode_tables.py from unicode-segmentation-1.13.3; do not edit by hand.
+// Written by `generate unicode` from unicode-segmentation-1.13.3; do not edit by hand.
 // Unicode 17.0.0. MIT OR Apache-2.0; the notices are in
 // blood/notices/unicode-crates.txt.
 namespace carrel_core.grapheme

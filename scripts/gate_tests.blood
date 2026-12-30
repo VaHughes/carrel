@@ -1,0 +1,30 @@
+/// Reading what `blood test` and `blood lint` say.
+namespace scripts.gate
+
+test "only the line before a verdict is a test's" {
+    assert is_of_a_test("carrel.a.b (c) d (depth 3, Pure) native")
+    assert !is_of_a_test("carrel.a (depth 3, Pure) unprepared")
+    assert !is_of_a_test("carrel.a (depth x, Pure) native")
+    assert !is_of_a_test("listed=0 picked=3")
+}
+
+test "the tests that ran are counted by the last summary" {
+    assert picked(["listed=0 picked=3 executed=3", "x", "listed=0 picked=1207 executed=9"]) == 1207
+    assert picked(["nothing"]) == 0
+}
+
+test "a test that failed is named" {
+    assert failed(["a native", "  pass", "b native", "  fail: x", "c native"]) == ["b native"]
+}
+
+test "lint may advise, and warn of the two that sleep" {
+    let said = """
+        src/a.blood:3:4: advice lint[x] y
+        state/src/b.blood:3:4: warning lint[sleep_in_test] (carrel_state.b.t) sleeps
+        src/c.blood:3:4: warning lint[z] w
+        not a place: warning
+        """
+    let f = findings(said)
+    assert f.known == 1
+    assert f.new == ["src/c.blood:3:4: warning lint[z] w"]
+}

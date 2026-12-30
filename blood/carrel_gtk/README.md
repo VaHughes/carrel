@@ -11,12 +11,12 @@ development files. From the repository root:
 
 ```sh
 export PATH="$(scripts/install-toolchain.sh ~/.cache/carrel-blood):$PATH"
-scripts/build.sh --desktop
+blood run -- build --desktop
 target/blood/carrel-gtk README.md
 ```
 
 The first line fetches the Blood compiler that Carrel is built with and checks it.
-`scripts/install.sh --desktop` installs the program with its desktop entry, icon, man page and
+`blood run -- install --desktop` installs the program with its desktop entry, icon, man page and
 license texts; `PREFIX` says where.
 
 Launch it without a filename to see the home page, with a folder to read in that folder,
@@ -92,8 +92,8 @@ The reader has no script of its own either. Its side of the page is a small libr
 `blood/page`, which WebKit loads into the page's process. It works in an isolated world: it
 paints search matches, scrolls to positions the program computes, and reports the reading
 position back. The library is a file beside the program, so `carrel-gtk` alone does not make a
-whole installation: `scripts/build.sh --desktop` leaves it in `target/blood/carrel-gtk-page`, and
-`scripts/install.sh --desktop` puts it in `PREFIX/lib/carrel-gtk`.
+whole installation: `blood run -- build --desktop` leaves it in `target/blood/carrel-gtk-page`, and
+`blood run -- install --desktop` puts it in `PREFIX/lib/carrel-gtk`.
 
 ## What it keeps
 

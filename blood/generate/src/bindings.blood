@@ -1,0 +1,262 @@
+/// The C functions of GTK and WebKitGTK, from the installed GIR files.
+///
+/// gtk/symbols.txt says what is wanted. Every signature, constant and class
+/// offset in gtk/src/raw.blood comes from the GIR, none is typed by hand.
+/// `layouts` has Clang confirm them.
+namespace generate
+
+priv const SPACES: str = "GLib-2.0 GObject-2.0 Gio-2.0 Gdk-4.0 Gsk-4.0 Gtk-4.0 Pango-1.0 Graphene-1.0 WebKit-6.0 WebKitWebProcessExtension-6.0 JavaScriptCore-6.0"
+priv const SCALARS: str = "gboolean i32 gint i32 guint u32 gint32 i32 guint32 u32 gint64 i64 guint64 u64 gdouble f64 gfloat f32 gsize u64 gssize i64 gulong u64 glong i64 GType u64 guint16 u16 gint16 i16 guint8 u8 gint8 i8 GLib.Quark u32"
+/// Structures passed by address whose layout is written out in abi.blood.
+priv const FLAT: str = "Gdk.RGBA Rgba Graphene.Rect Rect Graphene.Point Point Graphene.Size Size Gsk.RoundedRect Rounded GObject.Value Value GObject.TypeQuery TypeQuery"
+priv const KEYWORDS: str = "self region recur match move mut view from type test loop fn let use layer service defer fail in is priv pub"
+
+struct Gir {
+    tree: Tree = Tree {}
+    /// The <namespace> of each file, by name.
+    spaces: Map<str, u64> = Map.new()
+    /// The namespace and element of each C function.
+    functions: Map<str, (str, u64)> = Map.new()
+    /// The functions that give a type, which the GIR has as attributes only.
+    types: Set<str> = Set.new()
+    scalars: Map<str, str> = Map.new()
+    flat: Map<str, str> = Map.new()
+}
+
+@derive(Copy, Eq)
+enum Kind { Nothing, Scalar, Text, Pointer, Strings, Array, Flat, Object, Callback }
+
+fn bindings(root: str, folder: str) -> Vec<Made> needs { std.sys.Fs } fails { Failed } {
+    let gir = load_gir(folder)?
+    let functions = ""
+    let constants = ""
+    for whole in read("${root}gtk/symbols.txt")?.lines() {
+        let line = whole.split("#")[0].trim()
+        if line.is_empty() { continue }
+        if line.starts_with("[") {
+            functions.push("\n    // ${line[1..line.len() - 1]}\n")
+        } else if line.starts_with("const ") {
+            constants.push("${gir.constant(line[6..])?}\n")
+        } else if line.starts_with("slot ") {
+            constants.push("${gir.slot(line[5..])?}\n")
+        } else {
+            functions.push("${gir.declare(line.split(" "))?}\n")
+        }
+    }
+    [Made { path: "gtk/src/raw.blood", text: """
+        /// The C functions the desktop reader calls. Written by
+        /// `generate bindings` from gtk/symbols.txt and the GIR files of GLib,
+        /// GTK 4 and WebKitGTK 6: do not edit.
+        ///
+        /// An `Obj` can only be made in this package, so no other can call these
+        /// with an address of its own.
+        namespace gtk
+
+        pub shareable extern service C {$functions}
+
+        $constants
+        """ }]
+}
+
+fn load_gir(folder: str) -> Gir needs { std.sys.Fs } fails { Failed } {
+    let g = Gir { scalars: pairs(SCALARS), flat: pairs(FLAT) }
+    for file in SPACES.split(" ") {
+        let name = file.split("-")[0].clone()
+        let xml = read("$folder/$file.gir")?
+        let top = g.tree.grow(xml)?
+        let space = g.tree.child(top, ["namespace"]) ?? fail Failed { why: "$file.gir has no namespace" }
+        for e in g.tree.all[space].children {
+            if g.tree.attribute(e, "glib:get-type") is .Some(symbol) { let _ = g.types.insert(symbol) }
+        }
+        // A name that is there twice is the later one's, constructors last.
+        for tag in ["function", "method", "constructor"] {
+            for at in space..g.tree.all.len() {
+                if g.tree.all[at].tag != tag || !g.tree.said(at, "moved-to").is_empty() { continue }
+                if g.tree.attribute(at, "c:identifier") is .Some(symbol) { g.functions.insert(symbol, (name.clone(), at)) }
+            }
+        }
+        g.spaces.insert(name, space)
+    }
+    g
+}
+
+/// "a b c d" as a to b and c to d.
+fn pairs(words: str) -> Map<str, str> {
+    let w = words.split(" ")
+    let out: Map<str, str> = Map.new()
+    for i in 0..w.len() / 2 { out.insert(w[2 * i].clone(), w[2 * i + 1].clone()) }
+    out
+}
+
+/// The top-level element `name`, looked at from `space`, and where it is.
+fn Gir.named(g: Gir, space: str, name: str) -> (str, Option<u64>) {
+    let parts = name.split(".")
+    let where_ = if parts.len() > 1 { parts[0].clone() } else { space.clone() }
+    let last = name[(if parts.len() > 1 { where_.len() + 1 } else { 0 })..].clone()
+    let .Some(top) = g.spaces.get_cloned(where_) else { return (where_, .None) }
+    for e in g.tree.all[top].children {
+        if g.tree.all[e].tag != "function" && g.tree.said(e, "name") == last { return (where_, .Some(e)) }
+    }
+    (where_, .None)
+}
+
+/// The Blood type of a <type> or <array>, and what kind of thing it is.
+fn Gir.value(g: Gir, space: str, t: u64) -> (str, Kind) fails { Failed } {
+    if g.tree.all[t].tag == "array" {
+        let item = g.tree.child(t, ["type"]) ?? fail Failed { why: "an array of no type in $space" }
+        let inner = g.tree.said(item, "name")
+        if inner == "utf8" || inner == "filename" { return ("[u64]", .Strings) }
+        return ("[${g.value(space, item)?.0}]", .Array)
+    }
+    let name = g.tree.said(t, "name")
+    if name.is_empty() || name == "none" { return ("()", .Nothing) }
+    if g.scalars.get_cloned(name) is .Some(word) { return (word, .Scalar) }
+    if name == "utf8" || name == "filename" { return ("std.ffi.CStr", .Text) }
+    if name == "gpointer" || name == "gconstpointer" { return ("u64", .Pointer) }
+    let (where_, found) = g.named(space, name)
+    let parts = name.split(".")
+    let full = "$where_.${parts[parts.len() - 1]}"
+    if g.scalars.get_cloned(full) is .Some(word) { return (word, .Scalar) }
+    if g.flat.get_cloned(full) is .Some(word) { return (word, .Flat) }
+    // cairo has no useful GIR: its functions are in own.blood.
+    if where_ == "cairo" { return ("Obj", .Object) }
+    let e = found ?? fail Failed { why: "no type $full" }
+    let tag = g.tree.all[e].tag.clone()
+    if tag == "alias" {
+        let real = g.tree.child(e, ["type"]) ?? fail Failed { why: "$full is an alias of nothing" }
+        return g.value(where_, real)?
+    }
+    if tag == "enumeration" { return ("i32", .Scalar) }
+    if tag == "bitfield" { return ("u32", .Scalar) }
+    if tag == "callback" {
+        if full == "GObject.Callback" { return ("u64", .Pointer) }
+        let params: Vec<str> = []
+        for p in g.parameters(e) { if g.tree.all[p].tag == "parameter" { params.push(g.param(where_, p, true)?.1.clone()) } }
+        return ("std.ffi.CFn<fn(${std.text.join(params, ", ")}) -> ${g.result(where_, e)?}>", .Callback)
+    }
+    if tag == "class" || tag == "interface" || tag == "record" || tag == "union" { return ("Obj", .Object) }
+    fail Failed { why: "$full is a $tag" }
+}
+
+/// What a function takes, the object it is a method of included.
+fn Gir.parameters(g: Gir, f: u64) -> Vec<u64> {
+    let .Some(all) = g.tree.child(f, ["parameters"]) else { return [] }
+    g.tree.all[all].children.clone()
+}
+
+fn Gir.result(g: Gir, space: str, f: u64) -> str fails { Failed } {
+    let r = g.tree.child(f, ["return-value"]) ?? fail Failed { why: "${g.tree.said(f, "name")} returns nothing, not even none" }
+    let t = g.tree.child(r, ["type", "array"]) ?? fail Failed { why: "${g.tree.said(f, "name")} returns no type" }
+    let (word, kind) = g.value(space, t)?
+    let may_lack = g.tree.said(r, "nullable") == "1" || g.tree.said(f, "throws") == "1"
+    // A string or an object may always be missing: NULL would stop the
+    // program at the border, and the GIR forgets to say so now and then.
+    if kind == .Text || (kind == .Object && may_lack) { return "Option<$word>" }
+    // C gives the address of a structure, not the structure.
+    if kind == .Flat { "u64" } else { word }
+}
+
+/// The name of a parameter, and it as declared; `inside` a callback, unnamed.
+fn Gir.param(g: Gir, space: str, p: u64, inside: bool) -> (str, str) fails { Failed } {
+    let name = g.tree.said(p, "name")
+    if KEYWORDS.split(" ").contains(name) { name.push("_") }
+    let t = g.tree.child(p, ["type", "array"]) ?? fail Failed { why: "$name has no type" }
+    let (word, kind) = g.value(space, t)?
+    let label = if inside { "" } else { "$name: " }
+    let null = g.tree.said(p, "nullable") == "1" || g.tree.said(p, "allow-none") == "1"
+    let way = g.tree.said(p, "direction")
+    if way == "out" || way == "inout" {
+        if kind == .Object || kind == .Text || kind == .Pointer { word = "u64" }
+        return (name, "mut $label$word")
+    }
+    let list = kind == .Strings || kind == .Array
+    if null && (list || kind == .Text || kind == .Object || kind == .Flat) { word = "Option<$word>" }
+    let shown = if list && !inside { "@ptr $label$word" } else { "$label$word" }
+    (name, shown)
+}
+
+/// The declaration of `line[0]`; the rest are parameters it changes, which the
+/// GIR does not say.
+fn Gir.declare(g: Gir, line: Vec<str>) -> str fails { Failed } {
+    let symbol = line[0].clone()
+    let changed = line[1..].to_vec()
+    if g.types.contains(symbol) { return "    fn $symbol() -> u64 = \"$symbol\"" }
+    let (space, f) = g.functions.get_cloned(symbol) ?? fail Failed { why: "no function $symbol" }
+    let params: Vec<str> = []
+    for p in g.parameters(f) {
+        if g.tree.child(p, ["varargs"]).is_some() { fail Failed { why: "$symbol is variadic" } }
+        let (name, shown) = g.param(space, p, false)?
+        params.push(if changed.contains(name) { "mut $shown" } else { shown })
+    }
+    if g.tree.said(f, "throws") == "1" { params.push("mut error: u64") }
+    let result = g.result(space, f)?
+    let r = g.tree.child(f, ["return-value"]) ?? f
+    let arrow = if result == "()" { "" } else { " -> $result" }
+    let note = if result != "()" && g.tree.said(r, "transfer-ownership") == "full" { "  // yours to free" } else { "" }
+    "    fn $symbol(${std.text.join(params, ", ")})$arrow = \"$symbol\"$note"
+}
+
+/// `Space.NAME`, or `Space.Enum.member`.
+fn Gir.constant(g: Gir, what: str) -> str fails { Failed } {
+    let parts = what.split(".")
+    if parts.len() != 2 && parts.len() != 3 { fail Failed { why: "no constant $what" } }
+    let e = g.named(parts[0], parts[1]).1 ?? fail Failed { why: "no constant $what" }
+    if parts.len() == 2 {
+        let t = g.tree.child(e, ["type"]) ?? fail Failed { why: "no constant $what" }
+        let word = g.scalars.get_cloned(g.tree.said(t, "name")) ?? fail Failed { why: "$what is no number" }
+        if word == "i32" { word = "u32" }
+        return "pub const ${snake(parts[1])}: $word = ${g.tree.said(e, "value")}"
+    }
+    let word = if g.tree.all[e].tag == "bitfield" { "u32" } else { "i32" }
+    for m in g.tree.all[e].children {
+        if g.tree.all[m].tag == "member" && g.tree.said(m, "name") == parts[2] {
+            return "pub const ${snake(parts[1])}_${snake(parts[2])}: $word = ${g.tree.said(m, "value")}"
+        }
+    }
+    fail Failed { why: "no constant $what" }
+}
+
+/// `ListTab` as `LIST_TAB`.
+fn snake(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        if i > 0 && std.text.is_ascii_upper(name.byte(i)) && std.text.is_ascii_lower(name.byte(i - 1)) { out.push("_") }
+        let letter = name[i..i + 1].clone()
+        out.push(std.text.ascii_upper_str(letter))
+    }
+    out
+}
+
+/// The size of a class structure on a 64-bit machine, and where each field is.
+fn Gir.size(g: Gir, space: str, name: str) -> (u64, Map<str, u64>) fails { Failed } {
+    let (where_, found) = g.named(space, name)
+    let e = found ?? fail Failed { why: "no structure $name in $space" }
+    let at: u64 = 0
+    let fields: Map<str, u64> = Map.new()
+    for f in g.tree.all[e].children {
+        if g.tree.all[f].tag != "field" { continue }
+        let one: u64 = 8
+        if g.tree.child(f, ["array"]) is .Some(array) {
+            one = 8 * (std.num.parse_u64(g.tree.said(array, "fixed-size")) ?? fail Failed { why: "$name has an array of no size" })
+        } else if g.tree.child(f, ["type"]) is .Some(t) && !g.tree.said(t, "c:type").ends_with("*") {
+            let inner = g.tree.said(t, "name")
+            let word = g.scalars.get_cloned(inner) ?? ""
+            if word == "i32" || word == "u32" { one = 4 }
+            else if word.is_empty() && inner != "gpointer" { one = g.size(where_, inner)?.0 }
+        }
+        if one == 0 { fail Failed { why: "$name holds something of no known size" } }
+        let align = std.num.min(one, 8)
+        at = (at + align - 1) / align * align
+        fields.insert(g.tree.said(f, "name"), at)
+        at += one
+    }
+    ((at + 7) / 8 * 8, fields)
+}
+
+/// `Space.Record.field`: where the field is.
+fn Gir.slot(g: Gir, what: str) -> str fails { Failed } {
+    let parts = what.split(".")
+    if parts.len() != 3 { fail Failed { why: "no field $what" } }
+    let at = g.size(parts[0], parts[1])?.1.get_cloned(parts[2]) ?? fail Failed { why: "no field $what" }
+    "pub const ${snake(parts[1])}_${std.text.ascii_upper_str(parts[2])}: u64 = $at"
+}

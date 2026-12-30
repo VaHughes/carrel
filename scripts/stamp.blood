@@ -1,0 +1,170 @@
+/// Writing the version, and after a release its checksums, wherever they stand.
+namespace scripts.stamp
+
+pub const VERSION_HELP: str = """
+    sets Carrel's version everywhere it is written down, for the release commit
+
+      stamp-version YYYY.M.D
+
+    blood/VERSION is the one source. This writes it, makes the two generated files
+    that carry it into the programs again, and stamps the man pages, dist.toml and
+    the recipes. check-packaging fails on any that differs. What it leaves is the
+    changelogs, CHANGELOG.md's and the spec's, which want words, and the checksums,
+    which want the tag: stamp-release.
+    """
+
+pub const RELEASE_HELP: str = """
+    stamps the checksums that follow the tag into the packaging recipes
+
+      stamp-release VERSION TARBALL_SHA256 PACKAGES_SHA256 X86_64_SHA256 AARCH64_SHA256 [NIX_SRC_HASH]
+
+    A checksum cannot exist before the artifact it sums, so this is the one part of
+    a release that has to follow the tag. Versions are NOT touched: they go in the
+    release commit (stamp-version). This refuses recipes that name a different
+    version, because that means main has already moved on to the next release.
+
+    publish.yml runs it after every Release run; it can be run by hand with the same
+    arguments: the sums of the tag's tarball, of the release's
+    carrel-blood-packages.tar.xz and of its two musl archives, and the hash nix
+    printed for `src`. The toolchain's sums are not stamped: they are those of
+    blood/toolchain.sha256, whatever Carrel's version.
+    """
+
+priv const RECIPES: str = "contrib/packaging"
+
+pub fn version(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    if args.len() != 1 { fail scripts.Stop { why: "usage: stamp-version YYYY.M.D" } }
+    let new = args[0].clone()
+    if !scripts.text.is_version(new) { fail scripts.Stop { why: "'$new' is not a version like 2026.12.9" } }
+    let root = scripts.repo.here()?.root
+    let day = date(new)
+    scripts.files.write("$root/blood/VERSION", "$new\n")?
+    scripts.generated.stamp(root)?
+    edit("$root/dist.toml", { l => put(l, "version = \"", "\"", new) })?
+    for page in ["carrel.1", "carrel-gtk.1"] { edit("$root/contrib/$page", { l => titled(l, day, new) })? }
+    edit("$root/$RECIPES/PKGBUILD-carrel", { l => put(l, "pkgver=", "", new) })?
+    edit("$root/$RECIPES/PKGBUILD-carrel-bin", { l => put(l, "pkgver=", "", new) })?
+    edit("$root/$RECIPES/carrel.spec", { l => spec_version(l, new) })?
+    edit("$root/$RECIPES/carrel-package.nix", { l => put(l, "  version = \"", "\"", new) })?
+    // .SRCINFO is a flattened PKGBUILD: the version stands in its sources too.
+    let info = "$root/$RECIPES/SRCINFO-carrel"
+    edit(info, { l => put(l, "\tpkgver = ", "", new) })?
+    for line in ["\tsource = carrel-2", "\tsource = carrel-blood-packages-", "\tnoextract = carrel-blood-packages-"] {
+        edit(info, { l => if l.starts_with(line) { .Some(scripts.text.with_version(l, new)) } else { .None } })?
+    }
+    scripts.files.say("stamped $new; now CHANGELOG.md and %changelog in carrel.spec")
+}
+
+/// `2026.12.9` as `2026-12-09`.
+priv fn date(version: str) -> str {
+    let parts = version.split(".")
+    "${parts[0]}-${two_digits(parts[1])}-${two_digits(parts[2])}"
+}
+
+priv fn two_digits(n: str) -> str { if n.len() < 2 { "0$n" } else { n.clone() } }
+
+/// `line` with `new` between `before`, which it starts with, and the next `after`.
+priv fn put(line: str, before: str, after: str, new: str) -> Option<str> {
+    let old = scripts.text.between(line, before, after)?
+    .Some("$before$new${line[before.len() + old.len()..]}")
+}
+
+/// `Version:` and the space after it, which lines the values up.
+priv fn spec_version(line: str, new: str) -> Option<str> {
+    if !line.starts_with("Version:") { return .None }
+    let end: u64 = 8
+    while end < line.len() && line.byte(end) == ' ' { end += 1 }
+    .Some("${line[0..end]}$new")
+}
+
+/// `.TH NAME 1 "DAY" "carrel VERSION" ..`.
+priv fn titled(line: str, day: str, new: str) -> Option<str> {
+    if !line.starts_with(".TH ") { return .None }
+    let parts = line.split("\"")
+    if parts.len() < 5 || !parts[3].starts_with("carrel ") { return .None }
+    parts[1] = day.clone()
+    parts[3] = "carrel $new"
+    .Some(std.text.join(parts, "\""))
+}
+
+/// Puts `change(line)` for every line that it changes. A file where it finds none
+/// has another shape than this knows, and would be left at the old version with
+/// nothing said.
+priv fn edit(path: str, change: str -> Option<str>) needs { std.sys.Fs } fails { scripts.Stop } {
+    let lines = scripts.files.read(path)?.split("\n")
+    let n: u64 = 0
+    for i in 0..lines.len() {
+        if change(lines[i]) is .Some(new) {
+            lines[i] = new.clone()
+            n += 1
+        }
+    }
+    if n == 0 { fail scripts.Stop { why: "$path has no version to stamp: has its shape changed?" } }
+    scripts.files.write(path, std.text.join(lines, "\n"))?
+}
+
+pub fn release(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    if args.len() != 5 && args.len() != 6 {
+        fail scripts.Stop { why: "usage: stamp-release VERSION TARBALL_SHA256 PACKAGES_SHA256 X86_64_SHA256 AARCH64_SHA256 [NIX_SRC]", code: 2 }
+    }
+    let want = args[0].clone()
+    for i in 1u64..5 {
+        if !scripts.text.is_hex(args[i], 64) { fail scripts.Stop { why: "not a sha256: '${args[i]}'" } }
+    }
+    let nix = if args.len() == 6 { args[5].clone() } else { "" }
+    if !nix.is_empty() && !is_sri(nix) { fail scripts.Stop { why: "not an SRI sha256: '$nix'" } }
+    let folder = "${scripts.repo.here()?.root}/$RECIPES"
+    for f in ["PKGBUILD-carrel", "PKGBUILD-carrel-bin"] { is_at(f, scripts.text.value(scripts.files.read("$folder/$f")?, "pkgver=", ""), want)? }
+    is_at("carrel-package.nix", scripts.text.value(scripts.files.read("$folder/carrel-package.nix")?, "  version = \"", "\""), want)?
+
+    let sums = "sha256sums=('"
+    sum("$folder/PKGBUILD-carrel", 0, { l => l.starts_with(sums) }, sums, "'", args[1])?
+    sum("$folder/PKGBUILD-carrel", 1, { l => l.starts_with(sums) }, "            '", "'", args[2])?
+    // The sums of one array follow each other, in the order of the sources.
+    let info = "\tsha256sums = "
+    sum("$folder/SRCINFO-carrel", 1, { l => l.starts_with("\tsource = carrel-blood-packages-") }, info, "", args[1])?
+    sum("$folder/SRCINFO-carrel", 2, { l => l.starts_with("\tsource = carrel-blood-packages-") }, info, "", args[2])?
+    for (arch, given) in [("x86_64", args[3].clone()), ("aarch64", args[4].clone())] {
+        let line = "sha256sums_$arch=('"
+        sum("$folder/PKGBUILD-carrel-bin", 0, { l => l.starts_with(line) }, line, "'", given)?
+    }
+    // nix wants the same sum in base64.
+    let recipe = "$folder/carrel-package.nix"
+    sum(recipe, 1, { l => l.ends_with("carrel-blood-packages.tar.xz\";") }, "    hash = ", ";", "\"${sri(args[2])}\"")?
+    if !nix.is_empty() { sum(recipe, 1, { l => l.ends_with("tag = \"v$${finalAttrs.version}\";") }, "    hash = ", ";", "\"$nix\"")? }
+    scripts.files.say("stamped $want")
+}
+
+priv fn is_at(file: str, version: str, want: str) fails { scripts.Stop } {
+    if version != want { fail scripts.Stop { why: "$file is at $version, not $want; refusing to stamp", code: 3 } }
+}
+
+/// Puts `new` between `before` and `after` in the line that is `down` lines below
+/// the one that `is_mark`. There has to be one such line, and it has to have that:
+/// a recipe whose shape changed would otherwise be left unstamped with nothing
+/// said.
+priv fn sum(path: str, down: u64, is_mark: str -> bool, before: str, after: str, new: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    let lines = scripts.files.read(path)?.split("\n")
+    let at: Vec<u64> = []
+    for i in 0..lines.len() {
+        if is_mark(lines[i]) { at.push(i + down) }
+    }
+    let changed: Option<str> = if at.len() == 1 && at[0] < lines.len() { put(lines[at[0]], before, after, new) } else { .None }
+    let .Some(line) = changed else { fail scripts.Stop { why: "$path did not take its checksum: has its shape changed?" } }
+    lines[at[0]] = line
+    scripts.files.write(path, std.text.join(lines, "\n"))?
+}
+
+/// `sha256-` and 32 bytes in base64.
+priv fn is_sri(s: str) -> bool {
+    let code = std.text.strip_prefix(s, "sha256-") ?? return false
+    if code.len() != 44 || !code.ends_with("=") { return false }
+    let out: Vec<u8> = (try std.enc.base64_decode_vec_with(std.bytes.of_str(code), .Standard, .Strict)).ok() ?? return false
+    out.len() == 32
+}
+
+priv fn sri(hex: str) -> str {
+    let bytes: Vec<u8> = []
+    let _ = bytes.push_hex_decoded(hex) ?? 0
+    "sha256-${std.enc.base64_str(bytes, .Standard)}"
+}

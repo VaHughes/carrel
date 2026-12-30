@@ -46,11 +46,12 @@ permissions:
 #   1. the `gate` job below, and the `needs: gate` on `plan` and on
 #      `build-local-artifacts`;
 #   2. every third-party action pinned to a commit SHA rather than a tag;
-#   3. Ghostmachine routing, and the containers of the Linux builds.
+#   3. Ghostmachine routing, and the containers of the Linux builds and
+#      of the global artifacts.
 #      Keep external fork checks and native macOS/ARM builds on hosted runners.
 #   4. `gh release create` without `--target` (see the step for why);
 #   5. Blood, which dist knows nothing of: the steps that install it, in the
-#      jobs that build. dist runs scripts/build.sh, by dist.toml.
+#      jobs that build. dist runs `blood run -- build --dist`, by dist.toml.
 on:
   pull_request:
   push:
@@ -161,7 +162,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates clang curl git musl-dev xz-utils
+            ca-certificates clang curl git libc6-dev musl-dev xz-utils
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
@@ -211,10 +212,21 @@ jobs:
       - plan
       - build-local-artifacts
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-22.04' || fromJSON('["self-hosted", "linux", "x64", "ghostmachine", "build"]') }}
+    # The archive of Blood packages is made by a program in Blood, which wants a
+    # Clang. The container has it, so that the machine needs nothing but docker.
+    container: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    defaults:
+      run:
+        shell: bash
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/global-dist-manifest.json
     steps:
+      - name: Prepare the container
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates clang curl git jq libc6-dev xz-utils
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false

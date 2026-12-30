@@ -1,5 +1,5 @@
 /// The C functions the desktop reader calls. Written by
-/// tools/gen_bindings.py from tools/symbols.txt and the GIR files of GLib,
+/// `generate bindings` from gtk/symbols.txt and the GIR files of GLib,
 /// GTK 4 and WebKitGTK 6: do not edit.
 ///
 /// An `Obj` can only be made in this package, so no other can call these

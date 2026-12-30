@@ -2,8 +2,8 @@
 # "generic" packages: a command that leaves the program in the root, and what
 # Cargo.toml used to say about it. dist-workspace.toml has the rest.
 #
-# `version` is blood/VERSION, kept so by scripts/stamp-version.sh. `license` is
-# the one place the expression is written by hand; check-packaging.sh holds the
+# `version` is blood/VERSION, kept so by `blood run -- stamp-version`. `license` is
+# the one place the expression is written by hand; check-packaging holds the
 # recipes to it. It is for the terminal program; the GTK one adds OFL-1.1.
 [package]
 name = "carrel"
@@ -16,4 +16,4 @@ readme = "README.md"
 changelog = "CHANGELOG.md"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 binaries = ["carrel"]
-build-command = ["scripts/build.sh", "--dist"]
+build-command = ["blood", "run", "--", "build", "--dist"]

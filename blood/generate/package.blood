@@ -1,0 +1,5 @@
+Package {
+    name: "generate"
+    entry: "generate.main"
+    caps: [.Fs, .Env, .Stdio, .Process]
+}

@@ -1,0 +1,422 @@
+/// The rules that let two readers stand on one core.
+///
+/// Every project surveyed that planned a second frontend for "later" never got one,
+/// because the first one's assumptions had set in the shared core. So these are
+/// checked and not remembered; docs/ARCHITECTURE.md has the reasons.
+///
+/// Effects are part of a signature and spread to callers, so what a file `needs`
+/// includes what it calls. The compiler refuses the rest: `blood check` holds each
+/// package to the caps of its manifest. `break-checks` breaks each rule in a copy
+/// and sees it reported.
+namespace scripts.discipline
+
+pub const HELP: str = """
+    enforces the rules that let two readers stand on one core
+
+      check-discipline
+
+    docs/ARCHITECTURE.md says what they are for. Run break-checks after changing
+    one.
+    """
+
+/// What the terminal reader's state is made of. Each is the module carrel.NAME, or
+/// a file of that name; none may reach the terminal.
+priv const PURE: [str; 18] = [
+    "action", "app", "layout", "view", "home", "keymap", "menu", "footer", "breadcrumb", "status", "peek", "cli", "plain", "ansi",
+    "images", "diagrams", "math_art", "annotation_state",
+]
+
+/// Packages that draw, or that only one reader has.
+priv const FRONTENDS: [str; 9] = ["term", "gtk", "carrel", "carrel_gtk", "images", "program", "ui", "terminal", "tui"]
+
+/// Functions of the core that would answer in rows or columns.
+priv const SIZES: [str; 9] = ["height", "width", "cols", "columns", "row_count", "rows", "total_rows", "line_count", "scroll_row"]
+
+/// Names of a place on a screen, when their type is `u16`.
+priv const CELLS: [str; 10] = ["col", "cols", "row", "rows", "x", "y", "width", "height", "w", "h"]
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    if !args.is_empty() { fail scripts.Stop { why: "unknown option ${args[0]}" } }
+    let report = scripts.report.new()
+    check(scripts.repo.here()?.root, mut report)?
+    report.finish("All discipline checks passed.", "DISCIPLINE CHECK FAILED: docs/ARCHITECTURE.md says why these are rules")?
+}
+
+pub fn check(root: str, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    let packages = manifests(root)?
+    core(root, packages, mut report)?
+    state(root, packages, mut report)?
+    terminal_state(sources(root, "carrel", mut report)?, mut report)
+    tools(packages, mut report)?
+}
+
+// --- the packages ---
+
+/// A package, by its folder in `blood/`: its name, its dependencies' names, and
+/// its manifest without comments.
+priv struct Package { folder: str, name: str, deps: Vec<str>, manifest: str }
+
+priv fn manifests(root: str) -> Vec<Package> needs { std.sys.Fs } fails { scripts.Stop } {
+    let out: Vec<Package> = []
+    for folder in scripts.files.names("$root/blood") {
+        let path = "$root/blood/$folder/package.blood"
+        if scripts.files.exists(path) { out.push(package(folder, scripts.files.read(path)?)) }
+    }
+    out
+}
+
+priv fn package(folder: str, text: str) -> Package {
+    let manifest = ""
+    // No string of a manifest holds `//` but an address, which no rule reads.
+    for line in text.split("\n") { manifest.push("${line[0..line.find("//") ?? line.len()]}\n") }
+    let tokens = scripts.code.tokens(manifest)
+    let named = scripts.code.phrase("name : \" * \"")
+    let name = ""
+    let deps: Vec<str> = []
+    // How deep in the brackets of `deps: [`, 0 being outside.
+    let depth: u64 = 0
+    for i in 0..tokens.len() {
+        if name.is_empty() && scripts.code.is_at(tokens, i, named) { name = tokens[i + 3].text.clone() }
+        if depth == 0 {
+            if scripts.code.is_at(tokens, i, scripts.code.phrase("deps : [")) { depth = 1 }
+        } else if i > 1 && tokens[i].text == "[" && tokens[i - 2].text != "deps" {
+            depth += 1
+        } else if tokens[i].text == "]" {
+            depth -= 1
+        } else if scripts.code.is_at(tokens, i, scripts.code.phrase("Dep { name : \" * \"")) {
+            deps.push(tokens[i + 5].text.clone())
+        }
+    }
+    Package { folder: folder.clone(), name, deps, manifest }
+}
+
+priv fn in_folder(packages: Vec<Package>, folder: str) -> Package fails { scripts.Stop } {
+    for p in packages {
+        if p.folder == folder { return p.clone() }
+    }
+    fail scripts.Stop { why: "there is no blood/$folder/package.blood" }
+}
+
+/// Every package that `p` is built with, by the name it has in `deps`.
+priv fn reached(packages: Vec<Package>, p: Package) -> Vec<str> {
+    let seen: Vec<str> = []
+    let todo = p.deps.clone()
+    while todo.try_pop() is .Some(name) {
+        if seen.contains(name) { continue }
+        seen.push(name.clone())
+        for q in packages {
+            if q.name == name { todo.append_cloned(q.deps) }
+        }
+    }
+    scripts.text.sorted(move seen)
+}
+
+priv fn frontends_among(names: Vec<str>) -> Vec<str> { names.filter { n => FRONTENDS.to_vec().contains(n) } }
+
+/// The lines of a manifest that say what the package itself may ask for, but for
+/// `caps: []`; and that there is no such line.
+priv fn asked(p: Package) -> Vec<str> {
+    let out: Vec<str> = []
+    let none = false
+    for line in scripts.text.lines(p.manifest) {
+        if !line.starts_with("    caps: [") { continue }
+        if line.starts_with("    caps: []") { none = true } else { out.push("blood/${p.folder}/package.blood: ${line.trim()}") }
+    }
+    if !none { out.push("blood/${p.folder}/package.blood has no `caps: []`") }
+    out
+}
+
+// --- the source files ---
+
+/// The source files of a package, without its tests.
+priv fn sources(root: str, folder: str, mut report: scripts.report.Report) -> Vec<scripts.code.Source> needs { std.sys.Fs } fails { scripts.Stop } {
+    let from = "blood/$folder/src"
+    let out: Vec<scripts.code.Source> = []
+    if scripts.files.exists("$root/$from") {
+        for f in scripts.files.under("$root/$from")? {
+            if f.ends_with(".blood") && !f.ends_with("_tests.blood") { out.push(scripts.code.source("$from/$f", scripts.files.read("$root/$from/$f")?)) }
+        }
+    }
+    if out.is_empty() { report.note("$from has no files: has it moved?") }
+    out
+}
+
+priv fn hits(files: Vec<scripts.code.Source>, phrases: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files {
+        for line in f.lines_with(phrases) { out.push(f.shown(line)) }
+    }
+    out
+}
+
+/// The lines that spell a terminal's escape character, in a string too, but not in
+/// a comment.
+priv fn escapes(files: Vec<scripts.code.Source>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files {
+        for n in 0..f.written.len() {
+            if spells_escape(f.written[n]) { out.push(f.shown(n)) }
+        }
+    }
+    out
+}
+
+priv fn spells_escape(line: str) -> bool {
+    let s = std.text.ascii_lower_str(line)
+    if s.contains("\\x1b") || s.contains("\\e[") || s.contains("\\033") || s.contains("\u{1b}") { return true }
+    for at in places(s, "\\u{") {
+        let i = at + 3
+        while i < s.len() && s.byte(i) == '0' { i += 1 }
+        if s.matches_at(i, "1b}") { return true }
+    }
+    for at in places(s, "0x1b") {
+        let open = at == 0 || !scripts.text.is_word(s.byte(at - 1))
+        if open && (at + 4 == s.len() || !scripts.text.is_word(s.byte(at + 4))) { return true }
+    }
+    false
+}
+
+priv fn places(s: str, what: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    while (try s.find_from(what, from)).ok() is .Some(at) {
+        out.push(at)
+        from = at + 1
+    }
+    out
+}
+
+// --- the rules ---
+
+priv fn core(root: str, packages: Vec<Package>, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    report.part("carrel_core")
+    let p = in_folder(packages, "core")?
+    let files = sources(root, "core", mut report)?
+    let outside = asked(p)
+    for w in ["allow_ffi", "ffi:"] {
+        if p.manifest.contains(w) { outside.push("blood/core/package.blood: $w") }
+    }
+    report.rule(outside, "carrel_core asks for something outside itself", "no caps and no C")
+    let near = reached(packages, p)
+    let others = frontends_among(near)
+    if near.contains("carrel_state") { others.push("carrel_state") }
+    report.rule(others, "carrel_core is built with a frontend, or what only one has", "no frontend among what it is built with")
+    report.rule(hits(files, ["needs {", "provide {"]), "carrel_core has an effect", "no effects")
+    report.rule(escapes(files), "carrel_core holds a terminal escape: it says what a thing is, never its color", "no terminal escapes")
+    let sizes: Vec<str> = []
+    for name in SIZES {
+        sizes.push("pub fn $name (")
+        sizes.push("pub fn * . $name (")
+    }
+    report.rule(hits(files, sizes), "carrel_core gives out a size that depends on the width", "no width-dependent size in its API")
+    report.rule(
+        hits(files, ["pub struct Rect", "pub struct Size", "pub struct Area", "pub struct Viewport", "pub struct Cell"]),
+        "carrel_core has a layout type with a size", "no sized layout type",
+    )
+    report.rule(
+        hits(files, ["char_to_byte", "byte_to_char", ". chars ( ) . nth (", ". chars ( ) . skip ("]),
+        "carrel_core counts characters; positions are bytes", "positions are bytes",
+    )
+}
+
+priv fn state(root: str, packages: Vec<Package>, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    report.part("carrel_state")
+    let files = sources(root, "state", mut report)?
+    report.rule(
+        frontends_among(reached(packages, in_folder(packages, "state")?)), "carrel_state is built with a frontend, or what only one has",
+        "no frontend among what it is built with",
+    )
+    // quoted.blood spells out what a character is, that one among them.
+    report.rule(escapes(files.filter { f => f.stem() != "quoted" }), "carrel_state holds a terminal escape", "no terminal escapes")
+    let cells: Vec<str> = ["( u16 , u16 )", "Rect"]
+    for name in CELLS {
+        cells.push("$name : u16")
+        cells.push("$name : Option < u16")
+    }
+    let found: Vec<str> = []
+    for f in files {
+        for n in f.lines_with(cells) {
+            // One exemption, marked where it is: a setting of the terminal's own that
+            // the shared file keeps in the terminal's unit.
+            if n == 0 || f.lines[n - 1].trim() != "// discipline: terminal key" { found.push(f.shown(n)) }
+        }
+    }
+    report.rule(found, "carrel_state carries terminal geometry", "no cells, rows or rectangles")
+    let intent = files.filter { f => f.stem() == "intent" }
+    if intent.is_empty() { report.note("blood/state/src/intent.blood is gone: the shared intents are checked by that name") }
+    report.rule(hits(intent, ["u16"]), "an intent carries a u16: a cell, not a place in the document", "intents are addressed by the document")
+}
+
+/// A file of `carrel`: the module it is of, and where it leads.
+priv struct Module {
+    name: str,
+    pure: bool,
+    /// Where it names `term`.
+    terminal: Vec<str>,
+    /// The places in the list of the files it can reach at once.
+    near: Vec<u64>,
+}
+
+priv fn terminal_state(files: Vec<scripts.code.Source>, mut report: scripts.report.Report) {
+    report.part("the terminal reader's state")
+    let modules: Vec<Module> = []
+    for f in files {
+        let space = namespace_of(f)
+        if space is .None { report.note("${f.path} is in no namespace of carrel") }
+        // `namespace carrel` itself is one file by name: action, trim.
+        let name = space ?? ""
+        if name.is_empty() { name = f.stem() }
+        let pure = PURE.to_vec().contains(name) || PURE.to_vec().contains(f.stem())
+        let terminal: Vec<u64> = [t.line for t in f.names_in("term")]
+        terminal.dedup()
+        modules.push(Module { name, pure, terminal: [f.shown(line) for line in terminal], near: [] })
+    }
+    let missing: Vec<str> = []
+    for name in PURE {
+        let there = false
+        for i in 0..files.len() {
+            if modules[i].name == name || files[i].stem() == name { there = true }
+        }
+        if !there { missing.push("carrel.$name") }
+    }
+    report.rule(missing, "a file on the list is not there: write it, or change the list with its name", "every file on the list is there")
+
+    let named: Vec<str> = []
+    let needed: Vec<str> = []
+    for i in 0..files.len() {
+        if !modules[i].pure { continue }
+        named.append_cloned(modules[i].terminal)
+        needed.append_move(needs_of(files[i]))
+        for line in files[i].lines_with(["provide {", "pub bundle", "std . os . args*", "std . os . env*"]) { needed.push(files[i].shown(line)) }
+    }
+    report.rule(named, "a file that must not know the terminal names `term`", "none names `term`")
+    report.rule(needed, "a file that may need only carrel_state.Disk needs or provides more", "none needs more than carrel_state.Disk")
+
+    link(files, mut modules)
+    let found: Vec<str> = []
+    for i in 0..files.len() {
+        if modules[i].pure && way_to_terminal(modules, i) is .Some(way) {
+            found.push(std.text.join([scripts.files.name(files[at].path) for at in way], " -> "))
+        }
+    }
+    report.rule(found, "a file that must not know the terminal reaches one that does", "and none reaches a file that does")
+}
+
+/// `x` of `namespace carrel.x`, and nothing of `namespace carrel`.
+priv fn namespace_of(f: scripts.code.Source) -> Option<str> {
+    for line in f.lines {
+        let name = line.trim_end()
+        if name == "namespace carrel" { return .Some("") }
+        if scripts.text.between(name, "namespace carrel.", "") is .Some(rest) && !rest.contains(".") { return .Some(rest.clone()) }
+    }
+    .None
+}
+
+/// Everything in a `needs { .. }` of `f` that is not the one thing it may need.
+priv fn needs_of(f: scripts.code.Source) -> Vec<str> {
+    let out: Vec<str> = []
+    let opening = scripts.code.phrase("needs {")
+    for i in 0..f.tokens.len() {
+        if !scripts.code.is_at(f.tokens, i, opening) { continue }
+        let names: Vec<str> = []
+        let name = ""
+        let at = i + 2
+        while at < f.tokens.len() {
+            let t = f.tokens[at].text.clone()
+            if t == "," || t == "}" {
+                if !name.is_empty() && name != "carrel_state.Disk" { names.push(name.clone()) }
+                name = ""
+            } else {
+                name.push(t)
+            }
+            if t == "}" { break }
+            at += 1
+        }
+        if !names.is_empty() { out.push("${f.path}:${f.tokens[i].line + 1}: needs ${std.text.join(names, ", ")}") }
+    }
+    out
+}
+
+/// Finds what each file can reach at once: the files of its own module, and those
+/// of every module or definition of `carrel` that it names.
+priv fn link(files: Vec<scripts.code.Source>, mut modules: Vec<Module>) {
+    let of: Map<str, Vec<u64>> = Map.new()
+    for i in 0..files.len() {
+        let mine: Vec<u64> = of.lookup(modules[i].name) ?? []
+        mine.push(i)
+        of.insert(modules[i].name.clone(), mine)
+    }
+    let defined: Map<str, u64> = Map.new()
+    for i in 0..files.len() {
+        if namespace_of(files[i]) is .Some(name) && name.is_empty() {
+            for d in definitions(files[i]) { defined.insert(d.clone(), i) }
+        }
+    }
+    for i in 0..files.len() {
+        let near: Vec<u64> = of.lookup(modules[i].name) ?? []
+        for t in files[i].names_in("carrel") {
+            near.append_cloned(of.lookup(t.text) ?? [])
+            if defined.lookup(t.text) is .Some(at) { near.push(at) }
+        }
+        near.sort()
+        near.dedup()
+        modules[i].near = near
+    }
+}
+
+/// The names that `f` defines, a method giving its type's.
+priv fn definitions(f: scripts.code.Source) -> Vec<str> {
+    let kinds: Vec<str> = ["fn", "struct", "enum", "const", "type", "trait", "bundle"]
+    let out: Vec<str> = []
+    for i in 0..f.tokens.len() {
+        // Where the line starts, if only these go before the kind.
+        let at = i
+        if at > 0 && f.tokens[at - 1].text == "shareable" { at -= 1 }
+        if at > 0 && (f.tokens[at - 1].text == "pub" || f.tokens[at - 1].text == "priv") { at -= 1 }
+        let starts = at == 0 || f.tokens[at - 1].line != f.tokens[i].line
+        if starts && kinds.contains(f.tokens[i].text) && i + 1 < f.tokens.len() { out.push(f.tokens[i + 1].text.clone()) }
+    }
+    out
+}
+
+/// The shortest way from file `from` to another that names `term`, however many
+/// steps on.
+priv fn way_to_terminal(modules: Vec<Module>, from: u64) -> Option<Vec<u64>> {
+    // Each file found, and the place in this list of the one that led to it.
+    let seen: Vec<(u64, u64)> = [(from, 0u64)]
+    let i: u64 = 0
+    while i < seen.len() {
+        let at = seen[i].0
+        if at != from && !modules[at].terminal.is_empty() {
+            let way: Vec<u64> = [at]
+            let step = i
+            while step != 0 {
+                step = seen[step].1
+                way.push(seen[step].0)
+            }
+            way.reverse()
+            return .Some(way)
+        }
+        for next in modules[at].near {
+            if !seen.any({ s => s.0 == next }) { seen.push((next, i)) }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The packages that work on Carrel and are no part of it: one starts processes and
+/// calls C for its tests alone, and two write files.
+priv const TOOLS: [str; 3] = ["program_tests", "generate", "scripts"]
+
+priv fn tools(packages: Vec<Package>, mut report: scripts.report.Report) fails { scripts.Stop } {
+    report.part("what is no part of a program")
+    for tool in TOOLS {
+        let users: Vec<str> = []
+        for p in packages {
+            if p.deps.contains(tool) { users.push("blood/${p.folder}/package.blood") }
+        }
+        report.rule(users, "something is built with $tool", "nothing is built with $tool")
+    }
+    report.rule(asked(in_folder(packages, "program_tests")?), "program_tests has caps outside of its tests", "program_tests has no caps but its tests'")
+}

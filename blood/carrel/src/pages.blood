@@ -1,4 +1,4 @@
-/// Text the program carries whole. Written by tools/gen_pages.py.
+/// Text the program carries whole. Written by `generate pages`.
 namespace carrel.pages
 
 pub const VERSION: str = "2026.12.26"

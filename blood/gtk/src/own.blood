@@ -1,5 +1,5 @@
 /// The C functions no GIR describes, and the addresses of our own handlers.
-/// tools/layout_check.c has a C compiler confirm the declarations here.
+/// `generate layouts` has Clang confirm the declarations here.
 namespace gtk
 
 /// What a function here may need: only calls, no capability.
@@ -15,9 +15,10 @@ pub shareable extern service Own {
     fn word_to(to: u64, from_: Word, n: u64) -> u64 = "memcpy"
     fn error_at(mut to: RawError, from_: u64, n: u64) -> u64 = "memcpy"
     fn words_at(@ptr mut to: [u32], from_: u64, n: u64) -> u64 = "memcpy"
-    fn numbers(kind: std.ffi.CStr, @ptr of: [u32], n: u64, size: u64) -> Obj = "g_variant_new_fixed_array"
+    fn kind(name: std.ffi.CStr) -> Obj = "g_variant_type_checked_"
+    fn numbers(kind: Obj, @ptr of: [u32], n: u64, size: u64) -> Obj = "g_variant_new_fixed_array"
     fn numbers_of(all: Obj, mut n: u64, size: u64) -> u64 = "g_variant_get_fixed_array"
-    fn is_kind(all: Obj, kind: std.ffi.CStr) -> i32 = "g_variant_is_of_type"
+    fn is_kind(all: Obj, kind: Obj) -> i32 = "g_variant_is_of_type"
     fn say(format: std.ffi.CStr, ...words: std.ffi.CStr) = "g_printerr"
     fn tell_view(page: Obj, message: Obj, cancellable: Option<Obj>, callback: u64, data: u64) = "webkit_web_page_send_message_to_view"
     fn function(context: Obj, name: Option<std.ffi.CStr>, f: u64, data: u64, gone: u64, result: u64, n: u32, kinds: u64) -> Obj = "jsc_value_new_functionv"
