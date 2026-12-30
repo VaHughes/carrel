@@ -22,12 +22,17 @@ shareable extern service C {
     fn set_size(fd: i32, request: u64, ...size: Window) -> i32 fails { std.os.Errno } = "ioctl";
     fn tcgetattr(fd: i32, mut mode: Mode) -> i32 fails { std.os.Errno } = "tcgetattr";
     fn tcgetpgrp(fd: i32) -> i32 fails { std.os.Errno } = "tcgetpgrp";
+    fn setrlimit(which: i32, limit: Limit) -> i32 fails { std.os.Errno } = "setrlimit";
     fn mkfifo(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkfifo";
 }
 
 /// `struct winsize`.
 @repr(C) @derive(Copy)
 struct Window { rows: u16, cols: u16, x: u16, y: u16 }
+/// `struct rlimit`.
+@repr(C)
+@derive(Copy)
+struct Limit { soft: u64, hard: u64 }
 /// `struct termios`, 60 bytes on Linux and 72 on macOS. Only compared.
 @repr(C)
 struct Mode { words: [u64; 16] }
@@ -36,6 +41,7 @@ bundle Real = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Li
 layer Live = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio, std.os.Libc, std.sys.ProcSys, C }
 
 const TIOCSWINSZ: u64 = if std.os.linux() { 0x5414 } else { 0x80087467 }
+const RLIMIT_CORE: i32 = 4
 const O_NOCTTY: i32 = if std.os.linux() { 0x100 } else { 0x20000 }
 
 /// When to stop waiting for something. A minute, for the busiest machine; less
@@ -129,6 +135,9 @@ linear struct Program {
     out: i32,
     err: i32,
     input: i32,
+    /// The program's side of the terminal, held open too: the kernel forgets the
+    /// mode it was left in when the last to have it open is gone.
+    held: i32,
     tty: bool,
     feed: Vec<u8>,
     fed: u64,
@@ -217,6 +226,10 @@ fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Err
     let program = the_program()?
     // A program that ends before it has read everything is no reason to die.
     let _ = std.sys.ProcSys.signal(std.os.SIGPIPE, std.os.SIG_IGN)
+    // A crash is a failure here and no core file, which some desktops tell their
+    // user of. One byte, for where a program takes them Linux still hands it one
+    // that is limited to none. That is more than some may set, and then it stays.
+    let _ = try C.setrlimit(RLIMIT_CORE, Limit { soft: 1, hard: 1 })
     let home = "$dir${how.home}"
     let env: Vec<str> = []
     let vars: Vec<(str, str)> = [
@@ -228,8 +241,7 @@ fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Err
         if !ours { env.push("$k=$v") }
     }
     for (k, v) in how.env { env.push("$k=$v") }
-    // A core file makes some desktops tell their user of a crash.
-    let script = "ulimit -c 0; cd \"$$1\" || exit 99; shift; ${how.first}\n"
+    let script = "cd \"$$1\" || exit 99; shift; ${how.first}\n"
     if how.raw_args.len() > 0 {
         script.push("set -- \"$$1\"")
         for a in how.raw_args { script.push(" ${shell_word(a)}") }
@@ -240,7 +252,7 @@ fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Err
     for a in how.args { argv.push(a.clone()) }
 
     let p = Program {
-        pid: -1, out: -1, err: -1, input: -1, tty: how.size.is_some(), feed: [], fed: 0, to_feed: 0, hold: false, raw: std.bytes.Bytes.new(),
+        pid: -1, out: -1, err: -1, input: -1, held: -1, tty: how.size.is_some(), feed: [], fed: 0, to_feed: 0, hold: false, raw: std.bytes.Bytes.new(),
         errors: std.bytes.Bytes.new(), lines: 0, keep: how.keep, screen: Screen.new(1, 1), before: no_mode(), exit: .None,
     }
     errdefer p.end()
@@ -258,7 +270,8 @@ fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Err
         let (fd, name) = a_terminal(cols, rows)?
         p.out = fd
         p.screen = Screen.new(cols.to_u64(), rows.to_u64())
-        p.before = mode_of(fd)
+        p.held = std.os.Libc.open(name, std.os.O_RDWR | O_NOCTTY | std.os.O_CLOEXEC, 0)?
+        p.before = mode_of(p.held)
         // It leads a session with no terminal, and so the first that it opens is
         // its own.
         for n in 0i32..3 { let _ = std.sys.ProcSys.actions_open(mut actions, n, name, std.os.O_RDWR, 0) }
@@ -419,6 +432,16 @@ fn Program.frames(mut p: Program, n: u64) needs { Real } fails { Wrong } {
     p.until("painting $n times more", { p => p.screen.frames >= to })?
 }
 
+/// Wait until this file is there, for what is written beside the painting.
+fn Program.leaves_file(mut p: Program, dir: str, name: str) needs { Real } fails { Wrong } {
+    let end = deadline()
+    while !there(dir, name) {
+        if p.ended() && p.out < 0 { fail wrong("it ended before $name was there", p.shown()) }
+        if std.sys.Clock.now() > end { fail wrong("$name is not there", p.shown()) }
+        p.turn(20)
+    }
+}
+
 /// Take in all it writes for so long. For what must not happen: there is nothing
 /// to wait for, and a busy machine only makes the test see less.
 fn Program.watch(mut p: Program, ms: u64) needs { Real } {
@@ -451,7 +474,10 @@ fn Program.resize(mut p: Program, cols: u16, rows: u16) needs { C } fails { std.
 fn Program.signal(p: Program, n: i32) needs { std.sys.ProcSys } { let _ = std.sys.ProcSys.kill(p.pid, n) }
 
 /// The window is closed.
-fn Program.hang_up(mut p: Program) needs { std.os.Libc } { shut(mut p.out) }
+fn Program.hang_up(mut p: Program) needs { std.os.Libc } {
+    shut(mut p.held)
+    shut(mut p.out)
+}
 
 // --- how it ends ---
 
@@ -462,8 +488,9 @@ fn Program.finish(mut p: Program) -> Ended needs { Real } fails { Wrong } {
         if std.sys.Clock.now() > end { fail wrong("it does not end", p.shown()) }
         p.turn(5)
     }
-    let mode = if p.tty && p.out >= 0 { mode_of(p.out) } else { no_mode() }
-    let same = !p.tty || p.out < 0 || mode.words == p.before.words
+    let mode = if p.held >= 0 { mode_of(p.held) } else { no_mode() }
+    let same = p.held < 0 || mode.words == p.before.words
+    shut(mut p.held)
     while p.out >= 0 || p.err >= 0 {
         if std.sys.Clock.now() > end { fail wrong("something it started goes on", p.shown()) }
         p.turn(5)
@@ -489,7 +516,8 @@ fn Program.end(move p: Program) needs { std.sys.ProcSys, std.os.Libc } {
         let status = std.sys.SpawnStatus { value: 0 }
         let _ = try std.sys.ProcSys.wait(p.pid, mut status, 0)
     }
-    let Program { out, err, input, .. } = move p
+    let Program { out, err, input, held, .. } = move p
+    shut(mut held)
     shut(mut out)
     shut(mut err)
     shut(mut input)

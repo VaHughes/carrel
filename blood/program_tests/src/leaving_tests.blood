@@ -100,14 +100,14 @@ test "a stop gives the terminal back and going on takes it again" {
             p.writes("STOP=")?
             let raw = std.text.from_utf8_lossy(p.raw.view_of())
             check(!raw.contains("STOP=0"), "it ended", p.shown())?
-            let left = left_on(raw, mode_of(p.out).words == p.before.words)
+            let left = left_on(raw, mode_of(p.held).words == p.before.words)
             check(left == "", "stopped with $left", p.shown())?
             // Nothing of the page that was, to see the one that comes.
             p.screen.resize(76, 20)
             p.send("\n")?
             p.shows("A page")?
             p.shows("words")?
-            let on = left_on(std.text.from_utf8_lossy(p.raw.view_of()), mode_of(p.out).words == p.before.words)
+            let on = left_on(std.text.from_utf8_lossy(p.raw.view_of()), mode_of(p.held).words == p.before.words)
             for m in ["1003", "1049", "raw mode"] { check(on.contains(m), "$m is not on again", p.shown())? }
             p.quit("Q")?.has("STOP=0")?
         }?

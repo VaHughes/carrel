@@ -176,6 +176,26 @@ test "a binary file is refused plainly by every mode" {
     }
 }
 
+/// A document's lines are not the terminal's to obey: each of these once let a file
+/// set the title of the terminal, clear it, or reset it.
+@tag("program")
+test "a report strips the control characters of the document" {
+    let hostile = "# T\n\nHello world \x1b]0;PWNED\x07 and \x1b[2J clear \u{9b}31m c1 \r\x08 end\n\n- [ ] ta\x1b]0;X\x07sk \u{9b}2J\n- [x] do\x1bc\rne\n"
+    provide { Live } {
+        in_temp { d =>
+            put(d, "esc.md", hostile)?
+            for (args, says) in [
+                (["esc.md", "world"].to_vec(), "Hello world"), (["-", "world"].to_vec(), "Hello world"), (["--tasks", "esc.md"].to_vec(), "- [x] do"),
+                (["--plain", "esc.md"].to_vec(), "Hello world"),
+            ] {
+                let e = run(d, script(args, hostile))?
+                check(e.code == 0 && e.raw.contains(says), "what is no control is there", e.shown())?
+                for c in e.raw.replace("\n", "").chars() { check(c >= 0x20 && !(c >= 0x7F && c < 0xA0), "a control character", e.shown())? }
+            }
+        }?
+    }
+}
+
 /// The names in an error are escaped, and still named.
 @tag("program")
 test "a missing file with a hostile name is escaped in every error" {

@@ -58,6 +58,20 @@ Blood is pre-alpha. This port is written against 0.0.25.
   `str` where an owned one is wanted takes `.clone()`.
 - Two closures of one call may not both change the same local.
 - A workspace member may not be a symlink.
+- A failed `assert` traps: no `defer` runs, so a child process or a folder stays. An
+  error that a test returns shows its tag only, so print the reason before failing.
+- A test that hangs is killed after 30 s and says nothing. Give up earlier, or set
+  `BLOOD_TEST_TIMEOUT_MS`.
+- A verdict is remembered while the sources are the same. A test of something outside
+  them, as a program on the disk is, needs `BLOOD_NO_VERDICT_CACHE=1`.
+- The default of a struct's field is a closed value: `1 << 28` and `.Some(..)` are
+  refused, a literal or a function that needs nothing is not.
+- `\x9b` in a string is refused, as is all above `\x7f`: write `\u{9b}`, or bytes.
+- A list's first number gives its type (`[1000u32, 1002]`), and a leading-dot variant
+  in the first tuple of a list has none: write `Input.Usual`.
+- `std.sys.ProcSys` starts a process with `posix_spawn`, in a new session and with
+  signals as they were. Std has no pseudo-terminal: `program_tests` has nine C
+  functions for that, in `ffi` of its package and nowhere else.
 - Loops have no labels. A `for` over data to leave two deep wants a function.
 - Top-level names, `priv` ones too, are one set for a whole namespace.
 - `if try f(x) is .Ok(y)` does not bind `y`; write `(try f(x)).ok() is .Some(y)`,
@@ -549,7 +563,8 @@ things and lends them down, and nothing below it keeps a view of another's.
   `compare_app.py WORK FILE.arc N` cuts script N down to what still differs.
 - `against.sh WORK` runs the Rust's own tests of its program (`stdin.rs`,
   `command_line.rs`, `input_edges.rs`, `terminal_output.rs`, `pty.rs`) on the
-  Blood one: all 83 pass.
+  Blood one: all 83 pass. Their ports are in `program_tests/`, and this goes with the
+  Rust.
 - On 1 MB of mixed Markdown (`appdump time FILE`, `blood-dump time FILE`) a
   resize takes 8 ms to the Rust's 6, a fold 9 to 7, a reload 30 to 30, a letter
   of a search 0.3 to 0.4, and a move under a microsecond on both.
@@ -722,11 +737,134 @@ place changes. There is no resize worker, for the Rust has none.
 `images/tools/oracle/run.sh WORK [CORPUS...]` compares all of it with the Rust, and
 `golden.py WORK` rewrites `golden_tests.blood`.
 
-### Tests that run elsewhere
+### The finished program, from outside
 
-No test waits. `pty.rs` (all 51) and 7 of the 13 tests of `command_line.rs` want a
-terminal, a limit on memory or the man page, and are not written in Blood:
-`against.sh` runs them, as they are in the Rust, on the Blood program.
+`program_tests/` starts the program as a script or a person would and reads what it
+writes. `release/scripts/test.sh` builds it and runs them, and `test.sh --program` does
+only that. By hand: `CARREL_PROGRAM=/whole/path blood test --tag program`; without the
+variable, or with a file that is not there, every one of them fails. So a bare
+`blood test` fails too: add `--skip-tag program`.
+
+- `harness_tests.blood` starts it with `posix_spawn` in a session of its own, on pipes or
+  on a pseudo-terminal, with seven variables and a folder of its own and no
+  other `HOME`. All of the package is `_tests` files: its caps are `test_caps`, nothing is
+  built with it, and `check-discipline.sh` holds it to both.
+- `screen_tests.blood` is a small terminal of the tests' own, and shares nothing with
+  `term`. `shows` looks at that screen, `writes` at every byte there ever was.
+- Nothing sleeps. A test waits for what it wants to see. Where there is nothing to see,
+  `frames(3)` waits for three more frames, by which the program has acted on every key
+  before them. Say what only the thing waited for shows: “copy” was also in “copying”.
+- A resize forgets the test's screen, so what is seen next was painted for the new size.
+  The program drops a click until that frame is out, as the place it meant is gone.
+- `check(..)?`, never `assert`: that traps, runs no `defer`, and leaves the program behind.
+- The test holds the program's side of the terminal open. Linux forgets its mode when the
+  last one closes it, and a program that left it raw looked innocent.
+- A signal that ends the program shows as 128 and its number. It has died of it, except
+  for SIGQUIT and a closed terminal, where it exits by itself.
+- Ctrl-Z is no stop, for the terminal is raw; only `kill -TSTP` is. The kernel stops
+  nobody in a session without a shell that has jobs, so that test runs one.
+
+On macOS two tests do not run (`@target(os: "linux")`): names that are not UTF-8, which
+its file system refuses, and a full disk, as it has no `/dev/full`. `ulimit -v` does
+nothing there either, so the endless pipe is seen to be cut and not to fit in 4 GB. None
+of it has been run on a Mac.
+
+The 83 tests of the Rust that ran its program. Here **P** is `program_tests`, and **C**
+is `carrel/src/command_tests.blood`, which asks the same of the same code in-process.
+
+| `pty.rs` (51) | Now |
+|---|---|
+| `dumb_terminals_read_without_control_sequences` | P: a dumb terminal is written no control sequence |
+| `a_piped_document_enters_the_tui_and_leaves_it` | P: a document piped in is read at the terminal |
+| `a_slow_producer_streams_into_a_live_reader` | P: a slow pipe is read while it comes |
+| `dash_on_a_terminal_refuses_with_a_note` | P: a dash on a terminal is refused |
+| `the_reader_enters_the_alternate_screen_paints_and_leaves` | P: the reader takes the screen and paints and gives it back |
+| `auto_read_drifts_to_the_end_without_a_resize`, `auto_read_drifts_in_a_document_opened_from_the_file_list` | P: auto-read drifts to the end by itself |
+| `a_signal_still_hands_the_terminal_back` | P: a signal ends it with its number and the terminal given back |
+| `closing_the_terminal_ends_the_reader_without_an_abort` | P: a closed terminal ends it |
+| `every_frame_is_bracketed_in_a_synchronized_update` | P: every frame is in a synchronized update |
+| `the_home_screen_survives_a_pty_round_trip_too` | P: the list takes the screen and gives it back |
+| `the_picker_opens_on_the_directory_the_command_was_run_in` | P: the picker opens on the folder the command was run in |
+| `search_results_read_as_a_document_end_to_end` | P: what a search found is read as a document |
+| `tags_are_read_in_the_background_and_open_as_a_document`, `tags_open_from_inside_a_document_too` | P: tags are read in the background and open as a document |
+| `a_document_written_beside_the_open_one_is_announced` | P: the same name |
+| `a_path_pasted_onto_the_file_list_opens_it` | P: a path pasted onto the list opens it |
+| `the_tutorial_wears_the_readers_settings` | P: the tutorial wears the reader's settings |
+| `a_line_on_the_command_line_opens_the_document_there` | P: the same name |
+| `the_command_line_corrects_a_slip_and_finds_the_newest_document` | P: the same name |
+| `a_file_created_while_the_home_screen_is_up_appears_on_it` | P: a file made while the list is up appears on it |
+| `the_reader_wears_the_desktop_palette_and_follows_it_when_it_changes` | P: the reader wears the desktop's palette and follows it |
+| `version_flag_prints_the_version_and_exits_zero` | P: the version is printed and is a date; that it is the right one, C: a pager's flags… |
+| `the_man_page_documents_every_key_the_help_overlay_does` | `release/scripts/man-page.py` |
+| `completions_and_man_page_cover_every_flag_in_usage` | `release/scripts/check-packaging.sh` |
+| `the_conformance_corpus_survives_a_pty_round_trip` | P: a document with every construct is read from its top to its end |
+| `a_drag_released_on_a_blank_row_still_copies_the_text_it_crossed` | P: a drag that ends on an empty row copies what it crossed |
+| `a_drag_held_on_the_status_row_scrolls_and_copies_what_was_off_screen` | P: a drag held on the status row scrolls and copies what was off the screen |
+| `a_right_click_opens_a_menu_and_a_click_on_a_row_acts` | P: a right click opens a menu and a click on a row of it acts |
+| `the_launcher_opens_the_global_menu_with_a_left_click` | P: the launcher opens the global menu |
+| `a_motion_report_lights_the_button_under_the_pointer` | P: a button lights under the pointer |
+| `the_hyperlink_pass_repaints_links_in_the_themes_own_colour` | P: a link keeps the color of the theme |
+| `the_path_row_walks_the_directory_tree` | P: the path row walks the folders |
+| `a_tag_in_a_heading_opens_the_tags_page_instead_of_collapsing_it` | P: a tag in a heading opens the tags and does not collapse it |
+| `the_home_icon_leaves_the_reader_for_the_file_list` | P: the house leaves the reader for the list |
+| `live_resize_preserves_search_selection_notes_and_menu_input` | P: a window that changes keeps the search and selection and note and menu |
+| `a_scroll_key_reads_on_in_a_long_footnote_box` | P: a key reads on in the box of a long footnote |
+| `an_empty_file_accepts_reader_keys_and_exits_cleanly` | P: an empty file takes every key |
+| `following_a_file_shows_text_appended_by_another_process` | P: following a file shows what another program adds |
+| `malformed_piped_bytes_remain_readable_and_the_terminal_is_restored` | P: malformed bytes on a pipe stay readable |
+| `home_keeps_the_session_from_file_tutorial_and_pipe_entry_points` | P: home keeps the session from every way in |
+| `a_second_enter_shows_an_image_from_outside_the_folder` | P: a second enter shows a picture from outside of the folder |
+| `a_press_on_prose_like_alt_text_names_the_file_and_opens_nothing` | P: a press on alt text like prose names the file and opens nothing |
+| `what_links_here_finds_a_sibling_of_a_file_named_bare`, `what_links_here_answers_in_a_document_opened_from_the_file_list` | P: what links here finds a neighbor |
+| `two_readers_on_one_document_keep_each_others_bookmarks_and_notes` | P: two readers of one document keep each other's bookmarks and notes |
+| `a_config_or_positions_file_that_is_not_read_is_said_once_at_startup` | P: a config or positions file that is not read is said at the start |
+| `a_dead_link_is_struck_in_a_file_named_bare` | P: a dead link is struck through in a file named bare |
+| `render_names_local_files_only_to_a_terminal` | P: the same name |
+| `an_idle_reader_does_not_resend_its_hyperlinks` | P: an idle reader does not write its links again |
+| `every_pty_test_skips_where_script_is_missing` | none: `script`(1) is not used, and nothing skips |
+
+| `command_line.rs` (13) | Now |
+|---|---|
+| `a_file_name_that_is_not_utf8_opens_and_is_named_escaped`, `a_file_name_that_is_not_utf8_opens_in_the_reader` | P: a file name that is not utf8 opens and is named escaped |
+| `a_pattern_width_or_option_that_is_not_utf8_is_refused_by_name` | P and C: the same name |
+| `an_argument_in_an_error_is_never_echoed_raw` | C: the same name |
+| `nothing_after_a_double_dash_is_an_option_without_a_terminal` | P: nothing after a double dash is an option |
+| `a_pagers_flags_are_ignored_on_a_pipe_and_a_long_option_is_not` | C: the same name |
+| `a_pipe_past_the_limit_is_cut_in_the_modes_that_print` | P: the same name |
+| `a_cut_pipe_is_reported_by_every_mode_that_prints` | C: the same name |
+| `a_relative_xdg_directory_is_ignored_not_resolved_against_the_folder` | P: a relative xdg folder is ignored |
+| `the_double_dash_and_unknown_options_behave_the_same_at_a_terminal` | P: the double dash and unknown options are the same at a terminal |
+| `a_fifo_where_config_or_state_should_be_does_not_hang_startup` | P: a fifo where the config or the state should be holds nothing up |
+| `the_settings_pane_names_the_theme_that_is_showing` | P: the settings name the theme that is showing |
+| `the_man_page_and_readme_name_every_config_key_and_option` | `release/scripts/man-page.py` |
+
+| `stdin.rs` (7) | Now |
+|---|---|
+| `piped_in_and_out_renders_plain`, `dash_is_the_same_document_explicitly` | P: a document piped in and out is printed plain |
+| `a_pattern_with_dash_prints_the_match_report` | C: a pattern with a dash prints the match report |
+| `plain_dash_reads_stdin_at_a_width` | C: the same name |
+| `piped_linear_output_keeps_the_width_contract_a_file_gets` | C: the same name |
+| `binary_on_a_pipe_is_refused_by_every_whole_read_path` | C: binary on a pipe is refused by every path that reads it whole |
+| `a_pipe_and_a_file_decide_alike` | C: the same name |
+
+| `input_edges.rs` (5) | Now |
+|---|---|
+| `a_stray_latin1_byte_reads_through_every_piped_mode` | C: a stray latin1 byte reads through every mode |
+| `a_stray_latin1_byte_in_a_file_reads_and_a_binary_is_refused_plainly` | the same, and P: a binary file is refused plainly by every mode |
+| `a_negative_width_is_refused_not_dropped` | P: a negative width is refused and not dropped |
+| `line_zero_is_the_top_of_a_file_that_exists` | C: a stray latin1 byte… |
+| `a_folder_with_a_pattern_is_called_a_folder` | C: the same name |
+
+| `terminal_output.rs` (7) | Now |
+|---|---|
+| `the_pattern_report_strips_control_characters_from_document_lines`, `the_pattern_report_on_stdin_strips_control_characters`, `the_task_report_strips_control_characters_from_task_text` | P: a report strips the control characters of the document |
+| `the_piped_home_listing_escapes_hostile_file_names`, `the_piped_home_listing_keeps_colliding_names_apart`, `did_you_mean_escapes_the_name_it_suggests` | C: the piped listing escapes hostile names and keeps them apart |
+| `a_missing_hostile_name_is_escaped_in_the_error` | P: a missing file with a hostile name is escaped in every error |
+
+What the Rust never asked, of `P`: every key and signal that ends it, from the page, the
+list and a pipe; a stop and going on; Ctrl-C while a walk, a search, the tags, pictures,
+diagrams, a silent pipe or an endless one is under way; a reader of its output that goes
+away; and a full disk.
 
 ## The grammar engine (`grammars/`)
 
@@ -879,7 +1017,7 @@ counts the pixels that differ: run it after a change to anything seen.
 | `carrel/{annotation_state,breadcrumb,footer,menu,peek,status}.rs` | the same names | done, all tests |
 | `carrel/main.rs`: `key_action`, `pane_key` | `carrel/src/dispatch.blood` | done, with the 28 tests of `main.rs` that press through it |
 | `carrel/plain.rs`, `ansi.rs`, `cli.rs`, `stream.rs` | `carrel/src/{plain,ansi,cli,stream}.blood` | done, all tests |
-| `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported, the rest runs by `against.sh` |
+| `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and `command_line.rs` and `pty.rs` are ported; see "The finished program, from outside" |
 | `carrel/main.rs`: the loops, the pointer, the reloader | `carrel/src/{main_loop,pointer,clocks,resize,errand,scanning,searches,nearby,glance,art,pipe,start}.blood` | done, all tests but one; see "The loop" |
 | `carrel/images.rs`, `Images` in `main.rs` | `images/src/{plan,pictures}.blood`, `carrel/src/images.blood` | done, and `Images` is `art.blood`; `sync_key`, `plan` and `plan_consented` are in `carrel` |
 | `image` 0.25.10 (PNG, JPEG, GIF, WebP), `ratatui-image` 11.0.6 | `images/` | done; see "Pictures in the terminal" |
@@ -921,7 +1059,7 @@ file in `blood/release`.
 | In `blood/release/` | Replaces | |
 |---|---|---|
 | `scripts/build.sh` | `scripts/build.sh`, and what cargo did | both programs; `--dist` as dist calls it |
-| `scripts/test.sh` | `cargo test`, `clippy`, `fmt` | check, test, lint. Blood has no formatter |
+| `scripts/test.sh` | `cargo test`, `clippy`, `fmt` | check, test, the program from outside, lint. Blood has no formatter |
 | `scripts/install.sh` | | the installed layout, for every source recipe |
 | `scripts/install-toolchain.sh`, `../toolchain.sha256` | rustup | Blood, by version and SHA-256 |
 | `scripts/fetch-packages.sh` | `cargo vendor` | Blood's packages in one archive, for builds without a network |
@@ -944,10 +1082,9 @@ changes**, and copy again what it names.
 
 ### The switch
 
-1. The terminal reader is whole. `against.sh` compiles the Rust's `pty.rs` and
-   `command_line.rs` from `crates/carrel/tests`, so decide where those live once
-   the Rust is gone. The guards among them that hold the man page to the help
-   sheets, gestures included, and to the settings are `release/scripts/man-page.py`.
+1. The terminal reader is whole, and so are its tests: `program_tests/` has what
+   `against.sh` runs from `crates/carrel/tests`. The tables that say so, in "The
+   finished program, from outside", have done their work once those files are gone.
 2. `release/scripts/check-copies.sh`, `test.sh --desktop`, `check-discipline.sh`,
    `check-packaging.sh`, `break-checks.py`, and the oracles a last time.
 3. Tag the last commit with the Rust `rust-final` and push the tag. `main` is

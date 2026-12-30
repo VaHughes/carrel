@@ -2,7 +2,10 @@
 # built. ci.yml and release.yml both call it, so the two cannot drift apart.
 #
 #   scripts/test.sh               blood check, blood test, blood lint; lint may
-#                                 say nothing but the two known sleep_in_test
+#                                 say nothing but the two known sleep_in_test.
+#                                 It also builds the terminal reader and drives
+#                                 it on pseudo-terminals of its own making: no
+#                                 terminal, script(1) or network is asked for
 #   scripts/check-discipline.sh   the rules of docs/ARCHITECTURE.md
 #   scripts/check-packaging.sh    the recipes, versions, notices and pins
 #

@@ -395,9 +395,11 @@ test "a relative xdg folder is ignored" {
             l.shows("a.md")?
             l.send("T")?
             l.shows("theme:")?
+            // Written once the walk is over, which the page does not wait for.
+            l.leaves_file(d, "home/.cache/carrel")?
             l.quits("q")?
             check(!there(d, "planted"), "it wrote into the folder it read", "")?
-            for kept in [".local/state/carrel/positions", ".config/carrel/config", ".cache/carrel"] { check(there(d, "home/$kept"), "$kept is not there", "")? }
+            for kept in [".local/state/carrel/positions", ".config/carrel/config"] { check(there(d, "home/$kept"), "$kept is not there", "")? }
         }?
     }
 }

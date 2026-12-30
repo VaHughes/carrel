@@ -1,8 +1,8 @@
 diff --git a/docs/DEVELOPMENT.md b/docs/DEVELOPMENT.md
-index d9e95dc..0501f50 100644
+index d9e95dc..c96abe5 100644
 --- a/docs/DEVELOPMENT.md
 +++ b/docs/DEVELOPMENT.md
-@@ -2,108 +2,93 @@
+@@ -2,108 +2,94 @@
  
  ## Toolchain
  
@@ -61,6 +61,7 @@ index d9e95dc..0501f50 100644
 -vhs contrib/screenshot.tape                             # re-render assets/screenshot.png
 -vhs contrib/demo.tape                                   # re-render assets/demo.gif (needs vhs + ttyd)
 +scripts/test.sh                        # blood check, test and lint: the gate
++scripts/test.sh --program              # only the tests that drive the built program
 +scripts/test.sh --desktop              # with the desktop reader; wants GTK 4 and WebKitGTK 6
 +scripts/check-discipline.sh            # the architectural guard
 +scripts/check-packaging.sh [FILE]      # recipes, versions, notices and pins against each
@@ -177,7 +178,7 @@ index d9e95dc..0501f50 100644
  
  - **Tests first.** Every bug fix starts with a test watched failing against the current code.
    A property test that passes on its first run may be asserting nothing — break the
-@@ -111,19 +96,18 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+@@ -111,19 +97,20 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
    guard that errors out is a guard that passes (a `grep -E … -P` once reported ✓ while
    testing nothing).
  - **Tests must never reach the real config or state.** `App::config_dir` and `App::state_dir`
@@ -186,31 +187,40 @@ index d9e95dc..0501f50 100644
 +  are `None` in constructors; the event loop sets them. A test once drove the real
 +  `save_root()` and every test run wrote `root = /tmp/...` into the developer's
    config.
- - **pty smokes** set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` to a scratch
-   dir. To exercise the real binary without a TTY:
+-- **pty smokes** set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` to a scratch
+-  dir. To exercise the real binary without a TTY:
 -  `( sleep 1; printf 'q' ) | script -qec "stty rows 20 cols 76; ./target/debug/carrel README.md" /dev/null`
-+  `( sleep 1; printf 'q' ) | script -qec "stty rows 20 cols 76; ./target/blood/carrel README.md" /dev/null`
-   and check the output both enters (`ESC[?1049h`) and leaves (`ESC[?1049l`) the alternate
+-  and check the output both enters (`ESC[?1049h`) and leaves (`ESC[?1049l`) the alternate
 -  screen. A detached pty reports 0x0 unless you set `stty` size. `TestBackend` will never
-+  screen. A detached pty reports 0x0 unless you set `stty` size. A painted frame will never
-   tell you the loop spins at EOF; `carrel` refuses the TUI unless stdin and stdout are terminals.
-   **`script` writes the whole command into its typescript's first line**, so a capture must
+-  tell you the loop spins at EOF; `carrel` refuses the TUI unless stdin and stdout are terminals.
+-  **`script` writes the whole command into its typescript's first line**, so a capture must
 -  drop it (`captured()` in `tests/pty.rs`) — the piped tests passed on that echo for a week
 -  while nothing piped was shown. Look for words, not phrases: ratatui skips unchanged blank
 -  cells with a cursor move, so `two arrived` on screen is `two`, a move, `arrived` in bytes.
-+  drop it. Look for words, not phrases: unchanged blank cells are skipped with a cursor move,
-+  so `two arrived` on screen is `two`, a move, `arrived` in bytes.
++- **The finished program is tested from outside** in `blood/program_tests`: on a
++  pseudo-terminal of the test's own size, with its own `HOME` and folder, by keys, clicks,
++  signals and pipes. `scripts/test.sh` builds it first. For one test:
++  `CARREL_PROGRAM=/whole/path blood test --tag program -k 'words of its name'`. Without
++  that variable each of them fails, so a bare `blood test` wants `--skip-tag program`. How the
++  harness works is in `blood/PORTING.md`, under "The finished program, from outside".
++- **To try a build by hand without a terminal**, set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and
++  `XDG_CACHE_HOME` to a scratch folder and run
++  `( sleep 1; printf 'q' ) | script -qec "stty rows 20 cols 76; ./target/blood/carrel README.md" /dev/null`.
++  Look for words, not phrases: unchanged blank cells are skipped with a cursor move, so
++  `two arrived` on screen is `two`, a move, `arrived` in bytes.
  - **A crash repro runs under `ulimit -c 1`**, set in a fresh shell (or
    `prlimit --core=1:1 <cmd>`). With systemd-coredump, `core_pattern` is a pipe, and the
    kernel skips a piped handler only for a core limit of exactly 1: `ulimit -c 0` still
-@@ -137,52 +121,20 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+@@ -137,52 +124,22 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
    this and reported a missing file once in a few dozen runs. Use `grep … >/dev/null`.
  - **A pty test waits for the effect, never for a fixed delay.** Under load a click and
    the `q` after it arrive together and the app quits before acting, or a resize overtakes
 -  typed keys still queued. `pty_run_until` sends `q` only once the expected text is in the
 -  capture; the resize driver waits for typed text before resizing. Both flaky tests of
 -  2026-10 were these races, not app bugs.
-+  typed keys still queued.
++  typed keys still queued. `shows` waits for what the screen is to say, and `frames` for the
++  program to have acted where there is nothing to see. A test that wants a file waits for
++  the file.
  - **Run the gates with the default `TMPDIR`.** Pointing it inside the repo breaks the home
 -  and picker tests: the fixtures land under a gitignored path (the `ignore` crate prunes
 +  and picker tests: the fixtures land under a gitignored path (the walk prunes
@@ -262,7 +272,7 @@ index d9e95dc..0501f50 100644
  - **Look at the thing.** A wide table once lost its last two columns with every frame test
    green; it was found by reconstructing a real pty screen.
  
-@@ -191,7 +143,7 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+@@ -191,7 +148,7 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
  - **Measure before optimizing.** Profile before rewriting an algorithm; the first reflow cut
    was 50 ms/MB and the cost was allocation, not line breaking.
  - **Decided questions stay decided** unless new evidence arrives (`docs/ARCHITECTURE.md`).
@@ -271,7 +281,7 @@ index d9e95dc..0501f50 100644
  - **A new key goes in the help tables, the man page (`contrib/carrel.1`), the completions,
    and the menus** — the guards above will tell you which one you forgot.
  - **A help row is either a key or a sentence, and the list of sentences is written down**
-@@ -206,10 +158,10 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+@@ -206,10 +163,10 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
    footer), *bookmarks* (never marks), *focus* (never spotlight), *text width* (never
    measure), *drawn ↔ text* for diagrams and math, *cards ↔ columns* for wide tables, *keep
    up with the end* (never follow — which means following a *link*). Internal identifiers
@@ -284,7 +294,7 @@ index d9e95dc..0501f50 100644
    highlighting pass, not the ordered one.
  - **`block_rows` carries images, mermaid and math**; extend its `debug_assert`, never delete it.
  - **Update `CHANGELOG.md` in the same change.** The top heading is per *release*: after a tag,
-@@ -240,79 +192,59 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
+@@ -240,79 +197,59 @@ reflow layer and resize), and the automated pty smoke (`crates/carrel/tests/pty.
    Tests inject scratch state directories. Piped notes stay in memory and export via
    the terminal clipboard; notes never write the document itself.
  - Cache: `$XDG_CACHE_HOME/carrel` — the home-screen index (paths and mtimes only).
@@ -399,7 +409,7 @@ index d9e95dc..0501f50 100644
  - The README demo is a committed VHS script (`contrib/demo.tape`), not a recording. VHS
    `Type` strings cannot contain `\"`; the staging block must stay under `Hide` and export all
    three XDG dirs into a scratch dir before `carrel` starts.
-@@ -330,7 +262,7 @@ this VM; its filesystem, credentials and network are separate from private CI
+@@ -330,7 +267,7 @@ this VM; its filesystem, credentials and network are separate from private CI
  and production. The runner has no host filesystem mounts or LAN access.
  
  Native macOS and ARM release builds remain on free GitHub-hosted runners. dist picks
@@ -408,7 +418,7 @@ index d9e95dc..0501f50 100644
  (`[dist.github-custom-runners]`) because GitHub retired the `macos-14` dist 0.32 chose,
  and a retired image fails the job in a second and skips the publish.
  External-fork PR jobs also use GitHub-hosted runners. Repository settings require
-@@ -341,9 +273,9 @@ no job targets `self-hosted`/`ghostmachine`. Do not approve a fork run that rout
+@@ -341,9 +278,9 @@ no job targets `self-hosted`/`ghostmachine`. Do not approve a fork run that rout
  code into the persistent VM. Workflow `if`/`runs-on` expressions alone are not a
  security boundary against a modified fork workflow.
  
