@@ -1,0 +1,70 @@
+/// Reading the tables in the source of a Rust crate.
+namespace generate
+
+fn expect(holds: bool, what: str) fails { Failed } {
+    if !holds { fail Failed { why: "$what: not as expected" } }
+}
+
+/// The initializer of the `static` or `const` called `name`.
+fn body(source: str, name: str) -> str fails { Failed } {
+    for word in ["static", "const"] {
+        let .Some(at) = (try source.find("$word $name: ")).ok() else { continue }
+        let from = (source.find_from("= ", at) ?? fail Failed { why: "$name has no value" }) + 2
+        let to = source.find_from(";\n", from) ?? fail Failed { why: "$name has no end" }
+        return source[from..to].clone()
+    }
+    fail Failed { why: "no table $name" }
+}
+
+/// Runs of letters, digits and `_`.
+fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.skip_bytes(at, { b => std.text.is_ascii_alnum(b) || b == '_' })
+        if end > at { out.push(text[at..end].clone()) }
+        at = text.skip_bytes(end, { b => !(std.text.is_ascii_alnum(b) || b == '_') })
+    }
+    out
+}
+
+/// The whole numbers in `text`, decimal or hexadecimal.
+fn ints(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for w in words_of(text) {
+        let n: Option<u64> = if w.starts_with("0x") { try std.num.parse_u64_radix(w[2..], 16) } else { try std.num.parse_u64(w) }
+        if n is .Some(v) { out.push(v.to_u32()) }
+    }
+    out
+}
+
+/// The characters written `\u{..}`.
+fn escapes(text: str) -> Vec<u32> fails { Failed } {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while (try text.find_from("\\u{", at)).ok() is .Some(from) {
+        at = text.find_from("}", from) ?? fail Failed { why: "a character without an end" }
+        out.push((std.num.parse_u64_radix(text[from + 3..at], 16) ?? fail Failed { why: "a character of no number" }).to_u32())
+    }
+    out
+}
+
+/// All code points of ranges given by first and last.
+fn spread(ends: Vec<u32>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..ends.len() / 2 { for cp in ends[2 * i]..=ends[2 * i + 1] { out.push(cp.to_u64()) } }
+    out
+}
+
+/// The code points of a one-line `matches!(c, 'a' | 'b'..='c')` in a function.
+fn matched(source: str, signature: str) -> Vec<u64> fails { Failed } {
+    let from = source.find(signature) ?? fail Failed { why: "no $signature" }
+    let out: Vec<u64> = []
+    for arm in between(source[from..], "matches!(c,", ")\n")?.split("|") {
+        if arm.trim().is_empty() { continue }
+        let ends = escapes(arm)?
+        expect(ends.len() == 1 || (ends.len() == 2 && arm.contains("..=")), "an arm of $signature")?
+        out.append_move(spread([ends[0], ends[ends.len() - 1]]))
+    }
+    out
+}

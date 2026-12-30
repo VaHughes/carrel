@@ -67,11 +67,14 @@ test "what a terminal sends arrives as it was meant" {
 
             p.resize(40, 10)?
             p.shows("ready 40x10")?
-            // Sizes that end at the old one, all before it looks again. What this
-            // terminal showed is gone, and has to be painted anew.
+            p.frames(3)?
+            // Sizes that end at the old one: it hears of them all the same.
             if std.os.linux() {
+                let before = p.raw.len()
                 for (cols, rows) in [(12u16, 4u16), (80, 24), (40, 10)] { p.resize(cols, rows)? }
-                p.shows("ready 40x10")?
+                p.frames(5)?
+                let heard = std.text.from_utf8_lossy(p.raw.view_of()[before..])
+                check(heard.contains("H"), "nothing was painted for them", std.text.show(heard))?
             }
             p.frames(3)?
             let before = p.raw.len()

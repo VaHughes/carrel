@@ -1,0 +1,24 @@
+/// The lines that a version or a checksum goes into.
+namespace scripts.stamp
+
+test "a version goes in with the rest of its line kept" {
+    assert put("version = \"1\" # x", "version = \"", "\"", "2") == .Some("version = \"2\" # x")
+    assert put("pkgver=1", "pkgver=", "", "2") == .Some("pkgver=2")
+    assert put(" pkgver=1", "pkgver=", "", "2") == .None
+    assert spec_version("Version:        1", "2") == .Some("Version:        2")
+    assert titled(".TH C 1 \"2026-01-02\" \"carrel 1\" \"User Commands\"", "2027-01-03", "2027.1.3") == .Some(".TH C 1 \"2027-01-03\" \"carrel 2027.1.3\" \"User Commands\"")
+    assert titled(".TH C 1", "2027-01-03", "2027.1.3") == .None
+    assert date("2027.1.13") == "2027-01-13"
+}
+
+test "nix wants a sum of 32 bytes in base64" {
+    let zero = "0"
+    let given = sri(zero.repeat(64))
+    assert given == "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    assert is_sri(given)
+    let short = "A"
+    assert !is_sri("sha256-${short.repeat(42)}==")
+    for bad in ["", "sha256-", "sha256-AAAA", "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA A="] {
+        assert !is_sri(bad)
+    }
+}

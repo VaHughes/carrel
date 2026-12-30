@@ -1,0 +1,261 @@
+/// Tables of Unicode, from the sources of the Rust crates that the Rust Carrel
+/// was built with, as cargo unpacks them. The versions are the point: a line
+/// breaks and measures as it did there, not as in a newer Unicode.
+namespace generate
+
+priv const LINEBREAK: str = "unicode-linebreak-0.1.5"
+priv const WIDTH: str = "unicode-width-0.2.2"
+priv const SEGMENTATION: str = "unicode-segmentation-1.13.3"
+priv const LIMIT: u32 = 0x110000
+
+fn unicode(from: str) -> Vec<Made> needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    let lines = find_crate(from, LINEBREAK)?
+    let widths = find_crate(from, WIDTH)?
+    let clusters = find_crate(from, SEGMENTATION)?
+    [
+        Made { path: "core/src/linebreak_tables.blood", text: linebreak(read("$lines/src/tables.rs")?, read("$lines/src/shared.rs")?)? },
+        Made { path: "core/src/grapheme_tables.blood", text: grapheme(read("$clusters/src/tables.rs")?)? },
+        Made { path: "core/src/width_tables.blood", text: width(read("$widths/src/tables.rs")?)? },
+    ]
+}
+
+/// The folder of a crate in `registry`, or in the first that holds it of those
+/// cargo keeps.
+fn find_crate(registry: str, name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    if !registry.is_empty() { return "$registry/$name" }
+    let all = "${std.sys.Env.var("HOME") ?? ""}/.cargo/registry/src"
+    for folder in names(all, "", "")? {
+        if std.sys.Fs.exists("$all/$folder/$name") ?? false { return "$all/$folder/$name" }
+    }
+    fail Failed { why: "$name is not in $all: cargo fetches it for the tag rust-final" }
+}
+
+fn linebreak(source: str, shared: str) -> str fails { Failed } {
+    let order: Vec<str> = []
+    for line in between(shared, "pub enum BreakClass", "\n}")?.lines() {
+        let word = line.trim()
+        if word.ends_with(",") && std.text.is_ascii_upper(word.byte(0)) { order.push(word[..word.len() - 1].clone()) }
+    }
+    // `Alphabetic as AL`: the table has the short names.
+    let number: Map<str, u32> = Map.new()
+    let uses = words_of(between(shared, "use BreakClass::{", "}")?)
+    for i in 1..uses.len() {
+        if uses[i] != "as" { continue }
+        let n = order.index_of(uses[i - 1]) ?? fail Failed { why: "no break class ${uses[i - 1]}" }
+        number.insert(uses[i + 1].clone(), n.to_u32())
+    }
+    let index = ints(body(source, "BREAK_PROP_TRIE_INDEX")?)
+    let data: Vec<u32> = []
+    for class in words_of(body(source, "BREAK_PROP_TRIE_DATA")?) {
+        data.push(number.get_cloned(class) ?? fail Failed { why: "no break class $class" })
+    }
+    let high = ints(body(source, "BREAK_PROP_TRIE_HIGH_START")?)[0]
+    let steps = ints(body(source, "PAIR_TABLE")?)
+    expect(data.len() == 12996 && index.len() == 2844 && steps.len() == 53 * 44, "the tables of $LINEBREAK")?
+    let unknown = number.get_cloned("XX") ?? fail Failed { why: "no break class XX" }
+    let joiner = number.get_cloned("ZWJ") ?? fail Failed { why: "no break class ZWJ" }
+
+    let classes: Vec<u32> = Vec.with_capacity(LIMIT.to_u64())
+    for cp in 0..LIMIT {
+        if cp >= 0x10000 && cp >= high {
+            classes.push(unknown)
+            continue
+        }
+        let at = if cp < 0x10000 {
+            index[(cp >> 6).to_u64()] + (cp & 63)
+        } else {
+            let top = index[((cp >> 14) + 1024 - 4).to_u64()] + ((cp >> 9) & 31)
+            index[(index[top.to_u64()] + ((cp >> 4) & 31)).to_u64()] + (cp & 15)
+        }
+        classes.push(data[at.to_u64()])
+    }
+    let table = trie("CLASS", classes, "Line break classes")?
+    let rows = array("PAIRS", "u8", steps, "The next state for (state, class), with 0x80 for a break before the\n/// class and 0x40 for one that must be taken.")
+    """
+        ${head("linebreak", LINEBREAK, "Apache-2.0", "15.0.0")}
+        priv const ZWJ: u8 = $joiner
+        /// The end of the text, as a class; and its start, as a state.
+        priv const EOT: u8 = 43
+        priv const SOT: u64 = 44
+        /// Classes in a row of PAIRS.
+        priv const COLUMNS: u64 = 44
+
+        $table
+        $rows
+        """
+}
+
+fn grapheme(source: str) -> str fails { Failed } {
+    let module = between(source, "pub mod grapheme {", "pub mod word {")?
+    let all: Vec<str> = [w.clone() for w in words_of(between(module, "pub enum", "}")?) if w.starts_with("GC_")]
+    expect(all.len() == 16, "the categories of $SEGMENTATION")?
+    let number: Map<str, u32> = Map.new()
+    let consts = ""
+    for i in 0..all.len() {
+        number.insert(all[i].clone(), i.to_u32())
+        consts.push("priv const ${std.text.ascii_upper_str(all[i])}: u8 = $i\n")
+    }
+    let values = Vec.filled(LIMIT.to_u64(), category(number, "GC_Any")?)
+    let table = body(module, "grapheme_cat_table")?
+    let ends = escapes(table)?
+    let kinds: Vec<str> = [w.clone() for w in words_of(table) if w.starts_with("GC_")]
+    expect(ends.len() == 2 * kinds.len(), "the ranges of $SEGMENTATION")?
+    for i in 0..kinds.len() {
+        let n = category(number, kinds[i])?
+        for cp in ends[2 * i]..=ends[2 * i + 1] { values[cp.to_u64()] = n }
+    }
+    // `grapheme_category` answers for ASCII from code, not from the table.
+    for cp in 0u64..0x7F {
+        values[cp] = category(number, if cp >= 0x20 { "GC_Any" } else if cp == 10 { "GC_LF" } else if cp == 13 { "GC_CR" } else { "GC_Control" })?
+    }
+    // What lets a cluster be read forward: nothing the crate looks back over
+    // for GB9c is ever the start of a cluster of its own.
+    let joins: Vec<u32> = [category(number, "GC_Extend")?, category(number, "GC_ZWJ")?, category(number, "GC_SpacingMark")?]
+    for cp in matched(source, "pub fn is_incb_linker")? {
+        expect(joins.contains(values[cp] & 0x0F), "an InCB linker that joins")?
+        values[cp] |= 0x10
+    }
+    for cp in spread(escapes(body(source, "InCB_Extend_table")?)?) {
+        expect(joins.contains(values[cp] & 0x0F), "an InCB extender that joins")?
+        values[cp] |= 0x20
+    }
+    for cp in spread(escapes(body(source, "Alphabetic_table")?)?) { values[cp] |= 0x40 }
+    """
+        ${head("grapheme", SEGMENTATION, "MIT OR Apache-2.0", "17.0.0")}
+        $consts
+        /// Flags beside the category, which is the low four bits.
+        priv const INCB_LINKER: u8 = 0x10
+        priv const INCB_EXTEND: u8 = 0x20
+        priv const ALPHABETIC: u8 = 0x40
+
+        ${trie("PROPS", values, "Grapheme break categories and flags")?}
+        """
+}
+
+fn category(number: Map<str, u32>, name: str) -> u32 fails { Failed } {
+    number.get_cloned(name) ?? fail Failed { why: "no category $name" }
+}
+
+fn width(whole: str) -> str fails { Failed } {
+    let source = whole[..whole.find("#[cfg(test)]\nmod tests") ?? whole.len()].clone()
+    let root = ints(body(source, "WIDTH_ROOT")?)
+    let mid = ints(without_cjk(body(source, "WIDTH_MIDDLE")?))
+    let leaves = ints(without_cjk(body(source, "WIDTH_LEAVES")?))
+    expect(root.len() == 256 && mid.len() == 64 * length(source, "WIDTH_MIDDLE")? && leaves.len() == 32 * length(source, "WIDTH_LEAVES")?, "the tables of $WIDTH")?
+    let values: Vec<u32> = Vec.with_capacity(LIMIT.to_u64())
+    for cp in 0..LIMIT {
+        let leaf = mid[(root[(cp >> 13).to_u64()] * 64 + (cp >> 7 & 63)).to_u64()]
+        values.push(leaves[(leaf * 32 + (cp >> 2 & 31)).to_u64()] >> (2 * (cp & 3)) & 3)
+    }
+    let starts = ints(body(source, "EMOJI_PRESENTATION_LEAVES")?)
+    expect(starts.len() == 7 * 128, "the emoji of $WIDTH")?
+    let tops: Vec<u64> = [0x0, 0x8, 0x9, 0xA, 0xC, 0x7C, 0x7D]
+    for leaf in 0..tops.len() {
+        for low in 0u64..1024 {
+            if starts[leaf * 128 + (low >> 3)] >> (low & 7).to_u32() & 1 == 1 { values[(tops[leaf] << 10) + low] |= 0x04 }
+        }
+    }
+    for cp in leaf_ranges(source, "TEXT_PRESENTATION_LEAF", "pub fn starts_non_ideographic_text_presentation_seq")? { values[cp] |= 0x08 }
+    for cp in leaf_ranges(source, "EMOJI_MODIFIER_LEAF", "pub fn is_emoji_modifier_base")? { values[cp] |= 0x10 }
+    let raw = ints(body(source, "NON_TRANSPARENT_ZERO_WIDTHS")?)
+    let points: Vec<u32> = [raw[3 * i] | raw[3 * i + 1] << 8 | raw[3 * i + 2] << 16 for i in 0..raw.len() / 3]
+    expect(points.len() == 142, "the zero widths of $WIDTH")?
+    for cp in spread(points) { values[cp] |= 0x20 }
+    for cp in matched(source, "fn is_ligature_transparent(c: char)")? { values[cp] |= 0x40 }
+    """
+        ${head("width", WIDTH, "MIT OR Apache-2.0", "17.0.0")}
+        /// Flags beside the width, which is the low two bits: 3 is a character whose
+        /// width depends on what follows it.
+        priv const STARTS_EMOJI: u8 = 0x04
+        priv const STARTS_TEXT: u8 = 0x08
+        priv const MODIFIER_BASE: u8 = 0x10
+        /// Meant only for characters of no width.
+        priv const NOT_TRANSPARENT: u8 = 0x20
+        priv const LIGATURE_TRANSPARENT: u8 = 0x40
+
+        ${trie("PROPS", values, "Widths and flags")?}
+        """
+}
+
+/// The code points of the ranges that `function` finds in tables called
+/// `name_0`, `name_1` and on, one for each 256 code points it looks at.
+fn leaf_ranges(source: str, name: str, function: str) -> Vec<u64> fails { Failed } {
+    let out: Vec<u64> = []
+    let arms: u64 = 0
+    for line in between(source, function, "return false")?.lines() {
+        let .Some(at) = (try line.find(" => &${name}_")).ok() else { continue }
+        let top = ints(line[..at])
+        let leaf = line[at + 5..line.len() - 1].clone()
+        expect(top.len() == 1 && line.ends_with(","), "an arm of $function")?
+        arms += 1
+        for low in spread(ints(body(source, leaf)?)) { out.push((top[0].to_u64() << 8) + low) }
+    }
+    expect(arms > 0 && arms == source.count("static ${name}_"), "the arms of $function")?
+    out
+}
+
+/// How many rows a table has without the `cjk` feature.
+fn length(source: str, name: str) -> u64 fails { Failed } {
+    let mark = "#[cfg(not(feature = \"cjk\"))]\nconst ${name}_LEN: usize = "
+    std.num.parse_u64(between(source, mark, ";")?) ?? fail Failed { why: "$name has no length" }
+}
+
+/// Drops the sub-tables compiled only with the `cjk` feature, which is off.
+fn without_cjk(text: str) -> str {
+    let mark = "#[cfg(feature = \"cjk\")]"
+    let out = ""
+    let at: u64 = 0
+    while (try text.find_from(mark, at)).ok() is .Some(cut) {
+        out.push(text[at..cut])
+        at = (text.find_from("],", cut + mark.len()) ?? text.len() - 2) + 2
+    }
+    out.push(text[at..])
+    out
+}
+
+fn head(space: str, from: str, license: str, version: str) -> str {
+    """
+        // Written by `generate unicode` from $from; do not edit by hand.
+        // Unicode $version. $license; the notices are in
+        // blood/notices/unicode-crates.txt.
+        namespace carrel_core.$space
+
+        """
+}
+
+/// Three stages: 4096 code points, then 64, then one. A byte a leaf.
+fn trie(name: str, values: Vec<u32>, what: str) -> str fails { Failed } {
+    let (blocks, leaf) = stage(values)
+    let (root, mid) = stage(blocks)
+    expect(largest(leaf) < 256 && largest(root) < 256, "a byte for each leaf of $name")?
+    let word = if largest(mid) < 256 { "u8" } else { "u16" }
+    let a = array("${name}_ROOT", "u8", root, "$what: which run of ${name}_MID holds each 4096 code points.")
+    let b = array("${name}_MID", word, mid, "Which run of ${name}_LEAF holds each 64.")
+    let c = array("${name}_LEAF", "u8", leaf, "$what, by code point.")
+    "$a\n$b\n$c"
+}
+
+/// The different runs of 64, one after the other, and which of them each is.
+fn stage(cells: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+    let index: Vec<u32> = []
+    let runs: Vec<u32> = []
+    for n in 0..cells.len() / 64 {
+        let run = cells[n * 64..(n + 1) * 64]
+        let known = runs.len() / 64
+        let which = for i in 0..known { if runs[i * 64..(i + 1) * 64] == run { break i } } else { known }
+        if which == known { for v in run { runs.push(v) } }
+        index.push(which.to_u32())
+    }
+    (index, runs)
+}
+
+fn largest(values: Vec<u32>) -> u32 {
+    let most: u32 = 0
+    for v in values { most = std.num.max(most, v) }
+    most
+}
+
+fn array(name: str, kind: str, values: Vec<u32>, doc: str) -> str {
+    let items: Vec<str> = ["$v" for v in values]
+    "/// $doc\npriv const $name: [$kind; ${values.len()}] = [\n${filled(items, "   ", 100)}\n]\n"
+}

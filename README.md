@@ -401,7 +401,7 @@ SHA-256 and puts it in a folder; nothing is installed.
 git clone https://github.com/VaHughes/carrel
 cd carrel
 export PATH="$(scripts/install-toolchain.sh ~/.cache/carrel-blood):$PATH"
-scripts/build.sh
+blood run -- build
 target/blood/carrel README.md "search"
 ```
 
@@ -416,14 +416,14 @@ stale the moment you rebuild, and a stale binary that still answers to `carrel` 
 debugging a fix you already made:
 
 ```bash
-scripts/build.sh
+blood run -- build
 ln -sfn "$PWD/target/blood/carrel" ~/.local/bin/carrel   # once
 ```
 
-From then on `scripts/build.sh` *is* the install step, and `carrel --version` reports the
+From then on `blood run -- build` *is* the install step, and `carrel --version` reports the
 version in `blood/VERSION`. Deleting `target/` breaks the link until the next build:
 `carrel: command not found` then means exactly this, not a broken PATH. The build is the
-one that ships; `scripts/build.sh --dev` builds sooner and runs slower.
+one that ships; `blood run -- build --dev` builds sooner and runs slower.
 
 To go back to the packaged binary, remove the symlink and reinstall by whichever route
 [Install](#install) describes for your system.
@@ -465,7 +465,7 @@ resize handler updates a `Rect`, and VS Code's find feature has *no* wrap-change
 The rules that keep the second frontend possible are enforced mechanically:
 
 ```bash
-./scripts/check-discipline.sh
+blood run -- check-discipline
 ```
 
 The module map, the decisions already made, and the pinned dependencies are in
@@ -568,7 +568,7 @@ The module map, the decisions already made, and the pinned dependencies are in
 ## Contributing
 
 See [CONTRIBUTING.md](https://github.com/VaHughes/carrel/blob/main/CONTRIBUTING.md). The short version: contributions are welcome inside the
-one-coordinate-space invariant above, and `./scripts/check-discipline.sh` is the referee.
+one-coordinate-space invariant above, and `blood run -- check-discipline` is the referee.
 
 ## License
 

@@ -14,7 +14,7 @@ Last updated: 2026-12-29 (Carrel is rewritten in Blood on the branch `blood-port
     pictures, diagrams, math, the state files, and every cell of the screen through
     millions of random steps.
   - Tests: 2,189 of the code, 65 that drive the finished program from outside, and the
-    desktop reader's own. `scripts/test.sh --desktop` runs them all.
+    desktop reader's own. `blood run -- test --desktop` runs them all.
   - Memory with a 1 MB document open: 10 to 19 MB, which is 1 to 2 MB more than the
     Rust, or less. While it is read in, prose, tables and lists take 3 to 11 MB more.
     Searching across files takes about a tenth of the time for two common words.
@@ -651,7 +651,7 @@ Before the Blood version can replace the released one:
    with `pr-run-mode = "upload"` before the first tag (PORTING.md, "The switch", step 6).
 3. **Mac and ARM.** Try the programs on such machines.
 4. The local commands `carrel` and `carrel-gtk` still start the last Rust builds in
-   `target/` and `frontends/carrel-gtk/target/`; `scripts/install.sh` replaces them.
+   `target/` and `frontends/carrel-gtk/target/`; `blood run -- install` replaces them.
 
 Packaging / discoverability (quiet channels only; announcements are deferred by maintainer
 decision — do not propose them):

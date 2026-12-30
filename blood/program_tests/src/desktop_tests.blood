@@ -129,12 +129,25 @@ fn Desktop.new(dir: str, name: str) -> Desktop needs { Real } fails { Wrong, std
 
     let (bus, _) = serve(dir, env, ["dbus-daemon", "--config-file=$dir/run/bus.conf", "--nofork", "--nopidfile", "--print-address=3"], "$dir/run/bus.log")?
     errdefer bus.stop()
-    // It takes a number that is free, and says which.
-    let (server, number) = serve(dir, env, ["Xvfb", "-displayfd", "3", "-screen", "0", "1280x900x24", "-nolisten", "tcp", "-auth", "$dir/run/xauth"], "$dir/run/x.log")?
+    let (server, number) = a_display(dir, env, std.bytes.load_u16_le(cookie.view_of(), 0).to_u32())?
     errdefer server.stop()
     env.push("DISPLAY=:$number")
     let x = X.connect("/tmp/.X11-unix/X$number", cookie.view_of())?
     Desktop { dir: dir.clone(), env, bus, server, reader: Child { pid: -1, exit: .None }, x, shots: name.clone(), well: false }
+}
+/// Start a display, and give its number. Left to choose, Xvfb begins at 0, looks at no
+/// lock and takes the socket of a display that is in use away from it: the Xwayland of
+/// whoever sits here. So it is told a number, far above those that anybody counts to.
+fn a_display(dir: str, env: [str], from: u32) -> (Child, u32) needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
+    for i in 0u32..15 {
+        let n = 1000 + (from + i) % 50000
+        if there("/tmp/.X11-unix", "X$n") || there("/tmp", ".X$n-lock") { continue }
+        // Another that starts at the same moment has it, or this one: one of them ends.
+        let argv: Vec<str> = ["Xvfb", ":$n", "-displayfd", "3", "-screen", "0", "1280x900x24", "-nolisten", "tcp", "-auth", "$dir/run/xauth"]
+        let started: Option<(Child, str)> = try serve(dir, env, argv, "$dir/run/x.log")
+        if move started is .Some((server, _)) { return (server, n) }
+    }
+    fail wrong("no display starts", (try std.sys.Fs.read_text("$dir/run/x.log")).ok() ?? "")
 }
 fn read_some_of(fd: i32, mut into: std.bytes.Bytes, n: u64) needs { std.os.Libc } {
     let f = std.os.from_raw(fd)

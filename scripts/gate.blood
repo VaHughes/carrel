@@ -1,0 +1,186 @@
+/// The gate: `blood check`, `test` and `lint` over Carrel and over these tasks.
+namespace scripts.gate
+
+pub const HELP: str = """
+    checks, tests and lints Carrel, and drives the finished program
+
+      test [--desktop]    with the two packages that need GTK and WebKitGTK
+      test --program      only the tests that drive the terminal reader, which is
+                          built first
+      test --window       only the tests that drive the desktop reader, which is
+                          built first; wants Xvfb, dbus-daemon and setpriv
+
+    CARREL_PROGRAM=FILE tests that program instead of building one, and
+    CARREL_GTK_PROGRAM=FILE that desktop reader.
+
+    The gate, here and in CI. Reads CARREL_PACKAGES as build does. Lint may say one
+    thing as a warning: sleep_in_test, twice, for two tests in state/ that wait for
+    a lock on purpose.
+    """
+
+/// What `blood lint` may say of `blood/`, and how often.
+priv const KNOWN: str = "warning lint[sleep_in_test] (carrel_state."
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    let which = if args.is_empty() { "" } else { args[0].clone() }
+    if args.len() > 1 || !(which == "" || which == "--desktop" || which == "--program" || which == "--window") {
+        fail scripts.Stop { why: "unknown option ${args[args.len() - 1]}" }
+    }
+    let window = which == "--window"
+    let named = if window { "CARREL_GTK_PROGRAM" } else { "CARREL_PROGRAM" }
+    let program = std.sys.Env.var_non_empty(named)
+    if program is .Some(p) && !p.starts_with("/") { fail scripts.Stop { why: "$named is to be a whole path" } }
+    let repo = scripts.repo.here()?
+    let blood = repo.blood()?
+    defer blood.close()
+    let work = scripts.files.temporary()?
+    defer scripts.files.remove(work)
+
+    let folder = "${repo.root}/blood"
+    if which != "--desktop" && !window {
+        folder = "$work/blood"
+        without_gtk(repo, folder)?
+    }
+    let env = blood.env.clone()
+    // Blood gives a test 30 seconds. A few properties need more on a loaded or slow
+    // machine, as the builders of the distributions are.
+    if std.sys.Env.var_non_empty("BLOOD_TEST_TIMEOUT_MS") is .None { env = scripts.repo.with(env, "BLOOD_TEST_TIMEOUT_MS", "300000") }
+
+    let whole = which != "--program" && !window
+    if whole {
+        scripts.files.say("== the tasks")
+        check(repo.root, env)?
+        tests(repo.root, env, 10, [])?
+        lint(repo.root, env, 0)?
+        scripts.files.say("== blood check")
+        check(folder, env)?
+        scripts.files.say("== blood test")
+        tests(folder, env, 1000, ["--skip-tag", "program", "--skip-tag", "window", "--skip-tag", "built"])?
+    }
+
+    scripts.files.say("== the program, from outside")
+    let built = match program { .Some(p) => p.clone(), .None => "$work/carrel" }
+    if program is .None { scripts.build.build(repo, blood, scripts.build.Plan { out: .Some(built.clone()), desktop: window })? }
+    // Blood keeps the verdict of a test whose code has not changed, and it does not
+    // know of the program.
+    let driven = scripts.repo.with(scripts.repo.with(env, named, built), "BLOOD_NO_VERDICT_CACHE", "1")
+    if window { tests(folder, driven, 15, ["--tag", "window"])? } else { tests(folder, driven, 60, ["--tag", "program"])? }
+
+    if whole {
+        scripts.files.say("== blood lint")
+        lint(folder, env, 2)?
+    }
+    scripts.files.say("All passed.")
+}
+
+/// Copies `blood/` to `to`, but for what needs GTK: naming packages to `blood
+/// test` also runs what depends on them, so the two are left out of the workspace.
+priv fn without_gtk(repo: scripts.repo.Repo, to: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    let from = "${repo.root}/blood"
+    for f in scripts.files.under(from)? {
+        if !f.starts_with("gtk/") && !f.starts_with("carrel_gtk/") { scripts.files.copy("$from/$f", "$to/$f")? }
+    }
+    let members = repo.read("blood/workspace.blood")?.replace(", \"gtk\"", "").replace(", \"carrel_gtk\"", "")
+    if members.contains("gtk") { fail scripts.Stop { why: "blood/workspace.blood has changed its shape" } }
+    scripts.files.write("$to/workspace.blood", members)?
+}
+
+/// `blood` with `args` in `folder`; its complaints among its output.
+priv fn blood_in(folder: str, env: Vec<str>, args: Vec<str>) -> std.sys.Command {
+    let c = scripts.files.command("blood", args, folder)
+    c.env = .Some(env.clone())
+    c.stderr = .MergeStdout
+    c
+}
+
+priv fn check(folder: str, env: Vec<str>) needs { std.sys.Process } fails { scripts.Stop } {
+    scripts.files.run(blood_in(folder, env, ["check", "--frozen"]))?
+}
+
+/// `blood test`, which has to find at least so many. A run that found nothing to
+/// run is not a pass.
+priv fn tests(folder: str, env: Vec<str>, least: u64, args: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { scripts.Stop } {
+    let all: Vec<str> = ["test", "--frozen"]
+    all.append_cloned(args)
+    let o = scripts.files.ask(blood_in(folder, env, all))?
+    let lines = scripts.text.lines(o.stdout)
+    for line in lines {
+        if !line.is_empty() && !line.starts_with("  pass") && !is_of_a_test(line) { scripts.files.say(line) }
+    }
+    if !scripts.files.succeeded(o) {
+        for name in failed(lines) { scripts.files.say(name) }
+        fail scripts.Stop { why: "blood test failed" }
+    }
+    let ran = picked(lines)
+    if ran < least { fail scripts.Stop { why: "only $ran tests were found" } }
+}
+
+/// `NAME (depth 3, Pure) native`, which goes before the verdict on it.
+priv fn is_of_a_test(line: str) -> bool {
+    let at = std.text.rfind(line, " (depth ") ?? return false
+    let words = line[at + 8..].clone().split(", ")
+    if words.len() != 2 || !scripts.text.is_digits(words[0]) { return false }
+    let tier = std.text.strip_suffix(words[1], ") native") ?? return false
+    if tier.is_empty() { return false }
+    for i in 0..tier.len() {
+        if !scripts.text.is_word(tier.byte(i)) || scripts.text.is_digit(tier.byte(i)) { return false }
+    }
+    true
+}
+
+/// The names of the tests that failed.
+priv fn failed(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..lines.len() {
+        if lines[i].starts_with("  fail") && lines[i - 1].ends_with(" native") { out.push(lines[i - 1].clone()) }
+    }
+    out
+}
+
+/// How many tests the last summary says were picked.
+priv fn picked(lines: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for line in lines {
+        let at = line.find("picked=") ?? continue
+        let end = at + 7
+        while end < line.len() && scripts.text.is_digit(line.byte(end)) { end += 1 }
+        n = std.num.parse_u64(line[at + 7..end]) ?? n
+    }
+    n
+}
+
+/// `blood lint`, which may only advise, and warn of what is `KNOWN` so often.
+priv fn lint(folder: str, env: Vec<str>, may_sleep: u64) needs { std.sys.Process, std.sys.Stdio } fails { scripts.Stop } {
+    let o = scripts.files.ask(blood_in(folder, env, ["lint", "--frozen"]))?
+    if !o.stdout.trim().is_empty() { scripts.files.say(o.stdout.trim_end()) }
+    let code: u8 = match o.status { .Code(c) => c, _ => 2 }
+    if code > 1 { fail scripts.Stop { why: "blood lint did not run" } }
+    let found = findings(o.stdout)
+    if found.new.len() > 0 { fail scripts.Stop { why: "blood lint has something new to say: ${std.text.join(found.new, "\n")}" } }
+    if found.known > may_sleep { fail scripts.Stop { why: "${found.known} tests of carrel_state sleep, where two may" } }
+    if code != 0 && found.known == 0 { fail scripts.Stop { why: "blood lint failed without a finding this task knows" } }
+}
+
+priv struct Findings { known: u64, new: Vec<str> }
+
+priv fn findings(said: str) -> Findings {
+    let out = Findings { known: 0, new: [] }
+    for line in scripts.text.lines(said) {
+        let kind = finding(line) ?? continue
+        if kind.starts_with(KNOWN) {
+            out.known += 1
+        } else if !kind.starts_with("advice") {
+            out.new.push(line.clone())
+        }
+    }
+    out
+}
+
+/// What `FILE:LINE:COLUMN: KIND ...` says after the place.
+priv fn finding(line: str) -> Option<str> {
+    let end = (try line.find(": ")).ok()?
+    let parts = line[0..end].clone().split(":")
+    if parts.len() < 3 || line[0..end].contains(" ") { return .None }
+    if !scripts.text.is_digits(parts[parts.len() - 1]) || !scripts.text.is_digits(parts[parts.len() - 2]) { return .None }
+    .Some(line[end + 2..].clone())
+}

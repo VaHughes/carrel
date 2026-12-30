@@ -4,7 +4,7 @@
 #   homebrew  commit dist's carrel.rb to VaHughes/homebrew-tap.
 #   nix       compute carrel-package.nix's hashes on a hosted runner, and build
 #             the package with them.
-#   stamp     commit the post-tag checksums (scripts/stamp-release.sh) to main.
+#   stamp     commit the post-tag checksums (`blood run -- stamp-release`) to main.
 #   copr      submit the Fedora COPR build from the tag and wait for it.
 #
 # Each job is idempotent: one that finds its work already done (the formula is
@@ -154,6 +154,9 @@ jobs:
         with:
           ref: main
 
+      - name: Blood (pinned)
+        run: scripts/install-toolchain.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
       - name: Stamp the checksums
         id: stamp
         env:
@@ -172,8 +175,8 @@ jobs:
           packages=$(sha256sum "$RUNNER_TEMP/sums/carrel-blood-packages.tar.xz" | cut -d' ' -f1)
           x86=$(cut -d' ' -f1 "$RUNNER_TEMP/sums/carrel-x86_64-unknown-linux-musl.tar.xz.sha256")
           arm=$(cut -d' ' -f1 "$RUNNER_TEMP/sums/carrel-aarch64-unknown-linux-musl.tar.xz.sha256")
-          ./scripts/stamp-release.sh "$V" "$tar_sum" "$packages" "$x86" "$arm" ${NIX_SRC:+"$NIX_SRC"}
-          ./scripts/check-packaging.sh
+          blood run -- stamp-release "$V" "$tar_sum" "$packages" "$x86" "$arm" ${NIX_SRC:+"$NIX_SRC"}
+          blood run -- check-packaging
 
       - name: Commit to main
         run: |

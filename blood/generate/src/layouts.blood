@@ -1,0 +1,269 @@
+/// Holds what blood/gtk declares of C to C's own headers.
+///
+/// The declarations say what to ask. For each one a line of C is written, Clang
+/// compiles them all with debug information, and that names every type and
+/// offset as the headers have it. So a declaration that is wrong is found, and
+/// one that is new is looked at without anyone adding it here.
+namespace generate
+
+/// The C type of each `@repr` structure, and its fields in our order.
+priv const STRUCTS: str = """
+Obj = void *
+Word = void *
+Rgba = GdkRGBA: red green blue alpha
+Point = graphene_point_t: x y
+Size = graphene_size_t: width height
+Rect = graphene_rect_t: origin.x origin.y size.width size.height
+Rounded = GskRoundedRect: bounds corner[GSK_CORNER_TOP_LEFT] corner[GSK_CORNER_TOP_RIGHT] corner[GSK_CORNER_BOTTOM_RIGHT] corner[GSK_CORNER_BOTTOM_LEFT]
+Value = GValue: g_type data[0] data[1]
+TypeQuery = GTypeQuery: type type_name class_size instance_size
+RawError = GError: domain code message
+"""
+
+/// The C value of each number in abi.blood, and of the one place in a class
+/// that is written to.
+priv const NUMBERS: str = """
+TYPE_BOOLEAN = G_TYPE_BOOLEAN
+TYPE_INT = G_TYPE_INT
+TYPE_STRING = G_TYPE_STRING
+TYPE_OBJECT = G_TYPE_OBJECT
+LIST_TAB_ITEM = GTK_LIST_TAB_ITEM
+REDUCED_MOTION_REDUCE = GTK_REDUCED_MOTION_REDUCE
+WIDGET_CLASS_SNAPSHOT = offsetof(GtkWidgetClass, snapshot)
+"""
+
+/// Our handlers that C takes as mere addresses, and the class member that says
+/// what they are called with. A signal's handler gets our data after that. Blood
+/// holds the others to the functions they are handed to, and those are asked
+/// about; of the signals not here no header says anything.
+priv const HANDLERS: str = """
+snapshot = GtkWidgetClass snapshot
+close = GtkWindowClass close_request data
+fired = GtkButtonClass clicked data
+changed = GFileMonitorClass changed data
+policy = WebKitWebViewClass decide_policy data
+loaded = WebKitWebViewClass load_changed data
+menu = WebKitWebViewClass context_menu data
+hover = WebKitWebViewClass mouse_target_changed data
+"""
+
+/// One thing to ask: whether two C numbers are the same, or whether a C
+/// expression has the type that Blood says.
+struct Ask { what: str, ours: str, theirs: str, number: bool = false }
+
+struct Asking {
+    asks: Vec<Ask> = []
+    /// Our structures, written in C.
+    mirror: str = ""
+    /// What is wrong before C is asked.
+    wrong: Vec<str> = []
+}
+
+fn layouts(root: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed } {
+    let asking = Asking {}
+    for file in ["abi", "own", "raw"] { asking.gather(file, read("${root}gtk/src/$file.blood")?) }
+    asking.all_found()
+    let ir = compile(asking.source())?
+    let header = Header.of(ir)
+    let wrong = asking.wrong.clone()
+    for i in 0..asking.asks.len() {
+        if header.differs(asking.asks[i], i) is .Some(why) { wrong.push(why) }
+    }
+    for w in wrong { std.sys.Stdio.eprintln(w) }
+    if !wrong.is_empty() { return 1 }
+    say("C agrees with ${asking.asks.len()} declarations")
+    0
+}
+
+/// `name = rest` in one of the tables above.
+fn entry(table: str, name: str) -> Option<str> {
+    for line in table.lines() {
+        if line.starts_with("$name = ") { return .Some(line[name.len() + 3..].clone()) }
+    }
+    .None
+}
+
+/// Takes in the declarations of one file. Each stands on a line of its own.
+fn Asking.gather(mut a: Asking, file: str, text: str) {
+    let in_service = false
+    let laid_out = false
+    for whole in text.lines() {
+        let line = whole.trim()
+        if line.contains("extern service ") {
+            in_service = true
+        } else if line == "}" {
+            in_service = false
+        } else if line.starts_with("@repr(") {
+            laid_out = true
+        } else if laid_out {
+            laid_out = false
+            a.structure(file, line)
+        } else if in_service && !line.is_empty() && !line.starts_with("//") {
+            a.function(file, line)
+        } else if line.starts_with("const ") || line.starts_with("pub const ") {
+            a.constant(file, line)
+        }
+    }
+}
+
+fn Asking.structure(mut a: Asking, file: str, line: str) {
+    let .Some(name) = inside(line, "struct ", " {") else { a.wrong.push("$file.blood: cannot read '$line'"); return }
+    let .Some(fields) = inside(line, "{ ", " }") else { a.wrong.push("$file.blood: $name is not on one line"); return }
+    let .Some(theirs) = entry(STRUCTS, name) else { a.wrong.push("$file.blood: no C type is known for $name"); return }
+    let parts = theirs.split(": ")
+    let there: Vec<str> = if parts.len() > 1 { parts[1].split(" ") } else { [] }
+    let here = listed(fields)
+    if there.len() != 0 && here.len() != there.len() { a.wrong.push("$file.blood: $name has ${here.len()} fields, for ${there.len()} of ${parts[0]}") }
+    a.mirror.push("typedef struct {")
+    for i in 0..here.len() {
+        let field = here[i].split(" = ")[0].split(": ")
+        let label = field[0].replace("pub ", "").replace("priv ", "")
+        let word = field[field.len() - 1].clone()
+        a.mirror.push(" ${in_c(word)} f$i;")
+        if i >= there.len() { continue }
+        let what = "$file.blood: $name.$label"
+        a.asks.push(Ask { what: what.clone(), ours: "offsetof(blood_$name, f$i)", theirs: "offsetof(${parts[0]}, ${there[i]})", number: true })
+        let member = "((${parts[0]} *)0)->${there[i]}"
+        if there[i].starts_with("data[") {
+            // A union has the type of none of its members.
+            a.asks.push(Ask { what: "$what, its size,", ours: "sizeof(((blood_$name *)0)->f$i)", theirs: "sizeof($member)", number: true })
+        } else {
+            a.asks.push(Ask { what, ours: "=$word", theirs: member })
+        }
+    }
+    a.mirror.push(" } blood_$name;\n")
+    a.asks.push(Ask { what: "$file.blood: the size of $name", ours: "sizeof(blood_$name)", theirs: "sizeof(${parts[0]})", number: true })
+}
+
+fn Asking.constant(mut a: Asking, file: str, line: str) {
+    let .Some(name) = inside(line, "const ", ":") else { return }
+    let .Some(theirs) = entry(NUMBERS, name) else {
+        // The rest of raw.blood is the GIR's word.
+        if file != "raw" { a.wrong.push("$file.blood: no C value is known for $name") }
+        return
+    }
+    let ours = line[(line.find(" = ") ?? line.len() - 3) + 3..].clone()
+    a.asks.push(Ask { what: "$file.blood: $name", ours, theirs, number: true })
+}
+
+fn Asking.function(mut a: Asking, file: str, line: str) {
+    let handler = line.starts_with("@c_symbol(")
+    let at = line.find("fn ") ?? line.len()
+    let open = line.find_from("(", at) ?? line.len()
+    let close = closing(line, open)
+    if close >= line.len() { a.wrong.push("$file.blood: cannot read '$line'"); return }
+    let name = line[at + 3..open].clone()
+    let rest = line[close + 1..].clone()
+    let what = "$file.blood: $name"
+    if handler {
+        let .Some(member) = entry(HANDLERS, name) else { return }
+        let parts = member.split(" ")
+        let from = rest.find("fn(") ?? 0
+        let ours = rest[from..rest.len() - 1].clone()
+        a.asks.push(Ask { what, ours: if parts.len() > 2 { without_data(ours) } else { ours }, theirs: "*((${parts[0]} *)0)->${parts[1]}" })
+        return
+    }
+    let symbol = inside(rest, "= \"", "\"") ?? ""
+    let result = inside(rest, "-> ", " =") ?? "()"
+    let params: Vec<str> = [unnamed(p) for p in listed(line[open + 1..close])]
+    a.asks.push(Ask { what, ours: "fn(${std.text.join(params, ", ")}) -> $result", theirs: symbol })
+}
+
+/// Whatever the tables name has to be there: a check of nothing is no check.
+fn Asking.all_found(mut a: Asking) {
+    for table in [STRUCTS, NUMBERS, HANDLERS] {
+        for line in table.lines() {
+            let name = line.split(" = ")[0].clone()
+            let seen = for k in a.asks { if k.what.ends_with(": $name") || k.what.ends_with(" of $name") { break true } } else { false }
+            if !seen && !name.is_empty() { a.wrong.push("$name is declared nowhere in blood/gtk") }
+        }
+    }
+}
+
+fn Asking.source(a: Asking) -> str {
+    let c = "#include <string.h>\n#include <fontconfig/fontconfig.h>\n#include <gtk/gtk.h>\n#include <webkit/webkit.h>\n${a.mirror}"
+    for i in 0..a.asks.len() {
+        let k = a.asks[i]
+        c.push(if k.number { "const long a$i = (long)(${k.ours}), b$i = (long)(${k.theirs});\n" } else { "__typeof__(${k.theirs}) *t$i;\n" })
+    }
+    c
+}
+
+/// What Clang makes of the C: LLVM's text, debug information and all.
+fn compile(source: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed } {
+    let flags = run_for("pkg-config", ["--cflags", "gtk4", "webkitgtk-6.0", "fontconfig"])?
+    let file = std.fs_ops.TempFile.create("carrel-layouts") catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
+    defer std.fs_ops.TempFile.remove(move file)
+    std.fs_ops.TempFile.write_all(file, source) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
+    let args = ["-x", "c", "-g", "-O0", "-w", "-S", "-emit-llvm", "-fno-color-diagnostics", "-o", "-"].to_vec()
+    for f in flags.trim().split(" ") { if !f.is_empty() { args.push(f.clone()) } }
+    args.push(file.path())
+    run_for(std.sys.Env.var("BLOOD_CC") ?? "clang", args)?
+}
+
+fn run_for(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Failed } {
+    let command = std.sys.command(program)
+    for a in args { std.sys.arg(mut command, a) }
+    let out = std.sys.run_bytes(command, 1 << 28) catch { std.sys.IoError { kind, .. } => fail Failed { why: "$program: ${kind.message()}" } }
+    if !(out.status is .Code(0)) || out.truncated { fail Failed { why: "$program failed\n${std.text.from_utf8_lossy(out.stderr)}" } }
+    std.text.from_utf8_lossy(out.stdout)
+}
+
+/// What stands between two marks, if both are there.
+fn inside(s: str, from: str, to: str) -> Option<str> { (try between(s, from, to)).ok() }
+
+/// Where the bracket at `open` is closed. The `>` of an arrow closes nothing.
+fn closing(s: str, open: u64) -> u64 {
+    let depth: i64 = 0
+    for i in open..s.len() {
+        let b = s.byte(i)
+        if b == '(' || b == '<' || b == '[' { depth += 1 }
+        if b == ')' || b == ']' || (b == '>' && s.byte(i - 1) != '-') { depth -= 1 }
+        if depth == 0 { return i }
+    }
+    s.len()
+}
+
+/// The parts of `s` between the commas that are in no bracket.
+fn listed(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '(' || b == '<' || b == '[' { i = closing(s, i) }
+        if b == ',' {
+            out.push(s[from..i].trim())
+            from = i + 1
+        }
+        i += 1
+    }
+    if from < s.len() { out.push(s[from..].trim()) }
+    out
+}
+
+/// `@ptr mut to: [u8]` as `mut [u8]`, and `...words: T` as `...`.
+fn unnamed(param: str) -> str {
+    if param.starts_with("...") { return "..." }
+    let at = param.find(": ") ?? return param.clone()
+    let word = param[at + 2..].clone()
+    if param[..at].contains("mut ") && !word.starts_with("[") { "mut $word" } else { word }
+}
+
+/// `fn(Obj, u64) -> ()` as `fn(Obj) -> ()`.
+fn without_data(f: str) -> str {
+    let end = closing(f, 2)
+    let params = listed(f[3..end])
+    let last = params.len() - 1
+    if params[last] != "u64" { return f.clone() }
+    params.truncate(last)
+    "fn(${std.text.join(params, ", ")})${f[end + 1..]}"
+}
+
+/// A field's type in C.
+fn in_c(word: str) -> str {
+    match word {
+        "f32" => "float", "f64" => "double", "i32" => "int", "u32" => "unsigned", "i64" => "long", "u64" => "unsigned long",
+        _ => "blood_$word",
+    }
+}

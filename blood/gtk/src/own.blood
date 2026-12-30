@@ -1,5 +1,5 @@
 /// The C functions no GIR describes, and the addresses of our own handlers.
-/// tools/layout_check.c has a C compiler confirm the declarations here.
+/// `generate layouts` has Clang confirm the declarations here.
 namespace gtk
 
 /// What a function here may need: only calls, no capability.

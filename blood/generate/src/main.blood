@@ -1,0 +1,107 @@
+/// Writes the committed files that are made from other files, and holds them to
+/// what they are made from. No program of Carrel depends on this package.
+namespace generate
+
+priv const USAGE: str = """
+usage: generate VERB [--check]
+
+  pages                carrel's help text, tutorial and version
+  palettes             the palettes of the terminal reader
+  data                 the script, styles, icons and fonts of the desktop reader
+  hyphens              the hyphenation patterns
+  bindings [--gir DIR] the C functions of GTK and WebKitGTK, from the GIR files
+  unicode [REGISTRY]   line breaks, clusters and widths, from three Rust crates
+  words [REGISTRY]     word bounds, from unicode-segmentation
+  layouts              ask Clang whether C is as blood/gtk declares it
+
+Run it in the repository. With --check nothing is written, and the status is 1
+if a file is not what it should be; `layouts` never writes. REGISTRY is where
+cargo unpacks sources, by default the one in ~/.cargo.
+"""
+
+/// A file as it should be. The path starts at `blood/`.
+pub struct Made { pub path: str, pub text: str }
+
+/// Why a file cannot be made.
+pub struct Failed { pub why: str }
+
+struct Asked { verb: str, check: bool = false, gir: str = "/usr/share/gir-1.0", from: str = "" }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let args = std.os.args()
+    let .Some(asked) = read_args(args) else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    match try run(asked) {
+        .Ok(status) => status,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("generate ${asked.verb}: ${e.why}")
+            1
+        }
+    }
+}
+
+fn read_args(args: Vec<str>) -> Option<Asked> {
+    if args.is_empty() { return .None }
+    let asked = Asked { verb: args[0].clone() }
+    let at: u64 = 1
+    while at < args.len() {
+        if args[at] == "--check" {
+            asked.check = true
+        } else if args[at] == "--gir" && asked.verb == "bindings" && at + 1 < args.len() {
+            at += 1
+            asked.gir = args[at].clone()
+        } else if (asked.verb == "unicode" || asked.verb == "words") && asked.from.is_empty() && !args[at].starts_with("-") {
+            asked.from = args[at].clone()
+        } else {
+            return .None
+        }
+        at += 1
+    }
+    for verb in ["pages", "palettes", "data", "hyphens", "bindings", "unicode", "words", "layouts"] {
+        if verb == asked.verb { return .Some(asked) }
+    }
+    .None
+}
+
+fn run(asked: Asked) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Failed } {
+    let root = find_root()?
+    if asked.verb == "layouts" { return layouts(root)? }
+    let made = make(asked, root)?
+    let stale = false
+    for m in made {
+        let path = "$root${m.path}"
+        if !asked.check {
+            std.sys.write_text(path, m.text) catch { std.sys.IoError { kind, .. } => fail Failed { why: "$path: ${kind.message()}" } }
+            say("wrote $path")
+        } else if (read(path) ?? "") != m.text {
+            std.sys.Stdio.eprintln("$path is out of date: blood run generate.main -- ${asked.verb}")
+            stale = true
+        }
+    }
+    if stale { 1 } else { 0 }
+}
+
+fn make(asked: Asked, root: str) -> Vec<Made> needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    if asked.verb == "pages" { return pages(root)? }
+    if asked.verb == "palettes" { return palettes(root)? }
+    if asked.verb == "data" { return data(root)? }
+    if asked.verb == "hyphens" { return hyphens(root)? }
+    if asked.verb == "bindings" { return bindings(root, asked.gir)? }
+    if asked.verb == "unicode" { return unicode(asked.from)? }
+    words(asked.from)?
+}
+
+/// `blood/` from here, as `../blood/`: this folder or one above holds it.
+fn find_root() -> str needs { std.sys.Fs } fails { Failed } {
+    let up = ""
+    for _ in 0..32 {
+        let root = "${up}blood/"
+        if std.sys.Fs.exists("${root}VERSION") ?? false { return root }
+        up.push("../")
+    }
+    fail Failed { why: "no blood/VERSION here or above" }
+}
+
+pub fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }

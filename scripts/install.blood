@@ -1,0 +1,97 @@
+/// Installing what `build` built. Every source recipe does it by this, so there
+/// is one list of what Carrel is made of.
+namespace scripts.install
+
+pub const HELP: str = """
+    installs what build built, with everything that goes with it
+
+      install [--desktop] [--from DIR]
+
+    Without --desktop it installs `carrel`; with it, `carrel-gtk`, which can be a
+    package of its own. It never makes Carrel anyone's default reader.
+
+      DESTDIR=   put before every path                PREFIX=/usr/local
+      BINDIR, DATADIR, MANDIR, LICENSEDIR, BASHDIR, ZSHDIR, FISHDIR
+      --from     the folder the program is in (target/blood)
+    """
+
+/// Where things go. `.None` is the usual place under `prefix`.
+pub struct Places {
+    destdir: str = "",
+    prefix: str = "/usr/local",
+    bin: Option<str> = .None,
+    data: Option<str> = .None,
+    man: Option<str> = .None,
+    licenses: Option<str> = .None,
+    bash: Option<str> = .None,
+    zsh: Option<str> = .None,
+    fish: Option<str> = .None,
+}
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    let repo = scripts.repo.here()?
+    let desktop = false
+    let from = "${repo.root}/target/blood"
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--desktop" => { desktop = true },
+            "--from" => {
+                i += 1
+                from = repo.whole(args.get(i) ?? fail scripts.Stop { why: "--from wants a folder" })
+            },
+            _ => fail scripts.Stop { why: "unknown option ${args[i]}" },
+        }
+        i += 1
+    }
+    let places = Places {
+        destdir: std.sys.Env.var("DESTDIR") ?? "",
+        prefix: std.sys.Env.var_non_empty("PREFIX") ?? "/usr/local",
+        bin: std.sys.Env.var_non_empty("BINDIR"),
+        data: std.sys.Env.var_non_empty("DATADIR"),
+        man: std.sys.Env.var_non_empty("MANDIR"),
+        licenses: std.sys.Env.var_non_empty("LICENSEDIR"),
+        bash: std.sys.Env.var_non_empty("BASHDIR"),
+        zsh: std.sys.Env.var_non_empty("ZSHDIR"),
+        fish: std.sys.Env.var_non_empty("FISHDIR"),
+    }
+    install(repo, places, desktop, from)?
+}
+
+priv struct Item { mode: u32, from: str, to: str }
+
+/// All that goes with one of the programs, `from` being the folder it is in.
+priv fn items(repo: scripts.repo.Repo, p: Places, desktop: bool, from: str) -> Vec<Item> {
+    let data = or(p.data, "${p.prefix}/share")
+    let name = if desktop { "carrel-gtk" } else { "carrel" }
+    let contrib = "${repo.root}/contrib"
+    let out = [
+        Item { mode: 0o755, from: "$from/$name", to: "${or(p.bin, "${p.prefix}/bin")}/$name" },
+        Item { mode: 0o644, from: "$contrib/$name.1", to: "${or(p.man, "$data/man")}/man1/$name.1" },
+    ].to_vec()
+    if desktop {
+        out.push(Item { mode: 0o644, from: "$contrib/org.carrel.Reader.desktop", to: "$data/applications/org.carrel.Reader.desktop" })
+        // Its own copy under its own name, so that the two packages share no file.
+        out.push(Item { mode: 0o644, from: "$contrib/carrel.png", to: "$data/icons/hicolor/256x256/apps/org.carrel.Reader.png" })
+    } else {
+        out.push(Item { mode: 0o644, from: "$contrib/carrel.desktop", to: "$data/applications/carrel.desktop" })
+        out.push(Item { mode: 0o644, from: "$contrib/completions/carrel.bash", to: "${or(p.bash, "$data/bash-completion/completions")}/carrel" })
+        out.push(Item { mode: 0o644, from: "$contrib/completions/carrel.zsh", to: "${or(p.zsh, "$data/zsh/site-functions")}/_carrel" })
+        out.push(Item { mode: 0o644, from: "$contrib/completions/carrel.fish", to: "${or(p.fish, "$data/fish/vendor_completions.d")}/carrel.fish" })
+        out.push(Item { mode: 0o644, from: "$contrib/carrel.png", to: "$data/icons/hicolor/256x256/apps/carrel.png" })
+    }
+    for f in ["LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES"] {
+        out.push(Item { mode: 0o644, from: "${repo.root}/$f", to: "${or(p.licenses, "$data/licenses/$name")}/$f" })
+    }
+    out
+}
+
+priv fn or(place: Option<str>, usual: str) -> str {
+    match place { .Some(p) => p.clone(), .None => usual.clone() }
+}
+
+pub fn install(repo: scripts.repo.Repo, places: Places, desktop: bool, from: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    for item in items(repo, places, desktop, from) {
+        scripts.files.put("${places.destdir}${item.to}", scripts.files.read_bytes(item.from)?, item.mode)?
+    }
+}

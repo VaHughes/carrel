@@ -88,9 +88,9 @@ clangStdenv.mkDerivation (finalAttrs: {
     webkitgtk_6_0
   ];
 
-  postPatch = "patchShebangs scripts";
   env = {
     BLOOD_TOOLCHAIN = "local";
+    BLOOD_CPU = "generic";
     # Blood prefers a `clang-23` on PATH to a `clang`; here that is the one
     # without nix's wrapper, which finds no C library.
     BLOOD_CC = "${clangStdenv.cc}/bin/clang";
@@ -101,23 +101,23 @@ clangStdenv.mkDerivation (finalAttrs: {
 
   buildPhase = ''
     runHook preBuild
-    scripts/build.sh
-    ${lib.optionalString withDesktop "scripts/build.sh --desktop"}
+    blood run -- build
+    ${lib.optionalString withDesktop "blood run -- build --desktop"}
     runHook postBuild
   '';
 
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    scripts/test.sh ${lib.optionalString withDesktop "--desktop"}
+    blood run -- test ${lib.optionalString withDesktop "--desktop"}
     runHook postCheck
   '';
 
   installPhase = ''
     runHook preInstall
     export PREFIX=$out
-    scripts/install.sh
-    ${lib.optionalString withDesktop "scripts/install.sh --desktop"}
+    blood run -- install
+    ${lib.optionalString withDesktop "blood run -- install --desktop"}
     runHook postInstall
   '';
 

@@ -22,6 +22,8 @@ test "the display and the bus and every folder are the test's own" {
             }
             check(seen.contains("DBUS_SESSION_BUS_ADDRESS=unix:path=${d.dir}/run/bus\n"), "it is another bus", seen)?
             check(!seen.contains("WAYLAND_DISPLAY") && !seen.contains("DISPLAY=${mine[0]}\n") && !seen.contains("${mine[1]}\n") && !seen.contains(mine[2]), "something of whoever runs this", seen)?
+            let number = std.num.parse_u64(seen.split("\nDISPLAY=:")[1].split("\n")[0])?
+            check(number >= 1000, "a display that somebody could have", seen)?
             check(d.x.windows()?.is_empty(), "the display is somebody's", "")?
         }?
     }

@@ -1,0 +1,43 @@
+/// The committed files that `generate` makes from other files here, and nothing
+/// else: the rest wants GTK's development files or cargo's sources.
+///
+/// `generate` is one of the packages in `blood/` and a member of the workspace in
+/// the root too, so it is a part of this program. To run it in `blood/` would take
+/// the packages that Carrel is built with, which are not always there.
+namespace scripts.generated
+
+/// The verbs of `generate` for them, `pages` and `data` having the version.
+pub const VERBS: [str; 4] = ["pages", "data", "palettes", "hyphens"]
+
+/// What `verb` makes for the repository in `root`, by paths from `blood/`.
+priv fn made(root: str, verb: str) -> Vec<generate.Made> needs { std.sys.Fs } fails { scripts.Stop } {
+    let blood = "$root/blood/"
+    let done = match verb {
+        "pages" => try generate.pages(blood),
+        "data" => try generate.data(blood),
+        "palettes" => try generate.palettes(blood),
+        "hyphens" => try generate.hyphens(blood),
+        _ => fail scripts.Stop { why: "generate has no $verb for this" },
+    }
+    match move done {
+        .Ok(files) => files,
+        .Err(e) => fail scripts.Stop { why: "generate $verb: ${e.why}" },
+    }
+}
+
+/// Writes the files that have Carrel's version in them.
+pub fn stamp(root: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    for verb in ["pages", "data"] {
+        for m in made(root, verb)? { scripts.files.write("$root/blood/${m.path}", m.text)? }
+    }
+}
+
+/// The files of `verb` that are not as they would be written.
+pub fn stale(root: str, verb: str) -> Vec<str> needs { std.sys.Fs } fails { scripts.Stop } {
+    let out: Vec<str> = []
+    for m in made(root, verb)? {
+        let path = "blood/${m.path}"
+        if !scripts.files.exists("$root/$path") || scripts.files.read("$root/$path")? != m.text { out.push(path) }
+    }
+    out
+}

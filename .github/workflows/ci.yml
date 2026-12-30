@@ -36,10 +36,10 @@ jobs:
 
       # The whole workspace again, now with the packages that need GTK.
       - name: Check, test and lint, with the desktop reader
-        run: scripts/test.sh --desktop
+        run: blood run -- test --desktop
 
       - name: Build the desktop reader
-        run: scripts/build.sh --desktop
+        run: blood run -- build --desktop
 
       # WebKit's sandbox (bwrap) needs unprivileged user namespaces, which the
       # hosted Ubuntu image restricts through AppArmor.
@@ -48,8 +48,4 @@ jobs:
 
       # Each test gives it a display, a session bus and a home of its own.
       - name: Its window
-        working-directory: blood
-        env:
-          CARREL_GTK_PROGRAM: ${{ github.workspace }}/target/blood/carrel-gtk
-          BLOOD_NO_VERDICT_CACHE: 1
-        run: blood test --frozen --tag window
+        run: CARREL_GTK_PROGRAM=$GITHUB_WORKSPACE/target/blood/carrel-gtk blood run -- test --window

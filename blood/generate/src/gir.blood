@@ -1,0 +1,111 @@
+/// The elements of a GIR file: names and attributes, without the text.
+namespace generate
+
+struct Element {
+    tag: str
+    attributes: Vec<(str, str)>
+    children: Vec<u64> = []
+}
+
+/// All the elements of some files, each file's in the order they stand in.
+struct Tree { all: Vec<Element> = [] }
+
+fn Tree.attribute(t: Tree, at: u64, name: str) -> Option<str> {
+    for a in t.all[at].attributes { if a.0 == name { return .Some(a.1.clone()) } }
+    .None
+}
+
+/// An attribute, or nothing where there is none.
+fn Tree.said(t: Tree, at: u64, name: str) -> str { t.attribute(at, name) ?? "" }
+
+/// The first child that is one of `tags`.
+fn Tree.child(t: Tree, at: u64, tags: Vec<str>) -> Option<u64> {
+    for c in t.all[at].children { if tags.contains(t.all[c].tag) { return .Some(c) } }
+    .None
+}
+
+/// Adds a file and gives its first element. It reads what
+/// g-ir-scanner writes, and no document type or CDATA.
+fn Tree.grow(mut t: Tree, xml: str) -> u64 fails { Failed } {
+    let first = t.all.len()
+    let open: Vec<u64> = []
+    let at: u64 = 0
+    while (xml.find_from("<", at) ?? xml.len()) < xml.len() {
+        at = xml.find_from("<", at) ?? xml.len()
+        if xml.matches_at(at, "<?") {
+            at = (xml.find_from("?>", at) ?? fail torn(at)) + 2
+        } else if xml.matches_at(at, "<!--") {
+            at = (xml.find_from("-->", at) ?? fail torn(at)) + 3
+        } else if xml.matches_at(at, "<!") {
+            fail torn(at)
+        } else if xml.matches_at(at, "</") {
+            let end = xml.find_from(">", at) ?? fail torn(at)
+            let last = open.pop() catch { NotFound { .. } => fail torn(at) }
+            if xml[at + 2..end].trim() != t.all[last].tag { fail torn(at) }
+            at = end + 1
+        } else {
+            let id = t.all.len()
+            if !open.is_empty() {
+                let parent = open[open.len() - 1]
+                t.all[parent].children.push(id)
+            }
+            let name_end = xml.skip_bytes(at + 1, { b => in_name(b) })
+            let e = Element { tag: xml[at + 1..name_end].clone(), attributes: [] }
+            at = xml.skip_bytes(name_end, { b => std.text.is_ascii_space(b) })
+            while at < xml.len() && in_name(xml.byte(at)) {
+                let stop = xml.skip_bytes(at, { b => in_name(b) })
+                if !xml.matches_at(stop, "=\"") { fail torn(at) }
+                let end = xml.find_from("\"", stop + 2) ?? fail torn(at)
+                let key = xml[at..stop].clone()
+                let raw = xml[stop + 2..end].clone()
+                e.attributes.push((key, plain(raw)?))
+                at = xml.skip_bytes(end + 1, { b => std.text.is_ascii_space(b) })
+            }
+            t.all.push(move e)
+            if xml.matches_at(at, "/>") {
+                at += 2
+            } else if xml.matches_at(at, ">") {
+                open.push(id)
+                at += 1
+            } else {
+                fail torn(at)
+            }
+        }
+    }
+    if !open.is_empty() || first == t.all.len() { fail torn(at) }
+    first
+}
+
+fn torn(at: u64) -> Failed { Failed { why: "XML this cannot read, at byte $at" } }
+
+fn in_name(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == ':' || b == '-' || b == '_' || b == '.' }
+
+/// The value of an attribute, its entities resolved.
+fn plain(raw: str) -> str fails { Failed } {
+    if !raw.contains("&") { return raw.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < raw.len() {
+        let amp = raw.find_from("&", at) ?? raw.len()
+        out.push(raw[at..amp])
+        if amp == raw.len() { break }
+        let end = raw.find_from(";", amp) ?? fail Failed { why: "'$raw' has a bare &" }
+        let name = raw[amp + 1..end].clone()
+        if name == "lt" { out.push("<") }
+        else if name == "gt" { out.push(">") }
+        else if name == "amp" { out.push("&") }
+        else if name == "quot" { out.push("\"") }
+        else if name == "apos" { out.push("'") }
+        else if name.starts_with("#x") { out.push_scalar(code(name[2..], 16)?) }
+        else if name.starts_with("#") { out.push_scalar(code(name[1..], 10)?) }
+        else { fail Failed { why: "no entity &$name;" } }
+        at = end + 1
+    }
+    out
+}
+
+fn code(digits: str, radix: u8) -> u32 fails { Failed } {
+    let n = std.num.parse_u64_radix(digits, radix) ?? fail Failed { why: "no character $digits" }
+    if n > 0x10FFFF { fail Failed { why: "no character $digits" } }
+    n.to_u32()
+}
