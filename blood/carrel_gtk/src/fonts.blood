@@ -1,5 +1,5 @@
 /// The fonts of the desktop reader, in base64, and the license each is under.
-/// Written by tools/gen_data.py: do not edit.
+/// Written by `generate data`: do not edit.
 namespace carrel_gtk
 
 pub const FONTS: [(str, str); 4] = [

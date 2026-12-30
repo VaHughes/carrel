@@ -15,7 +15,7 @@ pinned version by itself. There are toolchains for Linux on x86-64 and ARM and f
 Apple silicon; none for an Intel Mac, which is built for from Apple silicon.
 
 **Bumping it** is one commit: `toolchain` in `blood/workspace.blood`, then `blood pkg update`
-for `blood/package.lock`, `toolchain` in the root's `package.blood`, the sums of the three
+for `blood/package.lock`, the root's `workspace.blood`, the sums of the three
 archives in `blood/toolchain.sha256`, and the version and sums in `PKGBUILD-carrel` (and its `.SRCINFO`), `carrel.spec` and
 `carrel-package.nix`. `check-packaging` names any that was missed. Copy Blood's own license
 texts into `blood/notices/blood/` again and run `blood run -- notices`. Blood is pre-alpha: expect
@@ -45,8 +45,8 @@ vhs contrib/demo.tape                  # re-render assets/demo.gif (needs vhs + 
 `blood run` in the root of the repository is the program in `scripts/`; alone it lists its
 tasks, and `blood run -- TASK --help` says more. It is a package of its own, outside the
 workspace in `blood/`, because Blood opens no workspace before its packages are there, and a
-build without a network has to unpack them first. So it may depend on nothing but Blood, and
-from `blood/` the same command runs something else. The first run after a change compiles it, in
+build without a network has to unpack them first. So it may depend on nothing but Blood and
+`blood/generate`, which wants no package, and it is run from the root, not from `blood/`. The first run after a change compiles it, in
 a second or two. The one shell script is `scripts/install-toolchain.sh`, which fetches Blood.
 
 `.github/workflows/gate.yml` runs `test` and the two checks. `ci.yml` calls it on
@@ -66,10 +66,22 @@ advice alone; `test` lets exactly two warnings pass, both `sleep_in_test`.
 
 Do not run the tests as root: one makes a folder it may not read, and root may.
 
-**Generated files** are committed, and each generator has `--check`:
-`blood/carrel/tools/gen_pages.py` (usage text, tutorial, version), `gen_palettes.py`,
-`blood/carrel_gtk/tools/gen_data.py` (page style and script, icons, fonts), and
-`blood run -- notices` (`THIRD-PARTY-NOTICES`).
+**Generated files** are committed. `blood/generate` writes them, run from `blood/`:
+
+```bash
+blood run generate.main -- pages       # usage text, tutorial, version
+blood run generate.main -- palettes    # from carrel/palettes.toml
+blood run generate.main -- data        # the desktop reader's style, script, icons, fonts
+blood run generate.main -- hyphens     # from hyphen/patterns
+blood run generate.main -- bindings    # GTK's C functions, from gtk/symbols.txt and the GIR files
+blood run generate.main -- unicode     # from three Rust crates in cargo's registry
+blood run generate.main -- words       # from one of them
+blood run generate.main -- layouts     # writes nothing: has Clang hold blood/gtk to C's headers
+```
+
+With `--check` nothing is written, and the status is 1 if a file is stale. `bindings` and
+`layouts` want the development files of WebKitGTK 6 and of GTK 4.22 or later. `check-packaging`
+checks the first four. `blood run -- notices`, in the root, writes `THIRD-PARTY-NOTICES`.
 
 When scripting the gates, run each as its own `;`-terminated command with an echoed marker and
 gate on exit codes: `set -e` does not abort on the left side of `&&`, and `grep -c` exits 1 on a

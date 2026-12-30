@@ -1,4 +1,4 @@
-// Written by blood/scripts/gen_unicode_tables.py from unicode-linebreak-0.1.5; do not edit by hand.
+// Written by `generate unicode` from unicode-linebreak-0.1.5; do not edit by hand.
 // Unicode 15.0.0. Apache-2.0; the notices are in
 // blood/notices/unicode-crates.txt.
 namespace carrel_core.linebreak

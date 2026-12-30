@@ -1,6 +1,6 @@
 /// The structures that cross to C by address, as GLib, GDK, GSK and Graphene
-/// lay them out on 64-bit machines. tools/layout_check.c has a C compiler
-/// confirm each size and offset.
+/// lay them out on 64-bit machines. `generate layouts` has Clang confirm each
+/// size, offset and number.
 namespace gtk
 
 /// Some object, record or context of the C libraries. It can be made in this
@@ -29,10 +29,15 @@ pub struct Rounded { pub bounds: Rect, pub a: Size, pub b: Size, pub c: Size, pu
 @repr(C) @derive(Copy)
 pub struct Value { priv kind: u64 = 0, priv a: u64 = 0, priv b: u64 = 0 }
 
-/// `G_TYPE_BOOLEAN`, `G_TYPE_INT` and `G_TYPE_STRING`, which GObject fixes.
+/// `G_TYPE_BOOLEAN` and its like, which GObject fixes.
 const TYPE_BOOLEAN: u64 = 20
 const TYPE_INT: u64 = 24
 const TYPE_STRING: u64 = 64
+const TYPE_OBJECT: u64 = 80
+
+/// Members of enumerations newer than the oldest GTK this runs on.
+const LIST_TAB_ITEM: i32 = 1
+const REDUCED_MOTION_REDUCE: i32 = 1
 
 /// `GTypeQuery`.
 @repr(C) @derive(Copy)

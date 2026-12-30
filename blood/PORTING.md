@@ -13,7 +13,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
    No row, column or width is stored in `core`, and `core` has `caps: []`.
 3. Prefer a Blood package only where its behavior matches the Rust dependency.
    Otherwise port the dependency, with its license notice.
-4. Generated tables come from a committed script, never typed by hand.
+4. Generated tables come from a committed program, never typed by hand.
 5. A module is done when its tests pass, `blood check` is clean and
    `blood lint` adds no warning. Compare with the Rust output where there is any.
 6. Never weaken or skip a test to get a pass. Record the gap here.
@@ -24,7 +24,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - Closures passed down cannot be stored.
 - Rust's saturating arithmetic must be written out: `+` and `-` trap.
 - Integer conversions wrap silently, so clamp first.
-- No file embedding: put data in `r##".."##` constants written by a script.
+- No file embedding: put data in `r##".."##` constants, as `generate` does.
 - `const X = f()` runs at compile time and stops at 64 MiB. There are no lazy
   statics: build a table once in the program and lend it.
 - `priv fn T.f` is visible in its own file only; tests need a free function.
@@ -530,7 +530,7 @@ names and lends it down, and nothing below it keeps a view of another's.
 - `carrel.stream.spawn` reads a pipe on a thread for the reader. A thread cannot
   be detached here, so it polls every 50 ms to see whether the reader has left.
 - `src/pages.blood` (the usage text, the tutorial, the version) comes from
-  `tools/gen_pages.py`, and `--check` says whether it is current;
+  `generate pages`, and `--check` says whether it is current;
   `src/quoted_table.blood` comes from `tools/gen_quoted.rs`.
 - `tools/app-oracle/run.sh WORK` compares layouts, keys, printed text and the two
   programs with the Rust, and plays scripts of keys and clicks to both `App`s.
@@ -925,9 +925,14 @@ away; and a full disk.
 binding, `blood-gtk`, has no WebKit, wants Blood 0.0.26 and 150 KB of C, and
 drops events past 1,024.
 
-- `gtk/tools/symbols.txt` names each C function used; `gen_bindings.py` writes
+- `gtk/symbols.txt` names each C function used; `generate bindings` writes
   `raw.blood` from the installed GIR files. There is no C of our own.
-  `layout_check.c` has a C compiler confirm what is declared by hand.
+  `generate layouts` holds every declaration to C's headers, those by hand too.
+  It writes C from them and reads the types back from Clang's debug information.
+  Blood itself holds a `@c_symbol` handler to its `@c_fn`, and to the C function it
+  is handed to; one connected to a signal goes as a bare address, and `layouts`
+  knows only those that a class structure shows. An `Obj` is any pointer: that
+  a `cairo_t` goes where C wants a `PangoLayout` is seen by nobody.
 - `Obj`, a C address, can be made in `gtk` only. A program holds `Id`s, which
   carry the turn of their slot: one used after its object went is a trap, never
   a read of freed memory.
@@ -958,7 +963,7 @@ drops events past 1,024.
   reading position, the places and the settings are the same files, and each
   reader goes back to the pixel the other left.
 - The fonts, their licenses and the icons are inside the binary, as base64 in
-  `fonts.blood` and `data.blood`, which `tools/gen_data.py` writes from the
+  `fonts.blood` and `data.blood`, which `generate data` writes from the
   Rust's files. They are unpacked to `desktop-1` in the cache folder, as the Rust
   does; the licenses are unpacked only here.
 - Fixed here and left in the Rust, besides the four under "Shared state":
@@ -1023,7 +1028,7 @@ counts the pixels that differ: run it after a change to anything seen.
 | `core/hidden.rs` | `core/src/hidden.blood` | done, all tests |
 | `core/layout/pack.rs` | `core/src/layout_pack.blood` | done, all tests |
 | `pulldown-cmark` 0.13.6 | `cmark/` | done, for the options Carrel uses; not the HTML writer, heading attributes, old footnotes or the broken-link callback (nor their tests) |
-| `unicode-linebreak` 0.1.5, `unicode-segmentation` 1.13.3 (clusters), `unicode-width` 0.2.2 | `core/src/{linebreak,grapheme,width}.blood` | done; tables from `scripts/gen_unicode_tables.py` |
+| `unicode-linebreak` 0.1.5, `unicode-segmentation` 1.13.3 (clusters), `unicode-width` 0.2.2 | `core/src/{linebreak,grapheme,width}.blood` | done; tables from `generate unicode` |
 | `core/layout/units.rs` | `core/src/layout_units.blood` | done, all tests; dividing a word is the caller's closures |
 | `core/layout/mod.rs` | `core/src/layout_{width,wrap,blocks}.blood` | done, all tests |
 | `document.rs`: `meta_split` | `core/src/meta.blood` | done, its test too |
@@ -1041,7 +1046,7 @@ counts the pixels that differ: run it after a change to anything seen.
 | `carrel-state`: grep, tags | `state/src/{grep,tags,tag_page,crew,job}.blood` | done, all tests; that dropping a search cancels it is tested as `leave` |
 | `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
-| `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done, all tests; palettes from `carrel/tools/gen_palettes.py` |
+| `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done, all tests; palettes from `generate palettes` |
 | `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done; `start.blood` finds and reads the file |
 | `carrel/layout.rs` | `carrel/src/layout{,_tables,_ui}.blood` | done, all tests |
 | `carrel/view.rs`, `action.rs` | `carrel/src/{view,action}.blood` | done, all tests |
@@ -1090,13 +1095,14 @@ the tasks. The Python and shell it was written after is in this branch's history
 - **It is a package of its own, not one of this workspace.** Blood opens no
   workspace while a package of its lock file is not in the cache, not even to
   run a member that uses none, and unpacking `CARREL_PACKAGES` into the cache is
-  one of the tasks. So `package.blood` in the root has no `deps`, and may never
-  have one.
+  one of the tasks. So the root is a workspace too, with two members: itself and
+  `blood/generate`, which is in both and uses no package. Neither may ever use one.
 - `blood run` keeps the folder it is started in and passes the exit code on. A
   started `blood` finds its own workspace by the folder it is given.
 - It compiles itself for the machine, so a recipe sets `BLOOD_CPU=generic` before
   it, and every machine that runs a task needs Clang.
-- `scripts.generated` is the one place that calls the generators.
+- `scripts.generated` calls `generate` as functions. As a command, in `blood/`, it
+  would want the packages.
 - `std.regex` is a package, so the checks read by hand: `scripts.code` finds names
   in Blood source, and `scripts.text` parts of lines.
 
@@ -1113,7 +1119,7 @@ the tasks. The Python and shell it was written after is in this branch's history
 
 Deleted with the Rust: `crates/`, `frontends/`, `Cargo.toml`, `Cargo.lock`, and the
 old `scripts/`. The oracles went last. What `blood/` needs
-was copied: `carrel/text/`, `carrel/tools/palettes.toml`, `carrel_gtk/assets/`,
+was copied: `carrel/text/`, `carrel/palettes.toml`, `carrel_gtk/assets/`,
 `hyphen/patterns/`, `notices/`.
 **`check-copies.sh` compares the copies with the Rust. Run it whenever the Rust
 changes**, and copy again what it names.

@@ -1,7 +1,7 @@
 Package {
     name: "scripts"
-    toolchain: "0.0.25"
     src: "scripts"
     entry: "scripts.main"
+    deps: [Dep { name: "generate", source: .Path { path: "blood/generate" }, caps: [.Fs, .Env, .Stdio, .Process] }]
     caps: [.Fs, .Env, .Stdio, .Process]
 }

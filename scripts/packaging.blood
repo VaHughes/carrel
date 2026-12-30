@@ -59,6 +59,7 @@ pub fn check(repo: scripts.repo.Repo, given: Option<str>, packed: Vec<scripts.de
     let present = if archived { scripts.shipped.archive(repo, given ?? "", mut report)? } else { to_be_archived(repo, r, mut report) }
     repacked(r, present, mut report)
     if given is .Some(deb) && !archived { scripts.shipped.deb(repo, deb, r.packed, mut report)? }
+    generated(repo, mut report)?
     one_version(repo, r, mut report)?
     flags(repo, mut report)?
     report.part("the man page and the README, against what the program does")
@@ -140,11 +141,19 @@ priv fn repacked(r: Recipes, present: Vec<str>, mut report: scripts.report.Repor
     }
 }
 
-priv fn one_version(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) needs { scripts.repo.Needs } fails { scripts.Stop } {
+priv fn generated(repo: scripts.repo.Repo, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    report.part("what `generate` writes from the files here")
+    for verb in scripts.generated.VERBS {
+        match try scripts.generated.stale(repo.root, verb) {
+            .Ok(files) => if files.is_empty() { report.ok(verb) } else { report.note("${std.text.join(files, " ")} is stale: run generate $verb in blood/") },
+            .Err(e) => report.note(e.why),
+        }
+    }
+}
+
+priv fn one_version(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
     let version = repo.version.clone()
     report.part("blood/VERSION, $version")
-    if scripts.generated.pages_are_current(repo.root)? { report.ok("carrel's own") } else { report.note("blood/carrel/src/pages.blood is stale: run `stamp-version`") }
-    if scripts.generated.data_is_current(repo.root)? { report.ok("carrel-gtk's own") } else { report.note("blood/carrel_gtk/src/data.blood is stale: run `stamp-version`") }
     report.same("dist.toml", scripts.text.value(r.dist, "version = \"", "\""), version)
     for page in ["carrel.1", "carrel-gtk.1"] { report.same(page, scripts.text.man_version(repo.read("contrib/$page")?), version) }
     report.same("PKGBUILD-carrel", scripts.text.value(r.src, "pkgver=", ""), version)
@@ -194,7 +203,7 @@ priv fn flags_in(usage: str) -> Vec<str> {
 priv fn one_toolchain(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
     let pin = repo.toolchain.clone()
     report.part("Blood $pin, which blood/workspace.blood pins")
-    report.same("package.blood", scripts.repo.pinned(repo.read("package.blood")?), pin)
+    report.same("workspace.blood", scripts.repo.pinned(repo.read("workspace.blood")?), pin)
     report.same("PKGBUILD-carrel", scripts.text.value(r.src, "_blood=", ""), pin)
     report.same("carrel.spec", scripts.text.value(r.spec, "%global blood ", ""), pin)
     report.same("carrel-package.nix", scripts.text.value(r.nix, "  bloodVersion = \"", "\";"), pin)

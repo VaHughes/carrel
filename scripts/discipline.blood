@@ -47,7 +47,7 @@ pub fn check(root: str, mut report: scripts.report.Report) needs { std.sys.Fs } 
     core(root, packages, mut report)?
     state(root, packages, mut report)?
     terminal_state(sources(root, "carrel", mut report)?, mut report)
-    program_tests(packages, mut report)?
+    tools(packages, mut report)?
 }
 
 // --- the packages ---
@@ -405,13 +405,18 @@ priv fn way_to_terminal(modules: Vec<Module>, from: u64) -> Option<Vec<u64>> {
     .None
 }
 
-priv fn program_tests(packages: Vec<Package>, mut report: scripts.report.Report) fails { scripts.Stop } {
-    report.part("program_tests")
-    // It starts processes and calls C, for its tests alone.
-    let users: Vec<str> = []
-    for p in packages {
-        if p.deps.contains("program_tests") { users.push(p.folder.clone()) }
+/// The packages that work on Carrel and are no part of it: one starts processes and
+/// calls C for its tests alone, and two write files.
+priv const TOOLS: [str; 3] = ["program_tests", "generate", "scripts"]
+
+priv fn tools(packages: Vec<Package>, mut report: scripts.report.Report) fails { scripts.Stop } {
+    report.part("what is no part of a program")
+    for tool in TOOLS {
+        let users: Vec<str> = []
+        for p in packages {
+            if p.deps.contains(tool) { users.push("blood/${p.folder}/package.blood") }
+        }
+        report.rule(users, "something is built with $tool", "nothing is built with $tool")
     }
-    report.rule(users, "something is built with program_tests", "nothing is built with it")
-    report.rule(asked(in_folder(packages, "program_tests")?), "program_tests has caps outside of its tests", "no caps but its tests'")
+    report.rule(asked(in_folder(packages, "program_tests")?), "program_tests has caps outside of its tests", "program_tests has no caps but its tests'")
 }

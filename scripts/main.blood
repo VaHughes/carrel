@@ -3,7 +3,8 @@
 ///
 /// This is a package of its own, outside the workspace in `blood/`, because Blood
 /// opens no workspace whose packages are not there, and fetching or unpacking
-/// those is one of the things done here. So it is built with nothing but Blood.
+/// those is one of the things done here. So it is built with nothing but Blood, and
+/// `generate`, which wants no package either.
 namespace scripts
 
 /// Why a task stopped, and what it exits with.

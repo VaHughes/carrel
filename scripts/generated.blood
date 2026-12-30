@@ -1,33 +1,43 @@
-/// The generated files of the two programs that carry Carrel's version.
+/// The committed files that `generate` makes from other files here, and nothing
+/// else: the rest wants GTK's development files or cargo's sources.
 ///
-/// THE ONE PLACE that calls the generators. They are in Python until the package
-/// `generate` has them; then both calls here become `blood run generate.main --
-/// pages` and `data` in `blood/`, with `--check` as now.
+/// `generate` is one of the packages in `blood/` and a member of the workspace in
+/// the root too, so it is a part of this program. To run it in `blood/` would take
+/// the packages that Carrel is built with, which are not always there.
 namespace scripts.generated
 
-/// What makes `blood/carrel/src/pages.blood`, and `blood/carrel_gtk/src/data.blood`.
-priv const PAGES: str = "blood/carrel/tools/gen_pages.py"
-priv const DATA: str = "blood/carrel_gtk/tools/gen_data.py"
+/// The verbs of `generate` for them, `pages` and `data` having the version.
+pub const VERBS: [str; 4] = ["pages", "data", "palettes", "hyphens"]
 
-priv fn generator(root: str, script: str) -> std.sys.Command {
-    let c = scripts.files.command("python3", ["-I", script.clone()], root)
-    c.stdout = .Null
-    c
+/// What `verb` makes for the repository in `root`, by paths from `blood/`.
+priv fn made(root: str, verb: str) -> Vec<generate.Made> needs { std.sys.Fs } fails { scripts.Stop } {
+    let blood = "$root/blood/"
+    let done = match verb {
+        "pages" => try generate.pages(blood),
+        "data" => try generate.data(blood),
+        "palettes" => try generate.palettes(blood),
+        "hyphens" => try generate.hyphens(blood),
+        _ => fail scripts.Stop { why: "generate has no $verb for this" },
+    }
+    match move done {
+        .Ok(files) => files,
+        .Err(e) => fail scripts.Stop { why: "generate $verb: ${e.why}" },
+    }
 }
 
-/// Writes both files in the repository `root`.
-pub fn write(root: str) needs { std.sys.Process } fails { scripts.Stop } {
-    for script in [PAGES, DATA] { scripts.files.run(generator(root, script))? }
+/// Writes the files that have Carrel's version in them.
+pub fn stamp(root: str) needs { std.sys.Fs } fails { scripts.Stop } {
+    for verb in ["pages", "data"] {
+        for m in made(root, verb)? { scripts.files.write("$root/blood/${m.path}", m.text)? }
+    }
 }
 
-/// Is `carrel`'s file as it would be written?
-pub fn pages_are_current(root: str) -> bool needs { std.sys.Process } fails { scripts.Stop } { is_current(root, PAGES)? }
-
-/// Is `carrel-gtk`'s?
-pub fn data_is_current(root: str) -> bool needs { std.sys.Process } fails { scripts.Stop } { is_current(root, DATA)? }
-
-priv fn is_current(root: str, script: str) -> bool needs { std.sys.Process } fails { scripts.Stop } {
-    let c = generator(root, script)
-    c.args.push("--check")
-    scripts.files.succeeded(scripts.files.ask(c)?)
+/// The files of `verb` that are not as they would be written.
+pub fn stale(root: str, verb: str) -> Vec<str> needs { std.sys.Fs } fails { scripts.Stop } {
+    let out: Vec<str> = []
+    for m in made(root, verb)? {
+        let path = "blood/${m.path}"
+        if !scripts.files.exists("$root/$path") || scripts.files.read("$root/$path")? != m.text { out.push(path) }
+    }
+    out
 }

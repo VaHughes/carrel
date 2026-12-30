@@ -1,0 +1,46 @@
+/// Reading what a file is made from, and writing Blood.
+namespace generate
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Failed { why: "$path: ${kind.message()}" },
+        std.Malformed { .. } => fail Failed { why: "$path is not UTF-8" },
+    }
+}
+
+/// The names in a folder that start and end so, in order.
+fn names(folder: str, start: str, end: str) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let all = std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => fail Failed { why: "$folder: ${kind.message()}" } }
+    let out: Vec<str> = [e.name.clone() for e in all if e.name.starts_with(start) && e.name.ends_with(end)]
+    out.sort()
+    if out.is_empty() { fail Failed { why: "nothing in $folder is called $start*$end" } }
+    out
+}
+
+/// `items`, each with a comma, in lines of at most `limit`.
+fn filled(items: Vec<str>, indent: str, limit: u64) -> str {
+    let out = indent.clone()
+    let wide = indent.len()
+    for item in items {
+        if wide + item.len() + 2 > limit {
+            out.push("\n$indent")
+            wide = indent.len()
+        }
+        out.push(" $item,")
+        wide += item.len() + 2
+    }
+    out
+}
+
+/// `text` as a string literal on one line.
+fn quoted(text: str) -> str {
+    let s = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "\\$$").replace("\n", "\\n").replace("\t", "\\t")
+    "\"$s\""
+}
+
+/// `s` between the first `from` and the next `to` after it.
+fn between(s: str, from: str, to: str) -> str fails { Failed } {
+    let a = s.find(from) ?? fail Failed { why: "no '$from'" }
+    let b = s.find_from(to, a + from.len()) ?? fail Failed { why: "no '$to' after '$from'" }
+    s[a + from.len()..b].clone()
+}

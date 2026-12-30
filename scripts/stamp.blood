@@ -39,7 +39,7 @@ pub fn version(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop
     let root = scripts.repo.here()?.root
     let day = date(new)
     scripts.files.write("$root/blood/VERSION", "$new\n")?
-    scripts.generated.write(root)?
+    scripts.generated.stamp(root)?
     edit("$root/dist.toml", { l => put(l, "version = \"", "\"", new) })?
     for page in ["carrel.1", "carrel-gtk.1"] { edit("$root/contrib/$page", { l => titled(l, day, new) })? }
     edit("$root/$RECIPES/PKGBUILD-carrel", { l => put(l, "pkgver=", "", new) })?
