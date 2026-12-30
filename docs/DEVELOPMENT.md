@@ -68,9 +68,9 @@ When scripting the gates, run each as its own `;`-terminated command with an ech
 gate on exit codes: `set -e` does not abort on the left side of `&&`, and `grep -c` exits 1 on a
 zero count. After any multi-part scripted edit, grep the written file for each piece.
 
-**Comparing with the Rust version.** The oracles in `blood/*/tools/` build the Rust and hold the
-Blood to it. The Rust is in the tag `rust-final`; `blood/PORTING.md`, "The oracles,
-afterwards", says how to give them a tree with both.
+**Comparing with the Rust version.** The oracles, which build the Rust and hold the
+Blood to it, are in the tag `rust-final` with the Rust; `blood/PORTING.md`, "The oracles,
+afterwards", says how to run them on what is here now.
 
 ## Running your own build
 

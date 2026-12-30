@@ -1,4 +1,4 @@
-/// Written by blood/state/tools/state-oracle/golden.py from the Rust's answers.
+/// Made by blood/state/tools/state-oracle/golden.py in the tag rust-final.
 /// Do not edit.
 ///
 /// An image is vouched for when its address has an odd length.

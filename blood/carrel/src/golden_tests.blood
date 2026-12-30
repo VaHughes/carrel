@@ -1,4 +1,4 @@
-// Written by blood/carrel/tools/oracle/golden.py from the Rust's answers. Do not edit.
+// Made by blood/carrel/tools/oracle/golden.py in the tag rust-final.
 // A formula in hex, its display art and its inline art as `carrel.oracle_art`
 // spells them.
 namespace carrel.math_art

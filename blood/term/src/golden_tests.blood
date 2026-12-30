@@ -1,4 +1,4 @@
-// Written by blood/carrel/tools/oracle/golden.py from the Rust's answers. Do not edit.
+// Made by blood/carrel/tools/oracle/golden.py in the tag rust-final.
 // Scripts for `oracle_frames` and `oracle_events`, and what the Rust wrote and
 // read. oracle_tests.blood has the runners, which define both spellings.
 namespace term

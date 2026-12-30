@@ -1,7 +1,0 @@
-Package {
-    name: "dump"
-    caps: [.Fs, .Env, .Stdio, .Clock]
-    deps: [
-        Dep { name: "carrel_core" }
-    ]
-}

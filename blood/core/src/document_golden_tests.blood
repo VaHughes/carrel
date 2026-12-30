@@ -1,4 +1,4 @@
-/// Written by blood/core/tools/document-oracle/golden.py from the Rust's answers.
+/// Made by blood/core/tools/document-oracle/golden.py in the tag rust-final.
 /// Do not edit.
 ///
 /// Each case is a source, the hash of all `describe_tests.blood` says of it

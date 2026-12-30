@@ -1,4 +1,4 @@
-/// Written by tools/gen_quoted.rs, from Rust 1.97.
+/// Made by blood/carrel/tools/gen_quoted.rs in the tag rust-final. Unicode 17.0.
 namespace carrel.command
 
 /// The first of each run of characters that are written as an escape.

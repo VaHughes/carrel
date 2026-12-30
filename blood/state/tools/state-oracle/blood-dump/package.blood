@@ -1,6 +1,0 @@
-Package {
-    name: "dump"
-    caps: [.Fs, .Env, .Stdio, .Clock, .Scheduler]
-    deps: [Dep { name: "carrel_core" }, Dep { name: "carrel_state", caps: [.Env, .Clock, .Scheduler], allow_ffi: true }]
-    ffi: Ffi { symbols: [] }
-}

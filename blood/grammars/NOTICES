@@ -17,7 +17,7 @@ Every program that links it contains both.
 
 The grammars are the contexts, scopes and regular expressions of Sublime
 Text's default packages. syntect bundles them in its
-assets/default_newlines.packdump; tools/convert.py re-encodes that file, and
+assets/default_newlines.packdump; tools/convert.py (tag rust-final) re-encodes that file, and
 changes no expression and no scope. An include that names a context which does
 not exist is dropped, as syntect skips it.
 

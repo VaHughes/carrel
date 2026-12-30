@@ -1,9 +1,0 @@
-Package {
-    name: "idump"
-    entry: "idump.main"
-    caps: [.Fs, .Clock, .Env, .Stdio]
-    deps: [
-        Dep { name: "images", source: .Path { path: "../images" }, caps: [.Clock, .Env], allow_ffi: true }
-    ]
-    ffi: Ffi {}
-}

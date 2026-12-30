@@ -1,6 +1,0 @@
-Package {
-    name: "dump"
-    entry: "dump.main"
-    caps: [.Fs, .Env, .Stdio]
-    deps: [Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }]
-}

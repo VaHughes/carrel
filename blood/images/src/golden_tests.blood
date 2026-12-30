@@ -1,4 +1,4 @@
-// Written by blood/images/tools/oracle/golden.py from the Rust's answers. Do not edit.
+// Made by blood/images/tools/oracle/golden.py in the tag rust-final.
 // Files and scripts for the runners of oracle_tests.blood, and what the Rust made
 // of them.
 namespace images

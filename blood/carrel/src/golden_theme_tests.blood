@@ -1,4 +1,4 @@
-// Written by blood/carrel/tools/oracle/golden.py from the Rust's answers. Do not edit.
+// Made by blood/carrel/tools/oracle/golden.py in the tag rust-final.
 namespace carrel.theme
 
 /// For each palette, a hash of `carrel.oracle_styles` with color and without.

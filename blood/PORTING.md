@@ -1107,9 +1107,9 @@ file in `blood/release`.
 | `patches/` | | README, CONTRIBUTING, AGENTS, the documents, `carrel.1`, `.gitignore` |
 
 Deleted with the Rust: `crates/`, `frontends/`, `Cargo.toml`, `Cargo.lock`, and the
-old `scripts/`. Nothing in `blood/` reads those now but the oracles. What it needs
+old `scripts/`. The oracles went last. What `blood/` needs
 was copied: `carrel/text/`, `carrel/tools/palettes.toml`, `carrel_gtk/assets/`,
-`hyphen/patterns/`, `latex/tools/argument_lists.rs`, `notices/`.
+`hyphen/patterns/`, `notices/`.
 **`check-copies.sh` compares the copies with the Rust. Run it whenever the Rust
 changes**, and copy again what it names.
 
@@ -1141,18 +1141,22 @@ in that tag.
 
 ### The oracles, afterwards
 
-They build the Rust from `crates/`, beside `blood/`. Give them a folder with both:
+They build the Rust, so they are where it is: in the tag `rust-final`, with every
+generator that reads the source of a Rust crate. A tool that this file or a comment
+names and that is not here is there, at the same path. To run one on today's Blood:
 
 ```bash
 git worktree add /scratch/both rust-final
-rm -rf /scratch/both/blood && cp -R blood /scratch/both/
+git archive HEAD blood | tar -x -C /scratch/both
 sh /scratch/both/blood/core/tools/layout-oracle/run.sh /scratch/work
 ```
 
-Run `cargo fetch` in that folder first: they build without a network. Tried so on
-2026-12-29: the layout oracle, 2,200,440 rows and none different, and the document oracle,
-stopped after nine minutes with nothing different. The others were not run that way.
-`beside.py` wants the Rust desktop reader built the same way.
+Run `cargo fetch` in that folder first: they build without a network. A source file
+deleted since the tag has to be deleted there too.
+
+The golden tests and the tables they wrote are here and are kept by hand now. When a
+change is meant to alter what a golden test holds, look at the new answer, then put it
+in the test.
 
 ### What has been tried
 

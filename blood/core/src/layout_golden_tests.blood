@@ -1,4 +1,4 @@
-/// Written by blood/core/tools/layout-oracle/golden.py from the Rust's answers.
+/// Made by blood/core/tools/layout-oracle/golden.py in the tag rust-final.
 /// Do not edit.
 ///
 /// A line is `config widths|rows`; see `wrapped` for the configs. A row is

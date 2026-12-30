@@ -1,4 +1,4 @@
-/// Written by tools/gen_srgb.py. Do not edit.
+/// Made by blood/images/tools/gen_srgb.py in the tag rust-final.
 namespace images
 
 /// The light of each 8-bit sRGB value, as the bits of an `f32`.
