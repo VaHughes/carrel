@@ -77,15 +77,16 @@ def as_a_job(terminal):
 
 
 class Terminal:
-    def __init__(self, program, args, root, cols, rows, stdin=None, job=False):
+    def __init__(self, program, args, root, cols, rows, stdin=None, job=False, more={}, pixels=(0, 0)):
         self.cols, self.rows, self.raw, self.held, self.exit = cols, rows, b"", b"", None
         self.master, self.slave = pty.openpty()
-        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, *pixels))
         self.before = termios.tcgetattr(self.slave)
         self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.ByteStream(self.screen)
         env = {"PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8", "HOME": "/s/home"}
         for k in ("CONFIG", "STATE", "CACHE"): env[f"XDG_{k}_HOME"] = f"/s/{k.lower()}"
+        env |= more
         ids = os.getuid(), os.getgid()
         self.pid = os.fork()
         if self.pid == 0:

@@ -4,8 +4,10 @@ app-oracle/build.sh WORK. Needs what sessions.py needs.
 1. Every way out gives the terminal back.
 2. The time from Ctrl-C to the end of the program, while it is busy.
 3. Processor time, wake-ups and memory, idle and scrolling.
+4. What is sent for pictures, by the protocol of the terminal.
 """
 import os
+import re
 import shutil
 import signal
 import statistics
@@ -19,7 +21,7 @@ from pathlib import Path
 from terminal import Terminal, programs
 
 WORK = Path(sys.argv[1]).resolve()
-PARTS = sys.argv[2] if len(sys.argv) > 2 else "123"
+PARTS = sys.argv[2] if len(sys.argv) > 2 else "1234"
 PROGRAMS = programs(WORK)
 TOP = WORK / f"leaving-{os.getpid()}"
 failed = 0
@@ -31,7 +33,7 @@ def picture(w, h):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(line[: w * 3 + 1] * h, 1)) + chunk(b"IEND", b"")
 
 
-def folder(kind):
+def folder(kind, size=(5000, 4000)):
     """The two copies of what is read, made once."""
     text = {"a.md": "# A page\n\n" + "Some words to read, and more of them.\n\n" * 300, "b.md": "# Another\n"}
     if kind == "long": text["a.md"] = "# Long\n\n" + "".join(f"## Part {i}\n\n" + "Some words to read, `code` and *more* of them. " * 12 + "\n\n" for i in range(1700))
@@ -47,7 +49,7 @@ def folder(kind):
             (root / "docs" / n).parent.mkdir(exist_ok=True)
             (root / "docs" / n).write_text(t)
         if kind == "pictures":
-            data = picture(5000, 4000)
+            data = picture(*size)
             for i in range(6): (root / f"docs/p{i}.png").write_bytes(data)
 
 
@@ -201,5 +203,29 @@ try:
     if "3" in PARTS: cost()
 finally:
     shutil.rmtree(TOP, ignore_errors=True)
+if "4" in PARTS:
+    folder("pictures", (320, 200))
+    # Both go by the variables of tmux and iTerm2; all others get half blocks.
+    for kind, own, more in [
+        ("WezTerm in tmux", True, {"TERM": "tmux-256color", "TERM_PROGRAM": "tmux", "WEZTERM_EXECUTABLE": "x"}), ("iTerm2", True, {"TERM_PROGRAM": "iTerm.app"}),
+        ("WezTerm", True, {"TERM_PROGRAM": "WezTerm"}), ("kitty", False, {"TERM": "xterm-kitty", "KITTY_WINDOW_ID": "1"}), ("foot", False, {"TERM": "foot"}),
+    ]:
+        two = [start(name, ["/s/docs/a.md"], more=more, pixels=(1000, 600)) for name in PROGRAMS]
+        same = True
+        for keys in (b"", b"d", b"d", b"g"):
+            for t in two: t.send(keys)
+            # A picture is no cell, so there is nothing to see it settle by.
+            for t in two: let(t, 0.6)
+            same &= own or [t.cells() for t in two].count(two[0].cells()) == 2
+        # Kitty's, tmux's and iTerm2's own, without the number a picture is given.
+        sent = [re.findall(rb"\x1b_G.*?\x1b\\|\x1bPtmux;.*?[^\x1b]\x1b\\|\x1b\]1337;.*?\x07", t.raw, re.S) for t in two]
+        sent = [[re.sub(rb"\bi=\d+", b"i=N", x) for x in raw] for raw in sent]
+        for t in two:
+            t.send(b"\x03")
+            gone(t)
+            t.end()
+        size = [f"{len(x)} pieces of {sum(map(len, x)):,} bytes" for x in sent]
+        check(f"pictures, {kind}: {size[1]}", same and sent[0] == sent[1] and bool(sent[1]) == own, f"rust {size[0]}, screens the same: {same}")
+
 print("failed:", failed)
 sys.exit(failed != 0)

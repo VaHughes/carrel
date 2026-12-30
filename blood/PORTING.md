@@ -626,7 +626,8 @@ after each, for what a click means depends on what the one before it did.
   by `News.Failed`.
 - `tools/loop-oracle/sessions.py WORK SEED COUNT` plays random sessions to both
   programs and compares screens, links, what was copied, the files they wrote and
-  how they ended. `leaving.py WORK` checks every way out, times quitting under
+  how they ended. `leaving.py WORK` checks every way out, what is sent for
+  pictures by terminal, times quitting under
   load, and measures what both cost. Both shut the programs in a root of their
   own: a random `/` in the folder picker walks the whole disk.
 - On a page, idle and scrolling cost the same processor time as the Rust, with
