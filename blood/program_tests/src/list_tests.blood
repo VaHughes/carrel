@@ -1,0 +1,170 @@
+/// The list of files, in the finished program.
+namespace program_tests
+
+@tag("program")
+test "the list takes the screen and gives it back" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "a.md", "# A\n")?
+            let p = start(d, on([]))?
+            defer p.end()
+            p.shows("carrel")?
+            p.shows("a.md")?
+            // Ctrl-C leaves from anywhere.
+            p.quit("\x03")?.has("\x1b[?1049h")?
+        }?
+    }
+}
+
+/// With a saved root, `d` offered the folder last read in, and so Enter left the one
+/// that was just gone to. Only a real run says where it was started.
+@tag("program")
+test "the picker opens on the folder the command was run in" {
+    provide { Live } {
+        in_temp { d =>
+            in_temp { elsewhere =>
+                put(d, "a.md", "# A\n")?
+                put(d, "config/carrel/config", "root = $elsewhere\nplace = $elsewhere\n")?
+                let p = start(d, on([]))?
+                defer p.end()
+                p.shows("browse")?
+                p.send("d")?
+                p.shows("choose a folder")?
+                p.shows(std.path.file_name(d) ?? d)?
+                p.shows("· here")?
+                p.quits("\x03")?
+            }?
+        }?
+    }
+}
+
+@tag("program")
+test "what a search found is read as a document" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# Doc\n\nthe needle sits here\n")?
+            let p = start(d, on([]))?
+            defer p.end()
+            p.shows("doc.md")?
+            p.send("/needle")?
+            // The search goes on by itself, and `Tab` takes what there is.
+            p.shows("the needle sits")?
+            p.send("\t")?
+            p.shows("Every line below is a link")?
+            p.shows("doc.md — 1 match")?
+            p.quits("\x03")?
+        }?
+    }
+}
+
+/// The threads that read the tags belong to the loop, and so does what is done when
+/// they are through. From a document there is no list to go by, and the folder is
+/// walked for it.
+@tag("program")
+test "tags are read in the background and open as a document" {
+    provide { Live } {
+        for (args, seen, count) in [(Vec.new<str>(), "plain.md", 3u64), (["a.md"].to_vec(), "First one", 3)] {
+            in_temp { d =>
+                put(d, "a.md", "---\ntags: [rust, notes]\n---\n\n# First one\n")?
+                put(d, "b.md", "---\ntags: [rust]\n---\n\n# Doc\n")?
+                put(d, "plain.md", "# No tags here\n")?
+                let p = start(d, on(args))?
+                defer p.end()
+                p.shows(seen)?
+                p.send("#")?
+                p.shows("2 tags in 2 documents of the $count read")?
+                p.shows("rust (2)")?
+                p.shows("notes (1)")?
+                p.quits("Q")?
+            }?
+        }
+    }
+}
+
+/// The list asks for bracketed paste. Without it a path is so many keys, the first
+/// of which, `/`, opens the search.
+@tag("program")
+test "a path pasted onto the list opens it" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "a.md", "# A\n\nthe first one\n")?
+            put(d, "target.md", "# Target\n\npasted and opened\n")?
+            let p = start(d, on([]))?
+            defer p.end()
+            p.shows("target.md")?
+            p.writes("\x1b[?2004h")?
+            p.send("\x1b[200~$d/target.md\x1b[201~")?
+            p.shows("pasted and opened")?
+            p.quits("\x03")?
+        }?
+    }
+}
+
+/// The walk ran once at the start and never again, so that a new document needed
+/// another start.
+@tag("program")
+test "a file made while the list is up appears on it" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "already-here.md", "# Already\n")?
+            let p = start(d, on([]))?
+            defer p.end()
+            p.shows("already-here")?
+            // This one the first walk could still come by, and the next not.
+            put(d, "written-later.md", "")?
+            p.shows("written-later")?
+            put(d, "written-last.md", "")?
+            p.shows("written-last")?
+            p.quits("\x03")?
+        }?
+    }
+}
+
+fn nested(d: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(d, "docs/today/current/file.md", "# A\n\nbody\n")?
+    put(d, "docs/today/other.md", "# B\n\nbody\n")?
+}
+
+/// ` ↑  ~ / docs / today / current` on row 8. Each looks for a file that is only
+/// listed from where the click goes.
+@tag("program")
+test "the path row walks the folders" {
+    provide { Live } {
+        in_temp { d =>
+            nested(d)?
+            for (col, says) in [(10u64, "today/other.md"), (2, "other.md")] {
+                let p = start(d, on(["docs/today/current"]))?
+                defer p.end()
+                p.shows("file.md")?
+                // The control.
+                p.frames(3)?
+                check(!p.wrote("other.md"), "it is not under where it starts", p.shown())?
+                p.click(col, 8)?
+                p.shows(says)?
+                p.quits("q")?
+            }
+        }?
+    }
+}
+
+/// `q` in a document that was opened by its name quits, as in a pager. The house is
+/// another wish, and no other name for it.
+@tag("program")
+test "the house leaves the reader for the list" {
+    provide { Live } {
+        in_temp { d =>
+            nested(d)?
+            for clicks in [false, true] {
+                let p = start(d, on(["docs/today/current/file.md"]))?
+                defer p.end()
+                p.shows("⌂")?
+                if clicks {
+                    p.click(1, 19)?
+                    p.shows("a quiet place to read your markdown")?
+                }
+                let e = p.quit("q")?
+                check(e.raw.contains("quiet") == clicks, "the list was shown: $clicks", e.shown())?
+            }
+        }?
+    }
+}

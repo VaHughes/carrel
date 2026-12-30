@@ -1,0 +1,6 @@
+Package {
+    name: "program_tests"
+    caps: []
+    test_caps: [.Fs, .Env, .Clock, .Stdio, .Process]
+    ffi: Ffi { symbols: ["posix_openpt", "grantpt", "unlockpt", "ptsname_r", "ioctl", "tcgetattr", "tcgetpgrp", "mkfifo"] }
+}

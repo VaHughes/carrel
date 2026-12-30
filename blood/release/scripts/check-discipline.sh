@@ -202,5 +202,12 @@ for f in pure:
                 todo.append(n)
 rule(found, "a file that must not know the terminal reaches one that does", "and none reaches a file that does")
 
+print("\nprogram_tests")
+# It starts processes and calls C, for its tests alone.
+rule([p.parent.name for p in BLOOD.glob("*/package.blood") if "program_tests" in deps(p.parent.name)], "something is built with program_tests",
+     "nothing is built with it")
+rule([] if re.search(r"^    caps: \[\]", manifest("program_tests"), re.M) else ["blood/program_tests/package.blood has no `caps: []`"],
+     "program_tests has caps outside of its tests", "no caps but its tests'")
+
 print("\nDISCIPLINE CHECK FAILED: docs/ARCHITECTURE.md says why these are rules" if failed else "\nAll discipline checks passed.")
 sys.exit(failed)

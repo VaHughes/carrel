@@ -1,0 +1,315 @@
+/// The pointer, by what a terminal reports of it, and the window's size.
+/// `ESC [ < B ; COL ; ROW M` is a press and `m` a release, from one; B is 0 for the
+/// left button, 2 for the right, 32 more for a drag, and 35 to move with none.
+namespace program_tests
+
+/// All that was put on the clipboard.
+fn copied(raw: str) -> Vec<str> fails { std.Malformed } {
+    let out: Vec<str> = []
+    let parts = raw.split("\x1b]52;c;")
+    for i in 1..parts.len() {
+        let end = std.num.min(std.text.find(parts[i], "\x07") ?? parts[i].len(), std.text.find(parts[i], "\x1b") ?? parts[i].len())
+        out.push(std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(parts[i])[..end], .Standard)?))
+    }
+    out
+}
+
+/// It ends on the empty row under the paragraph, where no character is. Nothing was
+/// copied then.
+@tag("program")
+test "a drag that ends on an empty row copies what it crossed" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# Head\n\nalpha beta gamma\n\nsecond para\n")?
+            let p = start(d, on(["doc.md"]))?
+            defer p.end()
+            p.shows("alpha beta gamma")?
+            p.send("\x1b[<0;3;5M\x1b[<32;40;6M\x1b[<0;40;6m")?
+            p.writes("\x1b]52;c;")?
+            let e = p.quit("q")?
+            check(copied(e.raw)? == ["alpha beta gamma"], "the paragraph on the clipboard", e.shown())?
+        }?
+    }
+}
+
+/// A terminal reports a drag only when the pointer moves, so that a hand held still
+/// below the text took only what was on the screen when it was pressed.
+@tag("program")
+test "a drag held on the status row scrolls and copies what was off the screen" {
+    provide { Live } {
+        in_temp { d =>
+            // No heading and so no bar: the text begins on row 2.
+            let body = ""
+            for i in 0..40 { body.push("para${i / 10}${i % 10} words\n\n") }
+            put(d, "doc.md", body)?
+            let p = start(d, on(["doc.md"]))?
+            defer p.end()
+            p.shows("para07")?
+            check(!p.wrote("para10"), "it is off the screen", p.shown())?
+            p.send("\x1b[<0;3;2M\x1b[<32;10;19M")?
+            p.shows("para12")?
+            p.send("\x1b[<0;10;19m")?
+            p.writes("\x1b]52;c;")?
+            let e = p.quit("q")?
+            let all = copied(e.raw)?
+            check(all.len() == 1 && all[0].starts_with("para00") && all[0].contains("para10"), "all it went over", "$all")?
+        }?
+    }
+}
+
+@tag("program")
+test "a right click opens a menu and a click on a row of it acts" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# The heading\n\nSome prose to right-click on.\n")?
+            // The control, first, for the collapse is remembered: the same click
+            // with no menu under it.
+            let c = start(d, on(["doc.md"]))?
+            defer c.end()
+            c.shows("Some prose")?
+            c.click(12, 5)?
+            c.frames(3)?
+            c.quit("q")?.has_no("▸")?
+
+            let p = start(d, on(["doc.md"]))?
+            defer p.end()
+            p.shows("Some prose")?
+            p.send("\x1b[<2;8;3M\x1b[<2;8;3m")?
+            p.shows("Collapse this section")?
+            p.shows("Search")?
+            // `q` closes it, as it does every pane.
+            p.send("q")?
+            p.shows_no("Collapse this section")?
+            p.send("\x1b[<2;8;3M\x1b[<2;8;3m")?
+            p.shows("Collapse this section")?
+            // One row under the pointer is the border, and then comes the first.
+            p.click(12, 5)?
+            p.shows("▸")?
+            p.shows_no("Some prose")?
+            p.quits("q")?
+
+            // It is remembered.
+            let again = start(d, on(["doc.md"]))?
+            defer again.end()
+            again.shows("▸")?
+            again.quit("q")?.has_no("prose")?
+        }?
+    }
+}
+
+@tag("program")
+test "the launcher opens the global menu" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# Head\n\nbody\n")?
+            let p = start(d, on(["doc.md"]))?
+            defer p.end()
+            p.shows("≡")?
+            p.click(76, 19)?
+            p.shows("Document info")?
+            p.shows("Quit")?
+            p.send("q")?
+            p.shows_no("Document info")?
+            p.quits("q")?
+        }?
+    }
+}
+
+/// Not a hint of the footer: on a first run that has an invitation, which is no
+/// button.
+@tag("program")
+test "a button lights under the pointer" {
+    provide { Live } {
+        for moves in [false, true] {
+            in_temp { d =>
+                put(d, "doc.md", "# Head\n\nbody\n")?
+                let p = start(d, on(["doc.md"]))?
+                defer p.end()
+                p.shows("≡")?
+                if moves {
+                    p.send("\x1b[<35;76;19M")?
+                    p.until("an underline", { p => p.wrote("\x1b[4m") || p.wrote(";4m") })?
+                }
+                p.frames(3)?
+                let e = p.quit("q")?
+                check((e.raw.contains("\x1b[4m") || e.raw.contains(";4m")) == moves, "underlined: $moves", e.shown())?
+            }?
+        }
+    }
+}
+
+/// The tag's own cells decide, and not the row: once it collapsed the heading.
+@tag("program")
+test "a tag in a heading opens the tags and does not collapse it" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "h.md", "# Plans for #roadmap work\n\nBody under the heading.\n")?
+            for (col, opens) in [(14u64, true), (4, false)] {
+                let p = start(d, on(["h.md"]))?
+                defer p.end()
+                p.shows("Body under")?
+                p.click(col, 3)?
+                p.shows(if opens { "Most used first" } else { "…" })?
+                let e = p.quit("Q")?
+                check(e.raw.contains("Most used") == opens, "the tags page: $opens", e.shown())?
+            }
+        }?
+    }
+}
+
+/// Twenty paragraphs of one row, so that the box opens on the first six and one row
+/// down brings the seventh; and so far below the page that only the box shows them.
+@tag("program")
+test "a key reads on in the box of a long footnote" {
+    let note = std.text.join(
+        ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "QQQQQQ", "hotel", "india", "juliet", "kilo", "lima", "mike", "november", "oscar", "papa", "uniform", "romeo", "sierra", "tango"],
+        "\n\n    ",
+    )
+    provide { Live } {
+        for (clicks, scrolls) in [(true, false), (true, true), (false, true)] {
+            in_temp { d =>
+                put(d, "doc.md", "Body[^n] text.\n\n${paragraphs(40, "Filler paragraph #.")}[^n]: $note\n")?
+                let p = start(d, on(["doc.md"]))?
+                defer p.end()
+                p.shows("Filler paragraph 1.")?
+                if clicks {
+                    p.click(7, 2)?
+                    p.shows("foxtrot")?
+                    p.shows("alpha")?
+                    p.shows("more")?
+                    p.footer("footnote")?
+                }
+                if scrolls { p.send("j")? }
+                if clicks && scrolls { p.shows("QQQQQQ")? }
+                p.frames(3)?
+                // `q` would only close the box.
+                let e = p.quit("Q")?
+                check(e.raw.contains("QQQQQQ") == (clicks && scrolls), "the seventh", e.shown())?
+                check(e.raw.contains("alpha") == clicks, "the box", e.shown())?
+            }?
+        }
+    }
+}
+
+/// A search, a selection, a note and a menu, each held while the window is made
+/// smaller and larger. In a document opened by name, and in one from the list,
+/// which has a loop of its own.
+@tag("program")
+test "a window that changes keeps the search and selection and note and menu" {
+    provide { Live } {
+        for from_list in [false, true] {
+            in_temp { d =>
+                put(d, "reader.md", "selectable text for copying.\n\nneedle first.\n\nneedle second.\n\n${paragraphs(35, "reading paragraph.")}")?
+                let p = start(d, How { args: [if from_list { "." } else { "reader.md" }], size: .Some((80, 24)) })?
+                defer p.end()
+                if from_list {
+                    p.shows("reader.md")?
+                    p.send("\r")?
+                }
+                p.shows("selectable")?
+                // A paste is told from commands.
+                p.writes("\x1b[?2004h")?
+                p.send("/w")?
+                p.shows("/w")?
+                p.send("\x1b[200~ombat\nq\x1b[201~")?
+                p.shows("/wombat")?
+                p.shows("cancel")?
+                check(!p.screen.text().contains("wombatq"), "one line of it", p.shown())?
+                p.send("\x1b")?
+                p.shows_no("/wombat")?
+                p.send("\x1b[200~qGzz\x1b[201~")?
+                p.frames(3)?
+                p.send("h")?
+                p.shows("esc close")?
+                p.send("\x1b[200~copy\nq\x1b[201~")?
+                p.shows("/copy")?
+                // The filter, and then the help.
+                p.send("\x1b")?
+                p.shows_no("/copy")?
+                p.send("\x1b")?
+                p.shows_no("esc close")?
+
+                p.send("/a-long-query-with-END")?
+                p.shows("END")?
+                for (cols, rows) in [(24u16, 6u16), (12, 5), (80, 24), (24, 6)] {
+                    p.resize(cols, rows)?
+                    p.shows("END")?
+                }
+                p.shows("no matches")?
+                p.send("\x1b")?
+                p.shows_no("END")?
+                p.send("/needle\r")?
+                p.shows("1 of 2")?
+                p.send("/")?
+                p.frames(3)?
+                p.send("\x1b[A")?
+                p.shows("/needle")?
+                p.send("\r")?
+                p.shows("1 of 2")?
+                for (cols, rows) in [(80u16, 24u16), (20, 5), (40, 8), (24, 6)] { p.resize(cols, rows)? }
+                p.shows("1 of 2")?
+                p.send("n")?
+                p.shows("2 of 2")?
+                // By itself: with a key after it in one write it is a chord.
+                p.send("\x1b")?
+                p.shows_no("2 of 2")?
+                p.send("gg")?
+                // A pointer's event about a frame that is gone is dropped, so this
+                // one is to be there before the next is asked for.
+                p.shows("selectable")?
+                p.resize(80, 24)?
+                p.shows("selectable")?
+
+                // Pressed in one size and let go in another.
+                p.send("\x1b[<0;3;2M\x1b[<32;12;2M")?
+                p.frames(3)?
+                p.resize(24, 6)?
+                p.shows("selectable")?
+                p.frames(3)?
+                p.send("\x1b[<0;12;2m")?
+                p.writes("\x1b]52;c;")?
+                p.send("\x1b")?
+                p.frames(3)?
+
+                // A note keeps its draft, and takes nothing that cannot be seen.
+                p.resize(80, 24)?
+                p.shows("selectable")?
+                p.send("a")?
+                p.shows("Note")?
+                p.send("draft-resize")?
+                // All of it, before the window shrinks: a resize can overtake keys.
+                p.shows("draft-resize")?
+                p.resize(8, 2)?
+                p.send("X\r")?
+                p.send("\x1b[200~hidden-paste\x1b[201~")?
+                p.frames(5)?
+                p.resize(24, 8)?
+                p.shows("draft-resize")?
+                check(!p.screen.text().contains("hidden-paste"), "pasted unseen", p.shown())?
+                p.send("\r")?
+                p.shows("Notes saved")?
+                let notes = ""
+                for f in std.sys.Fs.list("$d/state/carrel/marginalia")? { notes.push(std.sys.Fs.read_text("$d/state/carrel/marginalia/${f.name}")?) }
+                check(notes.contains("draft-resize") && !notes.contains("hidden-paste") && !notes.contains("draft-resizeX"), "the note as it was seen", notes)?
+
+                // The menu and what is chosen in it, and the launcher where it is now.
+                p.resize(24, 6)?
+                p.shows("≡")?
+                p.click(24, 6)?
+                p.shows("Back")?
+                p.send("\x1b[B\x1b[B")?
+                p.frames(3)?
+                let before = p.screen.text()
+                for (cols, rows) in [(12u16, 4u16), (80, 24), (8, 2), (24, 6)] { p.resize(cols, rows)? }
+                p.until("the menu as it was", { p => p.screen.text() == before })?
+                p.send("\x1b")?
+                p.shows_no("Back")?
+                p.click(24, 6)?
+                p.shows("Back")?
+                p.send("\x1b")?
+                p.shows_no("Back")?
+                p.quits("Q")?
+            }?
+        }
+    }
+}
