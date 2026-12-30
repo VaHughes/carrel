@@ -35,7 +35,8 @@ scripts/check-discipline.sh            # the architectural guard
 scripts/check-packaging.sh [FILE]      # recipes, versions, notices and pins against each
                                        # other; FILE is a release archive or a .deb
 scripts/break-checks.py                # break every rule of those two, and see it reported
-scripts/build.sh [--desktop] [--dev]   # target/blood/carrel, target/blood/carrel-gtk
+scripts/build.sh [--desktop] [--dev]   # target/blood/carrel, or target/blood/carrel-gtk and
+                                       # its library in target/blood/carrel-gtk-page
 scripts/install.sh [--desktop]         # into PREFIX, DESTDIR
 target/blood/carrel <FILE> [PATTERN]
 vhs contrib/screenshot.tape            # re-render assets/screenshot.png
@@ -61,7 +62,7 @@ Do not run the tests as root: one makes a folder it may not read, and root may.
 
 **Generated files** are committed, and each generator has `--check`:
 `blood/carrel/tools/gen_pages.py` (usage text, tutorial, version), `gen_palettes.py`,
-`blood/carrel_gtk/tools/gen_data.py` (page style and script, icons, fonts), and
+`blood/carrel_gtk/tools/gen_data.py` (page style, icons, fonts), and
 `scripts/notices.py` (`THIRD-PARTY-NOTICES`).
 
 When scripting the gates, run each as its own `;`-terminated command with an echoed marker and
@@ -81,6 +82,9 @@ Symlink, never copy: a copied binary goes stale on the next rebuild while still 
 scripts/build.sh
 ln -sfn "$PWD/target/blood/carrel" ~/.local/bin/carrel
 ```
+
+`carrel-gtk` finds its library from where the program really is, so a link to it works too.
+A bare `blood build` of either half leaves the other as it was: use `build.sh`.
 
 Deleting `target/` breaks the link until the next build. The maintainer field-tests
 continuously, so rebuild after every user-facing change.

@@ -2,7 +2,7 @@
 # Runs blood check, test and lint over Carrel, and the tests that drive the
 # finished terminal reader, which it builds first. The gate, here and in CI.
 #
-#   test.sh [--desktop]    with the two packages that need GTK and WebKitGTK
+#   test.sh [--desktop]    with the three packages that need GTK and WebKitGTK
 #   test.sh --program      only the tests that drive the program
 #
 # CARREL_PROGRAM=FILE tests that program instead of building one.
@@ -19,10 +19,10 @@ trap 'rm -rf "$work"; [ -z "${CARREL_PACKAGES:-}" ] || rm -rf "$BLOOD_PKG_CACHE"
 
 if [ "${1:-}" != --desktop ]; then
   # Naming packages to `blood test` also runs what depends on them, GTK and all,
-  # so the two are left out of a copy of the workspace.
+  # so the three are left out of a copy of the workspace.
   cp -R blood "$work/"
-  rm -rf "$work/blood/release" "$work/blood/gtk" "$work/blood/carrel_gtk"
-  sed 's/, "gtk"//; s/, "carrel_gtk"//' blood/workspace.blood >"$work/blood/workspace.blood"
+  rm -rf "$work/blood/release" "$work/blood/gtk" "$work/blood/carrel_gtk" "$work/blood/page"
+  sed 's/, "gtk"//; s/, "carrel_gtk"//; s/, "page"//' blood/workspace.blood >"$work/blood/workspace.blood"
   ! grep gtk "$work/blood/workspace.blood" >/dev/null || die "blood/workspace.blood has changed its shape"
   cd "$work/blood"
 else

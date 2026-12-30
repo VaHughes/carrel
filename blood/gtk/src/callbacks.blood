@@ -9,6 +9,10 @@ pub fn on_unhook(data: u64, _closure: Obj) { let _ = std.hot.try_box_drop<Hook>(
 @c_fn("blood_gtk_unhook_1")
 pub fn on_unhook_1(data: u64) { let _ = std.hot.try_box_drop<Hook>(data) }
 
+/// For a signal whose data nobody has to free.
+@c_fn("blood_gtk_keep_data")
+pub fn on_keep_data(_data: u64, _closure: Obj) {}
+
 @c_fn("blood_gtk_fired")
 pub fn on_fired(_o: Obj, data: u64) { post(data, .Fired) }
 

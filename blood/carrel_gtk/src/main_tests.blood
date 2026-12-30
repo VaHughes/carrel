@@ -21,3 +21,8 @@ test "an option is an option until a bare double dash" {
     // A lone dash is a name.
     assert asked("-") == files("-")
 }
+
+test "the page's library is looked for beside the program and under its prefix" {
+    let all: Vec<str> = [std.text.from_utf8_lossy(f) for f in library_folders(std.bytes.of_str("/usr/bin/carrel-gtk"))]
+    assert all == ["/usr/bin/carrel-gtk-page/$VERSION", "/usr/lib/carrel-gtk/$VERSION"]
+}

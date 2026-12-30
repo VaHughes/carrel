@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the page script, the style sheets and the icons into src/data.blood,
+"""Writes the style sheets and the icons into src/data.blood,
 and the fonts with their licenses into src/fonts.blood.
 
     python3 -I blood/carrel_gtk/tools/gen_data.py [--check]
@@ -27,12 +27,11 @@ def text(path):
 def data():
     icons = sorted((ASSETS / "icons").glob("*.svg"))
     out = [
-        "/// The page script, the style sheets and the icons of the desktop reader.",
+        "/// The style sheets and the icons of the desktop reader.",
         "/// Written by tools/gen_data.py: do not edit.",
         "namespace carrel_gtk",
         "",
         f"pub const VERSION: str = {text(HERE.parents[1] / 'VERSION').replace(chr(92) + 'n', '')}",
-        f"pub const CONTROLLER: str = {text(ASSETS / 'controller.js')}",
         f"pub const PAGE_STYLE: str = {text(ASSETS / 'reader.css')}",
         f"pub const WINDOW_STYLE: str = {text(ASSETS / 'window.css')}",
         "",

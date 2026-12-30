@@ -29,7 +29,7 @@ SIZE(GError, 16);
 AT(GError, domain, 0); AT(GError, code, 4); AT(GError, message, 8);
 SIZE(GType, 8);
 SIZE(gboolean, 4);
-_Static_assert(G_TYPE_BOOLEAN == 20 && G_TYPE_INT == 24 && G_TYPE_STRING == 64 && G_TYPE_OBJECT == 80, "types");
+_Static_assert(G_TYPE_NONE == 4 && G_TYPE_BOOLEAN == 20 && G_TYPE_INT == 24 && G_TYPE_STRING == 64 && G_TYPE_OBJECT == 80, "types");
 
 /* raw.blood: the one place in a class that is written to. */
 AT(GtkWidgetClass, snapshot, 320);
@@ -37,6 +37,10 @@ AT(GtkWidgetClass, snapshot, 320);
 /* own.blood: what no GIR describes. */
 IS(FcConfigAppFontAddFile, FcBool(FcConfig *, const FcChar8 *));
 IS(gtk_alert_dialog_new, GtkAlertDialog *(const char *, ...));
+IS(g_variant_new_fixed_array, GVariant *(const GVariantType *, gconstpointer, gsize, gsize));
+IS(g_variant_get_fixed_array, gconstpointer(GVariant *, gsize *, gsize));
+IS(g_variant_is_of_type, gboolean(GVariant *, const GVariantType *));
+IS(jsc_value_new_functionv, JSCValue *(JSCContext *, const char *, GCallback, gpointer, GDestroyNotify, GType, guint, GType *));
 IS(cairo_arc, void(cairo_t *, double, double, double, double, double));
 IS(cairo_curve_to, void(cairo_t *, double, double, double, double, double, double));
 IS(cairo_line_to, void(cairo_t *, double, double));

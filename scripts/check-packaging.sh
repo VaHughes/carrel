@@ -185,6 +185,7 @@ done
 echo
 echo "what install.sh installs, which the source recipes package"
 mkdir "$tmp/built"; printf x >"$tmp/built/carrel"; cp "$tmp/built/carrel" "$tmp/built/carrel-gtk"
+mkdir -p "$tmp/built/carrel-gtk-page/$version"; cp "$tmp/built/carrel" "$tmp/built/carrel-gtk-page/$version/libcarrel_page.so"
 for set in carrel: carrel-gtk:--desktop; do
   name=${set%%:*} option=${set#*:}
   if DESTDIR=$tmp/$name PREFIX=/usr "$here/install.sh" $option --from "$tmp/built" 2>"$tmp/err"; then
@@ -197,8 +198,8 @@ for set in carrel: carrel-gtk:--desktop; do
   # runs rpm, after the tag.
   section=files; [ "$name" = carrel ] || section='files gtk'
   sed -n "/^%$section\$/,/^\(%endif\|%changelog\|%if.*\)\$/p" "$SPEC" | sed 's/^%license //' | grep -oE '^%\{_[a-z0-9]+\}[^ ]*' \
-    | sed 's|%{_bindir}|/usr/bin|; s|%{_datadir}|/usr/share|; s|%{_mandir}|/usr/share/man|; s|\*$||' | sort >"$tmp/listed"
-  (cd "$tmp/$name" && find . -type f | sed 's|^\.||; s|^\(/usr/share/licenses/[^/]*/\).*|\1|' | sort -u) >"$tmp/installed"
+    | sed 's|%{_bindir}|/usr/bin|; s|%{_prefix}|/usr|; s|%{_datadir}|/usr/share|; s|%{_mandir}|/usr/share/man|; s|\*$||' | sort >"$tmp/listed"
+  (cd "$tmp/$name" && find . -type f | sed 's|^\.||; s|^\(/usr/share/licenses/[^/]*/\).*|\1|; s|^\(/usr/lib/carrel-gtk/\).*|\1|' | sort -u) >"$tmp/installed"
   if cmp -s "$tmp/listed" "$tmp/installed"; then ok "carrel.spec lists just those"; else note "carrel.spec's %$section and install.sh differ: $(diff "$tmp/listed" "$tmp/installed" | grep '^[<>]' | paste -sd' ')"; fi
 done
 has "$SRC" 'DESTDIR="$pkgdir" PREFIX=/usr scripts/install.sh' "installs with install.sh"

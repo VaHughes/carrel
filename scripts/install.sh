@@ -10,6 +10,9 @@
 #   DESTDIR=   put before every path                PREFIX=/usr/local
 #   BINDIR, DATADIR, MANDIR, LICENSEDIR, BASHDIR, ZSHDIR, FISHDIR
 #   --from     the folder the program is in (target/blood)
+#
+# The desktop reader looks for its library in ../lib from its own folder, so with
+# --desktop BINDIR is a folder of PREFIX, whatever it is called.
 set -euo pipefail
 start=$PWD
 . "$(dirname "$0")/lib.sh"
@@ -45,6 +48,7 @@ if [ -z "$desktop" ]; then
   put 644 "$(at contrib/completions/carrel.fish)" "${FISHDIR:-$data/fish/vendor_completions.d}/carrel.fish"
   put 644 "$(at contrib/carrel.png)" "$data/icons/hicolor/256x256/apps/carrel.png"
 else
+  put 755 "$from/carrel-gtk-page/$version/libcarrel_page.so" "$prefix/lib/carrel-gtk/$version/libcarrel_page.so"
   put 644 "$(at contrib/org.carrel.Reader.desktop)" "$data/applications/org.carrel.Reader.desktop"
   # Its own copy under its own name, so that the two packages share no file.
   put 644 "$(at contrib/carrel.png)" "$data/icons/hicolor/256x256/apps/org.carrel.Reader.png"

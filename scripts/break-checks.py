@@ -90,6 +90,7 @@ PACKAGING = [
     ("the pin alone", "blood/workspace.blood", sub(r'toolchain: "[^"]*"', 'toolchain: "0.0.26"'), "carrel.spec is '0.0.25'"),
     ("a file the spec forgets", P + "carrel.spec", sub(r"^%\{_datadir\}/fish.*\n", ""), "carrel.spec's %files and install.sh differ"),
     ("a file the spec's gtk forgets", P + "carrel.spec", sub(r"^%\{_bindir\}/carrel-gtk\n", ""), "carrel.spec's %files gtk and install.sh differ"),
+    ("the desktop reader's library", P + "carrel.spec", sub(r"^%\{_prefix\}/lib/carrel-gtk/\n", ""), "carrel.spec's %files gtk and install.sh differ"),
     ("a recipe with no tests", P + "carrel.spec", sub(r"scripts/test\.sh", "true"), "carrel.spec does not: it runs the tests"),
     ("a recipe that needs a network", P + "carrel-package.nix", sub(r"CARREL_PACKAGES=", "X="), "carrel-package.nix does not: it builds without"),
     ("a changed notice", "blood/notices/musl.txt", add("x"), "THIRD-PARTY-NOTICES"),

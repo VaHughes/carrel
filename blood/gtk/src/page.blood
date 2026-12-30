@@ -1,0 +1,121 @@
+/// The page's side of a web view: what a library inside WebKit's web process
+/// is built on, and the messages the two processes send each other.
+///
+/// WebKit gives native code the page's objects through JavaScriptCore's C API.
+/// So a library works on a page by getting, calling and setting properties,
+/// and there is no text of JavaScript anywhere. The objects are those of a
+/// world of its own: it shares the page's elements and nothing else.
+///
+/// Each `Obj` that JavaScriptCore gives is a reference to be let go. `Hands`
+/// holds those of one piece of work and lets them go together.
+namespace gtk
+
+/// A word and some numbers, from one process to the other.
+@derive(Eq, Show)
+pub struct Message { pub name: str, pub body: Vec<u32> }
+
+/// `m` for WebKit; whatever it is handed to takes it over.
+fn sealed(name: str, body: [u32]) -> Obj needs { Toolkit } {
+    provide { std.mem.Arena } { C.webkit_user_message_new(cstr(name), .Some(Own.numbers(c"u", body, body.len, 4))) }
+}
+
+/// What `message` says. Numbers of another kind are none.
+pub fn unsealed(message: Obj) -> Message needs { Toolkit } {
+    let body: Vec<u32> = []
+    if C.webkit_user_message_get_parameters(message) is .Some(all) && Own.is_kind(all, c"au") != 0 {
+        let n: u64 = 0
+        let at = Own.numbers_of(all, mut n, 4)
+        body = words_at(at, n)
+    }
+    Message { name: lent(C.webkit_user_message_get_name(message)), body }
+}
+
+priv fn words_at(at: u64, n: u64) -> Vec<u32> needs { Toolkit } {
+    let out = Vec.filled<u32>(n, 0)
+    if n > 0 && at != 0 { let _ = Own.words_at(mut out, at, n * 4) }
+    out
+}
+
+/// Answer `message`. One that is never answered is an error where it was sent.
+pub fn answer(message: Obj, body: [u32]) needs { Toolkit } { C.webkit_user_message_send_reply(message, sealed("answer", body)) }
+
+/// Tell the program that shows `page`; it comes there as `Said`.
+pub fn tell_view(page: Obj, name: str, body: [u32]) needs { Toolkit } { Own.tell_view(page, sealed(name, body), .None, 0, 0) }
+
+/// A world to be the library's own. It lasts as long as the process.
+pub fn world(name: std.ffi.CStr) -> Obj needs { Toolkit } { C.webkit_script_world_new_with_name(name) }
+
+/// What `world` sees of the document in `page` now. It is the same as long as
+/// the document is, and is to be let go.
+pub fn context(page: Obj, world: Obj) -> Obj needs { Toolkit } {
+    C.webkit_frame_get_js_context_for_script_world(C.webkit_web_page_get_main_frame(page), world)
+}
+
+/// Have `handler`, the address of a `@c_fn`, called at `signal` with `data`
+/// last, for as long as `o` lives.
+pub fn hear_from(o: Obj, signal: std.ffi.CStr, handler: u64, data: u64) needs { Toolkit } {
+    let _ = C.g_signal_connect_data(o, signal, handler, data, Own.keep_data(), CONNECT_FLAGS_DEFAULT)
+}
+
+/// Keep the number `data` with `o`, to be read with `number_of`; `gone` is
+/// called with it when `o` goes.
+pub fn number(o: Obj, data: u64, gone: std.ffi.CFn<fn(u64) -> ()>) needs { Toolkit } { C.g_object_set_data_full(o, c"blood-number", data, gone) }
+pub fn number_of(o: Obj) -> u64 needs { Toolkit } { C.g_object_get_data(o, c"blood-number") }
+
+/// Say on standard error that something is wrong.
+pub fn warn(what: str) needs { Toolkit } { provide { std.mem.Arena } { Own.say(c"page: WARNING: %s\n", cstr(what)) } }
+
+pub linear struct Hands { priv context: Obj, priv held: Vec<Obj> }
+
+pub fn Hands.of(context: Obj) -> Hands { Hands { context, held: [] } }
+priv fn Hands.took(mut h: Hands, o: Obj) -> Obj {
+    h.held.push(o)
+    o
+}
+/// Let all go that was got here. A mistake made meanwhile is told of.
+pub fn Hands.end(move h: Hands) needs { Toolkit } {
+    let Hands { context, held } = move h
+    if C.jsc_context_get_exception(context) is .Some(e) {
+        warn(given(C.jsc_exception_to_string(e)))
+        C.jsc_context_clear_exception(context)
+    }
+    for o in held { C.g_object_unref(o) }
+}
+
+pub fn Hands.window(mut h: Hands) -> Obj needs { Toolkit } { h.took(C.jsc_context_get_global_object(h.context)) }
+pub fn Hands.get(mut h: Hands, o: Obj, name: std.ffi.CStr) -> Obj needs { Toolkit } { h.took(C.jsc_value_object_get_property(o, name)) }
+pub fn Hands.at(mut h: Hands, o: Obj, i: u32) -> Obj needs { Toolkit } { h.took(C.jsc_value_object_get_property_at_index(o, i)) }
+pub fn Hands.set(h: Hands, o: Obj, name: std.ffi.CStr, to: Obj) needs { Toolkit } { C.jsc_value_object_set_property(o, name, to) }
+/// Call the method `name` of `o`.
+pub fn Hands.call(mut h: Hands, o: Obj, name: std.ffi.CStr, with: [Obj]) -> Obj needs { Toolkit } {
+    h.took(C.jsc_value_object_invoke_methodv(o, name, with.len.to_u32(), .Some(with)))
+}
+/// Make a new object of `class`.
+pub fn Hands.make(mut h: Hands, class: Obj, with: [Obj]) -> Obj needs { Toolkit } {
+    h.took(C.jsc_value_constructor_callv(class, with.len.to_u32(), .Some(with)))
+}
+
+pub fn Hands.num(mut h: Hands, n: f64) -> Obj needs { Toolkit } { h.took(C.jsc_value_new_number(h.context, n)) }
+pub fn Hands.word(mut h: Hands, s: str) -> Obj needs { Toolkit } { provide { std.mem.Arena } { h.took(C.jsc_value_new_string(h.context, .Some(cstr(s)))) } }
+pub fn Hands.json(mut h: Hands, s: std.ffi.CStr) -> Obj needs { Toolkit } { h.took(C.jsc_value_new_from_json(h.context, s)) }
+pub fn Hands.null(mut h: Hands) -> Obj needs { Toolkit } { h.took(C.jsc_value_new_null(h.context)) }
+/// A function of no arguments for the page to call: `f` is the address of a
+/// `@c_fn` that takes `data`.
+pub fn Hands.function(mut h: Hands, f: u64, data: u64) -> Obj needs { Toolkit } {
+    h.took(Own.function(h.context, .None, f, data, 0, TYPE_NONE, 0, 0))
+}
+
+/// Hold `o` past the `Hands` it came from, until `let_go`.
+pub fn hold(o: Obj) -> Obj needs { Toolkit } { C.g_object_ref(o) }
+pub fn let_go(o: Obj) needs { Toolkit } { C.g_object_unref(o) }
+/// `o` as a number; what is none is NaN.
+pub fn to_num(o: Obj) -> f64 needs { Toolkit } { C.jsc_value_to_double(o) }
+pub fn to_text(o: Obj) -> str needs { Toolkit } { given(C.jsc_value_to_string(o)) }
+/// Neither null nor undefined.
+pub fn is_there(o: Obj) -> bool needs { Toolkit } { C.jsc_value_is_null(o) == 0 && C.jsc_value_is_undefined(o) == 0 }
+/// The numbers of a `Uint32Array`.
+pub fn to_words(o: Obj) -> Vec<u32> needs { Toolkit } {
+    let n: u64 = 0
+    let at = C.jsc_value_typed_array_get_data(o, mut n)
+    words_at(at, n)
+}

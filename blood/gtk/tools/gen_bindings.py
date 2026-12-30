@@ -24,6 +24,7 @@ FILES = {
     "GLib": "GLib-2.0", "GObject": "GObject-2.0", "Gio": "Gio-2.0", "Gdk": "Gdk-4.0",
     "Gsk": "Gsk-4.0", "Gtk": "Gtk-4.0", "Pango": "Pango-1.0", "Graphene": "Graphene-1.0",
     "WebKit": "WebKit-6.0", "JavaScriptCore": "JavaScriptCore-6.0",
+    "WebKitWebProcessExtension": "WebKitWebProcessExtension-6.0",
 }
 SCALARS = {
     "gboolean": "i32", "gint": "i32", "guint": "u32", "gint32": "i32", "guint32": "u32",

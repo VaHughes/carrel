@@ -14,6 +14,13 @@ pub shareable extern service Own {
     fn bytes_at(@ptr mut to: [u8], from_: u64, n: u64) -> u64 = "memcpy"
     fn word_to(to: u64, from_: Word, n: u64) -> u64 = "memcpy"
     fn error_at(mut to: RawError, from_: u64, n: u64) -> u64 = "memcpy"
+    fn words_at(@ptr mut to: [u32], from_: u64, n: u64) -> u64 = "memcpy"
+    fn numbers(kind: std.ffi.CStr, @ptr of: [u32], n: u64, size: u64) -> Obj = "g_variant_new_fixed_array"
+    fn numbers_of(all: Obj, mut n: u64, size: u64) -> u64 = "g_variant_get_fixed_array"
+    fn is_kind(all: Obj, kind: std.ffi.CStr) -> i32 = "g_variant_is_of_type"
+    fn say(format: std.ffi.CStr, ...words: std.ffi.CStr) = "g_printerr"
+    fn tell_view(page: Obj, message: Obj, cancellable: Option<Obj>, callback: u64, data: u64) = "webkit_web_page_send_message_to_view"
+    fn function(context: Obj, name: Option<std.ffi.CStr>, f: u64, data: u64, gone: u64, result: u64, n: u32, kinds: u64) -> Obj = "jsc_value_new_functionv"
     fn add_font(config: u64, file: std.ffi.CStr) -> i32 = "FcConfigAppFontAddFile"
 
     fn alert_new(format: std.ffi.CStr, ...words: std.ffi.CStr) -> Obj = "gtk_alert_dialog_new"
@@ -67,7 +74,8 @@ pub shareable extern service Own {
     @c_symbol("blood_gtk_policy") fn policy() -> std.ffi.CFn<fn(Obj, Obj, i32, u64) -> i32>
     @c_symbol("blood_gtk_ungate") fn ungate() -> std.ffi.CFn<fn(u64, Obj) -> ()>
     @c_symbol("blood_gtk_loaded") fn loaded() -> std.ffi.CFn<fn(Obj, i32, u64) -> ()>
-    @c_symbol("blood_gtk_message") fn message() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_said") fn said() -> std.ffi.CFn<fn(Obj, Obj, u64) -> i32>
+    @c_symbol("blood_gtk_keep_data") fn keep_data() -> std.ffi.CFn<fn(u64, Obj) -> ()>
     @c_symbol("blood_gtk_menu") fn menu() -> std.ffi.CFn<fn(Obj, Obj, Obj, u64) -> i32>
     @c_symbol("blood_gtk_hover") fn hover() -> std.ffi.CFn<fn(Obj, Obj, u32, u64) -> ()>
     @c_symbol("blood_gtk_answer") fn answer() -> std.ffi.CFn<fn(Option<Obj>, Obj, u64) -> ()>

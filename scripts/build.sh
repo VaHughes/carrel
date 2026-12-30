@@ -6,7 +6,9 @@
 #
 # Without --desktop, the terminal reader; with it, the GTK one, which wants
 # GTK 4.10 and WebKitGTK 6 and their development files, and a build for this
-# system. Writes target/blood/carrel or carrel-gtk, or FILE.
+# system. Writes target/blood/carrel or carrel-gtk, or FILE. The desktop reader
+# has a library too, which WebKit loads: it is put beside the program, in
+# carrel-gtk-page/VERSION.
 #
 # Needs the Blood that blood/workspace.blood pins, on PATH (install-toolchain.sh)
 # or already known to `blood`, and Clang 16 or later. The same source, Blood,
@@ -43,3 +45,9 @@ for f in carrel/src/pages.blood carrel_gtk/src/data.blood; do
 done
 mkdir -p "$(dirname "$out")"
 blood build "$entry" "$mode" --frozen ${target[@]+"${target[@]}"} -o "$out"
+if [ "$name" = carrel-gtk ]; then
+  library=$(dirname "$out")/carrel-gtk-page
+  rm -rf "$library"
+  mkdir -p "$library/$version"
+  blood build carrel_page "$mode" --emit cdylib --frozen -o "$library/$version/libcarrel_page.so"
+fi

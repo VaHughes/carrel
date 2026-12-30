@@ -42,6 +42,15 @@ The documents opened here last, 60 at most.
 .TP
 .I $XDG_CACHE_HOME/carrel
 A copy of the fonts and icons built into the program.
+.TP
+.I PREFIX/lib/carrel\-gtk
+Its side of the page, a library that WebKit loads. The program looks for that of
+its own version in
+.I ../lib/carrel\-gtk
+from its own folder, or in
+.I carrel\-gtk\-page
+beside itself. Without it documents are shown, but find, the outline and the
+reading places do not work.
 .SH ENVIRONMENT
 .TP
 .B CARREL_GTK_DEBUG
