@@ -3,9 +3,10 @@
 
     python3 -I blood/gtk/tools/probe/probe.py FOLDER [ROUNDS]
 
-FOLDER is a scratch folder. Builds program/ there (blood must be on PATH), and
-checks what a page can reach, what is left of ROUNDS windows, that a window
-that has gone cannot be used, and the clipboard and timers.
+FOLDER is a scratch folder. Builds program/ there, and page/, its side of the
+page (blood must be on PATH), and checks what a page can reach, what is left of
+ROUNDS windows, that a window that has gone cannot be used, and the clipboard
+and timers.
 """
 
 import http.server
@@ -26,6 +27,7 @@ import headless  # noqa: E402
 WORK = Path(sys.argv[1]).resolve()
 ROUNDS = sys.argv[2] if len(sys.argv) > 2 else "150"
 PROGRAM = WORK / "probe"
+LIBRARY = WORK / "library"
 
 
 def build():
@@ -35,14 +37,18 @@ def build():
     shutil.copytree(HERE.parents[1] / "src", ws / "gtk" / "src", ignore=shutil.ignore_patterns("*_tests.blood"))
     shutil.copy(HERE.parents[1] / "package.blood", ws / "gtk")
     shutil.copytree(HERE / "program", ws / "probe")
-    (ws / "workspace.blood").write_text('Workspace { members: ["gtk", "probe"] }\n')
+    shutil.copytree(HERE / "page", ws / "page")
+    (ws / "workspace.blood").write_text('Workspace { members: ["gtk", "probe", "page"] }\n')
     subprocess.run(["blood", "check"], cwd=ws, check=True, timeout=300)
     subprocess.run(["blood", "build", "probe.main", "--dev", "-o", str(PROGRAM), *os.environ.get("PROBE_BUILD", "").split()],
+                   cwd=ws, check=True, timeout=600)
+    LIBRARY.mkdir(exist_ok=True)
+    subprocess.run(["blood", "build", "probe_page", "--dev", "--emit", "cdylib", "-o", str(LIBRARY / "libprobe_page.so")],
                    cwd=ws, check=True, timeout=600)
 
 
 def start(*args):
-    p = subprocess.Popen([PROGRAM, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    p = subprocess.Popen([PROGRAM, LIBRARY, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     return p
 
 
@@ -84,7 +90,8 @@ def security():
     for at in re.findall(r"  at (.*)", out):
         assert re.fullmatch(r"file:///nowhere/page\.md\?page=[123](#.*)?", at), at
     assert 'carrel-link-4' in out and "Fragment" in out
-    assert "fetched" not in out and '"read"' not in out
+    assert "fetched" not in out and out.count('name: refused') == 2, out
+    assert "é and more" in out and "4294967295" in out and "was not handled" in out
     print("security: the server saw", seen)
 
 

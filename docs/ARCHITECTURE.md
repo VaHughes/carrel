@@ -9,7 +9,8 @@ blood/state/       what every reader shares above the model: the intents a reade
                    for, persistence, file discovery.  No UI, no terminal geometry in its API.
 blood/carrel/      the terminal reader; blood/term/ is the terminal itself, and
                    blood/program/ the `main` that is built into `carrel`.
-blood/carrel_gtk/  the GTK4 + WebKitGTK desktop reader, not yet packaged; blood/gtk/ binds it.
+blood/carrel_gtk/  the GTK4 + WebKitGTK desktop reader, not yet packaged; blood/gtk/ binds it,
+                   and blood/page/ is its side of the page, a library WebKit loads.
 blood/{cmark,latex,diagrams,grammars,hyphen,images}/
                    what the Rust version took from other people's crates, ported.
 ```
@@ -520,8 +521,12 @@ Key facts:
 `main.blood` owns the program and every `Reader`, takes the events of the toolkit and lends
 both down. No code of ours runs inside a C callback: `blood/gtk` puts an event in a queue, and
 what must be answered at once is data it reads (`blood/PORTING.md`, "The desktop reader").
-`controller.js`, which runs in an isolated world named `carrel`, is the only script;
-`reader.css` styles the core's HTML.
+There is no JavaScript. The page's side is a library in Blood, `blood/page`, that WebKit loads
+into the process of the page (a web process extension). It works on the page's objects through
+JavaScriptCore's C API, in an isolated world named `carrel`, and the two processes send each
+other named lists of numbers (`page/src/side.blood` lists them). It is the one place where
+code of ours runs inside C callbacks, as it has no loop of its own there. `reader.css` styles
+the core's HTML.
 
 | Module | What it holds |
 |---|---|
@@ -538,7 +543,7 @@ what must be answered at once is data it reads (`blood/PORTING.md`, "The desktop
 - **Transitions are pictures.** `stage.blood` snapshots a widget once and moves the picture, so no
   page is laid out during a transition. A picture needs a ground of its own (`.floor` in
   `window.css`), or what is behind it shows through. The stage covers the web view until the page
-  says it is drawn (`carrel.painted`), because WebKit paints blank frames while it loads. This
+  says it is drawn (`painted`), because WebKit paints blank frames while it loads. This
   holds with animations off too. It gives up after 2.5 seconds.
 - **The drawer sizes the page once, then slides.** Laying text out at every frame is what
   makes a sidebar stutter.
@@ -549,8 +554,8 @@ what must be answered at once is data it reads (`blood/PORTING.md`, "The desktop
 - **The build stays on the GTK 4.10 API.** A newer property is looked up by name and used
   when it is there (`tab-behavior` in `blood/gtk/src/listing.blood`).
 - **The segment table is the contract.** `carrel_core.html.page` emits one DOM text node
-  per doc-byte range; the controller checks the page against it on `ready()` and refuses
-  find, outline and links if they differ. `ready()` calls `document.body.normalize()` first:
+  per doc-byte range; the library checks the page against it on `ready` and the reader refuses
+  find, outline and links if they differ. `ready` calls `document.body.normalize()` first:
   WebKit splits a very long text node into several, and without it a 200,000-character
   paragraph fails the check (break-checked).
 - **Only the app's own load is allowed.** `gtk.decide` lets through one navigation of
@@ -558,6 +563,10 @@ what must be answered at once is data it reads (`blood/PORTING.md`, "The desktop
   once; every other navigation is refused, and `#carrel-link-N` fragments become link actions.
 - **Position reports are ignored until the page has passed its check**, or a report from the
   half-built page reads as "the top" and deletes the saved place.
+- **The program and its library are one version.** The library is looked for in a folder named
+  for the version, beside the program or in `../lib/carrel-gtk` from it. WebKit loads every
+  `.so` in that folder, so nothing else goes there. Without it the document is shown, a note
+  says that part of Carrel is missing, and no place is saved.
 - **Dark mode is a class, not a media query**: `App.lit` is the one answer for the
   windows and the page, which gets `<html class="dark">`. It starts from the desktop's
   preference and is saved as `gtk.lamp` once the reader turns the lamp.
@@ -579,6 +588,6 @@ A markdown file is untrusted input. Carrel fetches nothing, starts no program bu
 set` above, follows no symlinks during the walk, reads no ignore file above the root,
 canonicalizes link targets and asks for a second Enter before opening one outside the library,
 strips control characters from URLs before OSC 8, and honors `NO_COLOR`. The desktop reader runs
-no document script (JavaScript markup is off and the CSP is `default-src 'none'`), loads images
+no script at all (JavaScript markup is off and the CSP is `default-src 'none'`), loads images
 only from inside the folder being read, and copies URLs rather than opening them. The index cache
 holds paths and mtimes only.

@@ -5,11 +5,11 @@ namespace carrel_gtk
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024
 /// More hits than this are counted but not painted, all but the current one:
 /// one letter in a large document is hundreds of thousands of ranges, and
-/// every one goes to the page in a single script.
+/// every one goes to the page in a single message.
 pub const MAX_PAINTED: u64 = 20_000
 
 /// A place in the page: how far into which text node, in the units
-/// JavaScript counts text in.
+/// a web page counts text in.
 @derive(Copy, Eq, Show)
 pub struct Point { pub seg: u32, pub off: u32 }
 /// A stretch of the page.
@@ -394,43 +394,34 @@ pub fn find(o: Opened, query: str, top: u32, keep: Option<carrel_core.Span>) -> 
 pub fn count_of(m: carrel_core.Matches) -> str {
     match m.position() { .Some((i, n)) => "$i of $n", .None => "No matches" }
 }
-priv fn quad(r: Reach) -> str { "[${r.from.seg},${r.from.off},${r.to.seg},${r.to.off}]" }
-priv fn here(o: Opened, m: carrel_core.Matches) -> str {
-    let .Some(i) = m.current else { return "null" }
-    match reach_of(o, m.ranges[i]) { .Some(r) => quad(r), .None => "null" }
-}
-pub const MARK_NOTHING: str = "carrel.mark([], null)"
-/// The page script's call that paints what was found: every hit and the
-/// current one. Hits in no text node are left out.
-pub fn mark_script(o: Opened, m: carrel_core.Matches, mapped: bool) -> str {
-    if !mapped { return MARK_NOTHING.clone() }
-    let out = "carrel.mark(["
-    if m.len() <= MAX_PAINTED {
-        let first = true
-        for hit in m.ranges {
-            if reach_of(o, hit) is .Some(r) {
-                if !first { out.push(",") }
-                first = false
-                out.push(quad(r))
-            }
+priv fn put_reach(mut out: Vec<u32>, r: Reach) { for n in [r.from.seg, r.from.off, r.to.seg, r.to.off] { out.push(n) } }
+/// The current match for the page: whether there is one, and where it is. One
+/// in no text node is none.
+pub fn mark_current(o: Opened, m: carrel_core.Matches) -> Vec<u32> {
+    let at: Option<Reach> = match m.current { .Some(i) => reach_of(o, m.ranges[i]), .None => .None }
+    match at {
+        .Some(r) => {
+            let out: Vec<u32> = [1]
+            put_reach(mut out, r)
+            out
         }
+        .None => MARK_NONE.to_vec(),
     }
-    out.push("], ${here(o, m)})")
+}
+/// No current match.
+pub const MARK_NONE: [u32; 5] = [0, 0, 0, 0, 0]
+/// What the page is told to paint: the current match, and then every one.
+/// Those in no text node are left out.
+pub fn marks(o: Opened, m: carrel_core.Matches, mapped: bool) -> Vec<u32> {
+    if !mapped { return MARK_NONE.to_vec() }
+    let out = mark_current(o, m)
+    if m.len() <= MAX_PAINTED {
+        for hit in m.ranges { if reach_of(o, hit) is .Some(r) { put_reach(mut out, r) } }
+    }
     out
 }
-pub fn current_script(o: Opened, m: carrel_core.Matches) -> str { "carrel.current(${here(o, m)})" }
 
-pub fn list_of(ns: [u32]) -> str {
-    let out = "["
-    for i in 0..ns.len {
-        if i > 0 { out.push(",") }
-        out.push("${ns[i]}")
-    }
-    out.push("]")
-    out
-}
-
-/// What the page script posts, and what it answers when asked for its place.
+/// What the page's library says, and what it answers when asked for its place.
 @derive(Copy, Eq, Show)
 pub enum Report {
     /// The place at the top of the view, if there is text there.
@@ -440,23 +431,16 @@ pub enum Report {
 }
 /// Read a report strictly; one of another page, or of no known shape, is
 /// nothing.
-pub fn report_of(json: str, page_id: u32) -> Option<Report> {
-    let raw = (try std.json.decode<RawReport>(json)).ok()?
-    if raw.pageId != page_id.to_f64() { return .None }
-    let far = raw.permille ?? 0.0
-    let permille: u16 = if far >= 1000.0 { 1000 } else if far > 0.0 { far.to_u16() } else { 0 }
-    match raw.kind {
-        "painted" => .Some(.Painted),
-        "far" => .Some(.Far { permille }),
-        "top" => {
-            let at: Option<Point> = match raw.at {
-                .Some(p) => if p.len() == 2 { .Some(Point { seg: p[0], off: p[1] }) } else { .None },
-                .None => .None,
-            }
-            .Some(.Top { at, permille })
+pub fn report_of(name: str, body: [u32], page_id: u32) -> Option<Report> {
+    if body.len == 0 || body[0] != page_id { return .None }
+    match (name, body.len) {
+        ("painted", 1) => .Some(.Painted),
+        ("far", 2) => .Some(.Far { permille: permille_of(body[1]) }),
+        ("top", 5) => {
+            let at: Option<Point> = if body[1] == 1 { .Some(Point { seg: body[2], off: body[3] }) } else { .None }
+            .Some(.Top { at, permille: permille_of(body[4]) })
         }
         _ => .None,
     }
 }
-@derive(std.Json)
-priv struct RawReport { kind: str, pageId: f64, at: Option<Vec<u32>> = .None, permille: Option<f64> = .None }
+priv fn permille_of(n: u32) -> u16 { if n >= 1000 { 1000 } else { n.to_u16() } }

@@ -5,7 +5,7 @@
 /// `layouts` has Clang confirm them.
 namespace generate
 
-priv const SPACES: str = "GLib-2.0 GObject-2.0 Gio-2.0 Gdk-4.0 Gsk-4.0 Gtk-4.0 Pango-1.0 Graphene-1.0 WebKit-6.0 JavaScriptCore-6.0"
+priv const SPACES: str = "GLib-2.0 GObject-2.0 Gio-2.0 Gdk-4.0 Gsk-4.0 Gtk-4.0 Pango-1.0 Graphene-1.0 WebKit-6.0 WebKitWebProcessExtension-6.0 JavaScriptCore-6.0"
 priv const SCALARS: str = "gboolean i32 gint i32 guint u32 gint32 i32 guint32 u32 gint64 i64 guint64 u64 gdouble f64 gfloat f32 gsize u64 gssize i64 gulong u64 glong i64 GType u64 guint16 u16 gint16 i16 guint8 u8 gint8 i8 GLib.Quark u32"
 /// Structures passed by address whose layout is written out in abi.blood.
 priv const FLAT: str = "Gdk.RGBA Rgba Graphene.Rect Rect Graphene.Point Point Graphene.Size Size Gsk.RoundedRect Rounded GObject.Value Value GObject.TypeQuery TypeQuery"

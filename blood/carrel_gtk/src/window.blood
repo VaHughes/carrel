@@ -145,7 +145,7 @@ fn build(mut a: App, s: gtk.Scope) -> Built needs { Desktop } {
     a.ui.pack_end(header, find)
     a.ui.set_titlebar(window, header)
 
-    let web = a.ui.web(s, WORLD, CONTROLLER, T_WEB)
+    let web = a.ui.web(s, T_WEB)
     a.ui.grow(web, .Both)
     a.ui.zoom(web, a.zoom.to_f64() / 100.0)
     a.ui.paper(web, ink("paper", a.lit))

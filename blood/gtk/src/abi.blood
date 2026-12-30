@@ -29,7 +29,8 @@ pub struct Rounded { pub bounds: Rect, pub a: Size, pub b: Size, pub c: Size, pu
 @repr(C) @derive(Copy)
 pub struct Value { priv kind: u64 = 0, priv a: u64 = 0, priv b: u64 = 0 }
 
-/// `G_TYPE_BOOLEAN` and its like, which GObject fixes.
+/// `G_TYPE_NONE` and its like, which GObject fixes.
+const TYPE_NONE: u64 = 4
 const TYPE_BOOLEAN: u64 = 20
 const TYPE_INT: u64 = 24
 const TYPE_STRING: u64 = 64

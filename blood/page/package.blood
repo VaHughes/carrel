@@ -1,0 +1,6 @@
+Package {
+    name: "carrel_page"
+    caps: []
+    deps: [Dep { name: "gtk", source: .Path { path: "../gtk" }, caps: [], allow_ffi: true }]
+    ffi: Ffi { symbols: ["blood_page_*", "webkit_web_process_extension_initialize_with_user_data"] }
+}

@@ -149,16 +149,18 @@ test "a search begins at the view, a reload stays, and stepping goes round" {
     }
 }
 
-test "the mark call lists every mapped hit and the current one" {
+test "the page is told of every mapped hit and the current one" {
     provide { carrel_state.RealDisk } {
         let o = opened("one two one")
         let m = find(o, "one", 0, .None)
         m.current = .Some(1)
-        assert mark_script(o, m, true) == "carrel.mark([[0,0,0,3],[0,8,0,11]], [0,8,0,11])"
-        assert mark_script(o, m, false) == "carrel.mark([], null)"
-        assert current_script(o, m) == "carrel.current([0,8,0,11])"
+        assert marks(o, m, true) == [1, 0, 8, 0, 11, 0, 0, 0, 3, 0, 8, 0, 11]
+        assert marks(o, m, false) == [0, 0, 0, 0, 0]
+        assert mark_current(o, m) == [1, 0, 8, 0, 11]
+        m.current = .None
+        assert mark_current(o, m) == [0, 0, 0, 0, 0]
         let e = opened("é needle")
-        assert mark_script(e, find(e, "needle", 0, .None), true) == "carrel.mark([[0,2,0,8]], [0,2,0,8])"
+        assert marks(e, find(e, "needle", 0, .None), true) == [1, 0, 2, 0, 8, 0, 2, 0, 8]
     }
 }
 
@@ -167,7 +169,7 @@ test "past the paint limit only the current hit is painted" {
         let o = opened("a ".repeat(MAX_PAINTED + 1))
         let m = find(o, "a", 0, .None)
         m.current = .Some(3)
-        assert mark_script(o, m, true) == "carrel.mark([], [0,6,0,7])"
+        assert marks(o, m, true) == [1, 0, 6, 0, 7]
     }
 }
 
@@ -381,14 +383,16 @@ test "words are counted between spaces of any kind" {
 }
 
 test "a report is read strictly" {
-    assert report_of("{\"kind\":\"top\",\"pageId\":3,\"at\":[2,7],\"permille\":250}", 3) == .Some(.Top { at: .Some(Point { seg: 2, off: 7 }), permille: 250 })
-    assert report_of("{\"kind\":\"top\",\"pageId\":3,\"at\":null,\"permille\":0}", 3) == .Some(.Top { at: .None, permille: 0 })
-    assert report_of("{\"kind\":\"far\",\"pageId\":3,\"permille\":1500}", 3) == .Some(.Far { permille: 1000 })
-    assert report_of("{\"kind\":\"painted\",\"pageId\":3}", 3) == .Some(.Painted)
-    for no in [
-        "{\"kind\":\"painted\",\"pageId\":4}", "{\"kind\":\"open\",\"pageId\":3}", "{\"pageId\":3}", "null", "", "[]",
-        "{\"kind\":\"top\",\"pageId\":3,\"at\":[-1,0],\"permille\":0}", "{\"kind\":\"painted\",\"pageId\":\"3\"}",
-    ] { assert report_of(no, 3) is .None }
+    assert report_of("top", [3, 1, 2, 7, 250], 3) == .Some(.Top { at: .Some(Point { seg: 2, off: 7 }), permille: 250 })
+    assert report_of("top", [3, 0, 0, 0, 0], 3) == .Some(.Top { at: .None, permille: 0 })
+    assert report_of("far", [3, 1500], 3) == .Some(.Far { permille: 1000 })
+    assert report_of("painted", [3], 3) == .Some(.Painted)
+    // Of another page, too short, too long, or of no known name.
+    let none: Vec<u32> = []
+    for name in ["top", "far", "painted", "", "other"] { assert report_of(name, none, 3) is .None }
+    for name in ["top", "far", "painted"] { for n in 1u64..7 { assert report_of(name, Vec.filled<u32>(n, 4), 3) is .None } }
+    assert report_of("top", [3, 1, 2, 7], 3) is .None && report_of("top", [3, 1, 2, 7, 250, 0], 3) is .None
+    assert report_of("far", [3], 3) is .None && report_of("painted", [3, 0], 3) is .None && report_of("near", [3, 5], 3) is .None
 }
 
 test "every action has a name of its own and every key one action" {

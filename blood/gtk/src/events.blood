@@ -38,10 +38,10 @@ pub enum What {
     Fragment { page: str, name: str },
     /// The pointer is over a link, or over none.
     Hover { uri: Option<str> },
-    /// The page's script posted this JSON.
-    Message { json: str },
-    /// A script ended with this value as JSON, or failed with these words.
-    Answer { value: Result<str, str> },
+    /// The library in the page's process says this.
+    Said { message: Message },
+    /// What it answered `Ui.tell_page`, or why there is no answer.
+    Answer { value: Result<Vec<u32>, str> },
     /// A file dialog closed.
     Chosen { choice: Choice },
     /// The button pressed in an alert, from the left; `.None` when it was

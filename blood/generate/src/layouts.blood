@@ -23,6 +23,7 @@ RawError = GError: domain code message
 /// The C value of each number in abi.blood, and of the one place in a class
 /// that is written to.
 priv const NUMBERS: str = """
+TYPE_NONE = G_TYPE_NONE
 TYPE_BOOLEAN = G_TYPE_BOOLEAN
 TYPE_INT = G_TYPE_INT
 TYPE_STRING = G_TYPE_STRING
@@ -45,6 +46,7 @@ policy = WebKitWebViewClass decide_policy data
 loaded = WebKitWebViewClass load_changed data
 menu = WebKitWebViewClass context_menu data
 hover = WebKitWebViewClass mouse_target_changed data
+said = WebKitWebViewClass user_message_received data
 """
 
 /// One thing to ask: whether two C numbers are the same, or whether a C
@@ -180,8 +182,10 @@ fn Asking.all_found(mut a: Asking) {
     }
 }
 
+/// WebKit has one header for a program and one for a library in the page's
+/// process, and wants a file to have only one of them; for their types both do.
 fn Asking.source(a: Asking) -> str {
-    let c = "#include <string.h>\n#include <fontconfig/fontconfig.h>\n#include <gtk/gtk.h>\n#include <webkit/webkit.h>\n${a.mirror}"
+    let c = "#include <string.h>\n#include <fontconfig/fontconfig.h>\n#include <gtk/gtk.h>\n#include <webkit/webkit.h>\n#undef __WEBKIT_H__\n#include <webkit/webkit-web-process-extension.h>\n${a.mirror}"
     for i in 0..a.asks.len() {
         let k = a.asks[i]
         c.push(if k.number { "const long a$i = (long)(${k.ours}), b$i = (long)(${k.theirs});\n" } else { "__typeof__(${k.theirs}) *t$i;\n" })

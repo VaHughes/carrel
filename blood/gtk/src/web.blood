@@ -1,10 +1,10 @@
 /// A web view that shows only pages the program made.
 ///
 /// Three things keep a page from doing anything of its own. The page's
-/// content policy is the program's to write. The program's script lives in a
-/// world of its own, and scripts in the page's markup are off. And every
-/// navigation is refused but the one the program has just asked for, which
-/// the `Gate` lets through once.
+/// content policy is the program's to write. Scripts in the page's markup are
+/// off, and the program brings none: its side of the page is a library, in a
+/// world of its own (page.blood). And every navigation is refused but the one
+/// the program has just asked for, which the `Gate` lets through once.
 namespace gtk
 
 @derive(Copy) pub struct Web {}
@@ -70,37 +70,35 @@ priv fn no_drops(view: Obj) needs { Toolkit } {
     C.g_object_unref(all)
 }
 
-/// The view, showing nothing. `script` runs in the world `world` when a page
-/// has loaded, and what it posts to `messageHandlers.<world>` comes as
-/// `Message`. All of a view's events have the one `tag`.
-pub fn Ui.web(mut ui: Ui, s: Scope, world: str, script: str, tag: u32) -> Id<Web> needs { Toolkit } {
-    provide { std.mem.Arena } {
-        let view = C.webkit_web_view_new()
-        let settings = C.webkit_web_view_get_settings(view)
-        C.webkit_settings_set_enable_javascript(settings, 1)
-        C.webkit_settings_set_enable_javascript_markup(settings, 0)
-        C.webkit_settings_set_enable_developer_extras(settings, 0)
-        let id: Id<Web> = ui.keep(s, view)
-        no_drops(view)
+/// Have WebKit load the libraries in `folder` into the process of each page.
+/// It takes every `.so` there, so nothing else may be in it. For all views,
+/// and before the first.
+pub fn page_library(folder: [u8]) needs { Toolkit } {
+    provide { std.mem.Arena } { C.webkit_web_context_set_web_process_extensions_directory(C.webkit_web_context_get_default(), cpath(folder)) }
+}
 
-        let manager = C.g_object_ref(C.webkit_web_view_get_user_content_manager(view))
-        let own = C.webkit_user_script_new_for_world(cstr(script), USER_CONTENT_INJECTED_FRAMES_TOP_FRAME, USER_SCRIPT_INJECTION_TIME_END, cstr(world), .None, .None)
-        C.webkit_user_content_manager_add_script(manager, own)
-        C.webkit_user_script_unref(own)
-        let manager: Id<Controller> = ui.adopt(s, manager)
-        // Connected before it is registered, as WebKit asks.
-        ui.hear(manager, cstr("script-message-received::$world"), Own.message().raw(), tag)
-        let _ = C.webkit_user_content_manager_register_script_message_handler(ui.of(manager), cstr(world), .Some(cstr(world)))
+/// The view, showing nothing. What the page's library says comes as `Said`.
+/// All of a view's events have the one `tag`.
+pub fn Ui.web(mut ui: Ui, s: Scope, tag: u32) -> Id<Web> needs { Toolkit } {
+    let view = C.webkit_web_view_new()
+    let settings = C.webkit_web_view_get_settings(view)
+    // Without it WebKit calls no function on the page's events, the
+    // library's neither. The page's own scripts are the next line's.
+    C.webkit_settings_set_enable_javascript(settings, 1)
+    C.webkit_settings_set_enable_javascript_markup(settings, 0)
+    C.webkit_settings_set_enable_developer_extras(settings, 0)
+    let id: Id<Web> = ui.keep(s, view)
+    no_drops(view)
 
-        let gate = std.hot.box_new<Gate>(Gate { queue: ui.queue, scope: s.n, tag })
-        let h = C.g_signal_connect_data(view, c"decide-policy", Own.policy().raw(), gate, Own.ungate(), CONNECT_FLAGS_DEFAULT)
-        ui.slots[id.at.to_u64()].handlers.push(h)
-        ui.slots[id.at.to_u64()].gate = gate
-        ui.hear(id, c"load-changed", Own.loaded().raw(), tag)
-        ui.hear(id, c"context-menu", Own.menu().raw(), tag)
-        ui.hear(id, c"mouse-target-changed", Own.hover().raw(), tag)
-        id
-    }
+    let gate = std.hot.box_new<Gate>(Gate { queue: ui.queue, scope: s.n, tag })
+    let h = C.g_signal_connect_data(view, c"decide-policy", Own.policy().raw(), gate, Own.ungate(), CONNECT_FLAGS_DEFAULT)
+    ui.slots[id.at.to_u64()].handlers.push(h)
+    ui.slots[id.at.to_u64()].gate = gate
+    ui.hear(id, c"load-changed", Own.loaded().raw(), tag)
+    ui.hear(id, c"user-message-received", Own.said().raw(), tag)
+    ui.hear(id, c"context-menu", Own.menu().raw(), tag)
+    ui.hear(id, c"mouse-target-changed", Own.hover().raw(), tag)
+    id
 }
 
 /// Show `html` as the page `uri`, which may read the files its content policy
@@ -114,14 +112,11 @@ pub fn Ui.load(ui: Ui, id: Id<Web>, html: str, uri: str) needs { Toolkit } {
     provide { std.mem.Arena } { C.webkit_web_view_load_html(view, cstr(html), .Some(cstr(uri))) }
 }
 
-/// Run `script` in the world `world` of the page in view; `Answer` with `tag`
-/// brings what its last expression was.
-pub fn Ui.run_script(ui: Ui, id: Id<Web>, world: str, script: str, tag: u32) needs { Toolkit } {
-    let view = ui.of(id)
+/// Tell the library in the process of the page in view. `Answer` with `tag`
+/// brings its answer.
+pub fn Ui.tell_page(ui: Ui, id: Id<Web>, name: str, body: [u32], tag: u32) needs { Toolkit } {
     let hook = ui.hook(Scope { n: ui.slots[id.at.to_u64()].scope }, tag)
-    provide { std.mem.Arena } {
-        C.webkit_web_view_evaluate_javascript(view, cstr(script), -1, .Some(cstr(world)), .None, .None, Own.answer(), hook)
-    }
+    C.webkit_web_view_send_message_to_page(ui.of(id), sealed(name, body), .None, Own.answer(), hook)
 }
 
 pub fn Ui.stop_loading(ui: Ui, id: Id<Web>) needs { Toolkit } { C.webkit_web_view_stop_loading(ui.of(id)) }
@@ -175,9 +170,10 @@ pub fn on_loaded(view: Obj, event: i32, data: u64) {
     provide { Linked } { post(data, .Loaded { page: lent(C.webkit_web_view_get_uri(view)) }) }
 }
 
-@c_fn("blood_gtk_message")
-pub fn on_message(_manager: Obj, value: Obj, data: u64) {
-    provide { Linked } { post(data, .Message { json: given(C.jsc_value_to_json(value, 0)) }) }
+@c_fn("blood_gtk_said")
+pub fn on_said(_view: Obj, message: Obj, data: u64) -> i32 {
+    provide { Linked } { post(data, .Said { message: unsealed(message) }) }
+    1
 }
 
 /// Only what reads: copying and selecting. An empty menu is not shown.
@@ -209,12 +205,11 @@ pub fn on_answer(view: Option<Obj>, result: Obj, data: u64) {
     provide { Linked } {
         let .Some(v) = view else { on_unhook_1(data); return }
         let error: u64 = 0
-        let value = C.webkit_web_view_evaluate_javascript_finish(v, result, mut error)
-        let answer: Result<str, str> = match value {
-            .Some(value) => {
-                let json = given(C.jsc_value_to_json(value, 0))
-                C.g_object_unref(value)
-                .Ok(json)
+        let answer: Result<Vec<u32>, str> = match C.webkit_web_view_send_message_to_page_finish(v, result, mut error) {
+            .Some(m) => {
+                let body = unsealed(m).body
+                C.g_object_unref(m)
+                .Ok(body)
             }
             .None => .Err(failure(error).1),
         }

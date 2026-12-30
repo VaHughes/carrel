@@ -88,6 +88,7 @@ blood run -- test %{?with_desktop:--desktop}
 %if %{with desktop}
 %files gtk
 %{_bindir}/carrel-gtk
+%{_prefix}/lib/carrel-gtk/
 %{_datadir}/applications/org.carrel.Reader.desktop
 %{_datadir}/icons/hicolor/256x256/apps/org.carrel.Reader.png
 %{_mandir}/man1/carrel-gtk.1*

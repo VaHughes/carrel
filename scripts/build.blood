@@ -9,7 +9,9 @@ pub const HELP: str = """
 
     Without --desktop, the terminal reader; with it, the GTK one, which wants
     GTK 4.10 and WebKitGTK 6 and their development files, and a build for this
-    system. Writes target/blood/carrel or carrel-gtk, or FILE.
+    system. Writes target/blood/carrel or carrel-gtk, or FILE. The desktop reader
+    has a library too, which WebKit loads: it goes beside the program, in
+    carrel-gtk-page/VERSION.
 
     Needs the Blood that blood/workspace.blood pins, on PATH
     (scripts/install-toolchain.sh) or already known to `blood`, and Clang 16 or
@@ -74,13 +76,24 @@ pub fn build(repo: scripts.repo.Repo, blood: scripts.repo.Blood, plan: Plan) nee
     let name = if plan.desktop { "carrel-gtk" } else { "carrel" }
     let out = match plan.out { .Some(o) => o.clone(), .None => "${repo.root}/target/blood/$name" }
     scripts.files.make_folder(scripts.files.parent(out))?
-    let args: Vec<str> = ["build", entry.clone(), if plan.dev { "--dev" } else { "--release" }, "--frozen"]
+    let mode = if plan.dev { "--dev" } else { "--release" }
+    let args: Vec<str> = ["build", entry.clone(), mode.clone(), "--frozen"]
     if plan.target is .Some(t) {
         args.push("--target")
         args.push(t.clone())
     }
     args.push("-o")
-    args.push(move out)
+    args.push(out.clone())
+    blood_in(repo, blood, args)?
+    if !plan.desktop { return }
+    // WebKit loads whatever libraries are in the folder, so what was there goes.
+    let library = scripts.install.built_library(repo, scripts.files.parent(out))
+    scripts.files.remove(scripts.files.parent(library))
+    scripts.files.make_folder(scripts.files.parent(library))?
+    blood_in(repo, blood, ["build", "carrel_page", mode.clone(), "--emit", "cdylib", "--frozen", "-o", library.clone()])?
+}
+
+priv fn blood_in(repo: scripts.repo.Repo, blood: scripts.repo.Blood, args: Vec<str>) needs { std.sys.Process } fails { scripts.Stop } {
     let c = scripts.files.command("blood", args, "${repo.root}/blood")
     c.env = .Some(blood.env.clone())
     scripts.files.run(move c)?

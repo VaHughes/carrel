@@ -342,23 +342,46 @@ pub shareable extern service C {
     fn webkit_settings_set_enable_javascript(settings: Obj, enabled: i32) = "webkit_settings_set_enable_javascript"
     fn webkit_settings_set_enable_javascript_markup(settings: Obj, enabled: i32) = "webkit_settings_set_enable_javascript_markup"
     fn webkit_uri_request_get_uri(request: Obj) -> Option<std.ffi.CStr> = "webkit_uri_request_get_uri"
-    fn webkit_user_content_manager_add_script(manager: Obj, script: Obj) = "webkit_user_content_manager_add_script"
-    fn webkit_user_content_manager_register_script_message_handler(manager: Obj, name: std.ffi.CStr, world_name: Option<std.ffi.CStr>) -> i32 = "webkit_user_content_manager_register_script_message_handler"
-    fn webkit_user_script_new_for_world(source: std.ffi.CStr, injected_frames: i32, injection_time: i32, world_name: std.ffi.CStr, @ptr allow_list: Option<[u64]>, @ptr block_list: Option<[u64]>) -> Obj = "webkit_user_script_new_for_world"  // yours to free
-    fn webkit_user_script_unref(user_script: Obj) = "webkit_user_script_unref"
-    fn webkit_web_view_evaluate_javascript(web_view: Obj, script: std.ffi.CStr, length: i64, world_name: Option<std.ffi.CStr>, source_uri: Option<std.ffi.CStr>, cancellable: Option<Obj>, callback: std.ffi.CFn<fn(Option<Obj>, Obj, u64) -> ()>, user_data: u64) = "webkit_web_view_evaluate_javascript"
-    fn webkit_web_view_evaluate_javascript_finish(web_view: Obj, result: Obj, mut error: u64) -> Option<Obj> = "webkit_web_view_evaluate_javascript_finish"  // yours to free
+    fn webkit_user_message_get_name(message: Obj) -> Option<std.ffi.CStr> = "webkit_user_message_get_name"
+    fn webkit_user_message_get_parameters(message: Obj) -> Option<Obj> = "webkit_user_message_get_parameters"
+    fn webkit_user_message_new(name: std.ffi.CStr, parameters: Option<Obj>) -> Obj = "webkit_user_message_new"
+    fn webkit_user_message_send_reply(message: Obj, reply: Obj) = "webkit_user_message_send_reply"
+    fn webkit_web_context_get_default() -> Obj = "webkit_web_context_get_default"
+    fn webkit_web_context_set_web_process_extensions_directory(context: Obj, directory: std.ffi.CStr) = "webkit_web_context_set_web_process_extensions_directory"
+    fn webkit_web_view_send_message_to_page(web_view: Obj, message: Obj, cancellable: Option<Obj>, callback: std.ffi.CFn<fn(Option<Obj>, Obj, u64) -> ()>, user_data: u64) = "webkit_web_view_send_message_to_page"
+    fn webkit_web_view_send_message_to_page_finish(web_view: Obj, result: Obj, mut error: u64) -> Option<Obj> = "webkit_web_view_send_message_to_page_finish"  // yours to free
     fn webkit_web_view_get_settings(web_view: Obj) -> Obj = "webkit_web_view_get_settings"
     fn webkit_web_view_get_uri(web_view: Obj) -> Option<std.ffi.CStr> = "webkit_web_view_get_uri"
     fn webkit_web_view_new() -> Obj = "webkit_web_view_new"
-    fn webkit_web_view_get_user_content_manager(web_view: Obj) -> Obj = "webkit_web_view_get_user_content_manager"
     fn webkit_web_view_load_html(web_view: Obj, content: std.ffi.CStr, base_uri: Option<std.ffi.CStr>) = "webkit_web_view_load_html"
     fn webkit_web_view_set_background_color(web_view: Obj, rgba: Rgba) = "webkit_web_view_set_background_color"
     fn webkit_web_view_set_zoom_level(web_view: Obj, zoom_level: f64) = "webkit_web_view_set_zoom_level"
     fn webkit_web_view_stop_loading(web_view: Obj) = "webkit_web_view_stop_loading"
 
+    // WebKit, in the page's process
+    fn webkit_frame_get_js_context_for_script_world(frame: Obj, world: Obj) -> Obj = "webkit_frame_get_js_context_for_script_world"  // yours to free
+    fn webkit_script_world_new_with_name(name: std.ffi.CStr) -> Obj = "webkit_script_world_new_with_name"  // yours to free
+    fn webkit_web_page_get_main_frame(web_page: Obj) -> Obj = "webkit_web_page_get_main_frame"
+
     // JavaScriptCore
-    fn jsc_value_to_json(value: Obj, indent: u32) -> Option<std.ffi.CStr> = "jsc_value_to_json"  // yours to free
+    fn jsc_context_clear_exception(context: Obj) = "jsc_context_clear_exception"
+    fn jsc_context_get_exception(context: Obj) -> Option<Obj> = "jsc_context_get_exception"
+    fn jsc_context_get_global_object(context: Obj) -> Obj = "jsc_context_get_global_object"  // yours to free
+    fn jsc_exception_to_string(exception: Obj) -> Option<std.ffi.CStr> = "jsc_exception_to_string"  // yours to free
+    fn jsc_value_constructor_callv(value: Obj, n_parameters: u32, @ptr parameters: Option<[Obj]>) -> Obj = "jsc_value_constructor_callv"  // yours to free
+    fn jsc_value_is_null(value: Obj) -> i32 = "jsc_value_is_null"
+    fn jsc_value_is_undefined(value: Obj) -> i32 = "jsc_value_is_undefined"
+    fn jsc_value_new_from_json(context: Obj, json: std.ffi.CStr) -> Obj = "jsc_value_new_from_json"  // yours to free
+    fn jsc_value_new_null(context: Obj) -> Obj = "jsc_value_new_null"  // yours to free
+    fn jsc_value_new_number(context: Obj, number: f64) -> Obj = "jsc_value_new_number"  // yours to free
+    fn jsc_value_new_string(context: Obj, string: Option<std.ffi.CStr>) -> Obj = "jsc_value_new_string"  // yours to free
+    fn jsc_value_object_get_property(value: Obj, name: std.ffi.CStr) -> Obj = "jsc_value_object_get_property"  // yours to free
+    fn jsc_value_object_get_property_at_index(value: Obj, index: u32) -> Obj = "jsc_value_object_get_property_at_index"  // yours to free
+    fn jsc_value_object_invoke_methodv(value: Obj, name: std.ffi.CStr, n_parameters: u32, @ptr parameters: Option<[Obj]>) -> Obj = "jsc_value_object_invoke_methodv"  // yours to free
+    fn jsc_value_object_set_property(value: Obj, name: std.ffi.CStr, property: Obj) = "jsc_value_object_set_property"
+    fn jsc_value_to_double(value: Obj) -> f64 = "jsc_value_to_double"
+    fn jsc_value_to_string(value: Obj) -> Option<std.ffi.CStr> = "jsc_value_to_string"  // yours to free
+    fn jsc_value_typed_array_get_data(value: Obj, mut length: u64) -> u64 = "jsc_value_typed_array_get_data"
 }
 
 pub const CONNECT_FLAGS_DEFAULT: u32 = 0
@@ -419,5 +442,3 @@ pub const NAVIGATION_TYPE_OTHER: i32 = 5
 pub const LOAD_EVENT_FINISHED: i32 = 3
 pub const CONTEXT_MENU_ACTION_COPY: i32 = 14
 pub const CONTEXT_MENU_ACTION_SELECT_ALL: i32 = 18
-pub const USER_CONTENT_INJECTED_FRAMES_TOP_FRAME: i32 = 1
-pub const USER_SCRIPT_INJECTION_TIME_END: i32 = 1
