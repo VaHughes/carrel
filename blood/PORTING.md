@@ -668,8 +668,17 @@ after each, for what a click means depends on what the one before it did.
 - `tools/loop-oracle/sessions.py WORK SEED COUNT` plays random sessions to both
   programs and compares screens, links, what was copied, the files they wrote and
   how they ended. `leaving.py WORK` checks every way out and what is sent for
-  pictures by terminal, times quitting under load, and measures what both cost. Both shut the programs in a root of their
-  own: a random `/` in the folder picker walks the whole disk.
+  pictures by terminal, times quitting under load, and measures what both cost.
+  Both shut the programs in a root of their own: a random `/` in the folder
+  picker walks the whole disk. Two runs with the same WORK and SEED share a
+  folder and spoil each other.
+- While something lies over the page `sessions.py` compares only the text, since
+  the looks there differ on purpose (see "Drawing"), and it counts those screens.
+  The app oracle is what holds those looks to the last bit.
+- One session is known to differ, `FIRST=75 sessions.py WORK 9201 1`: a picture
+  of 2 by 53 pixels, and a window that grows from 18x9 to 80x24 under a note
+  being written. The Rust goes on with the 1 row the picture had, Blood gives it
+  the 4 that both give it when opened at that size.
 - On a page, idle and scrolling cost the same processor time as the Rust, with
   half to two thirds of its wake-ups. Idle on a list of 4,000 files it is 6 ms a
   second to 4.
