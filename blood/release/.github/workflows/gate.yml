@@ -1,0 +1,62 @@
+# The gate: what must hold before a commit is on main, and before a tag is
+# built. ci.yml and release.yml both call it, so the two cannot drift apart.
+#
+#   scripts/test.sh               blood check, blood test, blood lint; lint may
+#                                 say nothing but the two known sleep_in_test
+#   scripts/check-discipline.sh   the rules of docs/ARCHITECTURE.md
+#   scripts/check-packaging.sh    the recipes, versions, notices and pins
+#
+# The desktop window tests are ci.yml's: they need a display, and no release
+# carries the desktop reader.
+#
+# Blood is PINNED, by blood/workspace.blood, and install-toolchain.sh refuses an
+# archive whose SHA-256 is not the one in blood/toolchain.sha256.
+
+name: gate
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    # Our own machine, except for a pull request from a fork: a stranger's code
+    # runs on a hosted one.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON('["self-hosted", "linux", "x64", "ghostmachine", "build"]') }}
+    # A container, so that the machine itself needs nothing but docker.
+    # The image is ubuntu:24.04, for its Clang 18: Blood wants 16 or later.
+    container: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: What the build and the checks use
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates clang curl git libc6-dev python3 xz-utils
+          useradd --create-home builder
+
+      # Third-party actions pinned to commit SHAs: tags and branches are
+      # mutable refs, and a compromised action repo can rewrite them. The
+      # comment records the human-readable version each SHA corresponds to.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Blood (pinned)
+        run: |
+          scripts/install-toolchain.sh /opt/blood
+          chown -R builder: .
+
+      # Not as root: a test makes a folder it may not read, and root may.
+      - name: Check, test and lint
+        run: runuser -u builder -- env HOME=/home/builder PATH="/opt/blood:$PATH" scripts/test.sh
+
+      - name: Architectural discipline
+        run: scripts/check-discipline.sh
+
+      - name: Packaging recipes match what ships
+        run: scripts/check-packaging.sh

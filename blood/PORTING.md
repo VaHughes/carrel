@@ -289,6 +289,29 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `if`-chains that end in `.None` need `let x: Option<T> = ..`.
 - `std.text.trim` gives a view of its argument where a view is wanted, so what it
   got must have a name: `let l = s.replace(..)`, then `trim(l)`.
+- `blood build` makes a program for a recent processor (AVX2 on x86-64), which
+  stops with "illegal instruction" on an older one. Set `BLOOD_CPU=generic`.
+- `blood test NAME` runs whatever *depends on* NAME, not NAME alone, and refuses
+  more than 500 tests without `--all-reaching`. A bare `blood test` runs all.
+- `blood lint` exits 1 on a warning and 0 on advice alone.
+- A test has 30 seconds. On a loaded machine a property needs more:
+  `BLOOD_TEST_TIMEOUT_MS`.
+- Blood takes a versioned `clang-23` on PATH before `clang`. `BLOOD_CC` names one.
+- `blood pkg fetch` wants `git`, whatever is in `package.lock`. Without a network:
+  a copy of the package cache, `BLOOD_PKG_CACHE`, `BLOOD_OFFLINE=1` and
+  `--frozen`.
+- `blood` fetches the version that `workspace.blood` pins and runs that one.
+  `BLOOD_TOOLCHAIN=local` holds it to the one at hand.
+- There is no toolchain for an Intel Mac, and what is built on a Mac wants macOS
+  15.0 unless `MACOSX_DEPLOYMENT_TARGET` says less (14.4 at least).
+- A release build is stripped, and the same to the byte when made again with the
+  same Blood, Clang and C library.
+- The programs are not position-independent (rpmlint says so). Blood has no
+  option for it that we found.
+- GTK 4.14 tells a controller that a drag left whatever its phase is, so phase
+  "none" does not silence one. Run the window test on the oldest GTK too: a second
+  drop on the window aborted there, and not with 4.22.
+- Tests that expand `~` see the home of whoever runs them. Hand the folder in.
 
 ## Shared state (`state/`)
 
@@ -342,6 +365,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 
 ## Where the port differs on purpose
 
+- `carrel-gtk --version` answers. The Rust says that it knows no such option.
 - `latex`: `math.tex` was tried first and does not match. It knows 381 fewer
   bare commands and gives twelve others another character, so the part of
   pulldown-latex that carrel reads is ported.
@@ -532,8 +556,8 @@ things and lends them down, and nothing below it keeps a view of another's.
 
 - `carrel.omarchy.read` takes the file's bytes. The caller finds the file and
   reads it with `carrel_state`'s `read_regular`.
-- Nothing checks the list of pure files yet: `check-discipline.sh` reads only
-  the Rust.
+- `release/scripts/check-discipline.sh` holds the list of pure files to the rule, and
+  follows every name in them on to the files behind it.
 
 ### Drawing
 
@@ -861,7 +885,7 @@ counts the pixels that differ: run it after a change to anything seen.
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
 | `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood`, `carrel/src/diagrams.blood` | done; the worker is `art.blood` |
 | `carrel-gtk` | `gtk/`, `carrel_gtk/` | done, all tests, and looked at beside the Rust; see "The desktop reader" |
-| packaging, CI | | to do |
+| packaging, CI | `release/` | waits for the switch; see "Releases and the switch" |
 
 ## The document (`core/src/document*.blood`)
 
@@ -884,15 +908,106 @@ does the same for all that `Document` says, rows, searches, tokens and diffs, on
 real files, this repo's history and random documents: `run.sh WORK 20` tries a
 million of those. `describe_tests.blood` explains what it writes.
 
-## Releases, not started
+## Releases and the switch
 
-`blood build --release --target T` was tried on the terminal layer's smoke
-program for all six of Carrel's targets (Blood 0.0.25, 2026-12-29). Each one
-compiled. Only `x86_64-unknown-linux-gnu` could be linked on that machine:
+`blood/release/` is what Carrel needs once the Rust is gone, at the paths it will
+have in the repository. Until then the Rust ships from the files that are there
+now, and nothing outside `blood/` has changed. The scripts run where they stand
+(`release/scripts/test.sh`): `lib.sh` finds the root, and `at PATH` prefers the
+file in `blood/release`.
 
-- musl wants `crt1.o` and `libc.a`: `musl-dev`, or `BLOOD_MUSL_SYSROOT`.
-- `aarch64` Linux and both macOS targets want a linker for that system, so
-  build each on a runner of its own kind, as `release.yml` does now.
-- A GNU binary asks for the glibc it was linked with (2.42 there). Build on the
-  oldest system Carrel supports.
-- Nothing has run on macOS or `aarch64` yet.
+| In `blood/release/` | Replaces | |
+|---|---|---|
+| `scripts/build.sh` | `scripts/build.sh`, and what cargo did | both programs; `--dist` as dist calls it |
+| `scripts/test.sh` | `cargo test`, `clippy`, `fmt` | check, test, lint. Blood has no formatter |
+| `scripts/install.sh` | | the installed layout, for every source recipe |
+| `scripts/install-toolchain.sh`, `../toolchain.sha256` | rustup | Blood, by version and SHA-256 |
+| `scripts/fetch-packages.sh` | `cargo vendor` | Blood's packages in one archive, for builds without a network |
+| `scripts/stamp-version.sh`, `../VERSION` | editing `Cargo.toml` and each recipe | |
+| `scripts/stamp-release.sh`, `check-discipline.sh`, `check-packaging.sh`, `build-deb.sh` | the files of those names | `build-deb.sh` runs `dpkg-deb`, not cargo-deb |
+| `scripts/break-checks.py` | | breaks each rule of the two checks in a copy |
+| `scripts/notices.py`, `THIRD-PARTY-NOTICES` | the hand-written `THIRD-PARTY-NOTICES` | made from the `NOTICES` and licenses in `blood/` |
+| `dist.toml`, `dist-workspace.toml` | `dist-workspace.toml`, `[package.metadata.dist]` | dist still makes the archives, installer and formula |
+| `.github/workflows/` | the four of the same names | and `gate.yml`, which `ci.yml` and `release.yml` call |
+| `contrib/packaging/` | the five recipes | |
+| `contrib/*.desktop`, `carrel.png`, `carrel-gtk.1` | `contrib/carrel.desktop` | the desktop reader had none installed |
+| `patches/` | | README, CONTRIBUTING, AGENTS, the documents, `carrel.1`, `.gitignore` |
+
+Deleted with the Rust: `crates/`, `frontends/`, `Cargo.toml`, `Cargo.lock`, and the
+old `scripts/`. Nothing in `blood/` reads those now but the oracles. What it needs
+was copied: `carrel/text/`, `carrel/tools/palettes.toml`, `carrel_gtk/assets/`,
+`hyphen/patterns/`, `latex/tools/argument_lists.rs`, `notices/`.
+**`check-copies.sh` compares the copies with the Rust. Run it whenever the Rust
+changes**, and copy again what it names.
+
+### The switch
+
+1. The terminal reader is whole. `against.sh` compiles the Rust's `pty.rs` and
+   `command_line.rs` from `crates/carrel/tests`, so decide where those live once
+   the Rust is gone. Among them are the guards that hold the man page to the help
+   sheet and the settings: `check-packaging.sh` compares flags only.
+2. `release/scripts/check-copies.sh`, `test.sh --desktop`, `check-discipline.sh`,
+   `check-packaging.sh`, `break-checks.py`, and the oracles a last time.
+3. Tag the last commit with the Rust `rust-final` and push the tag. `main` is
+   ahead of `v2026.12.26`, so that tag will not do. `release.yml` ignores it, since
+   it holds no version.
+4. In a clean checkout, `blood/release/scripts/switch-over.sh`. It checks the
+   copies, deletes the Rust, applies the patches, moves the files into place and
+   lists what still speaks of the Rust. It stages and does not commit. If a patch no
+   longer applies, the document moved on: make the change by hand.
+5. Go through `docs/ARCHITECTURE.md`: what it says of drawing and of the event loop
+   describes the Rust. Bring `docs/STATUS.md` and `CHANGELOG.md` up to date.
+6. Run the gates again, commit, push a branch and let CI run. Its workflows have
+   never run on GitHub. A pull request runs `release.yml` through its plan only,
+   so try all six builds before the first tag, with `pr-run-mode = "upload"` in
+   `dist-workspace.toml` on that branch.
+7. Try the Mac and ARM programs on such machines. Then release as
+   `docs/DEVELOPMENT.md` says.
+
+`switch-over.sh --rehearsal` does step 4 in a scratch clone at any time.
+
+### The oracles, afterwards
+
+They build the Rust from `crates/`, beside `blood/`. Give them a folder with both:
+
+```bash
+git worktree add /scratch/both rust-final
+rm -rf /scratch/both/blood && cp -R blood /scratch/both/
+sh /scratch/both/blood/core/tools/layout-oracle/run.sh /scratch/work
+```
+
+Run `cargo fetch` in that folder first: they build without a network. Tried so on
+2026-12-29: the layout oracle, 2,200,440 rows and none different, and the document oracle,
+stopped after nine minutes with nothing different. The others were not run that way.
+`beside.py` wants the Rust desktop reader built the same way.
+
+### What has been tried
+
+On 2026-12-29, on one x86-64 machine, from a rehearsed switch. "Ran" is `--version`
+and `--plain README.md`, the same bytes for
+the same README. The full screen was not
+ported in the tree they were made from, so none has opened a document in one.
+
+| | Built | Installed and ran |
+|---|---|---|
+| x86_64 GNU archive | AlmaLinux 8, glibc 2.28, by the steps of `release.yml` | AlmaLinux 8, Ubuntu 22.04 |
+| x86_64 musl archive | Ubuntu 24.04, by the same steps | Alpine 3.22, Debian 12 |
+| aarch64 musl | Debian 13, from x86_64 | under qemu only |
+| the other three targets | no finished archive | no |
+| shell installer | by dist | over the last Rust release: Ubuntu 22.04, AlmaLinux 8, Alpine 3.22 |
+| `PKGBUILD-carrel`, `-bin` | Arch, no network, checks run | Arch |
+| `carrel.spec`, with the desktop | Fedora 43, no network, tests run | Fedora 43 |
+| `.deb` (amd64) | Ubuntu 24.04 | Debian 12, Ubuntu 22.04 |
+| `carrel-package.nix` | nixos-unstable, sandboxed, tests run | there |
+| Homebrew formula | by dist | its Ubuntu image, x86_64 |
+| the gate and desktop jobs | their steps, in Ubuntu 24.04 (GTK 4.14) | |
+
+The desktop reader's window test passes with GTK 4.14 and with this machine's.
+
+`switch-over.sh` itself, not the rehearsal, ran in a clone with `blood-port-draw` and
+`blood-port-loop` merged in (the only conflict was in this file). Both checks and 2,260
+tests passed afterwards, and the program opened `README.md` on a pseudo-terminal and
+closed it.
+
+Not tried, and not claimed to work: anything on macOS; the ARM builds on an ARM
+machine; every workflow on GitHub; the download links of a release, as there is none.

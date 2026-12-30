@@ -282,6 +282,7 @@ pub fn save_titles_in(dir: [u8], on: bool) needs { carrel_state.Disk } fails { c
     upsert_key_in(dir, "titles", "$on")?
 }
 /// The terminal's reading measure, in cells; 0 turns it off.
+// discipline: terminal key
 pub fn save_max_width_in(dir: [u8], w: u16) needs { carrel_state.Disk } fails { carrel_state.Fault } {
     upsert_key_in(dir, "max_width", "$w")?
 }

@@ -54,6 +54,21 @@ pub fn decide(mut expect: Option<str>, page: Option<str>, now: str, uri: str, as
     }
     .Refuse
 }
+/// Takes away what takes drops in a web view. A window that has them first (see
+/// `Ui.on_drop`) leaves it with a drag that ends and never began, at which
+/// WebKit 2.52 on GTK 4.14 aborts the program. Phase "none" does not stop that.
+priv fn no_drops(view: Obj) needs { Toolkit } {
+    let all = C.gtk_widget_observe_controllers(view)
+    let taker: Option<Obj> = .None
+    for i in 0u32..C.g_list_model_get_n_items(all) {
+        if C.g_list_model_get_object(all, i) is .Some(c) {
+            if C.g_type_check_instance_is_a(c, C.gtk_drop_target_async_get_type()) != 0 { taker = .Some(c) }
+            C.g_object_unref(c)
+        }
+    }
+    if taker is .Some(c) { C.gtk_widget_remove_controller(view, c) }
+    C.g_object_unref(all)
+}
 
 /// The view, showing nothing. `script` runs in the world `world` when a page
 /// has loaded, and what it posts to `messageHandlers.<world>` comes as
@@ -66,6 +81,7 @@ pub fn Ui.web(mut ui: Ui, s: Scope, world: str, script: str, tag: u32) -> Id<Web
         C.webkit_settings_set_enable_javascript_markup(settings, 0)
         C.webkit_settings_set_enable_developer_extras(settings, 0)
         let id: Id<Web> = ui.keep(s, view)
+        no_drops(view)
 
         let manager = C.g_object_ref(C.webkit_web_view_get_user_content_manager(view))
         let own = C.webkit_user_script_new_for_world(cstr(script), USER_CONTENT_INJECTED_FRAMES_TOP_FRAME, USER_SCRIPT_INJECTION_TIME_END, cstr(world), .None, .None)
