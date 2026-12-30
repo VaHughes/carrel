@@ -1,0 +1,578 @@
+/// Starts the finished program as someone at a terminal or a script would, and
+/// reads what it writes.
+///
+/// `CARREL_PROGRAM` names the program. Without one every test fails.
+///
+/// - Each test has a folder of its own (`in_temp`), and the program sees no other
+///   `HOME` and no variable of whoever runs the tests.
+/// - It runs in a session of its own. Its terminal is one the test made, or it has
+///   none; the terminal of whoever runs the tests is never within its reach.
+/// - Nothing sleeps. A test waits for what it wants to see, for a minute at most,
+///   so that a busy machine makes it slow and not wrong.
+/// - A test that fails ends its program first (`defer p.end()`). So a test says
+///   `check(..)?` and not `assert`, which would skip that. If the test itself is
+///   killed, its end of the terminal closes and the program is hung up.
+namespace program_tests
+
+shareable extern service C {
+    fn posix_openpt(flags: i32) -> i32 fails { std.os.Errno } = "posix_openpt";
+    fn grantpt(fd: i32) -> i32 fails { std.os.Errno } = "grantpt";
+    fn unlockpt(fd: i32) -> i32 fails { std.os.Errno } = "unlockpt";
+    fn ptsname_r(fd: i32, mut name: [u8]) -> i32 = "ptsname_r";
+    fn set_size(fd: i32, request: u64, ...size: Window) -> i32 fails { std.os.Errno } = "ioctl";
+    fn tcgetattr(fd: i32, mut mode: Mode) -> i32 fails { std.os.Errno } = "tcgetattr";
+    fn tcgetpgrp(fd: i32) -> i32 fails { std.os.Errno } = "tcgetpgrp";
+    fn setrlimit(which: i32, limit: Limit) -> i32 fails { std.os.Errno } = "setrlimit";
+    fn mkfifo(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkfifo";
+}
+
+/// `struct winsize`.
+@repr(C) @derive(Copy)
+struct Window { rows: u16, cols: u16, x: u16, y: u16 }
+/// `struct rlimit`.
+@repr(C)
+@derive(Copy)
+struct Limit { soft: u64, hard: u64 }
+/// `struct termios`, 60 bytes on Linux and 72 on macOS. Only compared.
+@repr(C)
+struct Mode { words: [u64; 16] }
+
+bundle Real = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.ProcSys, C }
+layer Live = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio, std.os.Libc, std.sys.ProcSys, C }
+
+const TIOCSWINSZ: u64 = if std.os.linux() { 0x5414 } else { 0x80087467 }
+const RLIMIT_CORE: i32 = 4
+const O_NOCTTY: i32 = if std.os.linux() { 0x100 } else { 0x20000 }
+
+/// When to stop waiting for something. A minute, for the busiest machine; less
+/// where a test itself is ended after its usual 30 seconds, with nothing said.
+fn deadline() -> u64 needs { std.sys.Env, std.sys.Clock } {
+    std.sys.Clock.now() + (if std.sys.Env.var("BLOOD_TEST_TIMEOUT_MS").is_some() { 60_000_000_000u64 } else { 15_000_000_000 })
+}
+
+/// Why a test failed, which has been said on stderr.
+struct Wrong { why: str }
+
+fn wrong(why: str, shown: str) -> Wrong needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$why\n$shown")
+    Wrong { why: why.clone() }
+}
+/// `assert`, for where a program may be running.
+fn check(ok: bool, why: str, shown: str) needs { std.sys.Stdio } fails { Wrong } {
+    if !ok { fail wrong(why, shown) }
+}
+
+// --- folders ---
+
+/// Run `body` in a new folder, by its real path, which is gone afterwards.
+fn in_temp(body: (str) -> () fails E) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, E } {
+    let t = std.r#test.TempDir.with_prefix("carrel-program")?
+    defer t.close_quiet()
+    let d = std.sys.Fs.resolve(t.path())?
+    body(d)?
+}
+
+/// Write `dir/name`, and the folders it is in.
+fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/$name"
+    let folder = std.path.parent(path) ?? dir.clone()
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text(path, text)?
+}
+/// The same for a name or for bytes that need not be text.
+fn put_named(dir: str, name: [u8], bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_os(std.path.OsPath.from_str(dir).join(name), bytes.to_vec())?
+}
+fn mkfifo(dir: str, name: str) needs { std.sys.Fs, C } fails { std.sys.IoError, std.os.Errno } {
+    let path = "$dir/$name"
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? dir.clone())?
+    let c = std.bytes.of_str(path)
+    c.push(0)
+    let _ = C.mkfifo(c.view_of(), 0o600)?
+}
+fn there(dir: str, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("$dir/$name") ?? false }
+
+// --- starting it ---
+
+enum Input {
+    /// The terminal, or nothing where there is none.
+    Usual,
+    /// A pipe with these bytes, closed after them.
+    Bytes(Vec<u8>),
+    /// A pipe with these bytes that stays open.
+    Held(Vec<u8>),
+    /// A pipe with these bytes over and over, so many in all.
+    Over { bytes: Vec<u8>, total: u64 },
+}
+
+fn usual_size() -> Option<(u16, u16)> { .Some((76, 20)) }
+
+struct How {
+    args: Vec<str> = [],
+    /// In place of `args`, where one is not UTF-8.
+    raw_args: Vec<Vec<u8>> = [],
+    input: Input = Input.Usual,
+    /// Columns and rows. `None` runs it without a terminal, its output on pipes.
+    size: Option<(u16, u16)> = usual_size(),
+    /// Under the test's folder.
+    home: str = "",
+    /// Added to the environment, over what is there.
+    env: Vec<(str, str)> = [],
+    /// Commands for the shell that starts it, before it does.
+    first: str = "",
+    /// What that shell does. `"$@"` is the program and its arguments.
+    shell: str = "exec \"$@\"",
+    /// Bytes of output that are kept; the lines are counted all the same.
+    keep: u64 = 268_435_456,
+}
+
+/// With both ends on pipes, as a script runs it.
+fn piped(args: [str]) -> How { How { args: args.to_vec(), size: .None } }
+
+linear struct Program {
+    pid: i32,
+    /// The test's side of the terminal, or the pipe its output comes from; -1 when closed.
+    out: i32,
+    err: i32,
+    input: i32,
+    /// The program's side of the terminal, held open too: the kernel forgets the
+    /// mode it was left in when the last to have it open is gone.
+    held: i32,
+    tty: bool,
+    feed: Vec<u8>,
+    fed: u64,
+    to_feed: u64,
+    hold: bool,
+    raw: std.bytes.Bytes,
+    errors: std.bytes.Bytes,
+    lines: u64,
+    keep: u64,
+    screen: Screen,
+    before: Mode,
+    exit: Option<std.sys.Exit>,
+}
+
+/// What is left of it.
+struct Ended {
+    /// 128 and the number for a signal, as a shell says it.
+    code: i32,
+    /// It died of a signal.
+    killed: bool,
+    raw: str,
+    errors: str,
+    lines: u64,
+    screen: str,
+    /// What it did to the terminal and did not undo.
+    left_on: str,
+}
+
+fn the_program() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let p = std.sys.Env.var("CARREL_PROGRAM") ?? ""
+    let file = p.starts_with("/") && (std.sys.Fs.exists(p) ?? false)
+    check(file, "CARREL_PROGRAM is to name the program to test, by its whole path: blood/release/scripts/test.sh --program does it all", "It is \"$p\".")?
+    p
+}
+
+/// A word for the shell that stands for these bytes. An argument handed to a
+/// program from here is text.
+fn shell_word(bytes: [u8]) -> str {
+    let out = "\"$$(printf '"
+    for b in bytes { out.push("\\${b / 64}${b / 8 % 8}${b % 8}") }
+    out.push("')\"")
+    out
+}
+
+fn no_mode() -> Mode { Mode { words: [0u64; 16] } }
+fn mode_of(fd: i32) -> Mode needs { C } {
+    let m = no_mode()
+    let _ = try C.tcgetattr(fd, mut m)
+    m
+}
+
+fn shut(mut fd: i32) needs { std.os.Libc } {
+    if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) }
+    fd = -1
+}
+
+/// A pipe of which the program gets neither end by itself.
+fn a_pipe() -> std.sys.PipePair needs { std.sys.ProcSys, std.os.Libc } fails { std.os.Errno } {
+    let p = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe(mut p)?
+    let _ = std.os.Libc.fcntl(p.read, std.os.F_SETFD, 1)?
+    let _ = std.os.Libc.fcntl(p.write, std.os.F_SETFD, 1)?
+    p
+}
+fn never_wait(fd: i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)? | std.os.O_NONBLOCK)?
+}
+
+/// A new terminal: the test's side of it, and the name of the program's.
+fn a_terminal(cols: u16, rows: u16) -> (i32, str) needs { C, std.os.Libc } fails { std.os.Errno } {
+    let fd = C.posix_openpt(std.os.O_RDWR | O_NOCTTY)?
+    errdefer std.os.close_quiet(std.os.from_raw(fd))
+    let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, 1)?
+    let _ = C.grantpt(fd)?
+    let _ = C.unlockpt(fd)?
+    let name = std.bytes.Bytes.zeroed(128)
+    let code = C.ptsname_r(fd, mut name.slice_mut(0, 128))
+    if code != 0 { fail std.os.Errno { code } }
+    let _ = C.set_size(fd, TIOCSWINSZ, Window { rows, cols, x: 0, y: 0 })?
+    let len = std.bytes.find_byte(name.view_of(), 0, name.len(), 0)
+    (fd, name.to_str_range(0, len) ?? "")
+}
+
+/// Start it in `dir`.
+fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Errno } {
+    let program = the_program()?
+    // A program that ends before it has read everything is no reason to die.
+    let _ = std.sys.ProcSys.signal(std.os.SIGPIPE, std.os.SIG_IGN)
+    // A crash is a failure here and no core file, which some desktops tell their
+    // user of. One byte, for where a program takes them Linux still hands it one
+    // that is limited to none. That is more than some may set, and then it stays.
+    let _ = try C.setrlimit(RLIMIT_CORE, Limit { soft: 1, hard: 1 })
+    let home = "$dir${how.home}"
+    let env: Vec<str> = []
+    let vars: Vec<(str, str)> = [
+        ("PATH", "/usr/bin:/bin"), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8"), ("HOME", home.clone()), ("XDG_CONFIG_HOME", "$home/config"),
+        ("XDG_STATE_HOME", "$home/state"), ("XDG_CACHE_HOME", "$home/cache"),
+    ]
+    for (k, v) in vars {
+        let ours = for (o, _) in how.env { if o == k { break true } } else { false }
+        if !ours { env.push("$k=$v") }
+    }
+    for (k, v) in how.env { env.push("$k=$v") }
+    let script = "cd \"$$1\" || exit 99; shift; ${how.first}\n"
+    if how.raw_args.len() > 0 {
+        script.push("set -- \"$$1\"")
+        for a in how.raw_args { script.push(" ${shell_word(a)}") }
+        script.push("\n")
+    }
+    script.push(how.shell)
+    let argv: Vec<str> = ["sh", "-c", script, "sh", dir.clone(), program]
+    for a in how.args { argv.push(a.clone()) }
+
+    let p = Program {
+        pid: -1, out: -1, err: -1, input: -1, held: -1, tty: how.size.is_some(), feed: [], fed: 0, to_feed: 0, hold: false, raw: std.bytes.Bytes.new(),
+        errors: std.bytes.Bytes.new(), lines: 0, keep: how.keep, screen: Screen.new(1, 1), before: no_mode(), exit: .None,
+    }
+    errdefer p.end()
+    let theirs = std.sys.PipePair { read: -1, write: -1 }
+    defer shut(mut theirs.read)
+    let theirs_out: i32 = -1
+    defer shut(mut theirs_out)
+    let theirs_err: i32 = -1
+    defer shut(mut theirs_err)
+    let actions = std.sys.SpawnActions { words: [0u64; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    defer std.sys.ProcSys.actions_destroy(mut actions)
+    if how.size is .Some(size) {
+        let (cols, rows) = size
+        let (fd, name) = a_terminal(cols, rows)?
+        p.out = fd
+        p.screen = Screen.new(cols.to_u64(), rows.to_u64())
+        p.held = std.os.Libc.open(name, std.os.O_RDWR | O_NOCTTY | std.os.O_CLOEXEC, 0)?
+        p.before = mode_of(p.held)
+        // It leads a session with no terminal, and so the first that it opens is
+        // its own.
+        for n in 0i32..3 { let _ = std.sys.ProcSys.actions_open(mut actions, n, name, std.os.O_RDWR, 0) }
+    } else {
+        let out = a_pipe()?
+        p.out = out.read
+        theirs_out = out.write
+        let err = a_pipe()?
+        p.err = err.read
+        theirs_err = err.write
+        never_wait(p.err)?
+        let _ = std.sys.ProcSys.actions_open(mut actions, 0, "/dev/null", std.os.O_RDONLY, 0)
+        let _ = std.sys.ProcSys.actions_dup(mut actions, theirs_out, 1)
+        let _ = std.sys.ProcSys.actions_dup(mut actions, theirs_err, 2)
+    }
+    never_wait(p.out)?
+    match how.input {
+        .Usual => {}
+        .Bytes(b) => {
+            p.feed = b.clone()
+            p.to_feed = b.len()
+        }
+        .Held(b) => {
+            p.feed = b.clone()
+            p.to_feed = b.len()
+            p.hold = true
+        }
+        .Over { bytes, total } => {
+            p.feed = bytes.clone()
+            p.to_feed = total
+        }
+    }
+    if !(how.input is .Usual) {
+        theirs = a_pipe()?
+        p.input = theirs.write
+        never_wait(p.input)?
+        let _ = std.sys.ProcSys.actions_dup(mut actions, theirs.read, 0)
+    }
+
+    let attrs = std.sys.SpawnAttrs { words: [0u64; 48] }
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    defer std.sys.ProcSys.attrs_destroy(mut attrs)
+    // Whoever runs the tests may ignore or hold back signals, and that is passed on.
+    let usual = std.sys.SigSet { words: [0u64; 16] }
+    for n in [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, std.os.SIGPIPE, std.os.SIGTERM, std.os.SIGTSTP, std.os.SIGCONT, std.os.SIGWINCH] {
+        usual.words[0] |= 1u64 << (n - 1).to_u64()
+    }
+    let none = std.sys.SigSet { words: [0u64; 16] }
+    let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut usual)
+    let _ = std.sys.ProcSys.attrs_sigmask(mut attrs, mut none)
+    let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETSID | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK)
+    let pid = std.sys.SpawnPid { value: -1 }
+    let code = std.sys.ProcSys.spawn_attrs(mut pid, "/bin/sh", .Some(actions), .Some(attrs), argv, env)?
+    if code != 0 { fail std.os.Errno { code } }
+    p.pid = pid.value
+    if p.to_feed == 0 && !p.hold { shut(mut p.input) }
+    p
+}
+
+// --- while it runs ---
+
+/// Give it what it can take, and take what it has written; for `ms` at most, if
+/// there is neither.
+fn Program.turn(mut p: Program, ms: i32) needs { std.os.Libc } {
+    let fds = std.os.poll_batch(p.out, std.os.POLLIN)
+    fds.items[1] = std.os.PollFd { fd: p.err, events: std.os.POLLIN, revents: 0 }
+    fds.items[2] = std.os.PollFd { fd: if p.fed < p.to_feed { p.input } else { -1 }, events: std.os.POLLOUT, revents: 0 }
+    if ((try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(3), ms)).ok() ?? 0) <= 0 { return }
+    if fds.items[2].revents != 0 { p.give() }
+    if fds.items[0].revents != 0 {
+        let chunk = std.bytes.Bytes.with_capacity(65536)
+        if !read_some(p.out, mut chunk) { shut(mut p.out) }
+        for b in chunk.view_of() { if b == '\n' { p.lines += 1 } }
+        if p.raw.len() < p.keep { p.raw.push_bytes(chunk.view_of()) }
+        if p.tty { p.screen.feed(chunk.view_of()) }
+    }
+    if fds.items[1].revents != 0 && !read_some(p.err, mut p.errors) { shut(mut p.err) }
+}
+
+/// False at the end. A terminal whose other side is closed says so by an error.
+fn read_some(fd: i32, mut into: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+    let f = std.os.from_raw(fd)
+    let got = try into.read_from_fd_upto(f, 65536)
+    let _ = std.os.into_raw(move f)
+    match got {
+        .Ok(n) => n > 0,
+        .Err(e) => e.code == std.os.EAGAIN || e.code == std.os.EINTR,
+    }
+}
+
+/// The next part of its input.
+fn Program.give(mut p: Program) needs { std.os.Libc } {
+    let at = p.fed % p.feed.len()
+    let most = std.num.min(p.feed.len() - at, p.to_feed - p.fed)
+    match try std.os.Libc.write(p.input, p.feed.view_of()[at..at + most]) {
+        .Ok(n) => { p.fed += n.to_u64() }
+        .Err(e) => {
+            if e.code == std.os.EAGAIN || e.code == std.os.EINTR { return }
+            // It wants no more.
+            p.to_feed = p.fed
+            shut(mut p.input)
+        }
+    }
+    if p.fed == p.to_feed && !p.hold { shut(mut p.input) }
+}
+
+/// Put `bytes` in a pipe that was held open.
+fn Program.pour(mut p: Program, bytes: [u8]) {
+    p.feed = p.feed.view_of()[p.fed..].to_vec()
+    p.feed.push_bytes(bytes)
+    p.fed = 0
+    p.to_feed = p.feed.len()
+}
+
+/// Whether it has ended.
+fn Program.ended(mut p: Program) -> bool needs { std.sys.ProcSys } {
+    if p.exit.is_some() { return true }
+    let status = std.sys.SpawnStatus { value: 0 }
+    let got = (try std.sys.ProcSys.wait(p.pid, mut status, std.sys.WNOHANG)).ok() ?? 0
+    if got == p.pid { p.exit = .Some(std.sys.wait_exit(status.value)) }
+    p.exit.is_some()
+}
+
+/// What there is to say when a test fails.
+fn Program.shown(p: Program) -> str {
+    let raw = p.raw.view_of()
+    let tail = raw[raw.len - std.num.min(raw.len, 1500)..]
+    "exit: ${p.exit}\n--- the screen\n${p.screen.text()}\n--- the last it wrote\n${std.text.show(std.text.from_utf8_lossy(tail))}\n--- stderr\n${std.text.from_utf8_lossy(p.errors.view_of())}"
+}
+
+/// Wait until `done`. Never asked with half a frame on the screen.
+fn Program.until(mut p: Program, what: str, done: (Program) -> bool) needs { Real } fails { Wrong } {
+    let end = deadline()
+    while p.screen.updating || !done(p) {
+        // What it wrote last may still be on its way.
+        if p.ended() && p.out < 0 { fail wrong("it ended before $what", p.shown()) }
+        if std.sys.Clock.now() > end { fail wrong("it never came to $what", p.shown()) }
+        p.turn(20)
+    }
+}
+/// Wait until the screen shows this.
+fn Program.shows(mut p: Program, text: str) needs { Real } fails { Wrong } {
+    p.until("showing “$text”", { p => p.screen.text().contains(text) })?
+}
+fn Program.shows_no(mut p: Program, text: str) needs { Real } fails { Wrong } {
+    p.until("showing no “$text”", { p => !p.screen.text().contains(text) })?
+}
+/// Wait until it has written this, ever.
+fn Program.writes(mut p: Program, text: str) needs { Real } fails { Wrong } {
+    p.until("writing “$text”", { p => p.wrote(text) })?
+}
+fn Program.wrote(p: Program, text: str) -> bool { std.bytes.find(p.raw.view_of(), 0, p.raw.len(), std.bytes.of_str(text)) < p.raw.len() }
+
+/// Wait for so many frames more. It paints ten a second with nothing to do, and
+/// takes in what was typed between two: after three it has acted on all of it.
+fn Program.frames(mut p: Program, n: u64) needs { Real } fails { Wrong } {
+    let to = p.screen.frames + n
+    p.until("painting $n times more", { p => p.screen.frames >= to })?
+}
+
+/// Wait until this file is there, for what is written beside the painting.
+fn Program.leaves_file(mut p: Program, dir: str, name: str) needs { Real } fails { Wrong } {
+    let end = deadline()
+    while !there(dir, name) {
+        if p.ended() && p.out < 0 { fail wrong("it ended before $name was there", p.shown()) }
+        if std.sys.Clock.now() > end { fail wrong("$name is not there", p.shown()) }
+        p.turn(20)
+    }
+}
+
+/// Take in all it writes for so long. For what must not happen: there is nothing
+/// to wait for, and a busy machine only makes the test see less.
+fn Program.watch(mut p: Program, ms: u64) needs { Real } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end { p.turn(10) }
+}
+
+/// Type, click or paste.
+fn Program.send(mut p: Program, keys: str) needs { Real } fails { Wrong } {
+    let bytes = std.bytes.of_str(keys)
+    let sent: u64 = 0
+    let end = deadline()
+    while sent < bytes.len() {
+        match try std.os.Libc.write(p.out, bytes.view_of()[sent..]) {
+            .Ok(n) => { sent += n.to_u64() }
+            .Err(e) => { if e.code != std.os.EAGAIN && e.code != std.os.EINTR { fail wrong("the terminal takes no keys", p.shown()) } }
+        }
+        if std.sys.Clock.now() > end { fail wrong("the terminal took no keys", p.shown()) }
+        if sent < bytes.len() { p.turn(10) }
+    }
+}
+
+/// The window changes, and whoever has the terminal is told.
+fn Program.resize(mut p: Program, cols: u16, rows: u16) needs { C } fails { std.os.Errno } {
+    p.screen.resize(cols.to_u64(), rows.to_u64())
+    let _ = C.set_size(p.out, TIOCSWINSZ, Window { rows, cols, x: 0, y: 0 })?
+}
+
+/// To the program itself, or to all that runs in its session's first group.
+fn Program.signal(p: Program, n: i32) needs { std.sys.ProcSys } { let _ = std.sys.ProcSys.kill(p.pid, n) }
+
+/// The window is closed.
+fn Program.hang_up(mut p: Program) needs { std.os.Libc } {
+    shut(mut p.held)
+    shut(mut p.out)
+}
+
+// --- how it ends ---
+
+/// Wait for its end, and for the last it wrote.
+fn Program.finish(mut p: Program) -> Ended needs { Real } fails { Wrong } {
+    let end = deadline()
+    while !p.ended() {
+        if std.sys.Clock.now() > end { fail wrong("it does not end", p.shown()) }
+        p.turn(5)
+    }
+    let mode = if p.held >= 0 { mode_of(p.held) } else { no_mode() }
+    let same = p.held < 0 || mode.words == p.before.words
+    shut(mut p.held)
+    while p.out >= 0 || p.err >= 0 {
+        if std.sys.Clock.now() > end { fail wrong("something it started goes on", p.shown()) }
+        p.turn(5)
+    }
+    let raw = std.text.from_utf8_lossy(p.raw.view_of())
+    let code: i32 = match p.exit ?? .Unknown {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => 128 + number.to_i32(),
+        .Unknown => -1,
+    }
+    Ended {
+        code, killed: p.exit is .Some(.Signal { .. }), left_on: left_on(raw, same), raw, errors: std.text.from_utf8_lossy(p.errors.view_of()), lines: p.lines,
+        screen: p.screen.text(),
+    }
+}
+
+/// Let go of it, whatever it is doing.
+fn Program.end(move p: Program) needs { std.sys.ProcSys, std.os.Libc } {
+    if p.pid > 0 && !p.ended() {
+        // The group too: a shell with a job, or what the program started.
+        let _ = std.sys.ProcSys.kill(-p.pid, std.sys.SIGKILL)
+        let _ = std.sys.ProcSys.kill(p.pid, std.sys.SIGKILL)
+        let status = std.sys.SpawnStatus { value: 0 }
+        let _ = try std.sys.ProcSys.wait(p.pid, mut status, 0)
+    }
+    let Program { out, err, input, held, .. } = move p
+    shut(mut held)
+    shut(mut out)
+    shut(mut err)
+    shut(mut input)
+}
+
+/// Where `what` stands last in `text`, counted from one; 0 when it does not.
+fn last_of(text: str, what: str) -> u64 {
+    let at: u64 = 0
+    while (try text.find_from(what, at)) is .Ok(i) { at = i + 1 }
+    at
+}
+
+/// The modes that the bytes set and did not reset, and the terminal's own if it
+/// is not the one it found.
+fn left_on(raw: str, same: bool) -> str {
+    let on: Vec<str> = []
+    for m in [1000u32, 1002, 1003, 1015, 1006, 2004, 1049, 2026] {
+        if last_of(raw, "\u{1b}[?${m}h") > last_of(raw, "\u{1b}[?${m}l") { on.push("$m") }
+    }
+    // The cursor is on when it is, the other way round.
+    if last_of(raw, "\u{1b}[?25l") > last_of(raw, "\u{1b}[?25h") { on.push("25") }
+    if !same { on.push("raw mode") }
+    std.text.join(on, " ")
+}
+
+/// It ended well, and the terminal is as it was.
+fn Ended.well(e: Ended) needs { std.sys.Stdio } fails { Wrong } { e.with_code(0)? }
+fn Ended.with_code(e: Ended, code: i32) needs { std.sys.Stdio } fails { Wrong } {
+    check(e.code == code, "it ended with ${e.code} and not $code", e.shown())?
+    check(e.left_on == "", "it left the terminal with ${e.left_on}", e.shown())?
+}
+fn Ended.shown(e: Ended) -> str { "exit: ${e.code}\n--- it wrote\n${std.text.show(e.raw)}\n--- stderr\n${e.errors}" }
+fn Ended.has(e: Ended, text: str) needs { std.sys.Stdio } fails { Wrong } { check(e.raw.contains(text), "it never wrote “$text”", e.shown())? }
+fn Ended.has_no(e: Ended, text: str) needs { std.sys.Stdio } fails { Wrong } { check(!e.raw.contains(text), "it wrote “$text”", e.shown())? }
+/// The same of its errors.
+fn Ended.says(e: Ended, text: str) needs { std.sys.Stdio } fails { Wrong } { check(e.errors.contains(text), "it did not say “$text”", e.shown())? }
+
+/// Start it and let it end by itself.
+fn run(dir: str, how: How) -> Ended needs { Real } fails { Wrong, std.os.Errno } {
+    let p = start(dir, how)?
+    defer p.end()
+    p.finish()?
+}
+/// Type what ends it, and see it end well.
+fn Program.quit(mut p: Program, keys: str) -> Ended needs { Real } fails { Wrong } {
+    p.send(keys)?
+    let e = p.finish()?
+    e.well()?
+    e
+}
+/// The same, where nobody asks what it wrote.
+fn Program.quits(mut p: Program, keys: str) needs { Real } fails { Wrong } { let _ = p.quit(keys)? }
+/// Press the left button there and let it go, counted from one.
+fn Program.click(mut p: Program, col: u64, row: u64) needs { Real } fails { Wrong } { p.send("\x1b[<0;$col;${row}M\x1b[<0;$col;${row}m")? }
+/// Wait until the last row says so.
+fn Program.footer(mut p: Program, text: str) needs { Real } fails { Wrong } {
+    p.until("a footer with “$text”", { p => p.screen.row(p.screen.rows - 1).contains(text) })?
+}

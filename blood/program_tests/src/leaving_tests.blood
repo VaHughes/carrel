@@ -1,0 +1,176 @@
+/// Every way out, from every screen: the terminal is given back, and the code says
+/// how. A terminal left in the alternate screen, with its mouse reported and no
+/// cursor, is the worst that such a program can leave behind.
+namespace program_tests
+
+/// The three things there are to leave.
+@derive(Copy)
+enum Place { Page, List, Pipe }
+
+/// The program there, with something on its screen.
+fn at(d: str, place: Place, first: str) -> Program needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
+    put(d, "a.md", "# A page\n\n${paragraphs(100, "Some words to read.")}")?
+    let (args, input, seen) = match place {
+        .Page => (["a.md"].to_vec(), Input.Usual, "Some words"),
+        .List => (Vec.new<str>(), Input.Usual, "a.md"),
+        // It stays open: the end of it is another thing to wait for.
+        .Pipe => (["-"].to_vec(), Input.Held(word("# Piped\n\nwords from it\n")), "words from it"),
+    }
+    let p = start(d, How { args: args.clone(), input: input.clone(), size: .Some((100, 30)), first: first.clone() })?
+    errdefer p.end()
+    p.shows(seen)?
+    p
+}
+
+@tag("program")
+test "keys end it with 0 from every screen" {
+    provide { Live } {
+        for place in [Place.Page, .List, .Pipe] {
+            for key in ["q", "Q", "\x03"] {
+                in_temp { d =>
+                    let p = at(d, place, "")?
+                    defer p.end()
+                    let e = p.quit(key)?
+                    check(!e.killed && e.raw.contains("\x1b[?1049h") && e.raw.contains("\x1b[?1003h"), "it had the terminal", e.shown())?
+                }?
+            }
+        }
+    }
+}
+
+/// With 128 and the number, as a shell tells it. A default signal once left the
+/// terminal as it was in the middle of it all, and needed `reset`.
+@tag("program")
+test "a signal ends it with its number and the terminal given back" {
+    provide { Live } {
+        for place in [Place.Page, .List, .Pipe] {
+            for n in [std.os.SIGTERM, std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT] {
+                in_temp { d =>
+                    let p = at(d, place, "")?
+                    defer p.end()
+                    p.signal(n)
+                    let e = p.finish()?
+                    e.with_code(128 + n)?
+                    // To die of this one writes a core file.
+                    if n == std.os.SIGQUIT { check(!e.killed, "SIGQUIT ends it by itself", e.shown())? }
+                }?
+            }
+        }
+    }
+}
+
+/// A window that is closed: SIGHUP, and every write fails. The Rust once panicked
+/// while it said so to a stderr that was gone too, and dumped core. With the signal
+/// ignored, as under `nohup`, only the terminal itself says it; the program once ran
+/// on for good, at full speed.
+@tag("program")
+test "a closed terminal ends it" {
+    provide { Live } {
+        for place in [Place.Page, .List, .Pipe] {
+            for first in ["", "trap '' HUP"] {
+                in_temp { d =>
+                    let p = at(d, place, "$first\nexec 2>stderr")?
+                    defer p.end()
+                    p.hang_up()
+                    let e = p.finish()?
+                    check(e.code == 129, "it ended with ${e.code} and not 129", std.sys.Fs.read_text("$d/stderr")?)?
+                    check(std.sys.Fs.read_text("$d/stderr")? == "", "it ends quietly", std.sys.Fs.read_text("$d/stderr")?)?
+                }?
+            }
+        }
+    }
+}
+
+/// Stopped and gone on with, under a shell with jobs. Ctrl-Z is a key of no
+/// meaning here, for the terminal is raw; what stops it is `kill -TSTP`.
+/// To a group that no shell looks after the kernel sends no stop at all.
+@tag("program")
+test "a stop gives the terminal back and going on takes it again" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "a.md", "# A page\n\nwords\n")?
+            let how = on(["a.md"])
+            how.shell = "set -m; \"$@\"; echo \"STOP=$$?\"; read -r x; fg > /dev/null; echo \"STOP=$$?\""
+            let p = start(d, how)?
+            defer p.end()
+            p.shows("A page")?
+            p.send("\x1a")?
+            p.frames(3)?
+            let _ = std.sys.ProcSys.kill(-C.tcgetpgrp(p.out)?, std.os.SIGTSTP)
+            p.writes("STOP=")?
+            let raw = std.text.from_utf8_lossy(p.raw.view_of())
+            check(!raw.contains("STOP=0"), "it ended", p.shown())?
+            let left = left_on(raw, mode_of(p.held).words == p.before.words)
+            check(left == "", "stopped with $left", p.shown())?
+            // Nothing of the page that was, to see the one that comes.
+            p.screen.resize(76, 20)
+            p.send("\n")?
+            p.shows("A page")?
+            p.shows("words")?
+            let on = left_on(std.text.from_utf8_lossy(p.raw.view_of()), mode_of(p.held).words == p.before.words)
+            for m in ["1003", "1049", "raw mode"] { check(on.contains(m), "$m is not on again", p.shown())? }
+            p.quit("Q")?.has("STOP=0")?
+        }?
+    }
+}
+
+/// Ctrl-C while something is under way, asked at a few moments of it.
+fn leaves_busy(d: str, how: How, keys: str) needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
+    for moment in 0u64..4 {
+        // With its index it would have less to do.
+        if there(d, "cache") { std.sys.Fs.remove_tree("$d/cache")? }
+        let p = start(d, how)?
+        defer p.end()
+        p.writes("\x1b[?1049h")?
+        if keys != "" { p.frames(1)? }
+        p.send(keys)?
+        p.frames(moment)?
+        let e = p.quit("\x03")?
+        check(!e.killed, "it ends by itself", e.shown())?
+    }
+}
+
+@tag("program") @timeout(ms: 600000)
+test "a walk and a search and the tags of many files are left at once" {
+    provide { Live } {
+        in_temp { d =>
+            let text = std.text.repeat("river carrel lamp stone paper\n", 400)
+            for i in 0..3000 { put(d, "d${i % 60}/$i.md", "# File $i #tag${i % 7}\n\n$text")? }
+            for keys in ["", "/river", "#"] { leaves_busy(d, How { size: .Some((100, 30)) }, keys)? }
+        }?
+    }
+}
+
+@tag("program") @timeout(ms: 600000)
+test "pictures and diagrams are left at once" {
+    provide { Live } {
+        in_temp { d =>
+            let large = picture(5000, 4000)
+            let text = "# Pictures\n\n"
+            for i in 0..6 {
+                put_named(d, "p$i.png", large)?
+                text.push("![p$i](p$i.png)\n\n")
+            }
+            put(d, "a.md", text)?
+            let graphs = "# Diagrams\n\n"
+            for k in 0..12 {
+                graphs.push("```mermaid\ngraph TD\n")
+                for i in 0..60 { for j in [1u64, 3] { graphs.push(" n$i-->n${(i * 7 + j + k) % 60}\n") } }
+                graphs.push("```\n\n")
+            }
+            put(d, "b.md", graphs)?
+            for name in ["a.md", "b.md"] { leaves_busy(d, How { args: [name.clone()], size: .Some((100, 30)) }, "")? }
+        }?
+    }
+}
+
+@tag("program") @timeout(ms: 600000)
+test "a pipe that says nothing or never ends is left at once" {
+    provide { Live } {
+        in_temp { d =>
+            for input in [Input.Held([]), .Over { bytes: word(std.text.repeat("words to read\n", 4000)), total: 1 << 60 }] {
+                leaves_busy(d, How { args: ["-"], input: input.clone(), size: .Some((100, 30)) }, "")?
+            }
+        }?
+    }
+}

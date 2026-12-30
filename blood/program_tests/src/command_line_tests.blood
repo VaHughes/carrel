@@ -1,0 +1,333 @@
+/// The command line of the finished program, on pipes. What the Rust asked of it
+/// there and these do not is asked of the same code within one process, by
+/// `carrel/src/command_tests.blood`: PORTING.md has the list. Here is what that
+/// cannot see: real arguments, a real folder to stand in, a real pipe, and memory.
+namespace program_tests
+
+/// As a script runs it: `input` on a pipe, and no colors.
+fn script(args: [str], input: str) -> How {
+    How { args: args.to_vec(), size: .None, input: .Bytes(std.bytes.of_str(input)), env: [("NO_COLOR", "1")] }
+}
+
+/// The same for arguments that need not be text.
+fn raw(args: [Vec<u8>], input: str) -> How {
+    let how = script([], input)
+    how.raw_args = args.to_vec()
+    how
+}
+fn word(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+/// `text` with each `~` made the byte `b`.
+fn odd(text: str, b: u8) -> Vec<u8> { [if c == '~' { b } else { c } for c in std.bytes.of_str(text)] }
+
+@tag("program")
+test "a document piped in and out is printed plain" {
+    provide { Live } {
+        in_temp { d =>
+            for args in [Vec.new<str>(), ["-"].to_vec()] {
+                let e = run(d, script(args, "# Title\n\nbody text\n"))?
+                check(e.code == 0 && e.raw == "Title\n\nbody text\n" && e.errors == "", "a piped document", e.shown())?
+            }
+            // Nothing piped, and no terminal either.
+            put(d, "a.md", "# From a file\n")?
+            let e = run(d, piped(["a.md"]))?
+            check(e.code == 0 && e.raw == "From a file\n", "a file with its output on a pipe", e.shown())?
+        }?
+    }
+}
+
+@tag("program")
+test "the version is printed and is a date" {
+    provide { Live } {
+        in_temp { d =>
+            for flag in ["--version", "-V"] {
+                let e = run(d, piped([flag.clone()]))?
+                let words = e.raw.trim().split(" ")
+                let parts = words[words.len() - 1].split(".")
+                check(e.code == 0 && words.len() == 2 && words[0] == "carrel" && parts.len() == 3 && parts[0].len() == 4, flag, e.shown())?
+            }
+        }?
+    }
+}
+
+/// `std::env::args` of the Rust panicked on an argument that is not UTF-8, so a
+/// file with such a name could not be named at all.
+@tag("program") @target(os: "linux")
+test "a file name that is not utf8 opens and is named escaped" {
+    provide { Live } {
+        in_temp { d =>
+            let name = odd("caf~.md", 0xe9)
+            put_named(d, name, "# Latin\n\nhello there\n")?
+            for args in [[name.clone()].to_vec(), [word("--plain"), name.clone()].to_vec(), [word("--render"), name.clone()].to_vec()] {
+                let e = run(d, raw(args, ""))?
+                e.well()?
+                e.has("hello there")?
+            }
+            // A place in it is still a place, and the report names it escaped.
+            let e = run(d, raw([odd("caf~.md:3", 0xe9), word("hello")], ""))?
+            e.well()?
+            e.has("caf\\xe9.md")?
+            // One that is not there is an ordinary "no such file".
+            for (args, says) in [
+                ([odd("gone~.md", 0xff)].to_vec(), "gone\\xff.md: there is no such file"),
+                ([word("--latest"), odd("gone~", 0xff)].to_vec(), "gone\\xff is not a folder"),
+            ] {
+                let e = run(d, raw(args, ""))?
+                e.with_code(1)?
+                e.says(says)?
+            }
+            // And in the reader.
+            let p = start(d, How { raw_args: [name] })?
+            defer p.end()
+            p.shows("hello there")?
+            p.quits("q")?
+        }?
+    }
+}
+
+@tag("program")
+test "a pattern width or option that is not utf8 is refused by name" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "t.md", "# T\n\nhello\n")?
+            for (args, says) in [
+                ([word("t.md"), odd("~", 0xff)].to_vec(), "not a pattern"),
+                ([word("-"), odd("h~", 0xff)].to_vec(), "not a pattern"),
+                ([word("--plain"), word("t.md"), odd("7~", 0xff)].to_vec(), "not a width"),
+                ([odd("--pl~ain", 0xff)].to_vec(), "unknown option"),
+            ] {
+                let e = run(d, raw(args, "# piped\n"))?
+                e.with_code(1)?
+                e.says(says)?
+                e.says("\\xff")?
+            }
+        }?
+    }
+}
+
+/// The flags pulled out wherever they stand, and the pager flags dropped on a
+/// pipe, were both taken from the whole line — before `--` was looked for.
+@tag("program")
+test "nothing after a double dash is an option" {
+    provide { Live } {
+        in_temp { d =>
+            for name in ["-weird.md", "--no-mouse", "--diff", "-R", "-", "--help", "--latest"] {
+                // Not the name itself: smart punctuation respells `--`.
+                let body = "file${name.len()} w"
+                put(d, name, "# name\n\n$body\n")?
+                for (args, says) in [
+                    (["--", name.clone()].to_vec(), body.clone()), (["--", name.clone(), "w"].to_vec(), "match(es)"),
+                    (["--plain", "--", name.clone()].to_vec(), body.clone()), (["--render", "--", name.clone()].to_vec(), body.clone()),
+                    (["--plain", "--", name.clone(), "30"].to_vec(), body.clone()), (["--render", "--", name.clone(), "30"].to_vec(), body.clone()),
+                ] {
+                    let e = run(d, script(args, "# stdin\n"))?
+                    e.well()?
+                    e.has(says)?
+                }
+                for mode in ["--plain", "--render"] {
+                    let e = run(d, script([mode.clone(), "--", name.clone(), "x"], ""))?
+                    e.with_code(1)?
+                    e.says("not a width")?
+                }
+            }
+            // An option still has to be one, and still comes before the `--`.
+            let e = run(d, script(["--plian", "--", "-weird.md"], ""))?
+            e.with_code(1)?
+            e.says("did you mean --plain?")?
+            // `--diff` before it is still the option.
+            run(d, script(["--diff", "--", "-weird.md"], ""))?.well()?
+        }?
+    }
+}
+
+/// `--help` promises exit 1 for a width that is not a column count. A negative one
+/// was taken for a pager flag git might pass, dropped, and the document printed at
+/// 80 with exit 0.
+@tag("program")
+test "a negative width is refused and not dropped" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "t.md", "# T\n\nhello\n")?
+            for w in ["-5", "-0"] {
+                let e = run(d, script(["--plain", "t.md", w.clone()], ""))?
+                e.with_code(1)?
+                e.says("not a width")?
+            }
+            // git's own pager flags are still ignored when stdin is a pipe.
+            let e = run(d, script(["-R"], "# piped\n"))?
+            e.well()?
+            e.has("piped")?
+        }?
+    }
+}
+
+/// An executable's first bytes. The file is refused as the pipe is.
+@tag("program")
+test "a binary file is refused plainly by every mode" {
+    provide { Live } {
+        in_temp { d =>
+            put_named(d, "pic.md", odd("~PNG\r\n\x1a\n\0\0\0\rIHDR~", 0xff))?
+            for mode in ["--plain", "--render"] {
+                let e = run(d, script([mode.clone(), "pic.md"], ""))?
+                e.with_code(1)?
+                e.says("not text")?
+                check(e.raw == "", "nothing of it is printed", e.shown())?
+            }
+        }?
+    }
+}
+
+/// A document's lines are not the terminal's to obey: each of these once let a file
+/// set the title of the terminal, clear it, or reset it.
+@tag("program")
+test "a report strips the control characters of the document" {
+    let hostile = "# T\n\nHello world \x1b]0;PWNED\x07 and \x1b[2J clear \u{9b}31m c1 \r\x08 end\n\n- [ ] ta\x1b]0;X\x07sk \u{9b}2J\n- [x] do\x1bc\rne\n"
+    provide { Live } {
+        in_temp { d =>
+            put(d, "esc.md", hostile)?
+            for (args, says) in [
+                (["esc.md", "world"].to_vec(), "Hello world"), (["-", "world"].to_vec(), "Hello world"), (["--tasks", "esc.md"].to_vec(), "- [x] do"),
+                (["--plain", "esc.md"].to_vec(), "Hello world"),
+            ] {
+                let e = run(d, script(args, hostile))?
+                check(e.code == 0 && e.raw.contains(says), "what is no control is there", e.shown())?
+                for c in e.raw.replace("\n", "").chars() { check(c >= 0x20 && !(c >= 0x7F && c < 0xA0), "a control character", e.shown())? }
+            }
+        }?
+    }
+}
+
+/// The names in an error are escaped, and still named.
+@tag("program")
+test "a missing file with a hostile name is escaped in every error" {
+    provide { Live } {
+        in_temp { d =>
+            let name = "gone\x1b]0;T\x07.md"
+            for args in [[name.clone()].to_vec(), ["--tasks", name.clone()].to_vec(), ["--plain", name.clone()].to_vec(), ["--latest", name.clone()].to_vec()] {
+                let e = run(d, piped(args))?
+                e.with_code(1)?
+                e.says("gone\\x1b]0;T\\x07.md")?
+                check(!e.errors.contains("\x1b") && !e.errors.contains("\x07") && e.raw == "", "it is never written as it is", e.shown())?
+            }
+        }?
+    }
+}
+
+/// What it says when it cannot do what was typed, and what `--latest` picks.
+@tag("program")
+test "the command line corrects a slip and finds the newest document" {
+    provide { Live } {
+        in_temp { d =>
+            let e = run(d, piped(["--latest"]))?
+            e.with_code(1)?
+            e.says("no markdown documents")?
+
+            put(d, "PLAN.md", "the older plan\n")?
+            put(d, "notes.md", "the newer notes\n")?
+            aged(d, "PLAN.md", 1)?
+            for (args, says) in [
+                (["--latest"].to_vec(), "the newer notes"),
+                (["--latest", "."].to_vec(), "the newer notes"),
+                // A place is for a reader; a printer takes the file and ignores it.
+                (["--plain", "PLAN.md:1"].to_vec(), "the older plan"),
+                (["PLAN.md:1"].to_vec(), "the older plan"),
+            ] {
+                let e = run(d, piped(args))?
+                e.well()?
+                e.has(says)?
+            }
+            for (args, says) in [
+                (["--latest", "PLAN.md"].to_vec(), "is not a folder"),
+                (["--plian", "PLAN.md"].to_vec(), "did you mean --plain?"),
+                (["PLAM.md"].to_vec(), "did you mean PLAN.md?"),
+            ] {
+                let e = run(d, piped(args))?
+                e.with_code(1)?
+                e.says(says)?
+            }
+            let e = run(d, piped(["--verbose"]))?
+            e.with_code(1)?
+            check(!e.errors.contains("did you mean"), "nothing is near", e.shown())?
+
+            // A folder saved for the file list is a library chosen once; `--latest`
+            // is about where you are standing. With one saved it answered from
+            // there, and handed back that tree's newest instead of this one's.
+            put(d, "library/ancient.md", "from the saved folder\n")?
+            aged(d, "library/ancient.md", 2)?
+            put(d, "config/carrel/config", "root = $d/library\n")?
+            put(d, "proj/fresh.md", "written where I stand\n")?
+            let e = run("$d/proj", How { args: ["--latest"], size: .None, env: at_home(d) })?
+            e.well()?
+            e.has("written where I stand")?
+        }?
+    }
+}
+
+/// `dir/name` was last written so many days ago.
+fn aged(dir: str, name: str, days: i64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let then = std.time.Timestamp { ns: std.sys.Clock.wall().ns - days * 86_400_000_000_000 }
+    std.sys.Fs.set_times("$dir/$name", .Omit, .At { value: then })?
+}
+
+/// The folders of whoever runs it, in `dir`, for a program started somewhere else.
+fn at_home(dir: str) -> Vec<(str, str)> {
+    [("HOME", dir.clone()), ("XDG_CONFIG_HOME", "$dir/config"), ("XDG_STATE_HOME", "$dir/state"), ("XDG_CACHE_HOME", "$dir/cache")]
+}
+
+/// The modes that print a pipe and exit read all of it, whatever its size, while
+/// the reader stopped at its limit: `yes '# x' | carrel --plain -` ran out of
+/// memory. Thirty million headings are far past what fits in the memory allowed
+/// here, and stand in for the endless pipe.
+///
+/// `ulimit -v` does nothing on macOS, so there it is not known to fit.
+@tag("program") @timeout(ms: 600000)
+test "a pipe past the limit is cut in the modes that print" {
+    provide { Live } {
+        in_temp { d =>
+            let line = std.bytes.Bytes.new()
+            for _ in 0..16384 { line.push_bytes("# x\n") }
+            let how = How {
+                args: ["--plain", "-"], size: .None, input: .Over { bytes: line.view_of().to_vec(), total: 120_000_000 }, keep: 1000,
+                first: if std.os.linux() { "ulimit -v 4000000" } else { "" },
+            }
+            let e = run(d, how)?
+            check(e.code == 0, "it ends well in 4 GB", e.shown())?
+            e.says("carrel: stopped reading at 2,000,000 lines")?
+            // One heading and one blank line for each line read.
+            check(e.lines >= 1_999_999 && e.lines <= 4_000_001, "${e.lines} lines", e.shown())?
+        }?
+    }
+}
+
+/// Whatever is read from it goes away: `carrel --plain long.md | head -1`.
+@tag("program")
+test "a reader that has seen enough is no error" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "long.md", std.text.repeat("# x\n\nwords to read\n\n", 40_000))?
+            for mode in ["--plain", "--render", "--tasks"] {
+                if mode == "--tasks" { put(d, "long.md", std.text.repeat("- [ ] to do\n", 60_000))? }
+                let how = piped([mode.clone(), "long.md"])
+                how.shell = "{ \"$@\"; echo \"RC=$$?\" >&2; } | { read -r line; echo \"$$line\"; }"
+                let e = run(d, how)?
+                check(e.lines == 1, "one line is taken", e.shown())?
+                check(e.errors == "RC=0\n" || e.errors == "RC=141\n", "$mode ends quietly", e.shown())?
+            }
+        }?
+    }
+}
+
+/// And a disk that is full is one, for every mode: what was asked for is not there.
+@tag("program") @target(os: "linux")
+test "output that cannot be written is said and is a failure" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "a.md", "# T\n\nwords\n\n- [ ] to do\n")?
+            for args in [["--plain", "a.md"].to_vec(), ["--render", "a.md"].to_vec(), ["--tasks", "a.md"].to_vec(), ["a.md", "words"].to_vec(), ["."].to_vec(), ["--help"].to_vec()] {
+                let how = piped(args)
+                how.shell = "exec \"$@\" > /dev/full"
+                let e = run(d, how)?
+                check(e.code == 1 && e.errors.starts_with("carrel: "), "${args} on a full disk", e.shown())?
+            }
+        }?
+    }
+}

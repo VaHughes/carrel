@@ -1,0 +1,728 @@
+/// A page open in the finished program, on a terminal of its own.
+namespace program_tests
+
+/// The usual: on a terminal of 76 columns and 20 rows.
+fn on(args: [str]) -> How { How { args: args.to_vec() } }
+
+/// `n` paragraphs of `text`, where `#` is the number of each.
+fn paragraphs(n: u64, text: str) -> str {
+    let out = ""
+    for i in 0..n { out.push("${text.replace("#", "$i")}\n\n") }
+    out
+}
+
+@tag("program")
+test "the reader takes the screen and paints and gives it back" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# Title\n\nbody text\n")?
+            let p = start(d, on(["doc.md"]))?
+            defer p.end()
+            p.shows("Title")?
+            p.shows("body text")?
+            // The lamp of the footer, lit where nothing is configured.
+            p.shows("╭●")?
+            let e = p.quit("q")?
+            for mode in ["1049", "1000", "1002", "1003", "1006", "2004", "25"] {
+                // Set and reset, so that `left_on` had something to see.
+                check(e.raw.contains("\x1b[?${mode}h") && e.raw.contains("\x1b[?${mode}l"), "mode $mode is never used", e.shown())?
+            }
+        }?
+    }
+}
+
+/// Without a frame's bounds the terminal may show half of one: a fast scroll
+/// rewrites most of the screen, the write spans a refresh, and characters of the
+/// last frame stay where the new one has not landed. Seen in ghostty and foot.
+@tag("program")
+test "every frame is in a synchronized update" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# Title\n\n${paragraphs(40, "body text #")}")?
+            let p = start(d, on(["doc.md"]))?
+            defer p.end()
+            p.shows("Title")?
+            p.send("jjjjj")?
+            p.shows_no("body text 1 ")?
+            let raw = p.quit("q")?.raw
+            let begins = std.text.count(raw, "\x1b[?2026h")
+            check(begins > 1 && begins == std.text.count(raw, "\x1b[?2026l"), "one left open freezes the screen", raw)?
+            // What is painted has to be inside one, and not merely near one.
+            for part in raw.split("\x1b[?2026l") {
+                let outside = (try part.split_once("\x1b[?2026h")).ok()
+                let before = if outside is .Some(o) { o.before } else { part.clone() }
+                check(!before.contains("Title") && !before.contains("body"), "painted outside of an update", before)?
+            }
+        }?
+    }
+}
+
+@tag("program")
+test "a dumb terminal is written no control sequence" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "sample.md", "# Sample heading")?
+            for (args, input, says) in [
+                (["sample.md"].to_vec(), Input.Usual, "sample heading"), (["-"].to_vec(), .Bytes(word("# Sample heading")), "sample heading"),
+                (["--render", "sample.md"].to_vec(), .Usual, "sample heading"), (["."].to_vec(), .Usual, "sample.md"),
+                (["--tutorial"].to_vec(), .Usual, "carrel"),
+            ] {
+                let e = run(d, How { args: args.clone(), input: input.clone(), env: [("TERM", "dumb"), ("NO_COLOR", "")] })?
+                check(e.code == 0 && e.raw.lower().contains(says) && !e.raw.contains("\x1b"), "$args on a dumb terminal", e.shown())?
+            }
+        }?
+    }
+}
+
+@tag("program")
+test "a document piped in is read at the terminal" {
+    provide { Live } {
+        in_temp { d =>
+            let p = start(d, How { input: .Bytes(word("# Piped\n\nhello stream\n")) })?
+            defer p.end()
+            p.shows("hello stream")?
+            p.shows("Piped")?
+            // Where it came from.
+            p.shows("(stdin")?
+            p.quits("q")?
+        }?
+    }
+}
+
+@tag("program")
+test "a slow pipe is read while it comes" {
+    provide { Live } {
+        in_temp { d =>
+            let p = start(d, How { input: .Held(word("# One\n\n")) })?
+            defer p.end()
+            p.shows("One")?
+            check(!p.wrote("arrived"), "nothing more was sent", p.shown())?
+            p.pour("two arrived\n")
+            p.shows("two arrived")?
+            // It is still open.
+            p.quits("q")?
+        }?
+    }
+}
+
+/// The decoder of a pipe on its own thread, given more bytes that are no text than
+/// a recursive one can bear, and then text.
+@tag("program")
+test "malformed bytes on a pipe stay readable" {
+    provide { Live } {
+        in_temp { d =>
+            let bytes: Vec<u8> = Vec.filled(65536, 0xffu8)
+            bytes.push_bytes("\n\nCafé 界\n\nSTREAM_COMPLETE\n")
+            let p = start(d, How { input: .Bytes(bytes), size: .Some((80, 24)) })?
+            defer p.end()
+            p.shows("(stdin")?
+            // Before the end of the pipe `G` keeps up with it, and after it goes there.
+            p.send("G")?
+            p.shows("STREAM_COMPLETE")?
+            p.shows("Café 界")?
+            p.shows("\u{fffd}")?
+            p.quits("q")?
+        }?
+    }
+}
+
+/// `carrel -` at a keyboard refuses, rather than wait for a pipe that is none.
+@tag("program")
+test "a dash on a terminal is refused" {
+    provide { Live } {
+        in_temp { d =>
+            let e = run(d, on(["-"]))?
+            e.with_code(1)?
+            e.has("stdin is a terminal")?
+            e.has_no("\x1b[?1049h")?
+        }?
+    }
+}
+
+/// `--` protects a name, and an unknown option is an error whether or not it looks
+/// like a pager's.
+@tag("program")
+test "the double dash and unknown options are the same at a terminal" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "-weird.md", "# Dashed\n\nbodytext\n")?
+            let p = start(d, on(["--", "-weird.md"]))?
+            defer p.end()
+            p.shows("bodytext")?
+            p.quit("q")?.has("\x1b[?1049h")?
+            let e = run(d, on(["--plain", "--", "-weird.md"]))?
+            e.well()?
+            e.has("bodytext")?
+            for flag in ["-R", "-z"] {
+                let e = run(d, on([flag.clone()]))?
+                e.with_code(1)?
+                e.has("unknown option $flag")?
+                e.has_no("\x1b[?1049h")?
+            }
+        }?
+    }
+}
+
+/// The clock of auto-read was once inside the branch of a resize that settled, so
+/// it went on only while a window was dragged, and never said it was at the end.
+/// No resize comes here. The list's own loop had no such clock at all.
+@tag("program")
+test "auto-read drifts to the end by itself" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# Drift\n\n${paragraphs(12, "a paragraph to scroll past")}")?
+            for from_list in [false, true] {
+                let p = start(d, on(if from_list { Vec.new<str>() } else { ["doc.md"].to_vec() }))?
+                defer p.end()
+                if from_list {
+                    p.shows("doc.md")?
+                    p.send("\r")?
+                }
+                p.shows("a paragraph")?
+                p.send("gg")?
+                p.shows("Drift")?
+                p.send("A")?
+                p.shows("auto-read")?
+                p.shows("the end")?
+                p.quits("Q")?
+            }
+        }?
+    }
+}
+
+/// What only a real run has: that the place is handed to the reader after the saved
+/// one and before the first frame.
+@tag("program")
+test "a line on the command line opens the document there" {
+    provide { Live } {
+        in_temp { d =>
+            let body = ""
+            for i in 1..=120 { body.push("para-${i / 100}${i / 10 % 10}${i % 10} is here\n\n") }
+            put(d, "doc.md", body)?
+            // The control comes first: a run remembers where it stopped. Paragraph
+            // 60 is on line 119. The last asks for a place where one is remembered.
+            for (arg, there, not_there) in [("doc.md", "para-001", "para-060"), ("doc.md:119", "para-060", "para-001"), ("doc.md:1", "para-001", "para-060")] {
+                let p = start(d, on([arg.clone()]))?
+                defer p.end()
+                p.shows(there)?
+                // Nor was it painted on the way.
+                p.quit("q")?.has_no(not_there)?
+            }
+        }?
+    }
+}
+
+/// `--tutorial` built its page with the defaults and then read the config without
+/// laying out again, so none of the reader's settings applied to it.
+@tag("program")
+test "the tutorial wears the reader's settings" {
+    provide { Live } {
+        // At forty columns its first paragraph divides a word, unless told not to.
+        // The bar and the like are read when painting and would pass either way.
+        for (config, divides) in [("", true), ("hyphenate = false\n", false)] {
+            in_temp { d =>
+                put(d, "config/carrel/config", config)?
+                let p = start(d, How { args: ["--tutorial"], size: .Some((40, 40)) })?
+                defer p.end()
+                p.shows("reading")?
+                let divided = for y in 0..p.screen.rows { if p.screen.row(y).contains(" docu- ") { break true } } else { false }
+                check(divided == divides, "`document` divided: $divides", p.shown())?
+                p.quits("q")?
+            }?
+        }
+    }
+}
+
+/// Everything that markdown has, with what carrel does not know.
+const CORPUS: str = """
+---
+title: Conformance
+tags: markdown, carrel
+nested:
+  - one
+  - two
+---
+
+# Conformance corpus
+
+With *emphasis*, **strong**, `code`, and a [link](https://example.test).
+
+> A block quote.
+>
+> > Nested.
+
+- bullet one
+- bullet two
+  - nested bullet
+
+1. ordered one
+2. ordered two
+
+```rust
+fn code_block() -> u8 { 7 }
+```
+
+    an indented code block
+
+---
+
+Setext heading
+==============
+
+| column | other |
+|--------|-------|
+| a      | b     |
+
+~~strikethrough~~
+
+- [x] a done task
+- [ ] a pending task
+
+A footnote reference.[^1]
+
+[^1]: The footnote definition.
+
+> [!NOTE]
+> A GFM alert.
+
+<https://example.test> and www.example.com, with trailing punctuation.
+
+Term
+: The definition of the term.
+
+Scripts: x ^2^ and log ~2~ n, x^2^ and H~2~O.
+
+Inline math: $$E = mc^2$$ and $$\\alpha \\ge 0$$.
+
+$$$$
+\\frac{a+b}{c}
+$$$$
+
+$$$$\\sqrt{x^2+y^2}$$$$
+
+```mermaid
+graph TD
+ A-->B
+```
+
+A wikilink: [[other-note]]
+
+==highlight== :smile: 👨\u{200d}👩\u{200d}👧 ❤\u{fe0f} 界
+
+::: note
+A directive.
+:::
+
+THE_LAST_LINE
+"""
+
+@tag("program")
+test "a document with every construct is read from its top to its end" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "conformance.md", CORPUS)?
+            let p = start(d, on(["conformance.md"]))?
+            defer p.end()
+            // The card of the front matter is on the first screen.
+            p.shows("╭")?
+            p.shows("Conformance")?
+            p.send("G")?
+            p.shows("THE_LAST_LINE")?
+            for _ in 0..12 { p.send("\x02")? }
+            p.shows("Conformance corpus")?
+            p.quits("q")?
+        }?
+    }
+}
+
+@tag("program")
+test "an empty file takes every key" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "empty.md", "")?
+            let p = start(d, on(["empty.md"]))?
+            defer p.end()
+            p.shows("empty.md")?
+            p.quit("\rm%zazMzR\t\rq")?.has("\x1b[?1049h")?
+        }?
+    }
+}
+
+/// open(2) of a FIFO waits for a writer. One where the config or a state file
+/// should be held the start on a blank screen that no key could leave.
+@tag("program")
+test "a fifo where the config or the state should be holds nothing up" {
+    provide { Live } {
+        for place in ["config/carrel/config", "state/carrel/positions", "state/carrel/bookmarks", "state/carrel/folds"] {
+            in_temp { d =>
+                put(d, "a.md", "# Fifo\n\nreadable\n")?
+                mkfifo(d, place)?
+                let p = start(d, on(["a.md"]))?
+                defer p.end()
+                p.shows("readable")?
+                p.quits("jq")?
+                // The list reads the config, the positions and its index.
+                let l = start(d, on(["."]))?
+                defer l.end()
+                l.shows("a.md")?
+                l.quits("q")?
+                // And with no terminal, the saved root.
+                run(d, piped(["."]))?.well()?
+            }?
+        }
+    }
+}
+
+/// The XDG specification calls a relative base folder invalid. Honored, it made the
+/// folder being read the place where carrel keeps its own files: a config planted
+/// there was obeyed, and positions and the index were written into it.
+@tag("program")
+test "a relative xdg folder is ignored" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "a.md", "# Long\n\n${paragraphs(200, "paragraph #")}")?
+            let relative: Vec<(str, str)> = [("XDG_CONFIG_HOME", "planted"), ("XDG_STATE_HOME", "planted"), ("XDG_CACHE_HOME", "./planted"), ("HOME", "$d/home")]
+            // Read far enough for a place worth remembering.
+            let p = start(d, How { args: ["a.md"], env: relative.clone() })?
+            defer p.end()
+            p.shows("paragraph 1")?
+            p.send(" ")?
+            p.shows("paragraph 12")?
+            p.quits("q")?
+            // The list writes its index, and `T` the config.
+            let l = start(d, How { args: ["."], env: relative.clone() })?
+            defer l.end()
+            l.shows("a.md")?
+            l.send("T")?
+            l.shows("theme:")?
+            // Written once the walk is over, which the page does not wait for.
+            l.leaves_file(d, "home/.cache/carrel")?
+            l.quits("q")?
+            check(!there(d, "planted"), "it wrote into the folder it read", "")?
+            for kept in [".local/state/carrel/positions", ".config/carrel/config"] { check(there(d, "home/$kept"), "$kept is not there", "")? }
+        }?
+    }
+}
+
+/// A config or positions file that carrel will not read was once skipped without a
+/// word: the reader opened on the defaults, and a new theme read as if it was kept.
+@tag("program")
+test "a config or positions file that is not read is said at the start" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "a.md", "# Title\n\nBody text.\n")?
+            // The control: nothing is said where there is nothing wrong.
+            let p = start(d, on(["a.md"]))?
+            defer p.end()
+            p.shows("Body text")?
+            p.quit("q")?.has_no("could not read")?
+            // Far too large to be one.
+            huge(d, "config/carrel/config")?
+            let c = start(d, on(["a.md"]))?
+            defer c.end()
+            c.shows("could not read the config")?
+            c.send("T")?
+            c.shows("not saved")?
+            c.quits("q")?
+        }?
+        in_temp { d =>
+            put(d, "a.md", "# Title\n\nBody text.\n")?
+            huge(d, "state/carrel/positions")?
+            let l = start(d, on(["."]))?
+            defer l.end()
+            l.shows("could not read the saved reading positions")?
+            l.quits("q")?
+        }?
+    }
+}
+/// 300 MB that take no room on the disk.
+fn huge(dir: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(dir, name, "")?
+    let fd = std.sys.Fs.open("$dir/$name", .WriteOnly)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, 300 * 1024 * 1024)?
+}
+
+/// The row said `terminal` under every theme: what it showed was never assigned.
+@tag("program")
+test "the settings name the theme that is showing" {
+    provide { Live } {
+        // `nord`, and the one after it.
+        for (args, keys, theme) in [(["a.md"].to_vec(), ",", "nord"), (["a.md"].to_vec(), "T,", "dracula"), (["a.md"].to_vec(), ",\r", "dracula"), (["."].to_vec(), ",", "nord")] {
+            in_temp { d =>
+                put(d, "config/carrel/config", "theme = nord\n")?
+                put(d, "a.md", "# Themed\n\nbody text\n")?
+                let p = start(d, on(args))?
+                defer p.end()
+                p.shows(if args[0] == "." { "a.md" } else { "body text" })?
+                p.send(keys)?
+                p.until("a Theme row with $theme", { p => for y in 0..p.screen.rows { if p.screen.row(y).contains("Theme") && p.screen.row(y).contains(theme) { break true } } else { false } })?
+                // It closes the pane, and then the page.
+                p.send("q")?
+                p.shows_no("Theme ")?
+                p.quits("q")?
+            }?
+        }
+    }
+}
+
+@tag("program")
+test "the reader wears the desktop's palette and follows it" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "doc.md", "# Heading\n\nbody\n")?
+            put(d, "state/omarchy/current/theme/colors.toml", "background = \"#0e091d\"\nforeground = \"#dc8f7c\"\naccent = \"#6e6080\"\n")?
+            put(d, "next.toml", "background = \"#102030\"\nforeground = \"#e0e0e0\"\naccent = \"#40c0a0\"\n")?
+            let p = start(d, on(["doc.md"]))?
+            defer p.end()
+            p.shows("Heading")?
+            // Its background for the page and its accent for the heading.
+            p.writes("48;2;14;9;29")?
+            p.writes("38;2;110;96;128")?
+            std.sys.Fs.rename("$d/next.toml", "$d/state/omarchy/current/theme/colors.toml")?
+            p.writes("48;2;16;32;48")?
+            p.writes("38;2;64;192;160")?
+            // The green of carrel's own was asked for by nobody.
+            p.quit("q")?.has_no("38;2;122;168;116")?
+        }?
+    }
+}
+
+/// A page past the last one, so that to keep the old end is not to show the new.
+@tag("program")
+test "following a file shows what another program adds" {
+    provide { Live } {
+        in_temp { d =>
+            let old = paragraphs(80, "Earlier paragraph.")
+            put(d, "live.md", old)?
+            let p = start(d, on(["live.md"]))?
+            defer p.end()
+            p.shows("Earlier")?
+            p.send("F")?
+            // Only now, or a slow start could read it as it will be.
+            p.shows("keeping")?
+            put(d, "live.md", "$old${paragraphs(40, "New paragraph.")}ZZZZTAILMARKER\n")?
+            p.shows("ZZZZTAILMARKER")?
+            p.quits("q")?
+        }?
+    }
+}
+
+/// While one is open, another that is written in its folder is offered. The watcher
+/// is a thread and a clock of the loop.
+@tag("program")
+test "a document written beside the open one is announced" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "PLAN.md", "# Plan\n\nbeing read\n")?
+            let p = start(d, How { args: ["PLAN.md"], size: .Some((90, 20)) })?
+            defer p.end()
+            p.shows("being read")?
+            // What is there at its first look is not new, and when that was cannot
+            // be seen: so it is written until it is told of.
+            for i in 0..60 {
+                put(d, "CHANGELOG.md", "# New $i\n")?
+                p.watch(1000)
+                if p.screen.text().contains("CHANGELOG.md") { break }
+            }
+            p.shows("CHANGELOG.md")?
+            p.quits("Q")?
+        }?
+    }
+}
+
+/// Each holds an empty list when the other saves: the second to save once wrote
+/// only its own. Two terminals, and no step of it is timed.
+@tag("program")
+test "two readers of one document keep each other's bookmarks and notes" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "shared.md", "# Shared\n\n${paragraphs(60, "Paragraph number #.")}")?
+            let a = start(d, on(["shared.md"]))?
+            defer a.end()
+            a.shows("Paragraph number 1.")?
+            let b = start(d, on(["shared.md"]))?
+            defer b.end()
+            b.shows("Paragraph number 1.")?
+            a.send("m")?
+            a.shows("bookmark 1 of 1")?
+            a.send("aA1\r")?
+            a.shows("Notes saved")?
+            b.send(" ")?
+            b.shows_no("Paragraph number 1.")?
+            b.send("m")?
+            b.shows("bookmark 2 of 2")?
+            b.send("aB1\r")?
+            b.shows("Notes saved")?
+            a.quits("q")?
+            b.quits("q")?
+            let marks = std.sys.Fs.read_text("$d/state/carrel/bookmarks")?
+            // A place holds commas of its own; each one starts `s<byte>`.
+            check(std.text.count(marks, "\n") == 1 && std.text.count(marks, ",s") == 1, "two bookmarks of one document", marks)?
+            let notes = ""
+            for f in std.sys.Fs.list("$d/state/carrel/marginalia")? { notes.push(std.sys.Fs.read_text("$d/state/carrel/marginalia/${f.name}")?) }
+            check(notes.contains("\tA1\t") && notes.contains("\tB1\t"), "both notes", notes)?
+        }?
+    }
+}
+
+/// `L` in a document named bare: the parent of `target.md` is the empty path, the
+/// walk began there, and the pane said that nothing links here. And in one opened
+/// from the list, whose loop never asked: `Looking…` for good.
+@tag("program")
+test "what links here finds a neighbor" {
+    provide { Live } {
+        for from_list in [false, true] {
+            in_temp { d =>
+                put(d, "target.md", "# Target\n\nbody\n")?
+                put(d, "other.md", "# Other\n\nsee [zebracrossing](target.md) here\n")?
+                let p = start(d, on([if from_list { "." } else { "target.md" }]))?
+                defer p.end()
+                if from_list {
+                    p.shows("target.md")?
+                    p.send("itarget")?
+                    p.shows_no("other.md")?
+                    p.send("\r")?
+                }
+                p.shows("body")?
+                p.send("L")?
+                p.shows("found")?
+                p.shows("zebracrossing")?
+                p.quits("\x03")?
+            }?
+        }
+    }
+}
+
+/// The numbers of the styles set right before `word` where it was first written.
+/// A cell's modifiers and its colors come as sequences of their own.
+fn styles_before(raw: str, what: str) -> Vec<str> {
+    let head = raw[..last_of(raw, what) - 1].clone()
+    let out: Vec<str> = []
+    while head.ends_with("m") {
+        let at = last_of(head, "\x1b[")
+        if at == 0 { break }
+        let body = head[at + 1..head.len() - 1].clone()
+        if !(for b in std.bytes.of_str(body) { if b != ';' && (b < '0' || b > '9') { break false } } else { true }) { break }
+        for n in body.split(";") { out.push(n.clone()) }
+        head = head[..at - 1].clone()
+    }
+    out
+}
+
+/// In a document named bare every target once looked to be outside of its folder,
+/// and none was judged.
+@tag("program")
+test "a dead link is struck through in a file named bare" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "here.md", "# Here\n")?
+            put(d, "d.md", "A [gonelink](gone.md) and a [livelink](here.md).\n")?
+            let p = start(d, on(["d.md"]))?
+            defer p.end()
+            p.shows("livelink")?
+            p.until("striking the dead link", { p => styles_before(std.text.from_utf8_lossy(p.raw.view_of()), "gonelink").contains("9") })?
+            let e = p.quit("q")?
+            check(!styles_before(e.raw, "livelink").contains("9"), "the live one is not struck", e.shown())?
+        }?
+    }
+}
+
+/// The address of a local file is the reader's own path, home folder and all, and
+/// what is printed into a file is what gets mailed to someone.
+@tag("program")
+test "render names local files only to a terminal" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "other.md", "x\n")?
+            put(d, "doc.md", "[local](other.md) [[other]] [web](https://example.com/p)\n")?
+            let e = run(d, on(["--render", "doc.md"]))?
+            e.well()?
+            for part in ["]8;;file:///", "/other.md", "]8;;https://example.com/p"] { e.has(part)? }
+            let e = run(d, piped(["--render", "doc.md"]))?
+            e.well()?
+            e.has_no("file://")?
+            e.has_no(d)?
+            // The document's own address is one either way.
+            for part in ["]8;;https://example.com/p", "local", "other"] { e.has(part)? }
+        }?
+    }
+}
+
+/// The pass that writes links ran after every frame, ten times a second with
+/// nothing happening: tens of kilobytes a second over ssh, for a page of links.
+@tag("program")
+test "an idle reader does not write its links again" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "l.md", "A [linkword](https://example.com/unique-target) here.\n")?
+            let p = start(d, on(["l.md"]))?
+            defer p.end()
+            p.shows("linkword")?
+            p.writes("example.com/unique-target")?
+            p.frames(15)?
+            let e = p.quit("q")?
+            let sent = std.text.count(e.raw, "example.com/unique-target")
+            check(sent <= 3, "sent $sent times", e.shown())?
+        }?
+    }
+}
+
+/// The pass wrote every link in carrel's own amber, over what the theme said. No
+/// frame of the painter could show it, for the pass comes after the painter.
+@tag("program")
+test "a link keeps the color of the theme" {
+    provide { Live } {
+        in_temp { d =>
+            // One that leads nowhere is dim, and is no link to the terminal.
+            put(d, "other.md", "# Other\n")?
+            put(d, "doc.md", "# Head\n\na [linkword](other.md)\n")?
+            put(d, "config/carrel/config", "theme = gruvbox-dark\n")?
+            let p = start(d, on(["doc.md"]))?
+            defer p.end()
+            p.shows("linkword")?
+            p.writes("/other.md")?
+            let e = p.quit("q")?
+            check(e.raw.contains("38;2;131;165;152"), "the theme's color", e.shown())?
+            check(!e.raw.contains("224;160;68"), "carrel's amber", e.shown())?
+        }?
+    }
+}
+
+/// The home key is no other session: from a file, the tutorial and a pipe alike
+/// what was searched for is still there after the list and another document.
+@tag("program")
+test "home keeps the session from every way in" {
+    provide { Live } {
+        for (args, input) in [(["book.md"].to_vec(), Input.Usual), (["--tutorial"].to_vec(), .Usual), (Vec.new<str>(), .Bytes(word("# Piped document\n\nA document from stdin.\n")))] {
+            in_temp { d =>
+                put(d, "book.md", "# Session document\n\nSESSION_DOCUMENT\n")?
+                put(d, "HOME_RETURN_MARKER.md", "# Another book\n")?
+                let p = start(d, How { args: args.clone(), input: input.clone(), size: .Some((80, 24)) })?
+                defer p.end()
+                p.shows("document")?
+                p.send("/document\r")?
+                p.footer("found")?
+                p.send("\x1b")?
+                p.footer("reading")?
+                // The house on the status row.
+                p.click(1, 23)?
+                p.footer("browse")?
+                p.shows("HOME_RETURN_MARKER")?
+                p.send("ibook")?
+                p.footer("filter")?
+                p.shows_no("HOME_RETURN_MARKER")?
+                p.send("\r")?
+                p.footer("reading")?
+                p.shows("SESSION_DOCUMENT")?
+                p.send("/")?
+                p.footer("search")?
+                p.send("\x1b[A")?
+                p.shows("/document")?
+                p.send("\x1b")?
+                p.footer("reading")?
+                p.quits("Q")?
+            }?
+        }
+    }
+}
