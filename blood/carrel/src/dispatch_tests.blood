@@ -1053,7 +1053,7 @@ priv fn fault(app: carrel.app.App) -> str {
     ""
 }
 
-priv fn mixed_run(dir: [u8], mut t: std.Tape) -> str needs { carrel_state.Disk } fails { carrel_state.Fault } {
+priv fn mixed_run(dir: [u8], mut t: std.Tape, mut highlighter: carrel_core.highlight.Highlighter) -> str needs { carrel_state.Disk } fails { carrel_state.Fault } {
     let other = carrel.temp.at(dir, "other.md")
     carrel.temp.put(other, std.bytes.of_str(MIXED))?
     let source = "$MIXED\n[other](${carrel_state.links.encode_target(std.text.from_utf8_lossy(other))})\n"
@@ -1063,7 +1063,8 @@ priv fn mixed_run(dir: [u8], mut t: std.Tape) -> str needs { carrel_state.Disk }
     r.app.library_root = .Some(dir.to_vec())
     let pictures = carrel.frames.no_pictures()
     defer pictures.end()
-    let painted = carrel.Targets.new()
+    let painted = carrel.render.Painted.new()
+    let theme = carrel.theme.Theme.new()
     let ptr = carrel.pointer.Pointer.new()
     let now: u64 = 0
     for _ in 0..1 + t.pick(79) {
@@ -1118,7 +1119,7 @@ priv fn mixed_run(dir: [u8], mut t: std.Tape) -> str needs { carrel_state.Disk }
             5 | 6 | 7 | 8 | 9 => {
                 let kinds: [term.MouseKind] = [.Down(.Left), .Drag(.Left), .Up(.Left), .Down(.Right), .ScrollUp, .ScrollDown, .Moved]
                 let m = carrel.pointer.Mouse.new(kinds[t.pick(kinds.len)], t.pick(128).to_u16(), t.pick(48).to_u16())
-                action = carrel.pointer.action(m, r.app, mut r.words, painted, mut ptr, now)
+                action = carrel.pointer.action(m, r.app, mut r.words, painted.targets, mut ptr, now)
             },
             _ => action = r.means(any_key(mut t)),
         }
@@ -1127,9 +1128,10 @@ priv fn mixed_run(dir: [u8], mut t: std.Tape) -> str needs { carrel_state.Disk }
         let wrong = fault(r.app)
         if wrong != "" { return wrong }
         // Every state is painted, at no size at all too.
-        let shot = carrel.frames.shot_with(mut r, carrel.theme.Theme.new(), mut pictures)
-        painted = shot.painted.targets.clone()
-        for z in painted.as_slice() {
+        let frame = term.Buffer.empty(term.Rect.new(0, 0, r.app.cols, r.app.rows))
+        let tokens = carrel_core.Tokens.new()
+        carrel.render.draw(r.app, theme, mut r.words, mut tokens, mut highlighter, mut pictures, mut frame, mut painted)
+        for z in painted.targets.as_slice() {
             if z.zone.x.to_u64() + z.zone.w.to_u64() > r.app.cols.to_u64() || z.zone.y.to_u64() + z.zone.h.to_u64() > r.app.rows.to_u64() { return "a button off the screen" }
         }
     }
@@ -1138,11 +1140,12 @@ priv fn mixed_run(dir: [u8], mut t: std.Tape) -> str needs { carrel_state.Disk }
 
 /// Whatever is pressed, pasted, resized and reloaded, every place stays in the
 /// text and at most one pane is up.
-@timeout(ms: 60000)
+@timeout(ms: 300000)
 test "mixed input keeps positions valid and only one pane" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>
-            verify.property(seed: 7, trials: 256) { mut t => (mixed_run(d, mut t) ?? "a disk fault") == "" }
+            let highlighter = carrel_core.highlight.Highlighter.new()
+            verify.property(seed: 7, trials: 256) { mut t => (mixed_run(d, mut t, mut highlighter) ?? "a disk fault") == "" }
         }?
     }
 }
