@@ -183,8 +183,8 @@ class Terminal:
         return on
 
 
-def settle(two, least, most=6.0):
-    """Read both until they are equal and still, or for `most` seconds."""
+def settle(two, least, most=6.0, alike=lambda a, b: a == b):
+    """Read both until they are `alike` and still, or for `most` seconds."""
     start = still = time.time()
     was = None
     while time.time() - start < most:
@@ -194,5 +194,5 @@ def settle(two, least, most=6.0):
             t.ended()
         now = [t.cells() for t in two]
         if now != was: was, still = now, time.time()
-        if time.time() - start >= least and time.time() - still >= 0.06 and now[0] == now[1] and (two[0].exit is None) == (two[1].exit is None): return True
+        if time.time() - start >= least and time.time() - still >= 0.06 and alike(*now) and (two[0].exit is None) == (two[1].exit is None): return True
     return False

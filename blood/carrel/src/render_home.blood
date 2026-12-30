@@ -30,7 +30,11 @@ fn draw_home(
     let status = area.bottom() - (if hints { 2 } else { 1 })
     draw_home_status(app, theme, term.Rect.new(area.x, status, area.width, 1), mut buf, mut targets)
     if hints { draw_footer(app, theme, mut words, term.Rect.new(area.x, status + 1, area.width, 1), mut buf, mut targets) }
-    if app.home.mode is .Picker { draw_picker(app.home, theme, pane_area(app, area), mut buf, mut targets) }
+}
+
+/// The folder chooser over the list, while it is up.
+fn draw_picker_over(app: carrel.app.App, theme: carrel.theme.Theme, mut buf: term.Buffer, mut targets: carrel.Targets) {
+    if app.home.mode is .Picker { draw_picker(app.home, theme, pane_area(app, buf.area), mut buf, mut targets) }
 }
 
 /// The good desk lamp, lighting the name: wood, light, word. Box drawing, for
@@ -277,7 +281,7 @@ priv fn draw_picker(home: carrel.home.Home, theme: carrel.theme.Theme, area: ter
     let (z, first, visible) = home.picker_view(area.width, area.height)
     let r = term.Rect.new(area.x + z.x, area.y + z.y, z.w, z.h)
     targets.push(.Absorb, zone_of(r), Z_OVERLAY)
-    blank(mut buf, r, term.Style.new())
+    buf.cover(r, theme.body())
     put(mut buf, r.x, r.y, " choose a directory", r.width, theme.dim())
     if r.width >= 6 {
         put(mut buf, r.right() - 4, r.y, " ✕ ", 3, theme.dim())

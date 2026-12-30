@@ -297,7 +297,8 @@ priv fn on_start(mut b: Builder, source: str, tag: cmark.Tag, part: str, src: ca
         .Strikethrough => b.style = b.style.with(carrel_core.Style.STRIKETHROUGH),
         .Superscript => b.style = b.style.with(carrel_core.Style.SUPERSCRIPT),
         .Subscript => b.style = b.style.with(carrel_core.Style.SUBSCRIPT),
-        .Link(link) => {
+        .Link(boxed) => {
+            let link = boxed.view()
             let dest = link.dest.of(part).to_owned()
             // `<me@example.com>` comes as the bare address, which everyone
             // would read as a file name.
@@ -305,7 +306,7 @@ priv fn on_start(mut b: Builder, source: str, tag: cmark.Tag, part: str, src: ca
             b.link = .Some(add_link(mut b, dest, link.link_type is .WikiLink { .. }))
             b.style = b.style.with(carrel_core.Style.LINK)
         },
-        .Image(link) => start_image(mut b, source, link.dest.of(part).to_owned(), src),
+        .Image(link) => start_image(mut b, source, link.view().dest.of(part).to_owned(), src),
         .MetadataBlock(kind) => {
             // The card's gutter, in the model and not at paint, so that long
             // values wrap inside the card.
@@ -511,7 +512,7 @@ priv fn close_block(mut b: Builder, source: str, src_end: u32) {
         kind: kind,
         doc: carrel_core.Span { start: doc_start, end: b.text.len().to_u32() },
         src: carrel_core.Span { start: src_start, end: src_end },
-        inlines: coalesce(move inlines),
+        inlines: fitted_copy(coalesce(move inlines)),
         indent: indent,
         prefix: prefix,
         quote_depth: quote_depth,
@@ -523,6 +524,21 @@ priv fn close_block(mut b: Builder, source: str, src_end: u32) {
     // across two.
     let at = std.num.min(src_end, source.len().to_u32())
     push(mut b, source, "\n", carrel_core.Span { start: at, end: at }, .Synthetic)
+}
+
+/// `v` without the room it grew by. A document is kept, and does not grow.
+priv fn fitted<T>(move v: Vec<T>) -> Vec<T> {
+    if v.cap() - v.len() <= v.len() / 8 { return v }
+    let out: Vec<T> = Vec.with_capacity(v.len())
+    for x in move v { out.push(move x) }
+    out
+}
+/// The same of what is copied at once.
+fn fitted_copy<T: std.Copy>(move v: Vec<T>) -> Vec<T> {
+    if v.cap() - v.len() <= v.len() / 8 { return v }
+    let out: Vec<T> = Vec.with_capacity(v.len())
+    out.append_copy(v)
+    out
 }
 
 /// Joins touching runs of one style and one link. Two links side by side stay
@@ -614,10 +630,10 @@ priv fn finish(move b: Builder, source: str) -> carrel_core.Document {
     carrel_core.Document {
         source: source.clone(),
         text: text,
-        nodes: nodes,
-        layout_order: layout_order,
-        links: links,
-        prov: prov,
+        nodes: fitted(move nodes),
+        layout_order: fitted_copy(move layout_order),
+        links: fitted(move links),
+        prov: fitted_copy(move prov),
         details: details,
         anchors: anchors,
         footnote_spans: footnotes,

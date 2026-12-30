@@ -85,7 +85,7 @@ priv fn put_settings(
         let height = cells(entries[i].len())
         if height > carrel.layout.less16(area.bottom(), y) { break }
         let style = if i == selected { theme.selected() } else { theme.status() }
-        blank(mut buf, term.Rect.new(area.x, y, area.width, height), style)
+        buf.set_style(term.Rect.new(area.x, y, area.width, height), style)
         for line in entries[i] {
             put(mut buf, area.x, y, line, area.width, style)
             y += 1

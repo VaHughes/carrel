@@ -12,7 +12,6 @@ fn draw_peek(
     targets.push(.Absorb, z, Z_MENU)
     let inner = z.w - 2
     draw_box(theme, z, mut buf)
-    blank(mut buf, term.Rect.new(z.x + 1, z.y + 1, inner, z.h - 2), theme.status())
     put(mut buf, z.x + 2, z.y, " ${short_label(peek.label, carrel.layout.less16(inner, 3))} ", inner - 1, theme.dim())
 
     let view = peek.view(app, mut words, buf.area.width, app.peek_room())
@@ -42,8 +41,9 @@ fn draw_peek(
     if carrel.peek.more(view) is .Some(more) { draw_peek_scroll(theme, more, text.x, y, room, mut buf, mut targets) }
 }
 
-/// A box with round corners. Its inside is left as it is.
+/// An empty box with round corners.
 fn draw_box(theme: carrel.theme.Theme, z: carrel.Zone, mut buf: term.Buffer) {
+    buf.cover(term.Rect.new(z.x, z.y, z.w, z.h), theme.status())
     let bar = std.text.repeat("─", carrel.layout.less16(z.w, 2).to_u64())
     let last = z.y + z.h - 1
     put(mut buf, z.x, z.y, "╭$bar╮", z.w, theme.status())

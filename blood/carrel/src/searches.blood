@@ -37,12 +37,15 @@ pub fn Grep.turn(mut g: Grep, mut app: carrel.app.App, now: u64) needs { carrel_
         return
     }
     if g.asked != Option.Some(q.clone()) {
+        // What the last words found is gone from the list, so what they still
+        // find is not taken, and typing them again asks again.
+        g.job.leave()
+        g.asked = .None
         let since = match g.pending { .Some(p) => if p.0 == q { p.1 } else { now }, .None => now }
         g.pending = .Some((q.clone(), since))
         if now - since >= GREP_DEBOUNCE_NS {
             g.pending = .None
             g.asked = .Some(q.clone())
-            g.job.leave()
             match try carrel_state.grep.spawn(app.home.entries, q, 0, g.views) {
                 .Ok(job) => g.job.begin(move job),
                 .Err(e) => app.set_note(e.text),

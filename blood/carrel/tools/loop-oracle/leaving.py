@@ -5,6 +5,8 @@ app-oracle/build.sh WORK. Needs what sessions.py needs.
 2. The time from Ctrl-C to the end of the program, while it is busy.
 3. Processor time, wake-ups and memory, idle and scrolling.
 4. What is sent for pictures, by the protocol of the terminal.
+5. Memory on 1 MB of each kind of page: opened, then read through, resized,
+   searched and changed on the disk, and the most it ever took.
 """
 import os
 import re
@@ -33,12 +35,31 @@ def picture(w, h):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(line[: w * 3 + 1] * h, 1)) + chunk(b"IEND", b"")
 
 
+def page(kind, most=1_000_000):
+    """Made-up Markdown of one kind."""
+    said = {
+        "prose": lambda i: ("## Part %d\n\n" % i if i % 6 == 0 else "") + "Some words to read, `code` and *more* of them, [a link](b.md) and what follows. " * (3 + i % 9) + "\n\n",
+        "tables": lambda i: "| name | what it is | how many | where |\n|---|---|--:|---|\n" + "".join(f"| row {i}.{j} | some *words* here | {i * j} | `src/{j}.rs` |\n" for j in range(12)) + "\n",
+        "code": lambda i: "```rust\n" + "".join(f"fn part_{i}_{j}(a: u32) -> Option<u32> {{ let x = \"text\"; Some(a + {j}) }} // why\n" for j in range(20)) + "```\n\n",
+        "CJK": lambda i: ("## 第%d章\n\n" % i if i % 6 == 0 else "") + "河の畔に古い読書室があり、*静かな*窓辺で灯りの下、紙の本を読む人がいた。" * (2 + i % 9) + "\n\n",
+        "lists": lambda i: f"- [{' x'[i % 2]}] a thing to do, number {i}\n" + "  - and *what* it needs\n" * (i % 3),
+    }
+    kinds = [said[kind]] if kind in said else list(said.values())
+    out, held, i = [], 0, 0
+    while held < most:
+        out.append(kinds[i % len(kinds)](i))
+        held += len(out[-1].encode())
+        i += 1
+    return "# A page\n\n" + "".join(out)
+
+
 def folder(kind, size=(5000, 4000)):
     """The two copies of what is read, made once."""
     text = {"a.md": "# A page\n\n" + "Some words to read, and more of them.\n\n" * 300, "b.md": "# Another\n"}
     if kind == "long": text["a.md"] = "# Long\n\n" + "".join(f"## Part {i}\n\n" + "Some words to read, `code` and *more* of them. " * 12 + "\n\n" for i in range(1700))
     if kind == "many": text |= {f"d{i % 60}/{i}.md": f"# File {i} #tag{i % 7}\n\n" + "river carrel lamp stone paper\n" * 700 for i in range(4000)}
     if kind == "pictures": text["a.md"] = "# Pictures\n\n" + "".join(f"![p{i}](p{i}.png)\n\n" for i in range(6))
+    if kind.startswith("1 MB of "): text["a.md"] = page(kind[8:])
     if kind == "diagrams": text["a.md"] = "# D\n\n" + "".join("```mermaid\ngraph TD\n" + "".join(f" n{i}-->n{(i * 7 + j + k) % 60}\n" for i in range(60) for j in (1, 3)) + "```\n\n" for k in range(12))
     for name in PROGRAMS:
         root = TOP / name
@@ -199,10 +220,46 @@ def cost():
             t.end()
 
 
+# --- 5 ---
+
+def memory():
+    def held(t):
+        rollup = {line.split()[0]: int(line.split()[1]) for line in Path(f"/proc/{t.pid}/smaps_rollup").read_text().splitlines()[1:]}
+        return rollup["Pss:"] / 1024
+    print("\nMB of memory: opened, read through, resized, searched, reloaded, and the most ever resident")
+    for kind in ("a short page", "prose", "tables", "code", "CJK", "lists", "all of them"):
+        folder("plain" if kind == "a short page" else f"1 MB of {kind}")
+        for name in PROGRAMS:
+            t = start(name, ["a.md"])
+            let(t, 1.5)
+            said = [held(t)]
+            for _ in range(40):
+                t.send(b" ")
+                let(t, 0.03)
+            t.send(b"G")
+            let(t, 0.5)
+            said.append(held(t))
+            for cols in (60, 140, 100):
+                t.resize(cols, 30)
+                let(t, 0.4)
+            said.append(held(t))
+            t.send(b"/the\r")
+            let(t, 0.7)
+            said.append(held(t))
+            t.send(b"\x1b")
+            with open(TOP / name / "docs/a.md", "a") as f: f.write("\nOne line more.\n")
+            let(t, 3)
+            said.append(held(t))
+            peak = next(int(line.split()[1]) / 1024 for line in Path(f"/proc/{t.pid}/status").read_text().splitlines() if line.startswith("VmHWM"))
+            print(f"{kind:14} {name:6}" + "".join(f"{x:7.1f}" for x in said) + f"{peak:9.1f}", flush=True)
+            t.end()
+
+
 try:
     if "1" in PARTS: ways_out()
     if "2" in PARTS: under_load()
     if "3" in PARTS: cost()
+    if "5" in PARTS: memory()
 finally:
     shutil.rmtree(TOP, ignore_errors=True)
 if "4" in PARTS:

@@ -16,9 +16,13 @@ priv fn listed(dir: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } {
 
 /// Turn until the search for what is typed has ended.
 priv fn settle(mut g: Grep, mut r: carrel.fixture.Rig) needs { carrel_state.Disk, std.sys.Threads } {
-    g.turn(mut r.app, LONG_AGO)
-    g.turn(mut r.app, LATER)
-    while g.is_busy() { g.turn(mut r.app, LATER) }
+    settle_from(mut g, mut r, LONG_AGO)
+}
+/// The same for a search whose clock stands at `now` already.
+priv fn settle_from(mut g: Grep, mut r: carrel.fixture.Rig, now: u64) needs { carrel_state.Disk, std.sys.Threads } {
+    g.turn(mut r.app, now)
+    g.turn(mut r.app, now + LATER)
+    while g.is_busy() { g.turn(mut r.app, now + LATER) }
 }
 
 @timeout(ms: 60000)
@@ -43,6 +47,38 @@ test "coming back to a search does not list its hits again" {
                 settle(mut g, mut r)
                 assert r.app.home.hits.len() == 1
             }
+        }?
+    }
+}
+
+/// What the last words found goes when they change, so nothing more of it may
+/// come; and words typed back are looked for again.
+@timeout(ms: 60000)
+test "a search for other words adds nothing to the new list" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            put(d, "a.md", "alpha\n")?
+            put(d, "b.md", "alphabet\n")?
+            let r = listed(d)
+            let _ = r.go(.HomeSearchMode)
+            let g = Grep.new()
+            defer g.end()
+            r.type_in("alpha")
+            g.turn(mut r.app, 0)
+            g.turn(mut r.app, GREP_DEBOUNCE_NS)
+            // It has found both, and another letter comes before that is taken.
+            while !g.job.is_over() {}
+            r.type_in("b")
+            g.turn(mut r.app, GREP_DEBOUNCE_NS)
+            assert r.app.home.hits.is_empty() && !r.app.home.grep_done
+            settle_from(mut g, mut r, GREP_DEBOUNCE_NS)
+            assert r.app.home.hits.len() == 1
+            // A letter and back again, within the wait.
+            r.type_in("e")
+            g.turn(mut r.app, 2 * LATER)
+            let _ = r.go(.HomeKey(.Backspace))
+            settle_from(mut g, mut r, 2 * LATER)
+            assert r.app.home.grep_done && r.app.home.hits.len() == 1
         }?
     }
 }

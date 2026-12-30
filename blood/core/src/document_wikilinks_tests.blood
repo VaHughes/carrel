@@ -37,7 +37,7 @@ priv fn wikilinks(src: str) -> Vec<(Span, bool)> {
     for e in events {
         let .Start(tag) = e.event else { continue }
         let .Link(link) = tag else { continue }
-        if link.link_type is .WikiLink { has_pothole } {
+        if link.view().link_type is .WikiLink { has_pothole } {
             out.push((Span { start: e.span.start, end: e.span.end }, has_pothole))
         }
     }

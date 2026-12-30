@@ -24,7 +24,7 @@ priv fn span(p: cmark.Span) -> carrel_core.Span { carrel_core.Span { start: p.st
 priv fn is_empty_label(text: str, e: cmark.Spanned) -> bool {
     let .Start(tag) = e.event else { return false }
     let .Link(link) = tag else { return false }
-    if !(link.link_type is .WikiLink { has_pothole: true }) { return false }
+    if !(link.view().link_type is .WikiLink { has_pothole: true }) { return false }
     let s = carrel_core.text.cut(text, span(e.span))
     s.starts_with("[[") && s.ends_with("|]]") && std.text.find_byte_in(s, 0, s.len(), '|') == s.len() - 3
 }

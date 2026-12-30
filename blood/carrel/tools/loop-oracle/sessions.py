@@ -12,7 +12,10 @@ the same emulator until they stand still, and compared cell by cell; at the end
 so are what was copied, the links, the files both wrote and how both ended.
 Everything comes from SEED. The first difference ends a session, and is shown.
 
-What stays out: auto-reading, whose steps are the clock's.
+What stays out: auto-reading, whose steps are the clock's. And while something
+lies over the page only the text is compared: the Rust lets the page's looks show
+through there, and Blood does not. Which cells may differ, and how, app-oracle
+says to the last bit; here those screens are counted.
 """
 import os
 import random
@@ -25,7 +28,8 @@ import time
 import zlib
 from pathlib import Path
 
-from terminal import Terminal, programs, settle
+import terminal
+from terminal import Terminal, programs
 
 WORK = Path(sys.argv[1]).resolve()
 SEED, COUNT = int(sys.argv[2]), int(sys.argv[3])
@@ -149,6 +153,25 @@ def step(two, roots):
 
 # --- a session ---
 
+# A frame's corners, the ends of a menu, a footnote's box, the folder chooser, the
+# notes and a note being written: on a small screen some of these are cut off.
+OVER = re.compile(r"┌|└ |× ╮|╭─ \[|choose a directory|\[ open|Notes? ·|\[save\]")
+looks = 0
+
+
+def alike(a, b):
+    if a == b: return True
+    if [[c.data for c in row] for row in a] != [[c.data for c in row] for row in b]: return False
+    return any(OVER.search("".join(c.data for c in row)) for row in b)
+
+
+def settle(two, least, most=6.0):
+    global looks
+    ok = terminal.settle(two, least, most, alike)
+    if ok: looks += two[0].cells() != two[1].cells()
+    return ok
+
+
 def files(root):
     out = {}
     for top in ("config", "state", "home"):
@@ -257,5 +280,5 @@ for n in range(first, first + COUNT):
     same += steps if ok else max(steps - 1, 0)
     matched += ok
     if ran % 25 == 0: print(f"... {ran} sessions, {matched} the same, {same} steps the same", flush=True)
-print(f"seed {SEED}: {ran} sessions, {matched} the same, {ran - matched} different; {same} steps the same")
+print(f"seed {SEED}: {ran} sessions, {matched} the same, {ran - matched} different; {same} steps the same, {looks} screens but for the looks under an overlay")
 sys.exit(matched != ran)

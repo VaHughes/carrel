@@ -324,5 +324,5 @@ pub fn page_with(
         block(mut o, doc, mut h, carrel_core.BlockIdx { raw: i.to_u32() }, slugs, { u => image(u) })
     }
     let Emitter { html, segments, .. } = move o
-    Page { html, segments }
+    Page { html, segments: carrel_core.document.fitted_copy(move segments) }
 }

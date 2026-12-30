@@ -112,8 +112,8 @@ priv fn write_tag(mut o: std.bytes.Bytes, tag: Tag) {
         .Strikethrough => o.push_str("strikethrough"),
         .Superscript => o.push_str("superscript"),
         .Subscript => o.push_str("subscript"),
-        .Link(link) => write_link(mut o, "link", link),
-        .Image(link) => write_link(mut o, "image", link),
+        .Link(link) => write_link(mut o, "link", link.view()),
+        .Image(link) => write_link(mut o, "image", link.view()),
         .MetadataBlock(kind) => o.push_str(if kind == .Yaml { "metadata yaml" } else { "metadata pluses" }),
     }
 }

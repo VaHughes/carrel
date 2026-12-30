@@ -353,6 +353,12 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `latex`: `math.tex` was tried first and does not match. It knows 381 fewer
   bare commands and gives twelve others another character, so the part of
   pulldown-latex that carrel reads is ported.
+- A link from a document to itself reads its pictures again, and a failure is
+  said again. The Rust takes the document for the one it had, and shows each
+  picture one row high.
+- When the words of a search over files change, what the old search still finds is
+  dropped (`Grep.turn`). The Rust takes it for another 150 ms, into the new
+  list, where it stays.
 - `latex`: `\textcolor{#aébcd}{x}` panics the Rust reader, which cuts the color
   inside a character. Here the formula is refused, so its source is shown.
 - `latex`: `\text a b` reads `a bb`, as in the Rust, which gives a text command
@@ -558,8 +564,12 @@ names and lends it down, and nothing below it keeps a view of another's.
 - A painter asks `App`, `layout`, `home`, `menu` and `peek` where a thing is, the
   same functions that turn a click back into it, and works nothing out anew.
 - A color comes from `Theme` only. A cell changes by a new style laid over it.
-- Paint in the Rust's order: what is laid over a cell adds to its modifiers, so
-  another order gives another cell.
+- Paint in the Rust's order: a style laid over a cell adds to its modifiers and
+  takes none away, so another order gives another cell.
+- What lies over the page first clears its whole area with `Buffer.cover`: the
+  cells are new ones, with the style given and nothing of what was there. A
+  painter of a pane does not think of the page. Hover and the scrim come after
+  and only add.
 - A target's layer says what is on top. A pane first registers its whole
   rectangle as `.Absorb`, so that no click falls through it.
 - The links are settled last, from the finished frame (`term.settle_link`): what
@@ -580,21 +590,31 @@ target. `FRAMES=1 scripts.py` makes such scripts: `paint` changes the palette,
 its numbers wrap round. The golden frames leave out the file list, since it shows
 the folder's path; its hand-written tests and the oracle cover it.
 
+Blood shows two things otherwise than the Rust, on purpose (the next list). For
+the comparison `oracle_cover_tests.blood` puts them back: it draws layer by layer
+and works out what the Rust's cell must be from ours and the one beneath, by the
+Rust's rule, so every cell is still compared exactly. It also draws over a frame
+full of a color and attributes that no style has, and a cell of an overlay that
+keeps one says `leak`. `blood-dump app` says these frames, `blood-dump shown` the
+ones a reader sees, which are what the golden frames hold.
+
 On 1 MB of made-up Markdown at 120 by 40 (`time`): the first frame
 takes 1.5 ms (the Rust 19 to 24), one drawn again 0.12
 (0.3 to 0.4), a page not seen before 0.28 (1.4 to 1.8), and one with 88,000
 matches 3.7 (2.8 to 5.3).
 
-Seen in the Rust, and kept here so that frames can be compared:
+Seen in the Rust, and not kept:
 
 - The modifiers of the page show through a pane. A row of the help sheet over a
   link is underlined where the link was, over `~~gone~~` struck through, and
   the notes stand on the lines of a highlight. `Buffer::set_stringn` and
-  `set_style` add modifiers and take none away.
-- The rows between groups of a menu have the page's background, not the menu's.
-
-Seen in the Rust, and not kept:
-
+  `set_style` add modifiers and take none away. Where a style leaves a color to
+  the terminal the page's color shows through as well: the folder chooser, the
+  margin of the notes, and all panes without color.
+- The rows between groups of a menu, and those that cannot be picked, have the
+  page's background, not the menu's. Here they have the menu's. Without color a
+  row that cannot be picked is dim, or nothing would tell it from the others. The
+  lit row keeps the page's plain background: that band is what marks it.
 - A frame shorter than `App.rows` panics in the status row or the hints, and a
   narrower one gives the info card a target past column 32,000.
   The oracle draws at such sizes. By the code, a window that changes just before
@@ -637,11 +657,48 @@ after each, for what a click means depends on what the one before it did.
 - `tools/loop-oracle/sessions.py WORK SEED COUNT` plays random sessions to both
   programs and compares screens, links, what was copied, the files they wrote and
   how they ended. `leaving.py WORK` checks every way out and what is sent for
-  pictures by terminal, times quitting under load, and measures what both cost. Both shut the programs in a root of their
-  own: a random `/` in the folder picker walks the whole disk.
+  pictures by terminal, times quitting under load, and measures what both cost.
+  Both shut the programs in a root of their own: a random `/` in the folder
+  picker walks the whole disk. Two runs with the same WORK and SEED share a
+  folder and spoil each other.
+- While something lies over the page `sessions.py` compares only the text, since
+  the looks there differ on purpose (see "Drawing"), and it counts those screens.
+  The app oracle is what holds those looks to the last bit.
+- Some sessions are known to differ, as `FIRST=75 sessions.py WORK 9201 1`: a picture
+  of 2 by 53 pixels, and a window that grows from 18x9 to 80x24 under a note
+  being written. The Rust goes on with the 1 row the picture had, Blood gives it
+  the 4 that both give it when opened at that size.
+  `FIRST=44 sessions.py WORK 9301 1` looks like the same.
+- Once in some 300 sessions (9302, 55) Blood went on showing a result for `#`
+  under the words `#?`. It did not come again. Read from the code, in both
+  programs: what the old search still sends while the new words stand their
+  150 ms is put onto the list that typing emptied, and nothing takes it off.
 - On a page, idle and scrolling cost the same processor time as the Rust, with
   half to two thirds of its wake-ups. Idle on a list of 4,000 files it is 6 ms a
-  second to 4. A page of 1 MB takes 27 MB of memory to the Rust's 8.
+  second to 4.
+- A 1 MB page needs little more memory than in the Rust (MB, `leaving.py WORK 5`;
+  a page of a few lines takes 6.3 here and 5.2 there):
+
+  | 1 MB of | opened, Rust | Blood | after a reload, Rust | Blood |
+  |---|---|---|---|---|
+  | prose | 11.2 | 12.7 | 24.2 | 13.5 |
+  | tables | 12.7 | 13.9 | 30.0 | 14.4 |
+  | code | 17.6 | 9.5 | 19.6 | 9.9 |
+  | Chinese or Japanese | 8.8 | 10.1 | 14.3 | 10.8 |
+  | lists | 17.6 | 18.3 | 38.0 | 19.7 |
+
+  It was 10 to 49 before a reload. Most of that was the allocator's: a parse
+  takes several times what the document is kept in, and glibc keeps what is
+  freed. So `clocks.Tidy` calls `std.mem.trim_heap` once it has been quiet for
+  half a second (at most 1.5 ms). The rest was room that lists had grown by, which
+  `document.fitted` gives up at the end of a parse, and links held in every
+  event, now in a box (events of 48 bytes, not 104).
+- Quitting while an endless pipe streams in waits for the parse that runs: 0.26 s
+  in the middle and 0.8 at most (the Rust 0.23 and 0.7). It was left so. A key
+  is read by the loop, the parse is one call into `core`, which has no effects
+  and so cannot be told to stop, and nearly all of the wait is that call. Only a
+  parse on a thread would bound it: `reload_from` in two halves, with every key
+  between them acting on a document about to be replaced.
 
 ## Pictures in the terminal (`images/`)
 
@@ -921,6 +978,12 @@ counts the pixels that differ: run it after a change to anything seen.
 - A build with `--asan` runs under `window.py` with
   `ASAN_OPTIONS=detect_leaks=0`. With leaks on, what is told is what fontconfig,
   Pango, Mesa and JavaScriptCore keep for the life of the program.
+- With a 1 MB document the reader itself takes 107 to 140 MB, the Rust 109 to 142;
+  tables and lists take 8 to 12 more than there, a page of a few lines the
+  same. That is the allocator's: a document is made on a worker, and
+  `trim_heap` leaves the free end of a worker's arena alone. With
+  `MALLOC_ARENA_MAX=1` it is 6 to 9 less than the Rust. Setting that from here
+  would change every allocation of GTK's too, so it is not done.
 - Text that goes away can leave a row of specks under GTK 4.24: what it redraws
   is a pixel short. It is gone with the next redraw.
 

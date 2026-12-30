@@ -46,6 +46,8 @@ const T_BESIDE: u32 = 33
 /// The walk of a folder is slow enough to be waited for.
 const T_WALK_SLOW: u32 = 34
 const T_WALK_AGAIN: u32 = 35
+/// The page is long up, and what it took to make it is done with.
+const T_TIDY: u32 = 36
 /// Lines of the Open menu count on from here.
 const T_MENU: u32 = 40
 // The tree's are 60 and on, and the home page's 80 and on.
@@ -412,6 +414,8 @@ priv fn Reader.show(mut r: Reader, mut a: App, move read: Read) needs { Desktop 
     if r.watch is .Some(old) { a.ui.unwatch(old) }
     r.watch = a.ui.watch(r.scope, o.path, T_CHANGED)
     a.ui.load(r.w.web, document_html(o, a.faces, a.lit), r.page_uri)
+    // The web view has it now, and nothing here asks for it again.
+    o.page.html = ""
     r.opened = .Some(move o)
     r.go_reading(mut a)
     a.ui.focus(r.w.web)
@@ -458,6 +462,9 @@ priv fn Reader.ready(mut r: Reader, mut a: App, said: Result<str, str>) needs { 
     // After the scroll, so that what is uncovered is the place that was left,
     // already drawn.
     r.js(mut a, "carrel.painted()")
+    // The allocator keeps what a parse frees, several times the document's
+    // size. Handed back later, so as not to be in the way of the first scroll.
+    a.ui.after(r.scope, 1000, T_TIDY)
     if r.mapped { r.js(mut a, "carrel.report()") }
     if a.ui.is_searching(r.w.bar) && !a.ui.typed(r.w.entry).is_empty() { r.search(mut a, true) } else { r.matches = .None }
     r.idle_status(mut a)
@@ -784,6 +791,7 @@ pub fn Reader.hear(mut r: Reader, mut a: App, move e: gtk.Event) needs { Desktop
             if e.tag == T_PATIENCE { r.stage.page_ready(mut a.ui) }
             if e.tag == T_WALK_SLOW { r.say_slow(mut a) }
             if e.tag == T_WALK_AGAIN { r.look_again(mut a) }
+            if e.tag == T_TIDY { let _ = std.mem.trim_heap() }
         }
         .Frame { at } => r.frame(mut a, e.tag, at),
         .Chosen { choice } => {

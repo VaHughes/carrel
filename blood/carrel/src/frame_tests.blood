@@ -18,6 +18,11 @@ pub fn no_pictures() -> images.Pictures {
 
 pub fn shot_with(mut r: carrel.fixture.Rig, theme: carrel.theme.Theme, mut pictures: images.Pictures) -> Shot needs { carrel_state.Disk } {
     let buf = term.Buffer.empty(term.Rect.new(0, 0, r.app.cols, r.app.rows))
+    shot_over(mut r, theme, mut pictures, move buf)
+}
+
+/// Draw into cells that hold something already.
+pub fn shot_over(mut r: carrel.fixture.Rig, theme: carrel.theme.Theme, mut pictures: images.Pictures, move buf: term.Buffer) -> Shot needs { carrel_state.Disk } {
     let painted = carrel.render.Painted.new()
     let tokens = carrel_core.Tokens.new()
     let highlighter = carrel_core.highlight.Highlighter.new()

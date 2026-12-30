@@ -117,8 +117,10 @@ pub enum Tag {
     Strikethrough,
     Superscript,
     Subscript,
-    Link(Link),
-    Image(Link),
+    /// In a box: it is three times as large as any other event, and there is one
+    /// event for every few characters.
+    Link(std.Box<Link>),
+    Image(std.Box<Link>),
     MetadataBlock(MetadataKind),
 }
 

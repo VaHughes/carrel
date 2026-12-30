@@ -27,20 +27,20 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             let n = le(b, i)
             if want is .None || want == .Some(k) {
                 let src = std.text.from_utf8_slice(b[i + 8..i + 8 + n])?
-                let said = if a[0] == "app" {
+                let said = if a[0] is "app" | "shown" {
                     let root = std.sys.Env.var("CASE") ?? "/nowhere"
                     // This program runs in the folder of the documents, so that one stays.
                     for d in ["home", "config", "state", "cache"] { let _ = try std.sys.Fs.remove_tree("$root/$d") }
                     for e in std.sys.Fs.list("$root/docs")? {
                         if (try std.sys.Fs.remove("$root/docs/${e.name}")) is .Err(_) { std.sys.Fs.remove_tree("$root/docs/${e.name}")? }
                     }
-                    carrel.oracle.play(src, root, mut words)?
+                    carrel.oracle.play(src, root, mut words, a[0] == "app")?
                 } else if a[0] == "text" { carrel.oracle.text(src, mut words) } else { carrel.oracle.layout(src, mut words) }
-                if want is .Some(_) { out.push(said) } else if a[0] == "app" {
+                if want is .Some(_) { out.push(said) } else if a[0] is "app" | "shown" {
                     out.push("${carrel.oracle.step_hashes(said)}\n")
                 } else { out.push("${std.text.fmt_hex_u64(carrel.oracle.hash(said), 16)}\n") }
                 // A trap must not take the answers before it along.
-                if out.len() > 60000 || a[0] == "app" {
+                if out.len() > 60000 || a[0] is "app" | "shown" {
                     std.sys.Stdio.write_out(out)?
                     out.clear()
                 }

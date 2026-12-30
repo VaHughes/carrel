@@ -1,0 +1,28 @@
+namespace carrel.clocks
+
+test "memory goes back once, when it has been quiet" {
+    let t = Tidy.new()
+    let ms = carrel.pointer.MS
+    // The document that was opened counts as a parse.
+    assert !t.is_due(1, false, 0)
+    assert !t.is_due(1, false, 499 * ms)
+    assert t.is_due(1, false, 500 * ms)
+    assert !t.is_due(1, false, 501 * ms)
+    assert !t.is_due(1, false, 60_000 * ms)
+}
+
+test "parses that follow each other put it off" {
+    let t = Tidy.new()
+    let ms = carrel.pointer.MS
+    for i in 1u64..100 { assert !t.is_due(i, false, i * 400 * ms) }
+    assert !t.is_due(99, false, 99 * 400 * ms + 499 * ms)
+    assert t.is_due(99, false, 99 * 400 * ms + 500 * ms)
+}
+
+test "work in the background puts it off, and is followed by it" {
+    let t = Tidy.new()
+    let ms = carrel.pointer.MS
+    for i in 0u64..100 { assert !t.is_due(1, true, i * 100 * ms) }
+    assert !t.is_due(1, false, 10_000 * ms)
+    assert t.is_due(1, false, 10_400 * ms)
+}

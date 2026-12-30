@@ -143,6 +143,21 @@ pub fn Buffer.set_style(mut b: Buffer, area: Rect, s: Style) {
     }
 }
 
+/// Take a rectangle over: blank cells that have this style and nothing of what
+/// they had. `set_style` and `set_string` only add attributes, so what is laid
+/// over other text starts with this, or that text's underline shows through.
+/// Which cells are written to the terminal stays as it was.
+pub fn Buffer.cover(mut b: Buffer, area: Rect, s: Style) {
+    let r = b.area.intersection(area)
+    let blank = Cell.empty()
+    blank.set_style(s)
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() {
+            if cell_index(b, x, y) is .Some(i) { b.cells[i] = Cell { diff: b.cells[i].diff, ..blank.clone() } }
+        }
+    }
+}
+
 priv fn has_control(s: view str) -> bool {
     for c in s.chars() {
         if c < 0x20 || (c >= 0x7F && c < 0xA0) { return true }
