@@ -872,16 +872,17 @@ rm -rf /scratch/both/blood && cp -R blood /scratch/both/
 sh /scratch/both/blood/core/tools/layout-oracle/run.sh /scratch/work
 ```
 
-The first run fetches crates (`cargo fetch` in that folder). It worked so for the layout
-oracle on 2026-12-29: 2,200,440 rows, none different. The others were not run again.
+Run `cargo fetch` in that folder first: they build without a network. Tried so on
+2026-12-29: the layout oracle, 2,200,440 rows and none different, and the document oracle,
+stopped after nine minutes with nothing different. The others were not run that way.
 `beside.py` wants the Rust desktop reader built the same way.
 
 ### What has been tried
 
 On 2026-12-29, on one x86-64 machine, from a rehearsed switch. "Ran" is `--version`
 and `--plain README.md`, the same bytes for
-the same README. The full screen is not ported, so
-no build here has opened a document in one.
+the same README. The full screen was not
+ported in the tree they were made from, so none has opened a document in one.
 
 | | Built | Installed and ran |
 |---|---|---|
@@ -898,6 +899,11 @@ no build here has opened a document in one.
 | the gate and desktop jobs | their steps, in Ubuntu 24.04 (GTK 4.14) | |
 
 The desktop reader's window test passes with GTK 4.14 and with this machine's.
+
+`switch-over.sh` itself, not the rehearsal, ran in a clone with `blood-port-draw` and
+`blood-port-loop` merged in (the only conflict was in this file). Both checks and 2,260
+tests passed afterwards, and the program opened `README.md` on a pseudo-terminal and
+closed it.
 
 Not tried, and not claimed to work: anything on macOS; the ARM builds on an ARM
 machine; every workflow on GitHub; the download links of a release, as there is none.
