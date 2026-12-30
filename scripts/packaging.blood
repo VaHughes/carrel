@@ -145,7 +145,7 @@ priv fn generated(repo: scripts.repo.Repo, mut report: scripts.report.Report) ne
     report.part("what `generate` writes from the files here")
     for verb in scripts.generated.VERBS {
         match try scripts.generated.stale(repo.root, verb) {
-            .Ok(files) => if files.is_empty() { report.ok(verb) } else { report.note("${std.text.join(files, " ")} is stale: run generate $verb in blood/") },
+            .Ok(files) => if files.is_empty() { report.ok(verb) } else { report.note("${std.text.join(files, " ")} is stale: blood run generate.main -- $verb") },
             .Err(e) => report.note(e.why),
         }
     }

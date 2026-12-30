@@ -76,7 +76,7 @@ fn run(asked: Asked) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.s
             std.sys.write_text(path, m.text) catch { std.sys.IoError { kind, .. } => fail Failed { why: "$path: ${kind.message()}" } }
             say("wrote $path")
         } else if (read(path) ?? "") != m.text {
-            std.sys.Stdio.eprintln("$path is out of date: run generate ${asked.verb}")
+            std.sys.Stdio.eprintln("$path is out of date: blood run generate.main -- ${asked.verb}")
             stale = true
         }
     }
