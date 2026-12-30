@@ -12,7 +12,6 @@ namespace program_tests
 test "the display and the bus and every folder are the test's own" {
     provide { Live } {
         on_desktop("private") { d =>
-            let mine: Vec<str> = [std.sys.Env.var("DISPLAY") ?? "", std.sys.Env.var("HOME") ?? "-", std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "-"]
             d.reader = launch(d.dir, d.env, ["env"], "${d.dir}/log", -1)?
             let end = patience()
             while !d.reader.ended() { if std.sys.Clock.now() > end { fail wrong("env does not end", "") } }
@@ -21,7 +20,11 @@ test "the display and the bus and every folder are the test's own" {
                 check("\n$seen".contains("\n$v=${d.dir}/"), "$v is somewhere else", seen)?
             }
             check(seen.contains("DBUS_SESSION_BUS_ADDRESS=unix:path=${d.dir}/run/bus\n"), "it is another bus", seen)?
-            check(!seen.contains("WAYLAND_DISPLAY") && !seen.contains("DISPLAY=${mine[0]}\n") && !seen.contains("${mine[1]}\n") && !seen.contains(mine[2]), "something of whoever runs this", seen)?
+            check(!seen.contains("WAYLAND_DISPLAY"), "a Wayland display is named", seen)?
+            // Compared line by line, and only what is set: a build machine has no bus.
+            for v in ["DISPLAY", "HOME", "DBUS_SESSION_BUS_ADDRESS"] {
+                if std.sys.Env.var(v) is .Some(mine) { check(!"\n$seen".contains("\n$v=$mine\n"), "$v is that of whoever runs this", seen)? }
+            }
             let number = std.num.parse_u64(seen.split("\nDISPLAY=:")[1].split("\n")[0])?
             check(number >= 1000, "a display that somebody could have", seen)?
             check(d.x.windows()?.is_empty(), "the display is somebody's", "")?
