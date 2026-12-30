@@ -63,6 +63,7 @@ pub fn Theme.new() -> Theme { Theme { slot: .Shipped(0), mono: false, desktop: .
 
 /// `NO_COLOR`: no colors, but weight and emphasis stay.
 pub fn Theme.set_mono(mut t: Theme, on: bool) { t.mono = on }
+pub fn Theme.is_mono(t: Theme) -> bool { t.mono }
 
 /// How many themes ship; the desktop's is one more when there is one.
 pub fn shipped() -> u64 { PALETTES.len }
@@ -326,6 +327,10 @@ pub fn Theme.button_key(t: Theme) -> term.Style {
 
 /// Quiet secondary text.
 pub fn Theme.dim(t: Theme) -> term.Style { ink(t, active(t).dim) }
+
+/// A row of a menu that cannot be chosen now. Without color the quiet ink is
+/// no different, so there the attribute says it.
+pub fn Theme.off(t: Theme) -> term.Style { if t.mono { t.dim().add(term.DIM) } else { t.dim() } }
 
 /// A frontmatter key and its value: context, so both are dim.
 pub fn Theme.meta_key(t: Theme) -> term.Style { bold_ink(t, active(t).dim) }

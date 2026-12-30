@@ -215,9 +215,12 @@ fn draw_menu(app: carrel.app.App, theme: carrel.theme.Theme, mut buf: term.Buffe
         let item: view carrel.menu.Item = menu.items[i]
         let y = z.y + 1 + (i - first).to_u16()
         let lit = menu.selected == Option.Some(i)
-        // A gap and a row that is off look alike: neither can be chosen.
-        let style = if lit { theme.selected() } else if item.pickable() { theme.status() } else { theme.dim() }
-        blank(mut buf, term.Rect.new(z.x + 1, y, inner, 1), style)
+        // A gap and a row that is off look alike: neither can be chosen. The
+        // lit row is a band of the page's ground, cut into the menu's.
+        let style = if lit { theme.selected() } else if item.pickable() { theme.status() } else { theme.off() }
+        let row = term.Rect.new(z.x + 1, y, inner, 1)
+        if lit { buf.cover(row, theme.body()) }
+        buf.set_style(row, style)
         if item.action is .None { continue }
         let keyed = carrel_core.layout.display_width(item.label) + 3 <= carrel.layout.less16(accel_dx, 1)
         let label_w = if keyed { carrel.layout.less16(accel_dx, 3) } else { carrel.layout.less16(inner, 2) }

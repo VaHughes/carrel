@@ -575,8 +575,12 @@ things and lends them down, and nothing below it keeps a view of another's.
 - A painter asks `App`, `layout`, `home`, `menu` and `peek` where a thing is, the
   same functions that turn a click back into it, and works nothing out anew.
 - A color comes from `Theme` only. A cell changes by a new style laid over it.
-- Paint in the Rust's order: what is laid over a cell adds to its modifiers, so
-  another order gives another cell.
+- Paint in the Rust's order: a style laid over a cell adds to its modifiers and
+  takes none away, so another order gives another cell.
+- What lies over the page first clears its whole area with `Buffer.cover`: the
+  cells are new ones, with the style given and nothing of what was there. A
+  painter of a pane does not think of the page. Hover and the scrim come after
+  and only add.
 - A target's layer says what is on top. A pane first registers its whole
   rectangle as `.Absorb`, so that no click falls through it.
 - The links are settled last, from the finished frame (`term.settle_link`): what
@@ -597,21 +601,31 @@ target. `FRAMES=1 scripts.py` makes such scripts: `paint` changes the palette,
 its numbers wrap round. The golden frames leave out the file list, since it shows
 the folder's path; its hand-written tests and the oracle cover it.
 
+Blood shows two things otherwise than the Rust, on purpose (the next list). For
+the comparison `oracle_cover_tests.blood` puts them back: it draws layer by layer
+and works out what the Rust's cell must be from ours and the one beneath, by the
+Rust's rule, so every cell is still compared exactly. It also draws over a frame
+full of a color and attributes that no style has, and a cell of an overlay that
+keeps one says `leak`. `blood-dump app` says these frames, `blood-dump shown` the
+ones a reader sees, which are what the golden frames hold.
+
 On 1 MB of made-up Markdown at 120 by 40 (`time`): the first frame
 takes 1.5 ms (the Rust 19 to 24), one drawn again 0.12
 (0.3 to 0.4), a page not seen before 0.28 (1.4 to 1.8), and one with 88,000
 matches 3.7 (2.8 to 5.3).
 
-Seen in the Rust, and kept here so that frames can be compared:
+Seen in the Rust, and not kept:
 
 - The modifiers of the page show through a pane. A row of the help sheet over a
   link is underlined where the link was, over `~~gone~~` struck through, and
   the notes stand on the lines of a highlight. `Buffer::set_stringn` and
-  `set_style` add modifiers and take none away.
-- The rows between groups of a menu have the page's background, not the menu's.
-
-Seen in the Rust, and not kept:
-
+  `set_style` add modifiers and take none away. Where a style leaves a color to
+  the terminal the page's color shows through as well: the folder chooser, the
+  margin of the notes, and all panes without color.
+- The rows between groups of a menu, and those that cannot be picked, have the
+  page's background, not the menu's. Here they have the menu's. Without color a
+  row that cannot be picked is dim, or nothing would tell it from the others. The
+  lit row keeps the page's plain background: that band is what marks it.
 - A frame shorter than `App.rows` panics in the status row or the hints, and a
   narrower one gives the info card a target past column 32,000.
   The oracle draws at such sizes. By the code, a window that changes just before

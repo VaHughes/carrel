@@ -79,16 +79,17 @@ fn step_hashes(said: str) -> str {
     std.text.join(h, ",")
 }
 
-/// Play `script` in the empty folder `root`, which it fills.
-fn play(script: str, root: str, mut words: hyphen.Hyphenators) -> str
+/// Play `script` in the empty folder `root`, which it fills. With `beside` the
+/// frames are said as the Rust has them, by `Look.as_the_rust`.
+fn play(script: str, root: str, mut words: hyphen.Hyphenators, beside: bool) -> str
     needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
     let pictures = images.Pictures.new(images.Picker { protocol: .HalfBlocks, tmux: false, font: images.USUAL_FONT }, 1000)
-    let said = try play_with(script, root, mut words, mut pictures)
+    let said = try play_with(script, root, mut words, mut pictures, beside)
     pictures.end()
     said?
 }
 
-priv fn play_with(script: str, root: str, mut words: hyphen.Hyphenators, mut pictures: images.Pictures) -> str
+priv fn play_with(script: str, root: str, mut words: hyphen.Hyphenators, mut pictures: images.Pictures, beside: bool) -> str
     needs { carrel_state.Disk, std.sys.Fs } fails { std.sys.IoError } {
     for d in ["docs/sub", "home/notes", "config/carrel", "state/carrel", "cache/carrel"] {
         std.sys.Fs.make_dir_all("$root/$d")?
@@ -101,6 +102,7 @@ priv fn play_with(script: str, root: str, mut words: hyphen.Hyphenators, mut pic
     let steps: Vec<str> = []
     let opts: Vec<i64> = [0, 1, 1, 0, 1, 90, 0, 0]
     let look = Look.new()
+    look.beside = beside
     while s.line() is .Some(l) {
         let w = split(l)
         match w[0] {
@@ -612,7 +614,11 @@ priv fn World.say(mut w: World, mut o: str, mut words: hyphen.Hyphenators, mut p
     say_app(mut o, w.app, mut words)
     if !w.look.on { return }
     w.look.draw(w.app, mut words, mut pictures)
-    say_buffer(mut o, w.look.frame)
+    if w.look.beside {
+        let frame = w.look.frame.clone()
+        say_buffer(mut o, w.look.as_the_rust(w.app, mut words, mut pictures, frame))
+        for (x, y) in w.look.leaks(w.app, mut words, mut pictures, frame.area) { o.push("leak $x,$y\n") }
+    } else { say_buffer(mut o, w.look.frame) }
     say_painted(mut o, w.look.painted)
 }
 

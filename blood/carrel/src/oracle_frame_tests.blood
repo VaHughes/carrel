@@ -12,6 +12,8 @@ struct Look {
     parses: u64,
     highlighter: carrel_core.highlight.Highlighter,
     kitty: bool,
+    /// The frames are to be compared with the Rust's.
+    beside: bool,
     painted: carrel.render.Painted,
     /// The next frame's size, when that is not the app's.
     size: Option<(u16, u16)>,
@@ -22,7 +24,7 @@ struct Look {
 fn Look.new() -> Look {
     Look {
         on: false, theme: carrel.theme.Theme.new(), tokens: carrel_core.Tokens.new(), parses: 0,
-        highlighter: carrel_core.highlight.Highlighter.new(), kitty: false, size: .None, painted: carrel.render.Painted.new(),
+        highlighter: carrel_core.highlight.Highlighter.new(), kitty: false, beside: false, size: .None, painted: carrel.render.Painted.new(),
         frame: term.Buffer.empty(term.Rect.new(0, 0, 0, 0)),
     }
 }

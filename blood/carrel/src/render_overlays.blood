@@ -11,7 +11,7 @@ fn draw_lightbox(
     mut targets: carrel.Targets,
 ) needs { carrel_state.Disk } {
     let area = buf.area
-    buf.set_style(area, theme.body())
+    buf.cover(area, theme.body())
     targets.push(.Absorb, zone_of(area), Z_OVERLAY)
     let .Some(block) = app.lightbox else { return }
     let node = app.doc.node_for_block(block)
@@ -151,12 +151,12 @@ fn draw_notes(
 ) {
     if app.notes.pane is .None && app.notes.draft is .None { return }
     let full = buf.area
-    blank(mut buf, full, theme.body())
+    buf.cover(full, theme.body())
     targets.push(.Absorb, zone_of(full), Z_MENU)
     let roomy = full.width >= 30 && full.height >= 8
     let area = if roomy { term.Rect.new(full.x + 2, full.y + 1, full.width - 4, full.height - 2) } else { full }
     if area.is_empty() { return }
-    blank(mut buf, area, theme.status())
+    buf.cover(area, theme.status())
     let right = area.right()
 
     // The title names the keys, and each it names is a button.

@@ -71,8 +71,10 @@ priv fn draw_frame(
         return
     }
     frame.set_style(area, theme.body())
-    if app.is_home() { draw_home(app, theme, mut words, mut frame, mut painted.targets) }
-    else { draw_reader(app, theme, mut words, mut tokens, mut highlighter, mut pictures, mut frame, mut painted) }
+    if app.is_home() {
+        draw_home(app, theme, mut words, mut frame, mut painted.targets)
+        draw_picker_over(app, theme, mut frame, mut painted.targets)
+    } else { draw_reader(app, theme, mut words, mut tokens, mut highlighter, mut pictures, mut frame, mut painted) }
     draw_pane(app, theme, mut words, mut frame, mut painted.targets)
     // Beside a pane every click closes it and does nothing else: over the page
     // and what is around it, under the pane. A menu has a rule of its own.
@@ -85,7 +87,7 @@ priv fn draw_frame(
 
 /// The page and what is around it, all measured by the functions that measure
 /// for the layout and for a click.
-priv fn draw_reader(
+fn draw_reader(
     app: carrel.app.App,
     theme: carrel.theme.Theme,
     mut words: hyphen.Hyphenators,

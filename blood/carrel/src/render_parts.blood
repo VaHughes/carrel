@@ -37,12 +37,6 @@ fn put_button(
     targets.push(action, carrel.Zone.new(from, y, w, 1), z)
 }
 
-/// A rectangle of blank cells in one style.
-fn blank(mut buf: term.Buffer, r: term.Rect, style: term.Style) {
-    let row = std.text.repeat(" ", r.width.to_u64())
-    for y in r.y..r.bottom() { put(mut buf, r.x, y, row, r.width, style) }
-}
-
 fn zone_of(r: term.Rect) -> carrel.Zone { carrel.Zone.new(r.x, r.y, r.width, r.height) }
 
 /// Where a pane may stand: above the status row and the hints, so that `≡` and
@@ -76,7 +70,7 @@ fn card(
     close: carrel.Action,
 ) {
     targets.push(.Absorb, zone_of(r), Z_OVERLAY)
-    blank(mut buf, r, theme.status())
+    buf.cover(r, theme.status())
     put(mut buf, r.x, r.y, "$title ${std.text.repeat("─", r.width.to_u64())}", r.width, theme.status())
     let x = r.right() - 3
     put(mut buf, x, r.y, " × ", 3, theme.button())
@@ -88,7 +82,7 @@ fn small_panel(mut buf: term.Buffer, theme: carrel.theme.Theme, mut targets: car
     let area = buf.area
     if area.is_empty() { return }
     targets.push(.Absorb, zone_of(area), Z_MENU)
-    blank(mut buf, area, theme.status())
+    buf.cover(area, theme.status())
     let label = if area.width >= 7 { "[close]" } else { "×" }
     let w = std.num.min(carrel_core.layout.display_width(label), area.width)
     let y = area.bottom() - 1

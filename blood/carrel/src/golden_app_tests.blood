@@ -11,7 +11,7 @@ priv fn app_agrees(script: str, want: str) needs { carrel.temp.TestNeeds } fails
         let root = "${std.text.from_utf8_lossy(d)}/"
         while root.len() < 160 { root.push("x") }
         let words = hyphen.Hyphenators.new()
-        assert "$script: ${std.text.fmt_hex_u64(hash(step_hashes(play(script, root, mut words)?)), 16)}" == "$script: $want"
+        assert "$script: ${std.text.fmt_hex_u64(hash(step_hashes(play(script, root, mut words, false)?)), 16)}" == "$script: $want"
     }?
 }
 
