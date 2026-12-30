@@ -1,0 +1,79 @@
+/// The readers, on small inputs. What they make of the real ones is committed.
+namespace generate
+
+/// Every ink, with one of them written so.
+fn inks(name: str, value: str) -> str {
+    let out = "# two\n[[palette]]\nname = \"plain\"\n"
+    for ink in INKS.split(" ") {
+        if ink == name { out.push("$ink = $value\n") } else if ink != "bg" && ink != "fg" { out.push("$ink = 0x0000ff\n") }
+    }
+    out
+}
+
+test "a palette may lack its background and no other ink" {
+    let made = palette_file(inks("bg", "0x1C1610"))?
+    assert made.contains("    // plain\n    Palette {\n        bg: .Some(c(0x1C1610)), fg: .None, heading_hi: c(0x0000FF),")
+    assert made.contains("priv const NAMES: [str; 1] = [\n    \"plain\",\n]\n")
+    assert (try palette_file(inks("bg", "0x1C1610").replace("link = 0x0000ff\n", ""))).is_err()
+}
+
+test "a palette file with anything else in it is refused" {
+    for wrong in ["7", "0x12345", "0x1C161G", "\"red\"", "0x1C1610 # why"] {
+        assert (try palette_file(inks("sel", wrong))).is_err()
+    }
+    assert (try palette_file("${inks("sel", "0x000000")}sel = 0x000000\n")).is_err()
+    assert (try palette_file("${inks("sel", "0x000000")}glow = 0x000000\n")).is_err()
+    assert (try palette_file("name = \"early\"\n")).is_err()
+}
+
+test "XML is read, its entities too" {
+    let t = Tree {}
+    let top = t.grow("<?xml version=\"1.0\"?>\n<!-- <no> -->\n<a>\n <b x=\"1\" c:y=\"&lt;&#65;&amp;\"/> text <c><b/></c>\n</a>\n")?
+    assert t.all.len() == 4 && t.all[top].children.len() == 2
+    let b = t.child(top, ["b"]) ?? 0
+    assert t.said(b, "c:y") == "<A&"
+    assert t.attribute(b, "y").is_none()
+    for wrong in ["<a>", "<a></b>", "<a x=1/>", "<a><![CDATA[x]]></a>", "", "<a x=\"&no;\"/>"] {
+        assert (try t.grow(wrong)).is_err()
+    }
+}
+
+test "tables are read from Rust" {
+    let source = "pub static T: [u16; 3] = [0x1F, 20, a2,\n 7];\nfn f(c: char) {\n    matches!(c, | '\\u{41}' | '\\u{61}'..='\\u{63}')\n}\n"
+    let numbers = ints(body(source, "T")?)
+    assert numbers.len() == 3 && numbers[0] == 31 && numbers[2] == 7
+    let hit = matched(source, "fn f(c: char)")?
+    assert hit.len() == 4 && hit[0] == 0x41 && hit[3] == 0x63
+}
+
+test "parameters are split outside of brackets" {
+    let all = listed("a: std.ffi.CFn<fn(u64, Obj) -> ()>, mut b: i32, @ptr c: [u64], ...d: Obj")
+    assert all.len() == 4
+    assert unnamed(all[0]) == "std.ffi.CFn<fn(u64, Obj) -> ()>"
+    assert closing("<fn() -> ()>, <x>", 0) == 11
+    assert unnamed(all[1]) == "mut i32"
+    assert unnamed(all[2]) == "[u64]"
+    assert unnamed(all[3]) == "..."
+    assert without_data("fn(Obj, i32, u64) -> i32") == "fn(Obj, i32) -> i32"
+}
+
+test "a declaration is held to the debug information" {
+    let h = Header.of("""
+        @a1 = dso_local constant i64 80, align 8, !dbg !0
+        @b1 = dso_local constant i64 72, align 8, !dbg !0
+        !1 = distinct !DIGlobalVariable(name: "t0", scope: !9, type: !2, isLocal: false)
+        !2 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !3, size: 64)
+        !3 = !DISubroutineType(types: !4)
+        !4 = !{!5, !6, !7}
+        !5 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
+        !6 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !8, size: 64)
+        !7 = !DIBasicType(name: "double", size: 64, encoding: DW_ATE_float)
+        !8 = !DICompositeType(tag: DW_TAG_structure_type, name: "_cairo", flags: DIFlagFwdDecl)
+        """)
+    assert h.differs(Ask { what: "f", ours: "fn(Obj, f64) -> i32", theirs: "f" }, 0).is_none()
+    for wrong in ["fn(Obj, f64) -> ()", "fn(Obj, f32) -> i32", "fn(Obj, i32) -> i32", "fn(Obj) -> i32", "fn(f64, Obj) -> i32", "fn(Obj, f64) -> u32", "fn(std.ffi.CStr, f64) -> i32", "fn(Value, f64) -> i32"] {
+        assert h.differs(Ask { what: "f", ours: wrong.clone(), theirs: "f" }, 0).is_some()
+    }
+    assert h.differs(Ask { what: "N", ours: "80", theirs: "N", number: true }, 1) == .Some("N is 80, and N in C is 72")
+    assert h.differs(Ask { what: "gone", ours: "80", theirs: "N", number: true }, 2).is_some()
+}

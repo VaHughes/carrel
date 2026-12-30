@@ -1,4 +1,4 @@
-# The palettes of the terminal reader. tools/gen_palettes.py writes
+# The palettes of the terminal reader. `generate palettes` writes
 # src/palettes.blood from this. No bg or fg: the terminal's own.
 
 [[palette]]

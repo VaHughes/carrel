@@ -1,0 +1,92 @@
+/// The palettes of the terminal reader, from carrel/palettes.toml.
+namespace generate
+
+priv const INKS: str = "bg fg heading_hi heading_lo code_fg code_bg link dim status_fg status_bg match_bg cur_fg cur_bg sel lsel_fg lsel_bg wordmark kw string comment number func ty punct ins del"
+
+fn palettes(root: str) -> Vec<Made> needs { std.sys.Fs } fails { Failed } {
+    [Made { path: "carrel/src/palettes.blood", text: palette_file(read("${root}carrel/palettes.toml")?)? }]
+}
+
+fn palette_file(toml: str) -> str fails { Failed } {
+    let fields = INKS.split(" ")
+    let names: Vec<str> = []
+    let aliases: Vec<str> = []
+    let rows = ""
+    for p in tables(toml)? {
+        let name = p.get_view("name") ?? fail Failed { why: "a palette has no name" }
+        names.push("\"$name\"")
+        aliases.push("\"${p.get_view("alias") ?? ""}\"")
+        for key in p.keys_view() {
+            if key != "name" && key != "alias" && !fields.contains(key) { fail Failed { why: "$name: there is no ink called $key" } }
+        }
+        let cells: Vec<str> = []
+        for f in fields {
+            // The terminal's own.
+            let may_lack = f == "bg" || f == "fg"
+            cells.push(match p.get_view(f) {
+                .Some(hex) => if may_lack { "$f: .Some(c(0x$hex))" } else { "$f: c(0x$hex)" },
+                .None => if may_lack { "$f: .None" } else { fail Failed { why: "$name has no $f" } },
+            })
+        }
+        rows.push("    // $name\n    Palette {\n${filled(cells, "       ", 110)}\n    },\n")
+    }
+    """
+        // Written by `generate palettes` from carrel/palettes.toml;
+        // do not edit by hand.
+        //
+        // Catppuccin, Gruvbox, Tokyo Night, Nord, Dracula, Solarized, Everforest,
+        // Rosé Pine, Kanagawa, Synthwave '84 and Oceanic Next are MIT-licensed palettes,
+        // taken from each project's own definition, with thanks.
+        namespace carrel.theme
+
+        /// `terminal` is first, and the default.
+        priv const NAMES: [str; ${names.len()}] = [
+        ${sixes(names)}]
+
+        /// Another name for the same palette, or nothing.
+        priv const ALIASES: [str; ${names.len()}] = [
+        ${sixes(aliases)}]
+
+        priv const PALETTES: [Palette; ${names.len()}] = [
+        $rows]
+
+        """
+}
+
+fn sixes(values: Vec<str>) -> str {
+    let out = ""
+    for i in 0..values.len() {
+        out.push(if i % 6 == 0 { "    " } else { " " })
+        out.push("${values[i]},")
+        if i % 6 == 5 || i + 1 == values.len() { out.push("\n") }
+    }
+    out
+}
+
+/// The `[[palette]]` tables: as much TOML as palettes.toml uses, and an error
+/// for the rest. A color is kept as its six digits.
+fn tables(toml: str) -> Vec<Map<str, str>> fails { Failed } {
+    let out: Vec<Map<str, str>> = []
+    let lines = toml.lines()
+    for n in 0..lines.len() {
+        let line = lines[n].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line == "[[palette]]" {
+            out.push(Map.new())
+            continue
+        }
+        let wrong = "palettes.toml, line ${n + 1}: '$line' is no key and value"
+        let eq = line.find(" = ") ?? fail Failed { why: wrong }
+        let key = line[..eq].clone()
+        let raw = line[eq + 3..].clone()
+        let is_text = raw.len() >= 2 && raw.starts_with("\"") && (raw.find_from("\"", 1) ?? 0) == raw.len() - 1 && !raw.contains("\\")
+        let is_color = raw.len() == 8 && raw.starts_with("0x") && (std.num.parse_u64_radix(raw[2..], 16) ?? std.u64.MAX) <= 0xFFFFFF
+        if is_text == (key != "name" && key != "alias") || !(is_text || is_color) || out.is_empty() { fail Failed { why: wrong } }
+        let last = out.len() - 1
+        if out[last].contains(key) { fail Failed { why: "palettes.toml, line ${n + 1}: $key is there twice" } }
+        let value = if is_text { raw[1..raw.len() - 1].clone() } else { raw[2..].clone() }
+        if is_color { value = std.text.ascii_upper_str(value) }
+        out[last].insert(key, value)
+    }
+    out
+}

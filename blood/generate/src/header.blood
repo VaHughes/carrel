@@ -1,0 +1,143 @@
+/// C's side of the comparison: LLVM's text of the debug information, where a
+/// line is a type and names the types it is made of by number.
+namespace generate
+
+struct Header {
+    /// `!12` to what it is.
+    nodes: Map<str, str> = Map.new()
+    /// Each variable of the C that was compiled, to its type.
+    types: Map<str, str> = Map.new()
+    numbers: Map<str, str> = Map.new()
+}
+
+fn Header.of(ir: str) -> Header {
+    let h = Header {}
+    for line in ir.lines() {
+        let at = line.find(" = ") ?? continue
+        let name = line[..at].clone()
+        let rest = line[at + 3..].clone()
+        if name.starts_with("@") {
+            if inside(rest, "constant i64 ", ",") is .Some(n) { h.numbers.insert(name[1..].clone(), n) }
+        } else if name.starts_with("!") {
+            if rest.contains("!DIGlobalVariable(") { h.types.insert(said(rest, "name") ?? "", said(rest, "type") ?? "") }
+            h.nodes.insert(name, rest)
+        }
+    }
+    h
+}
+
+/// `key: value` in a node.
+fn said(node: str, key: str) -> Option<str> {
+    let at = node.find("($key: ") ?? node.find(", $key: ") ?? return .None
+    let from = (node.find_from(": ", at) ?? at) + 2
+    let end = from
+    while end < node.len() && node.byte(end) != ',' && node.byte(end) != ')' { end += 1 }
+    let value = node[from..end].clone()
+    .Some(value.replace("\"", ""))
+}
+
+fn Header.node(h: Header, id: str) -> str { h.nodes.get_cloned(id) ?? "" }
+fn Header.tag(h: Header, id: str) -> str { said(h.node(id), "tag") ?? "" }
+fn Header.base(h: Header, id: str) -> str { said(h.node(id), "baseType") ?? "null" }
+
+/// A type without the names and qualifiers it goes by.
+fn Header.bare(h: Header, id: str) -> str {
+    let at = id.clone()
+    while h.is_wrapped(at) { at = h.base(at) }
+    at
+}
+fn Header.is_wrapped(h: Header, id: str) -> bool {
+    let tag = h.tag(id)
+    tag == "DW_TAG_typedef" || tag == "DW_TAG_const_type" || tag == "DW_TAG_volatile_type" || tag == "DW_TAG_restrict_type"
+}
+
+/// The type as C would write it.
+fn Header.shown(h: Header, id: str) -> str {
+    let tag = h.tag(id)
+    if id == "null" { return "void" }
+    if tag == "DW_TAG_pointer_type" { return "${h.shown(h.base(id))} *" }
+    if tag == "DW_TAG_const_type" { return "const ${h.shown(h.base(id))}" }
+    said(h.node(id), "name") ?? "a function"
+}
+
+/// What is wrong with a declaration, if anything is.
+fn Header.differs(h: Header, k: Ask, i: u64) -> Option<str> {
+    if k.number {
+        let ours = h.numbers.get_cloned("a$i") ?? return .Some("${k.what}: Clang gave no number")
+        let theirs = h.numbers.get_cloned("b$i") ?? return .Some("${k.what}: Clang gave no number")
+        if ours == theirs { return .None }
+        return .Some("${k.what} is $ours, and ${k.theirs} in C is $theirs")
+    }
+    let held = k.ours.starts_with("=")
+    let ours = if held { k.ours[1..].clone() } else { k.ours.clone() }
+    let id = h.types.get_cloned("t$i") ?? return .Some("${k.what}: Clang gave no type")
+    let why = h.against(ours, h.base(h.bare(id)), held) ?? return .None
+    .Some("${k.what}: $why")
+}
+
+/// Compares a Blood type with a C one. `held` says that a structure is the value
+/// itself; as a parameter it goes by address.
+fn Header.against(h: Header, blood: str, id: str, held: bool) -> Option<str> {
+    if blood.starts_with("Option<") { return h.against(blood[7..blood.len() - 1].clone(), id, held) }
+    let c = h.bare(id)
+    let node = h.node(c)
+    let tag = h.tag(c)
+    let differ: Option<str> = .Some("$blood here, ${h.shown(id)} in C")
+    if blood == "()" || blood == "..." { return if c == "null" { .None } else { differ } }
+    if blood.starts_with("fn(") {
+        if !node.contains("!DISubroutineType(") { return differ }
+        return h.signature(blood, node)
+    }
+    let points = tag == "DW_TAG_pointer_type"
+    let target = h.base(c)
+    if blood.starts_with("std.ffi.CFn<") { return if points { h.against(blood[12..blood.len() - 1].clone(), target, false) } else { differ } }
+    let inner = if blood.starts_with("mut ") { blood[4..].clone() } else if blood.starts_with("[") { blood[1..blood.len() - 1].clone() } else { "" }
+    if !inner.is_empty() {
+        if !points { return differ }
+        return if h.bare(target) == "null" { .None } else { h.against(inner, target, true) }
+    }
+    let size = said(node, "size") ?? ""
+    let coding = said(node, "encoding") ?? ""
+    let is_enum = tag == "DW_TAG_enumeration_type" && size == "32"
+    let far = h.bare(target)
+    let same = match blood {
+        "Obj" => points && (far == "null" || h.tag(far) == "DW_TAG_structure_type" || h.tag(far) == "DW_TAG_union_type"),
+        "std.ffi.CStr" => points && (said(h.node(far), "encoding") ?? "").ends_with("signed_char"),
+        "f32" => coding == "DW_ATE_float" && size == "32",
+        "f64" => coding == "DW_ATE_float" && size == "64",
+        "i32" => is_enum || (coding == "DW_ATE_signed" && size == "32"),
+        "u32" => is_enum || (coding == "DW_ATE_unsigned" && size == "32"),
+        "i64" => coding == "DW_ATE_signed" && size == "64",
+        "u64" => points || (coding == "DW_ATE_unsigned" && size == "64"),
+        _ => {
+            let name = (entry(STRUCTS, blood) ?? "").split(": ")[0].clone()
+            if held { h.is_called(id, name) } else { points && (far == "null" || h.is_called(target, name)) }
+        },
+    }
+    if same { .None } else { differ }
+}
+
+/// Whether a type goes by `name`.
+fn Header.is_called(h: Header, id: str, name: str) -> bool {
+    let at = id.clone()
+    while h.is_wrapped(at) {
+        if (said(h.node(at), "name") ?? "") == name { return true }
+        at = h.base(at)
+    }
+    false
+}
+
+fn Header.signature(h: Header, blood: str, node: str) -> Option<str> {
+    let list = h.node(said(node, "types") ?? "")
+    let inner = list[2..list.len() - 1].clone()
+    let theirs = inner.split(", ")
+    let end = closing(blood, 2)
+    let ours = listed(blood[3..end])
+    let result = blood[(blood.find_from("-> ", end) ?? blood.len() - 3) + 3..].clone()
+    if h.against(result, theirs[0], false) is .Some(why) { return .Some("returns $why") }
+    if ours.len() + 1 != theirs.len() { return .Some("takes ${ours.len()}, and ${theirs.len() - 1} in C") }
+    for i in 0..ours.len() {
+        if h.against(ours[i], theirs[i + 1], false) is .Some(why) { return .Some("parameter ${i + 1}: $why") }
+    }
+    .None
+}

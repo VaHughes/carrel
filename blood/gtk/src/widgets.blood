@@ -578,7 +578,7 @@ pub fn desktop_is_dark(_ui: Ui) -> bool needs { Toolkit } {
 
 const LESS_MOTION: std.ffi.CStr = c"gtk-interface-reduced-motion"
 const ANIMATE: std.ffi.CStr = c"gtk-enable-animations"
-/// `gtk-interface-reduced-motion` came with GTK 4.22. Its 1 is "reduce".
+/// `gtk-interface-reduced-motion` came with GTK 4.22.
 priv fn has_wish() -> bool needs { Toolkit } { C.gtk_get_minor_version() >= 22 }
 /// Follow the desktop's wish for less motion. GTK keeps it in a setting of its
 /// own and leaves its animations on; turning those off stops the style
@@ -596,7 +596,7 @@ fn obey_wish() needs { Toolkit } {
     let v = Value {}
     let _ = C.g_value_init(mut v, TYPE_INT)
     C.g_object_get_property(s, LESS_MOTION, mut v)
-    if C.g_value_get_int(v) != 1 {
+    if C.g_value_get_int(v) != REDUCED_MOTION_REDUCE {
         C.gtk_settings_reset_property(s, ANIMATE)
         return
     }

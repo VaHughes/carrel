@@ -22,8 +22,7 @@ edit() { # FILE EXPRESSION
   V=$new D=$day perl -i -pe '$n += '"$2"'; END { exit !$n }' "$f" || die "$f has no version to stamp: has its shape changed?"
 }
 echo "$new" >blood/VERSION
-python3 -I blood/carrel/tools/gen_pages.py >/dev/null
-python3 -I blood/carrel_gtk/tools/gen_data.py >/dev/null
+for made in pages data; do (cd blood && blood run generate.main -- "$made" >/dev/null); done
 edit dist.toml 's/^version = ".*"/version = "$ENV{V}"/'
 for page in contrib/carrel.1 contrib/carrel-gtk.1; do
   edit $page 's/^(\.TH \S+ 1) "[^"]*" "carrel [^"]*"/$1 "$ENV{D}" "carrel $ENV{V}"/'

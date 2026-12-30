@@ -253,7 +253,7 @@ Key facts that are easy to get wrong:
 
 | Module | What it is |
 |---|---|
-| `command.blood`, `pages.blood`, `start.blood` | `carrel.command.run`: the arguments, and everything that prints and exits. `pages.blood` holds the usage text, the tutorial and the version, written by `tools/gen_pages.py`. `start` reads the surroundings and the config and builds the `App`. |
+| `command.blood`, `pages.blood`, `start.blood` | `carrel.command.run`: the arguments, and everything that prints and exits. `pages.blood` holds the usage text, the tutorial and the version, written by `generate pages`. `start` reads the surroundings and the config and builds the `App`. |
 | `main_loop.blood` | The **one** event loop, for the page and the file list alike. A turn: take in what the background has; paint, if anything changed; wait, if no input is left over; act on one event; let time pass. One event a turn, because what a click means depends on what the one before it did. It alone holds the terminal, starts work and carries out what `App` leaves for it (`clipboard`, `theme_cycle`, `goto_home`). |
 | `dispatch.blood`, `pointer.blood`, `clocks.blood`, `resize.blood` | `key_action`, the ONE key dispatcher; clicks, drags and the wheel; auto-read, drags at an edge and the pauses between walks and parses; the debounce. Pure, the time handed in. |
 | `errand.blood`, `scanning.blood`, `searches.blood`, `nearby.blood`, `glance.blood`, `art.blood`, `pipe.blood` | Background work: the walk; grep, tags and backlinks; the open file's reloader and its folder's `Siblings`; previews and titles; diagrams and pictures; the pipe. Each has a `turn` that the loop calls every time round and that looks at what `App` wants. |
@@ -532,7 +532,7 @@ what must be answered at once is data it reads (`blood/PORTING.md`, "The desktop
 | `stage.blood`, `motion.blood` | One page becoming another, and the one spring everything uses. Interruptible; jumps when the desktop wants no animations. |
 | `print.blood`, `look.blood`, `assets/window.css` | The printed buttons, lamp, ribbon and book spines; the inks, day and night; the style sheet. |
 | `jobs.blood`, `positions.blood` | Reading, walking and saving on a worker; one ordered writer of reading places for all windows. |
-| `data.blood`, `fonts.blood` | `assets/`, written into the program by `tools/gen_data.py`. |
+| `data.blood`, `fonts.blood` | `assets/`, written into the program by `generate data`. |
 
 - **Transitions are pictures.** `stage.blood` snapshots a widget once and moves the picture, so no
   page is laid out during a transition. A picture needs a ground of its own (`.floor` in
