@@ -153,8 +153,9 @@ def step(two, roots):
 
 # --- a session ---
 
-# A frame's corner, the ends of a menu, the folder chooser, a note being written.
-OVER = re.compile(r"┌|× ╮|choose a directory|\[ open|\[save\]|· esc (?:cancel|close)")
+# A frame's corners, the ends of a menu, a footnote's box, the folder chooser, the
+# notes and a note being written: on a small screen some of these are cut off.
+OVER = re.compile(r"┌|└ |× ╮|╭─ \[|choose a directory|\[ open|Notes? ·|\[save\]")
 looks = 0
 
 

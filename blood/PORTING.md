@@ -675,10 +675,15 @@ after each, for what a click means depends on what the one before it did.
 - While something lies over the page `sessions.py` compares only the text, since
   the looks there differ on purpose (see "Drawing"), and it counts those screens.
   The app oracle is what holds those looks to the last bit.
-- One session is known to differ, `FIRST=75 sessions.py WORK 9201 1`: a picture
+- Some sessions are known to differ, as `FIRST=75 sessions.py WORK 9201 1`: a picture
   of 2 by 53 pixels, and a window that grows from 18x9 to 80x24 under a note
   being written. The Rust goes on with the 1 row the picture had, Blood gives it
   the 4 that both give it when opened at that size.
+  `FIRST=44 sessions.py WORK 9301 1` looks like the same.
+- Once in some 300 sessions (9302, 55) Blood went on showing a result for `#`
+  under the words `#?`. It did not come again. Read from the code, in both
+  programs: what the old search still sends while the new words stand their
+  150 ms is put onto the list that typing emptied, and nothing takes it off.
 - On a page, idle and scrolling cost the same processor time as the Rust, with
   half to two thirds of its wake-ups. Idle on a list of 4,000 files it is 6 ms a
   second to 4.
