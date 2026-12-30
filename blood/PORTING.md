@@ -598,7 +598,7 @@ its numbers wrap round. The golden frames leave out the file list, since it show
 the folder's path; its hand-written tests and the oracle cover it.
 
 On 1 MB of made-up Markdown at 120 by 40 (`time`): the first frame
-takes 1.5 ms (the Rust 19 to 24, most of it loading syntect), one drawn again 0.12
+takes 1.5 ms (the Rust 19 to 24), one drawn again 0.12
 (0.3 to 0.4), a page not seen before 0.28 (1.4 to 1.8), and one with 88,000
 matches 3.7 (2.8 to 5.3).
 
@@ -613,8 +613,9 @@ Seen in the Rust, and kept here so that frames can be compared:
 Seen in the Rust, and not kept:
 
 - A frame shorter than `App.rows` panics in the status row or the hints, and a
-  narrower one gives the info card a target at column 32,763. A resize that
-  arrives between the event and the draw is enough.
+  narrower one gives the info card a target past column 32,000.
+  The oracle draws at such sizes. By the code, a window that changes just before
+  a draw would do it; that was not tried in the real program.
 
 ### The loop
 
