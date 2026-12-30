@@ -115,6 +115,9 @@ pub shareable extern service C {
     fn gtk_editable_set_width_chars(editable: Obj, n_chars: i32) = "gtk_editable_set_width_chars"
     fn gtk_event_controller_key_new() -> Obj = "gtk_event_controller_key_new"  // yours to free
     fn gtk_event_controller_set_propagation_phase(controller: Obj, phase: i32) = "gtk_event_controller_set_propagation_phase"
+    fn gtk_widget_observe_controllers(widget: Obj) -> Obj = "gtk_widget_observe_controllers"  // yours to free
+    fn gtk_widget_remove_controller(widget: Obj, controller: Obj) = "gtk_widget_remove_controller"
+    fn gtk_drop_target_async_get_type() -> u64 = "gtk_drop_target_async_get_type"
     fn gtk_file_dialog_new() -> Obj = "gtk_file_dialog_new"  // yours to free
     fn gtk_file_dialog_set_title(self_: Obj, title: std.ffi.CStr) = "gtk_file_dialog_set_title"
     fn gtk_file_dialog_set_filters(self_: Obj, filters: Option<Obj>) = "gtk_file_dialog_set_filters"

@@ -11,6 +11,7 @@ clicks are made by XTEST. With SHOTS, screenshots are left there.
 Needs xvfb-run, dbus-run-session, python-xlib and, for SHOTS, ImageMagick.
 """
 
+import ctypes
 import os
 from pathlib import Path
 import shutil
@@ -626,6 +627,9 @@ def main():
     settings.parent.mkdir(exist_ok=True)
     for wish, moves in (("gtk-interface-reduced-motion=no-preference", True), ("gtk-interface-reduced-motion=reduce", False),
                         ("gtk-enable-animations=0", False)):
+        if "reduced-motion" in wish and ctypes.CDLL("libgtk-4.so.1").gtk_get_minor_version() < 22:
+            print("skipped:", wish, "came with GTK 4.22")
+            continue
         settings.write_text(f"[Settings]\n{wish}\n")
         run(screen, f"motion-{moves}", [], lambda app: still(screen, app, moves))
     settings.unlink()
