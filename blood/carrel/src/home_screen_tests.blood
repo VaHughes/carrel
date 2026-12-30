@@ -615,8 +615,8 @@ test "every part of the path covers its own label" {
         let r = carrel.fixture.at_home("/docs/today/current", [], 100, 24)
         let s = carrel.frames.shot(mut r)
         let labels: Vec<str> = []
-        for i in 0..9u64 { for z in s.zones(.Do(.HomeCrumb(i))) { labels.push(s.label(z)) } }
-        assert labels == ["/", "docs", "today", "current"]
+        for i in 0..9u64 { for z in s.zones(.Do(.HomeCrumb(i))) { labels.push("$i ${s.label(z)}") } }
+        assert labels == ["0 /", "1 docs", "2 today", "3 current"]
         let up = s.zones(.Do(.HomeUp))
         assert up.len() == 1 && s.buf.symbol(up[0].x, up[0].y) == "↑"
     }
