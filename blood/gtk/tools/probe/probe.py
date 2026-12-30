@@ -3,9 +3,10 @@
 
     python3 -I blood/gtk/tools/probe/probe.py FOLDER [ROUNDS]
 
-FOLDER is a scratch folder. Builds program/ and page/, its side of the page, there (blood must be on PATH), and
-checks what a page can reach, what is left of ROUNDS windows, that a window
-that has gone cannot be used, and the clipboard and timers.
+FOLDER is a scratch folder. Builds program/ there, and page/, its side of the
+page (blood must be on PATH), and checks what a page can reach, what is left of
+ROUNDS windows, that a window that has gone cannot be used, and the clipboard
+and timers.
 """
 
 import http.server

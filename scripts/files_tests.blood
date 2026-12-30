@@ -24,13 +24,14 @@ test "the desktop reader's files are none of the terminal reader's" {
         let folder = made(["built/carrel", "built/carrel-gtk"])?
         defer scripts.files.remove(folder)
         let repo = scripts.repo.here()?
+        scripts.files.put(scripts.install.built_library(repo, "$folder/built"), b"x", 0o755)?
         let places = scripts.install.Places { destdir: "$folder/one", prefix: "/usr", zsh: .Some("/z") }
         scripts.install.install(repo, places, false, "$folder/built")?
         let one = scripts.files.under("$folder/one")?
         assert one.len() == 10u64
         assert one.contains("z/_carrel")
         scripts.install.install(repo, places, true, "$folder/built")?
-        assert scripts.files.under("$folder/one")?.len() == one.len() + 7
+        assert scripts.files.under("$folder/one")?.len() == one.len() + 8
     }
 }
 

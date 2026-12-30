@@ -260,8 +260,8 @@ priv fn range(mut h: gtk.Hands, d: Doc, t: Text, lengths: [u32], r: Reach) -> Op
 
 // ---- where the view is
 
-/// `n` as a whole number that is none too small.
-fn whole(n: f64) -> u32 { if n >= 4294967295.0 { 4294967295 } else if n > 0.0 { n.to_u32() } else { 0 } }
+/// `n` as a whole number: the nearest there is, and 0 for what is none.
+fn whole(n: f64) -> u32 { n.to_u32() }
 
 /// How far down the view is, in thousandths, with `room` to scroll in.
 fn permille(scrolled: f64, room: f64) -> u32 {
