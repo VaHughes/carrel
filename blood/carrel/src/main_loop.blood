@@ -61,6 +61,7 @@ priv linear struct Stage {
 /// The status for a terminal that is there and takes nothing.
 priv const UNWRITTEN: u8 = 1
 
+@derive(Copy)
 priv enum Next {
     Go,
     /// Nothing changed.
@@ -69,7 +70,7 @@ priv enum Next {
 }
 
 /// Look around: the folders, and what the environment says.
-priv fn look_around() -> (carrel.start.Surroundings, images.Picker) needs { carrel_state.Disk, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+priv fn look_around() -> (carrel.start.Surroundings, images.Picker) needs { carrel_state.Disk, std.sys.Env, std.sys.Tty } {
     let screen = std.os.from_raw(1)
     let font = match try std.sys.Tty.winsize(screen) {
         .Ok(w) => images.font_of(w.cols, w.rows, w.x_pixels, w.y_pixels),

@@ -1,8 +1,7 @@
 /// Carrel: a quiet place to read your markdown.
 ///
-/// The program is a package of its own while the full screen is being ported:
-/// beside a `main`, the linter asks of every function in `carrel` that waits for
-/// the reader why nothing calls it.
+/// The program is a package of its own: beside a `main`, the linter asks of every
+/// function in `carrel` that only a test or a tool calls why nothing calls it.
 namespace program
 
 pub fn main() -> u8
