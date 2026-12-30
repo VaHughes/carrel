@@ -322,7 +322,8 @@ fn Desktop.keeps(mut d: Desktop, name: str, text: str) needs { Real } fails { Wr
 /// The lines in which GTK, WebKit or Blood said that something was wrong, but for
 /// those that are known and not the reader's:
 /// - The desktop has no accessibility bus, which WebKit's web process (2 in its own
-///   sandbox) mentions when it starts, and at times when it ends.
+///   sandbox) mentions when it starts, and at times when it ends. One whose window
+///   goes while it starts is cut off as it says who it is.
 /// - GDK 4.24 warns of itself when a menu opens on X11, in any program.
 /// - GDK's X11 side says it of every drop that is made here, in any program.
 fn complaints(log: str) -> Vec<str> {
@@ -332,6 +333,7 @@ fn complaints(log: str) -> Vec<str> {
         for w in ["CRITICAL", "WARNING", "blood failure", "blood trap", "Sanitizer"] { if line.contains(w) { bad = true } }
         let known = line.contains("a11y") || line.contains("gdk_frame_timings_submitted() called on submitted frame")
             || line.contains("(process:2): GLib-GIO-CRITICAL") && line.ends_with("The connection is closed")
+            || line.contains("(process:2): WARNING") && line.ends_with("Error writing credentials to socket: Error sending message: Broken pipe")
             || line.contains("gdk_drop_get_actions: assertion 'GDK_IS_DROP")
         if bad && !known { out.push(line.clone()) }
     }

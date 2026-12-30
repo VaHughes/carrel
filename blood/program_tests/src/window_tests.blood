@@ -224,8 +224,9 @@ test "the outline moves the page and the drawer is dragged and put away" {
             let end = patience()
             while d.top() < 500 { d.turn(end, "the outline to move the page")? }
 
-            // Short of the list's scroll bar, which fades in its own time.
-            let edge = Area { x: 330, y: 200, w: 50, h: 500 }
+            // Beside the tabs, where its border stands and nothing else: what is below has
+            // a scroll bar that fades, and a row that moves with the page.
+            let edge = Area { x: 330, y: 54, w: 100, h: 40 }
             let narrow = d.still(edge)?
             d.x.drag((303, 400), 420)?
             let wide = d.changes(edge, narrow, "a wider drawer")?
