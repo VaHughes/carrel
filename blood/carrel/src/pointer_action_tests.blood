@@ -1,0 +1,273 @@
+/// The pointer and the clocks, with the time handed in. From the tests in
+/// main.rs. Those that look at a painted frame are in `pointer_frame_tests`.
+namespace carrel.pointer
+
+priv const DOWN: term.MouseKind = .Down(.Left)
+priv const DRAG: term.MouseKind = .Drag(.Left)
+priv const UP: term.MouseKind = .Up(.Left)
+
+/// What the mouse does to `r`, as the loop has it.
+priv fn at(mut r: carrel.fixture.Rig, mut ptr: Pointer, kind: term.MouseKind, col: u16, row: u16, now: u64) needs { carrel_state.Disk } {
+    if action(Mouse.new(kind, col, row), r.app, mut r.words, carrel.Targets.new(), mut ptr, now) is .Some(a) { let _ = r.act(a) }
+}
+
+/// What it would do, with `targets` painted.
+priv fn means(mut r: carrel.fixture.Rig, kind: term.MouseKind, col: u16, row: u16, targets: carrel.Targets) -> Option<carrel.Action> {
+    let ptr = Pointer.new()
+    action(Mouse.new(kind, col, row), r.app, mut r.words, targets, mut ptr, 0)
+}
+
+priv fn paragraphs(n: u64) -> str {
+    let s = ""
+    for i in 0..n { s.push("para${if i < 10 { "0" } else { "" }}$i words\n\n") }
+    s
+}
+
+test "clicks count single double triple and reset" {
+    let c = Clicks {}
+    assert c.press(5, 5, 0) == 1
+    assert c.press(5, 5, 100 * MS) == 2
+    assert c.press(5, 5, 200 * MS) == 3
+    assert c.press(5, 5, 300 * MS) == 1
+    assert c.press(9, 5, 300 * MS) == 1
+    assert c.press(9, 5, 700 * MS) == 1
+}
+
+/// A hand drifts between two presses.
+test "a double click survives a hand that drifts one cell" {
+    let c = Clicks {}
+    assert c.press(10, 5, 0) == 1
+    assert c.press(11, 5, 0) == 2
+    assert c.press(11, 6, 0) == 3
+    let c = Clicks {}
+    assert c.press(10, 5, 0) == 1
+    assert c.press(12, 5, 0) == 1
+    let c = Clicks {}
+    assert c.press(10, 5, 0) == 1
+    assert c.press(10, 7, 0) == 1
+}
+
+test "a spun wheel gathers speed and a reversed one does not" {
+    let w = Wheel {}
+    for want in [3i32, 6, 9, 12, 12] { assert w.notch(true, 0) == want }
+    // Turning back is a correction, and so is a pause.
+    assert w.notch(false, 0) == 3
+    assert w.notch(false, 79 * MS) == 6
+    assert w.notch(false, 159 * MS) == 3
+}
+
+/// A button let go outside the window is heard of only by the motion that
+/// follows, and the clock scrolled on to the end of the document.
+test "buttonless motion after a lost release ends the drag" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(paragraphs(80), 40, 12)
+        let ptr = Pointer.new()
+        let x = r.app.text_x_now() + 2
+        let y = r.app.text_y()
+        at(mut r, mut ptr, DOWN, x, y, 0)
+        at(mut r, mut ptr, DRAG, x, y + r.app.text_h(), 0)
+        at(mut r, mut ptr, .Moved, x, y + 3, 0)
+        let clocks = carrel.clocks.Clocks.new()
+        assert clocks.timeout(mut ptr, r.app, 0) == carrel.clocks.NEVER
+        assert !ptr.selecting && r.app.sel_anchor is .None
+        assert r.app.clipboard is .Some(_)
+        if r.app.clipboard is .Some(c) { assert c.as_str().starts_with("ra00 words") }
+    }
+}
+
+/// An idle reader is never woken by the clock of a drag, and it stops on the
+/// pointer coming back, a release, Esc, a pane and a resize.
+test "the edge clock ticks only while a drag is held outside the text" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(paragraphs(40), 40, 12)
+        let ptr = Pointer.new()
+        let clocks = carrel.clocks.Clocks.new()
+        let never = carrel.clocks.NEVER
+        let tick = carrel.clocks.DRAG_SCROLL_NS
+        let x = r.app.text_x_now() + 2
+        let y = r.app.text_y()
+        let status = y + r.app.text_h()
+        assert clocks.timeout(mut ptr, r.app, 0) == never
+        at(mut r, mut ptr, DOWN, x, y, 0)
+        at(mut r, mut ptr, DRAG, x, y + 1, 0)
+        assert clocks.timeout(mut ptr, r.app, 0) == never
+
+        at(mut r, mut ptr, DRAG, x, status, 0)
+        assert clocks.timeout(mut ptr, r.app, 0) == tick
+        assert clocks.edge_tick(mut ptr, r.app, 0) is .None
+        assert clocks.edge_tick(mut ptr, r.app, tick) == Option.Some(carrel.Action.DragScroll((x, status)))
+        assert clocks.timeout(mut ptr, r.app, tick) == tick
+
+        at(mut r, mut ptr, DRAG, x, y + 2, 0)
+        assert clocks.timeout(mut ptr, r.app, 0) == never
+        assert clocks.edge_tick(mut ptr, r.app, tick * 9) is .None
+
+        at(mut r, mut ptr, DRAG, x, status, 0)
+        assert clocks.timeout(mut ptr, r.app, 0) <= tick
+        at(mut r, mut ptr, UP, x, status, 0)
+        assert clocks.timeout(mut ptr, r.app, 0) == never
+        assert clocks.edge_tick(mut ptr, r.app, tick * 9) is .None
+
+        // Each press two rows on: beside the last it would be a double click,
+        // which begins no drag.
+        at(mut r, mut ptr, DOWN, x, y + 2, 0)
+        at(mut r, mut ptr, DRAG, x, status, 0)
+        assert clocks.timeout(mut ptr, r.app, 0) <= tick
+        let _ = r.go(.Dismiss)
+        assert clocks.timeout(mut ptr, r.app, 0) == never
+
+        at(mut r, mut ptr, DOWN, x, y + 4, 0)
+        at(mut r, mut ptr, DRAG, x, status, 0)
+        assert clocks.timeout(mut ptr, r.app, 0) <= tick
+        let _ = r.go(.HelpToggle)
+        assert clocks.timeout(mut ptr, r.app, 0) == never
+        let _ = r.go(.HelpToggle)
+
+        at(mut r, mut ptr, DOWN, x, y + 6, 0)
+        at(mut r, mut ptr, DRAG, x, status, 0)
+        assert clocks.timeout(mut ptr, r.app, 0) <= tick
+        ptr.forget_geometry()
+        assert clocks.timeout(mut ptr, r.app, 0) == never
+        // The button is still down, all the same.
+        assert ptr.selecting
+    }
+}
+
+/// Auto-read's clock starts when it is first asked, and each tick sets the next.
+test "auto read ticks at its pace while it is on" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(paragraphs(40), 40, 12)
+        let ptr = Pointer.new()
+        let clocks = carrel.clocks.Clocks.new()
+        let every = carrel.clocks.AUTO_READ_NS
+        assert clocks.timeout(mut ptr, r.app, 0) == carrel.clocks.NEVER
+        assert clocks.auto_tick(r.app, 0) is .None
+        let _ = r.go(.AutoToggle)
+        assert clocks.timeout(mut ptr, r.app, 7) == every
+        assert clocks.auto_tick(r.app, every) is .None
+        assert clocks.auto_tick(r.app, every + 7) is .Some(.AutoTick)
+        assert clocks.timeout(mut ptr, r.app, every + 7) == every
+        let _ = r.go(.AutoToggle)
+        assert clocks.auto_tick(r.app, every * 9) is .None
+        assert clocks.timeout(mut ptr, r.app, every * 9) == carrel.clocks.NEVER
+    }
+}
+
+/// A small folder is looked at every two seconds, a large one by what a look
+/// costs, and nothing waits for ever.
+test "a rescan waits in proportion to what the last one cost" {
+    assert carrel.clocks.rescan_pause(6 * MS) == carrel.clocks.RESCAN_EVERY_NS
+    assert carrel.clocks.rescan_pause(0) == carrel.clocks.RESCAN_EVERY_NS
+    assert carrel.clocks.rescan_pause(300 * MS) == 15_000 * MS
+    assert carrel.clocks.rescan_pause(60_000 * MS) == 300_000 * MS
+    assert carrel.clocks.rescan_pause(std.u64.MAX) == 300_000 * MS
+}
+
+test "a growing pipe reparses only after a pause its parse paid for" {
+    assert carrel.clocks.reparse_due(1 * MS, MS / 5)
+    assert !carrel.clocks.reparse_due(500 * MS, 800 * MS)
+    assert carrel.clocks.reparse_due(2400 * MS, 800 * MS)
+}
+
+test "wheel uses the open panes arrow action in both loops" {
+    provide { carrel_state.RealDisk } {
+        for home in [false, true] {
+            let cases: Vec<(carrel_state.intent.Intent, carrel.Action)> = [
+                (.SettingsToggle, .SettingsMove(1)),
+                (.HelpToggle, .Do(.Scroll(.Line, 1))),
+                (.OutlineToggle, .Do(.OutlineMove(1))),
+                (.MarkListToggle, .Do(.MarkListMove(1))),
+                (.ForwardToggle, .Do(.ForwardMove(1))),
+            ]
+            for case in cases {
+                let (open, want) = case
+                if home && open is .MarkListToggle | .ForwardToggle | .OutlineToggle { continue }
+                let r = if home { carrel.fixture.at_home("/docs", [], 24, 6) } else { carrel.fixture.reader("# Heading\n\ntext\n", 24, 6) }
+                r.app.marks.push(0)
+                let _ = r.go(open)
+                assert means(mut r, .ScrollDown, 3, 3, carrel.Targets.new()) == Option.Some(want)
+            }
+        }
+    }
+}
+
+/// Over a footnote's box the wheel reads on in it, and beside it the page.
+test "the wheel over a peek scrolls the footnote and beside it the page" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("Body[^n].\n\n[^n]: one\n\n    two\n", 60, 20)
+        let _ = r.act(.FootnotePeek { at: (4, 0), byte: r.byte_of("[^n]") })
+        assert r.app.peek is .Some(_)
+        let targets = carrel.Targets.new()
+        targets.push(.Absorb, carrel.Zone.new(4, 1, 30, 6), carrel.render.Z_MENU)
+        assert means(mut r, .ScrollDown, 10, 3, targets) is .Some(.PeekScroll(n)) && n > 0
+        assert means(mut r, .ScrollUp, 10, 3, targets) is .Some(.PeekScroll(n)) && n < 0
+        assert means(mut r, .ScrollDown, 50, 15, targets) is .Some(.Do(.Scroll(.Line, _)))
+    }
+}
+
+/// The scrollbar is as tall as the text. A click at the far right of the status
+/// row, under it, paged the document.
+test "a click right of the status row does not page the document" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader(paragraphs(200), 80, 24)
+        assert r.app.layout.max_scroll(r.app.text_h()) > 0
+        let bar = r.app.cols - 1
+        let none = carrel.Targets.new()
+        let ptr = Pointer.new()
+        let inside = action(Mouse.new(DOWN, bar, r.app.text_y() + 1), r.app, mut r.words, none, mut ptr, 0)
+        assert inside is .Some(_) || ptr.dragging is .Some(_)
+        let ptr = Pointer.new()
+        assert action(Mouse.new(DOWN, bar, r.app.rows - 1), r.app, mut r.words, none, mut ptr, 0) is .None
+        assert ptr.dragging is .None
+        assert action(Mouse.new(DOWN, bar, 0), r.app, mut r.words, none, mut ptr, 0) != Option.Some(carrel.Action.Do(.Scroll(.Page, 1)))
+    }
+}
+
+test "clicking the scrollbar track jumps to that position" {
+    provide { carrel_state.RealDisk } {
+        let s = ""
+        for _ in 0..400 { s.push("line of text\n") }
+        let r = carrel.fixture.reader(s, 80, 24)
+        assert r.app.layout.max_scroll(r.app.text_h()) > 0
+        let none = carrel.Targets.new()
+        let bar = r.app.cols - 1
+        let page = r.app.text_h().to_u32()
+        let low = r.app.text_y() + r.app.text_h() - 1
+        assert means(mut r, DOWN, bar, low, none) is .Some(.ScrollTo(row)) && row > page
+        // From the far end; at the top the press would take hold of the thumb.
+        let _ = r.go(.GoToEnd)
+        assert r.app.view.scroll_row > 0
+        assert means(mut r, DOWN, bar, r.app.text_y(), none) is .Some(.ScrollTo(row)) && row < page
+    }
+}
+
+/// The list of panes this went by had no settings and no card in it.
+test "a right click opens no menu over any pane" {
+    provide { carrel_state.RealDisk } {
+        let opens: Vec<carrel_state.intent.Intent> = [
+            .HelpToggle, .SettingsToggle, .OutlineToggle, .ForwardToggle, .InfoToggle, .NotesToggle, .SearchOpen(.Forward),
+        ]
+        for open in opens {
+            let r = carrel.fixture.reader("# One\n\nSee [two](two.md).\n", 80, 24)
+            let right = Mouse.new(.Down(.Right), 3, 3)
+            assert open_menu_at(right, r.app, mut r.words) is .Some(_)
+            let _ = r.go(open)
+            assert r.app.pane() is .Some(_)
+            assert open_menu_at(right, r.app, mut r.words) is .None
+        }
+    }
+}
+
+test "a right click outside an open menu moves it in both loops" {
+    provide { carrel_state.RealDisk } {
+        for home in [false, true] {
+            let r = if home { carrel.fixture.at_home("/docs", [], 80, 24) } else { carrel.fixture.reader("# Heading\n\ntext\n", 80, 24) }
+            let _ = r.act(.MenuOpen { at: (2, 2), byte: .None })
+            assert r.app.pane() is .Some(.Menu)
+            let got = means(mut r, .Down(.Right), 60, 20, carrel.Targets.new())
+            assert got is .Some(.MenuOpen { at, .. }) && at == (60, 20)
+            if got is .Some(a) { let _ = r.act(a) }
+            assert r.app.menu is .Some(m) && m.at == (60, 20)
+        }
+    }
+}

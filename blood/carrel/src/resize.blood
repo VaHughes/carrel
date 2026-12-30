@@ -1,0 +1,62 @@
+/// A window being resized. Dragging its edge gives a new size for every frame,
+/// and laying a long document out for each would fall behind the hand; so the
+/// page is laid out once the size has stood still for a moment.
+///
+/// Input does not wait for that. What a key or a click means depends on what is
+/// on the screen, so before any the page is brought to the size there is now.
+namespace carrel.resize
+
+/// How long a size must stand.
+pub const DEBOUNCE_NS: u64 = 40 * carrel.pointer.MS
+
+pub struct Resize {
+    /// The size to lay out for, and when.
+    priv pending: Option<(term.Size, u64)> = .None,
+    /// The terminal may have lost cells: growing and shrinking again loses some
+    /// even if it ends at the size it had. The next frame sends every cell.
+    priv dirty: bool = false,
+}
+
+/// What to do with an input event.
+@derive(Copy, Eq, Show)
+pub enum Input {
+    Act,
+    /// The page was laid out anew, and what was on the screen is no guide.
+    ActAnew,
+    /// It is a mouse event about a frame that is gone.
+    Drop,
+}
+
+pub fn Resize.new() -> Resize { Resize {} }
+
+/// The window has another size.
+pub fn Resize.schedule(mut r: Resize, size: term.Size, now: u64) {
+    r.dirty = true
+    r.pending = .Some((size, now + DEBOUNCE_NS))
+}
+
+/// Is painting to wait?
+pub fn Resize.is_pending(r: Resize) -> bool { r.pending is .Some(_) }
+pub fn Resize.timeout(r: Resize, now: u64) -> u64 { match r.pending { .Some(p) => p.1.saturating_sub(now), .None => carrel.clocks.NEVER } }
+/// Whether to clear the terminal before the frame about to be painted.
+pub fn Resize.take_dirty(mut r: Resize) -> bool { std.mem.replace(mut r.dirty, false) }
+
+/// Lay out for the size if it is time. Then where things are has changed.
+pub fn Resize.settle(mut r: Resize, mut app: carrel.app.App, mut words: hyphen.Hyphenators, now: u64) -> bool {
+    let .Some(p) = r.pending else { return false }
+    if now < p.1 { return false }
+    r.pending = .None
+    app.on_resize(mut words, p.0.cols, p.0.rows)
+    true
+}
+
+/// An input event has come, `mouse` or not, while the window is of `size`: asked
+/// of the terminal, for input can overtake the news of it.
+pub fn Resize.on_input(mut r: Resize, mut app: carrel.app.App, mut words: hyphen.Hyphenators, size: term.Size, mouse: bool) -> Input {
+    r.pending = .None
+    let changed = size.cols != app.cols || size.rows != app.rows
+    if !changed && !r.dirty { return .Act }
+    r.dirty = true
+    if changed { app.on_resize(mut words, size.cols, size.rows) }
+    if mouse { .Drop } else { .ActAnew }
+}

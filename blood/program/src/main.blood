@@ -1,12 +1,16 @@
 /// Carrel: a quiet place to read your markdown.
 ///
-/// The program is a package of its own while the full screen is being ported:
-/// beside a `main`, the linter asks of every function in `carrel` that waits for
-/// the reader why nothing calls it.
+/// The program is a package of its own: beside a `main`, the linter asks of every
+/// function in `carrel` that only a test or a tool calls why nothing calls it.
 namespace program
 
-pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemStdio, carrel_state.RealDisk } {
+pub fn main() -> u8
+    needs {
+        std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Process, std.os.ExitCleanup,
+        std.os.EpollSys, std.sys.ProcSys,
+    }
+{
+    provide { carrel_state.RealDisk, std.sys.Threads.Live } {
         carrel.command.run([a.view_of().to_vec() for a in std.os.args_bytes()])
     }
 }

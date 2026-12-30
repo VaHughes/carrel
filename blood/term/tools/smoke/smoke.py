@@ -13,8 +13,8 @@ import termios
 import time
 
 ENTER = b"\x1b[?1049h"
-LEAVE = [b"\x1b[?2026l", b"\x1b[?1006l", b"\x1b[?1015l", b"\x1b[?1003l", b"\x1b[?1002l", b"\x1b[?1000l",
-         b"\x1b[?2004l", b"\x1b[?25h", b"\x1b[?1049l"]
+LEAVE = [b"\x1b[?1006l", b"\x1b[?1015l", b"\x1b[?1003l", b"\x1b[?1002l", b"\x1b[?1000l",
+         b"\x1b[?2004l", b"\x1b[?25h", b"\x1b[?1049l", b"\x1b[?2026l"]
 failed = 0
 
 
@@ -130,6 +130,11 @@ check("the Esc key", b"Esc" in r.read(b"Esc"))
 fcntl.ioctl(r.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 40, 0, 0))
 check("a resize", b"40x10" in r.read(b"40x10"))
 r.read(wait=0.3)
+if sys.platform == "linux":
+    for rows, cols in ((4, 12), (24, 80), (10, 40)):
+        fcntl.ioctl(r.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    check("a burst of sizes that ends at the old one", b"H" in r.read(wait=0.3))
+    r.read(wait=0.3)
 check("an idle frame changes no cell", b"H" not in r.read(wait=0.5))
 r.send(b"q")
 ended("q", r, 0)

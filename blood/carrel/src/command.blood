@@ -3,8 +3,9 @@
 /// on standard error and the exit codes are part of what it promises.
 namespace carrel.command
 
-/// What every path here may ask of the system.
-pub bundle Needs = { carrel_state.Disk, std.sys.Env, std.sys.Stdio }
+/// What every path here may ask of the system: only the full screen asks for more
+/// than files, the environment and the standard streams.
+pub bundle Needs = { carrel.main_loop.Needs }
 
 /// The options that hold for the whole run.
 @derive(Copy)
@@ -169,14 +170,14 @@ priv fn flag_complaint(args: [Vec<u8>]) -> Option<str> {
 priv fn file_of(arg: [u8]) -> Vec<u8> needs { carrel_state.Disk } { carrel.cli.split_target(arg).path }
 
 priv fn dispatch(options: Options, args: [Vec<u8>]) -> u8 needs { Needs } {
-    if args.len == 0 { return if stdin_is_a_terminal() { open_home(.None) } else { open_stdin(options) } }
+    if args.len == 0 { return if stdin_is_a_terminal() { open_home(options, .None) } else { open_stdin(options) } }
     let a = args[0]
     if args.len == 1 {
         if is(a, "-h") || is(a, "--help") { return emit(carrel.pages.USAGE) }
-        if is(a, "--tutorial") { return tutorial() }
+        if is(a, "--tutorial") { return tutorial(options) }
         if is(a, "-V") || is(a, "--version") { return emit("carrel ${carrel.pages.VERSION}\n") }
         if is(a, "-") { return open_stdin(options) }
-        if carrel_state.is_dir(a) { return open_home(.Some(a.clone())) }
+        if carrel_state.is_dir(a) { return open_home(options, .Some(a.clone())) }
         if is(a, "--latest") { return open_latest(options, .None) }
         return open(options, a, .None)
     }
@@ -203,7 +204,7 @@ priv fn after_options(options: Options, args: [Vec<u8>], names: [Vec<u8>]) -> u8
     if args.len > 1 || names.len > 2 { return usage() }
     let first = names[0]
     if args.len == 0 {
-        if names.len == 1 { return if carrel_state.is_dir(first) { open_home(.Some(first.clone())) } else { open(options, first, .None) } }
+        if names.len == 1 { return if carrel_state.is_dir(first) { open_home(options, .Some(first.clone())) } else { open(options, first, .None) } }
         let .Some(pattern) = pattern_of(names[1]) else { return FAILED }
         return open(options, first, .Some(pattern))
     }
@@ -238,9 +239,15 @@ priv fn pattern_of(a: [u8]) -> Option<str> needs { std.sys.Stdio } {
 }
 
 /// May this path be looked at for a diff? A `.md` never is.
-priv fn diff_ok_for(options: Options, path: [u8]) -> bool {
-    if options.diff is .Some(forced) { return forced }
-    match carrel_state.path.extension(path) { .Some(e) => is(e, "diff") || is(e, "patch"), .None => false }
+priv fn diff_ok_for(options: Options, path: [u8]) -> bool { options.diff ?? carrel.start.is_diff_name(path) }
+
+/// Fill the screen, and leave with the reader.
+priv fn show(options: Options, what: carrel.start.Opening, move pipe: carrel.pipe.Pipe) -> u8 needs { Needs } {
+    let how = carrel.main_loop.Options { mouse: !options.no_mouse, diff: options.diff }
+    match try carrel.main_loop.run(what, how, move pipe) {
+        .Ok(status) => status,
+        .Err(e) => refuse(carrel_state.os_fault(errno(e.kind)).text),
+    }
 }
 
 /// Say why `path` would not open.
@@ -326,6 +333,10 @@ priv fn print_plain_stdin(options: Options, width: u16) -> u8 needs { std.sys.St
     }
 }
 
+/// `F_DUPFD_CLOEXEC`, which `std.os` does not name.
+priv const DUP_LINUX: i32 = 1030
+priv const DUP_MACOS: i32 = 67
+
 priv fn no_pipe() -> u8 needs { std.sys.Stdio } { refuse("stdin is a terminal; pipe a document in or pass a file") }
 
 /// `carrel -` and a bare pipe.
@@ -338,7 +349,16 @@ priv fn open_stdin(options: Options) -> u8 needs { Needs } {
     match try carrel_state.open("/dev/tty", std.os.O_RDWR, 0) {
         .Ok(tty) => {
             carrel_state.close(move tty)
-            not_ported("a document that is still arriving")
+            // A copy of it, for the thread that reads closes what it was given,
+            // and the next file opened would then be the standard input.
+            let from = std.os.Libc.fcntl(0, if std.os.linux() { DUP_LINUX } else { DUP_MACOS }, 3) catch {
+                std.os.Errno { code } => { return refuse(carrel_state.os_fault(code).text) },
+            }
+            term.hold_signals()
+            match try carrel.stream.spawn(std.os.from_raw(from)) {
+                .Ok(piped) => show(options, .Pipe, carrel.pipe.Pipe.new(move piped)),
+                .Err(e) => refuse(e.text),
+            }
         },
         .Err(_) => {
             // Read as the reader would have read it, which refuses nothing.
@@ -376,8 +396,8 @@ priv fn search_stdin(pattern: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// The built-in document, or its text where there is no terminal to read it on.
-priv fn tutorial() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    if interactive_output() && stdin_is_a_terminal() { return not_ported("the built-in first document") }
+priv fn tutorial(options: Options) -> u8 needs { Needs } {
+    if interactive_output() && stdin_is_a_terminal() { return show(options, .Welcome, carrel.pipe.Pipe.none()) }
     emit(carrel.plain.render(carrel_core.Document.parse(carrel.pages.WELCOME), 80))
 }
 
@@ -385,19 +405,20 @@ priv fn tutorial() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 priv fn here() -> Vec<u8> needs { carrel_state.Disk } { (try carrel_state.canonicalize(".")).ok() ?? std.bytes.of_str(".") }
 
 /// The folder the file list is rooted at: the one given, else the saved one,
-/// else this one. The saved one must win over this one, or choosing it would
-/// stop applying at the first `cd`; `carrel .` is the way round it.
-priv fn home_root(explicit: Option<Vec<u8>>) -> Vec<u8> needs { carrel_state.Disk, std.sys.Env } {
+/// else this one; and a word about a saved one that is gone. The saved one must
+/// win over this one, or choosing it would stop applying at the first `cd`;
+/// `carrel .` is the way round it.
+priv fn home_root(explicit: Option<Vec<u8>>) -> (Vec<u8>, Option<str>) needs { carrel_state.Disk, std.sys.Env } {
     // Absolute, because the path row walks up it.
-    if explicit is .Some(p) { return carrel_state.path.join(here(), p) }
-    if carrel_state.config.load_all().root is .Some(saved) && carrel_state.is_dir(saved) { return saved }
-    here()
+    if explicit is .Some(p) { return (carrel_state.path.join(here(), p), .None) }
+    let .Some(saved) = carrel_state.config.load_all().root else { return (here(), .None) }
+    if carrel_state.is_dir(saved) { (saved, .None) } else { (here(), .Some("saved directory is gone: ${carrel.plain.shown(saved)}")) }
 }
 
 /// The file list, or its rows where there is no terminal.
-priv fn open_home(explicit: Option<Vec<u8>>) -> u8 needs { Needs } {
-    let root = home_root(explicit)
-    if stdin_is_a_terminal() && interactive_output() { return not_ported("the home screen") }
+priv fn open_home(options: Options, explicit: Option<Vec<u8>>) -> u8 needs { Needs } {
+    let (root, note) = home_root(explicit)
+    if stdin_is_a_terminal() && interactive_output() { return show(options, .List { root, note }, carrel.pipe.Pipe.none()) }
     let entries = carrel_state.scan.walk_blocking(root).entries
     let out = "${entries.len()} markdown file(s) under ${carrel.plain.shown(root)}\n"
     for i in 0..std.num.min(entries.len(), 50) { out.push("  ${carrel.plain.shown(entries[i].path)}\n") }
@@ -416,16 +437,19 @@ priv fn open_latest(options: Options, explicit: Option<Vec<u8>>) -> u8 needs { N
     let .Some(newest) = carrel.cli.latest(carrel_state.scan.walk_blocking(root).entries) else {
         return refuse("no markdown documents under ${carrel.plain.shown(root)}")
     }
-    open_at(options, newest, .None)
+    open_at(options, carrel.cli.Target { path: newest, start: .None }, .None)
 }
 
 priv fn open(options: Options, arg: [u8], pattern: Option<str>) -> u8 needs { Needs } {
-    open_at(options, file_of(arg), pattern)
+    open_at(options, carrel.cli.split_target(arg), pattern)
 }
 
-priv fn open_at(options: Options, path: [u8], pattern: Option<str>) -> u8 needs { Needs } {
-    let src = match try carrel.app.read_document(path) {
-        .Ok(src) => src,
+priv fn open_at(options: Options, target: carrel.cli.Target, pattern: Option<str>) -> u8 needs { Needs } {
+    let path = target.path
+    // Before the read, so that a write during it is seen as a change.
+    let loaded = carrel.app.changed_at(path)
+    let read = match try carrel.app.read_document_counting(path) {
+        .Ok(read) => read,
         .Err(e) => {
             let missing = e.kind is .NotFound
             let code = cannot_open(path, e)
@@ -436,19 +460,15 @@ priv fn open_at(options: Options, path: [u8], pattern: Option<str>) -> u8 needs 
         },
     }
     if pattern is .Some(p) {
-        let r = report(carrel.plain.shown(path), src, p)
+        let r = report(carrel.plain.shown(path), read.text, p)
         let code = emit(r.text)
         return if r.found { code } else { FAILED }
     }
     if !stdin_is_a_terminal() || !interactive_output() {
-        return emit(carrel.plain.render(carrel.app.adapt(src, diff_ok_for(options, path)), 80))
+        return emit(carrel.plain.render(carrel.app.adapt(read.text, diff_ok_for(options, path)), 80))
     }
-    not_ported("the full-screen reader")
-}
-
-/// SEAM: what stands where a full screen is not ported yet.
-priv fn not_ported(what: str) -> u8 needs { std.sys.Stdio } {
-    refuse("$what is not in this build yet; --plain and --render print a document")
+    let file = carrel.start.File { path: path.clone(), text: read.text, at: target.start.clone(), loaded, replaced: read.replaced }
+    show(options, .File { file }, carrel.pipe.Pipe.none())
 }
 
 priv struct Report { text: str, found: bool }

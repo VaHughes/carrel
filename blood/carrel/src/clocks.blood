@@ -1,0 +1,89 @@
+/// When the loop has to wake without anyone touching anything. All of it is
+/// arithmetic on a time handed in, in nanoseconds.
+namespace carrel.clocks
+
+/// How often auto-read moves a row.
+pub const AUTO_READ_NS: u64 = 300 * carrel.pointer.MS
+/// How often a selection held outside the text scrolls toward the pointer.
+pub const DRAG_SCROLL_NS: u64 = 50 * carrel.pointer.MS
+/// Never, as a time to wait.
+pub const NEVER: u64 = std.u64.MAX
+
+/// The shortest time between two walks of the folder on the file list.
+pub const RESCAN_EVERY_NS: u64 = 2_000 * carrel.pointer.MS
+/// A walk may take one part in so many of the time.
+priv const RESCAN_DUTY: u64 = 50
+priv const RESCAN_MAX_NS: u64 = 300_000 * carrel.pointer.MS
+
+/// How long to wait before the next walk after one that cost `cost`: walking,
+/// and taking in what it found. Counted from the end of a walk, so that a slow
+/// disk never has two in a row; and a folder of 100,000 files, which costs a
+/// third of a second to look at, is looked at every quarter of a minute.
+pub fn rescan_pause(cost: u64) -> u64 { std.num.clamp(std.num.min(cost, RESCAN_MAX_NS) * RESCAN_DUTY, RESCAN_EVERY_NS, RESCAN_MAX_NS) }
+
+/// How many times its own cost a parse of a growing pipe waits for the next.
+priv const REPARSE_PAUSE: u64 = 3
+
+/// Whether a pipe that was last parsed `since` ago, at `cost`, is due. Each
+/// parse is of the whole text, so doing one at every wake would leave no time
+/// for keys.
+pub fn reparse_due(since: u64, cost: u64) -> bool { reparse_wait(since, cost) == 0 }
+/// How much longer it has to wait.
+pub fn reparse_wait(since: u64, cost: u64) -> u64 { (std.num.min(cost, NEVER / REPARSE_PAUSE) * REPARSE_PAUSE).saturating_sub(since) }
+
+/// The clocks of the page. Both loops ask and run them in one call, so that
+/// neither can keep one and forget the other.
+@derive(Copy)
+pub struct Clocks {
+    /// When auto-read moves next.
+    priv auto: Option<u64> = .None,
+    /// When a drag held outside the text scrolls next. The terminal reports a
+    /// drag only while the pointer moves.
+    priv edge: Option<u64> = .None,
+}
+
+pub fn Clocks.new() -> Clocks { Clocks {} }
+
+/// How long the loop may sleep. Asking sets a clock that was not running.
+pub fn Clocks.timeout(mut c: Clocks, mut ptr: carrel.pointer.Pointer, app: carrel.app.App, now: u64) -> u64 {
+    std.num.min(arm(mut c.auto, app.auto_read, AUTO_READ_NS, now), arm(mut c.edge, held(mut ptr, app) is .Some(_), DRAG_SCROLL_NS, now))
+}
+
+priv fn arm(mut at: Option<u64>, on: bool, every: u64, now: u64) -> u64 {
+    if !on {
+        at = .None
+        return NEVER
+    }
+    let next = at ?? now + every
+    at = .Some(next)
+    next.saturating_sub(now)
+}
+
+priv fn fire(mut at: Option<u64>, on: bool, every: u64, now: u64) -> bool {
+    if !on {
+        at = .None
+        return false
+    }
+    let .Some(next) = at else { return false }
+    if now < next { return false }
+    at = .Some(now + every)
+    true
+}
+
+/// The tick of auto-read, if it is due.
+pub fn Clocks.auto_tick(mut c: Clocks, app: carrel.app.App, now: u64) -> Option<carrel.Action> {
+    if fire(mut c.auto, app.auto_read, AUTO_READ_NS, now) { .Some(.AutoTick) } else { .None }
+}
+
+/// The tick of a drag held outside the text, if it is due.
+pub fn Clocks.edge_tick(mut c: Clocks, mut ptr: carrel.pointer.Pointer, app: carrel.app.App, now: u64) -> Option<carrel.Action> {
+    let at = held(mut ptr, app)
+    if fire(mut c.edge, at is .Some(_), DRAG_SCROLL_NS, now) { .Some(.DragScroll(at?)) } else { .None }
+}
+
+/// The cell to scroll toward, while the button is still down on a selection and
+/// nothing is open over the page. Else it is forgotten, and the clock stops.
+priv fn held(mut ptr: carrel.pointer.Pointer, app: carrel.app.App) -> Option<(u16, u16)> {
+    if !ptr.selecting || app.sel_anchor is .None || app.pane() is .Some(_) || app.peek is .Some(_) { ptr.edge = .None }
+    ptr.edge
+}

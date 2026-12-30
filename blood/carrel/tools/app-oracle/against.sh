@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs the Rust's own tests of its program, the five files listed below,
 # against the Blood one: against.sh WORK, after build.sh WORK. Nothing in them is
-# changed but the program they start. Those that need the full screen fail until
-# it is ported. `against.sh WORK rust` runs them on the Rust program built there.
+# changed but the program they start; all 83 pass.
+# `against.sh WORK rust` runs them on the Rust program built there.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)

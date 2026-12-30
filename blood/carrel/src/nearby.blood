@@ -1,0 +1,160 @@
+/// What goes on around the open document: whether its file was written, and
+/// whether another one was, in the same folder.
+namespace carrel.nearby
+
+priv const SECOND: u64 = 1_000 * carrel.pointer.MS
+
+/// How often the open file is looked at.
+priv const RELOAD_POLL_NS: u64 = SECOND
+
+/// What has become of the open file.
+@derive(Copy, Eq, Show)
+pub enum Change {
+    /// It was written, or is back: read it again.
+    Written,
+    /// It is gone. Said once; what was read last stays on the screen.
+    Vanished,
+}
+
+priv struct Seen { path: Vec<u8>, mtime: carrel_state.scan.Time, len: u64 }
+
+/// Looks at the time and the length of the open file once a second. That costs
+/// one call, and works on network drives, where being told of a change does not.
+pub struct Reloader { priv last: u64, priv seen: Option<Seen> = .None, priv missing: bool = false }
+
+pub fn Reloader.new(now: u64) -> Reloader { Reloader { last: now } }
+
+/// `loaded` is the file's time when what is on the screen was read. It is what a
+/// file not looked at before is measured by: a file that an agent still wrote to
+/// in the second after it was opened would otherwise never be read again.
+pub fn Reloader.poll(mut r: Reloader, file: Option<Vec<u8>>, loaded: Option<carrel_state.scan.Time>, now: u64) -> Option<Change>
+    needs { carrel_state.Disk } {
+    if now - r.last < RELOAD_POLL_NS { return .None }
+    r.last = now
+    let .Some(path) = file.clone() else { return .None }
+    let Some(st) = (try carrel_state.stat(path)).ok() else {
+        let first = !r.missing && r.seen is .Some(_)
+        r.missing = true
+        return if first { .Some(.Vanished) } else { .None }
+    }
+    let now_is = Seen { path: path, mtime: time(st.modified), len: st.len }
+    let came_back = std.mem.replace(mut r.missing, false)
+    let written = if r.seen is .Some(was) && std.bytes.eq(was.path, now_is.path) {
+        was.mtime != now_is.mtime || was.len != now_is.len || came_back
+    } else {
+        loaded is .Some(at) && at != now_is.mtime
+    }
+    r.seen = .Some(now_is)
+    if written { .Some(.Written) } else { .None }
+}
+
+/// A time as files are dated.
+pub fn time(t: std.time.Timestamp) -> carrel_state.scan.Time {
+    let secs = t.ns / 1_000_000_000
+    let nanos = t.ns % 1_000_000_000
+    // Before 1970 both come out negative.
+    if nanos < 0 {
+        secs -= 1
+        nanos += 1_000_000_000
+    }
+    carrel_state.scan.Time { secs, nanos: nanos.to_u32() }
+}
+
+/// How often the folder is walked while a document is open.
+priv const SIBLINGS_EVERY_NS: u64 = 4 * SECOND
+/// A walk is followed by a rest of so many times its own length. The folder is
+/// whatever the document lives in, which may be a whole home folder, and one who
+/// sits on a page must not pay for that all the time.
+priv const REST: u64 = 25
+
+/// A walk that is done: the files, and how long it took.
+pub struct Walked { entries: Vec<carrel_state.scan.Entry>, took: u64 }
+
+priv struct Watch {
+    file: Vec<u8>,
+    real: Vec<u8>,
+    /// Written after this is news.
+    since: carrel_state.scan.Time,
+}
+
+/// Says when another document in the folder is written: an agent asked for a
+/// plan and a changelog writes two files, and the reader looks at one of them.
+///
+/// It only ever sets `App.sibling`. The reader puts that away or follows it, and
+/// what counts as new is measured from then on.
+pub linear struct Siblings {
+    priv job: carrel.errand.Errand<Walked>,
+    priv last: u64,
+    priv every: u64,
+    priv watch: Option<Watch>,
+    priv reported: bool,
+    /// What was offered last.
+    priv offered: Option<Vec<u8>>,
+}
+
+pub fn Siblings.new(now: u64) -> Siblings {
+    Siblings { job: carrel.errand.Errand.new(), last: now, every: SIBLINGS_EVERY_NS, watch: .None, reported: false, offered: .None }
+}
+
+/// `wall` is the time of day, which files are dated by.
+pub fn Siblings.turn(mut s: Siblings, mut app: carrel.app.App, now: u64, wall: carrel_state.scan.Time)
+    needs { carrel_state.Disk, std.sys.Threads } {
+    let open: Option<Vec<u8>> = if app.is_home() { .None } else { app.file.clone() }
+    let .Some(file) = open else {
+        s.job.leave()
+        s.watch = .None
+        return
+    }
+    if match s.watch { .Some(w) => !std.bytes.eq(w.file, file), .None => true } {
+        // What is new is new from here on, unless this is the document that was
+        // just offered: the others named beside it are still news.
+        let since = if s.watch is .Some(w) && s.offered is .Some(o) && std.bytes.eq(o, file) { w.since } else { wall }
+        s.watch = .Some(Watch { real: (try carrel_state.canonicalize(file)).ok() ?? file.clone(), file, since })
+        s.job.leave()
+        s.reported = false
+        app.sibling = .None
+    }
+    let .Some(watch) = s.watch.clone() else { return }
+    let since = watch.since
+    if s.reported && app.sibling is .None {
+        s.reported = false
+        since = wall
+        s.watch = .Some(Watch { file: watch.file.clone(), real: watch.real.clone(), since: wall })
+    }
+    if s.job.is_busy() {
+        let news: Vec<Walked> = []
+        let _ = s.job.take(mut news)
+        for w in news {
+            s.every = std.num.max(SIBLINGS_EVERY_NS, w.took * REST)
+            s.last = now
+            if carrel.app.newest_sibling(w.entries, watch.real, since, wall) is .Some(found) {
+                s.offered = .Some(found.path.clone())
+                app.sibling = .Some(found.clone())
+                s.reported = true
+            }
+        }
+        return
+    }
+    if now - s.last < s.every { return }
+    let .Some(root) = app.root() else { return }
+    s.last = now
+    if (try carrel_state.start_job(root, { move p => look(move p) })).ok() is .Some(job) { s.job.begin(move job) }
+}
+
+priv fn look(move p: carrel_state.Post<Vec<u8>, Walked>) needs { carrel_state.Disk } {
+    defer p.release()
+    let began = std.sys.Clock.now()
+    let entries: Vec<carrel_state.scan.Entry> = []
+    let whole = carrel_state.scan.walk_asking(p.ask, { => p.is_left() }, { move e =>
+        entries.push(e)
+        true
+    })
+    if whole { let _ = p.send(Walked { entries, took: std.sys.Clock.now() - began }) }
+}
+
+pub fn Siblings.stop(s: Siblings) { s.job.stop() }
+pub fn Siblings.is_over(s: Siblings) -> bool { s.job.is_over() }
+pub fn Siblings.end(move s: Siblings) {
+    let Siblings { job, .. } = move s
+    job.end()
+}

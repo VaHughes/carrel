@@ -134,12 +134,22 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `"$k"` on an enum prints `Key.Esc`, type and all.
 - A `linear struct` must be consumed on every path out, `?` included; take it
   apart with `let S { a, b, .. } = move s`.
-- `std.sys.Signal` has no `WINCH`: poll the size.
+- `.saturating_sub` is on `u32` and `u64`, not on `u16`.
+- A match guard on a payload that is not `Copy` is an unsupported construct:
+  write `if x is .Some(v) && cond(v)`.
+- Overwriting a linear field is refused: `std.mem.replace`, then end the old one.
+- A layer is provided in a test or in `main` only. A helper says `needs`.
+- `defer x.end()` after a linear value is made lets `?` be used below it.
+- `std.os.exit(code)` leaves without joining threads; a return from `main` joins.
+- `std.sys.Signal` has no `WINCH`. Block it with `std.sys.ProcSys.sigmask`, before
+  any thread is started, and read `std.os.EpollSys.signalfd` in the poller.
 - A trap skips `defer`. `std.os.ExitCleanup` is what puts the terminal back on
   a trap, a crash or a signal. The library asks `needs { std.os.ExitCleanup }`,
   and the **program's own package must say `ffi: Ffi {}`**.
 - `ExitCleanup` handles SIGQUIT by dying of it, which leaves a core file, so
-  `term` takes that signal through `std.sys.Signals`.
+  `term` takes that signal through `std.sys.Signals`. The watcher holds the
+  signal back in the thread that opens it, and a thread started earlier still
+  dies of it: `term.hold_signals` comes before the first (not on macOS yet).
 - `priv fn T.f` cannot be called from another file of the namespace, though a
   free `priv fn` can.
 - Returning a `const` byte array from the arms of a `match` is refused as
@@ -318,7 +328,7 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - Left out on purpose: the loaders of single config keys (`load_all_in` has
   them all), and `save_theme(name)` and `save_cache(root)`, which write to the
   real folders without the caller naming one.
-- A walk on another thread (`scan.Walking`) must be ended, and ending waits for
+- A walk on another thread (a `carrel_state.Job`) must be ended, and ending waits for
   the folder being read. Rust drops the receiver and does not wait.
 - `Job` is a search on a thread: backlinks, grep, tags. Blood joins every
   thread, so a search nobody wants is let go in two steps: `leave` sets a flag
@@ -400,9 +410,11 @@ Blood is pre-alpha. This port is written against 0.0.25.
 - `term`: SIGTERM, SIGHUP and SIGINT put the terminal back and then kill the
   program, so a parent sees the signal. The Rust catches them and exits with
   128 + n. A shell shows the same number for both.
-- `term`: leaving always ends a synchronized update (`?2026l`). The Rust sends
-  that on signals only; a terminal ignores it when none is open.
-- `term`: the size is asked for every 50 ms, for want of SIGWINCH.
+- `term`: leaving is a synchronized update of its own, and so ends one that a
+  signal cut short. The Rust sends the end alone, and on signals only.
+- `term`: SIGWINCH is read from a `signalfd`. Where there is none, on macOS, the
+  size is asked for every 50 ms, and a burst that ends at the old size within
+  that time goes unseen.
 - `term`: 20 capitals new in Unicode 18.0 carry SHIFT when typed.
 - `term`: focus reports, lock states and the terminal's answers to queries are
   dropped by the decoder. crossterm reports them, and carrel ignores them.
@@ -489,7 +501,8 @@ things and lends them down, and nothing below it keeps a view of another's.
   thread (a scan, grep, backlinks, tags, images, the pipe) the loop runs, and
   hands its results over as data. What only a terminal can do leaves through an
   outbox field: `clipboard`, `theme_cycle`, `goto_home`.
-- `keys`, `theme`, `render` and `main` may name `term`.
+- `keys`, `theme`, `render`, `dispatch`, `pointer`, `start`, `resize` and
+  `main_loop` may name `term`.
 - `Action` is `.Do(Intent)` or an action of the terminal's own. The Rust has one
   flat enum and two conversions of 110 arms; here the types say the same.
 - `layout.Row` is the core's row with `kind`, which can also be `Decoration`.
@@ -524,12 +537,8 @@ things and lends them down, and nothing below it keeps a view of another's.
   document it waits as it was left, where the Rust has `home_stash`.
 
 - The program is `program/`, one `main` that calls `carrel.command.run(args)`. It
-  can move into `carrel` once the reader calls everything there (see
+  is a package of its own because of what the linter asks beside a `main` (see
   `unwired_export` above). `command.blood` is `main.rs` without its screens.
-- What opens a full screen refuses by name, exit code 1: `not_ported` in
-  `command.blood`, called for the reader (`carrel FILE`), the home screen
-  (`carrel`, `carrel DIR`), a pipe at a terminal, and `--tutorial`. Replace those
-  four calls. `Options.no_mouse` is read and not used yet.
 - `carrel.stream.spawn` reads a pipe on a thread for the reader. A thread cannot
   be detached here, so it polls every 50 ms to see whether the reader has left.
 - `src/pages.blood` (the usage text, the tutorial, the version) comes from
@@ -540,7 +549,7 @@ things and lends them down, and nothing below it keeps a view of another's.
   `compare_app.py WORK FILE.arc N` cuts script N down to what still differs.
 - `against.sh WORK` runs the Rust's own tests of its program (`stdin.rs`,
   `command_line.rs`, `input_edges.rs`, `terminal_output.rs`, `pty.rs`) on the
-  Blood one: 35 of 83 pass, and the other 48 open the full screen.
+  Blood one: all 83 pass.
 - On 1 MB of mixed Markdown (`appdump time FILE`, `blood-dump time FILE`) a
   resize takes 8 ms to the Rust's 6, a fold 9 to 7, a reload 30 to 30, a letter
   of a search 0.3 to 0.4, and a move under a microsecond on both.
@@ -608,6 +617,49 @@ Seen in the Rust, and not kept:
   The oracle draws at such sizes. By the code, a window that changes just before
   a draw would do it; that was not tried in the real program.
 
+### The loop
+
+`main_loop.blood` owns the terminal and all that is not `App`: it alone waits,
+paints and starts work. The page and the file list share it, where the Rust has
+one loop for each. A turn is: take in what the background has; paint; wait, if no
+input is left over; act on one event; let time pass. One event a turn and a frame
+after each, for what a click means depends on what the one before it did.
+
+| File | What |
+|---|---|
+| `start` | the surroundings, the config and the notes at the start; builds the `App` |
+| `pointer`, `clocks`, `resize` | clicks, wheel and drags; auto-reading, edge drags and pauses; the debounce. Pure, the time handed in |
+| `errand` | one kind of background work, of which only the latest is wanted |
+| `scanning`, `searches`, `nearby`, `glance`, `art`, `pipe` | the walk; grep, tags, backlinks; the open file and its folder; previews, titles and resume rows; diagrams and pictures; the pipe |
+
+- Background work is a value with a `turn(mut app, ...)` that looks at what `App`
+  wants. It is told to stop with `stop` and joined with `end`. After a `Done`,
+  `leave` the errand: its thread ends a moment later, and that is no failure.
+- A worker that is told to stop must still answer whoever waits for it. In
+  `in_order` one that did not left the others, and the program, waiting for ever.
+- On the way out the terminal is given back first, then every worker is told to
+  stop. If one has not ended, `std.os.exit` leaves without joining it: a diagram
+  or a dead mount takes longer than anyone waits. Workers only read.
+- Pictures and diagrams are asked for by `App.parses` too. The Rust goes by the
+  path alone, so a file opened twice in a row comes without its pictures.
+- What a walk sends while a document is open waits for the list. The Rust drops
+  it, and the list comes back short until the next walk.
+- Going to the file list from a document opened by name stays in one terminal
+  session. The Rust leaves the alternate screen and takes it again.
+- SIGTSTP gives the terminal back and SIGCONT takes it again. The Rust does
+  neither, and leaves the shell in raw mode.
+- The Rust's `a_decode_that_never_answers_shows_an_error` has no counterpart: a
+  thread that traps ends the program here, and one that does not start says so
+  by `News.Failed`.
+- `tools/loop-oracle/sessions.py WORK SEED COUNT` plays random sessions to both
+  programs and compares screens, links, what was copied, the files they wrote and
+  how they ended. `leaving.py WORK` checks every way out and what is sent for
+  pictures by terminal, times quitting under load, and measures what both cost. Both shut the programs in a root of their
+  own: a random `/` in the folder picker walks the whole disk.
+- On a page, idle and scrolling cost the same processor time as the Rust, with
+  half to two thirds of its wake-ups. Idle on a list of 4,000 files it is 6 ms a
+  second to 4. A page of 1 MB takes 27 MB of memory to the Rust's 8.
+
 ## Pictures in the terminal (`images/`)
 
 | Files | Port of |
@@ -670,17 +722,11 @@ place changes. There is no resize worker, for the Rust has none.
 `images/tools/oracle/run.sh WORK [CORPUS...]` compares all of it with the Rust, and
 `golden.py WORK` rewrites `golden_tests.blood`.
 
-### Tests that wait
+### Tests that run elsewhere
 
-A test ported but for one part says so in its name: "(the worker waits)", "(the
-decoder waits)", "(the pipe's loop waits)". Search for `waits)`. These wait whole:
-
-| Rust tests | How many | For |
-|---|---|---|
-| `command_line.rs` | 7 of 13 | five a terminal, one a limit on memory, one reads the man page |
-| `pty.rs` | all 52 | a terminal and the loops |
-| `main.rs`: pointer, wheel and clicks | 16 | the pointer's dispatcher |
-| `main.rs`: pipe, pace, diagrams, reloader, images, `came_home` | 16 | the loops |
+No test waits. `pty.rs` (all 51) and 7 of the 13 tests of `command_line.rs` want a
+terminal, a limit on memory or the man page, and are not written in Blood:
+`against.sh` runs them, as they are in the Rust, on the Blood program.
 
 ## The grammar engine (`grammars/`)
 
@@ -825,7 +871,7 @@ counts the pixels that differ: run it after a change to anything seen.
 | `ratatui` 0.30.2, `crossterm` 0.29.0 | `term/` | what carrel uses is done; see "The terminal layer" |
 | `carrel/math_art.rs` | `carrel/src/math_art.blood` | done, all tests |
 | `carrel/theme.rs` | `carrel/src/{theme,palettes}.blood` | done, all tests; palettes from `carrel/tools/gen_palettes.py` |
-| `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done but for finding and reading the file |
+| `carrel/omarchy.rs` | `carrel/src/omarchy.blood` | done; `start.blood` finds and reads the file |
 | `carrel/layout.rs` | `carrel/src/layout{,_tables,_ui}.blood` | done, all tests |
 | `carrel/view.rs`, `action.rs` | `carrel/src/{view,action}.blood` | done, all tests |
 | `carrel/keymap.rs`, `keys.rs` | `carrel/src/{keymap,keys}.blood` | done, all their own tests |
@@ -833,13 +879,13 @@ counts the pixels that differ: run it after a change to anything seen.
 | `carrel/{annotation_state,breadcrumb,footer,menu,peek,status}.rs` | the same names | done, all tests |
 | `carrel/main.rs`: `key_action`, `pane_key` | `carrel/src/dispatch.blood` | done, with the 28 tests of `main.rs` that press through it |
 | `carrel/plain.rs`, `ansi.rs`, `cli.rs`, `stream.rs` | `carrel/src/{plain,ansi,cli,stream}.blood` | done, all tests |
-| `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported |
-| `carrel/main.rs`: the loops, the pointer, the reloader | | to do, with 34 tests; see "Tests that wait" |
-| `carrel/images.rs`, `Images` in `main.rs` | `images/src/{plan,pictures}.blood`, `carrel/src/images.blood` | done but for the tests of `Images` in `main.rs`; `sync_key`, `plan` and `plan_consented` are in `carrel` |
+| `carrel/main.rs`: arguments, and all that prints and exits | `carrel/src/command.blood`, `program/` | done; `tests/stdin.rs`, `input_edges.rs`, `terminal_output.rs`, `linear_width.rs`, `conformance.rs`, `cell_widths.rs` and the half of `command_line.rs` without a terminal are ported, the rest runs by `against.sh` |
+| `carrel/main.rs`: the loops, the pointer, the reloader | `carrel/src/{main_loop,pointer,clocks,resize,errand,scanning,searches,nearby,glance,art,pipe,start}.blood` | done, all tests but one; see "The loop" |
+| `carrel/images.rs`, `Images` in `main.rs` | `images/src/{plan,pictures}.blood`, `carrel/src/images.blood` | done, and `Images` is `art.blood`; `sync_key`, `plan` and `plan_consented` are in `carrel` |
 | `image` 0.25.10 (PNG, JPEG, GIF, WebP), `ratatui-image` 11.0.6 | `images/` | done; see "Pictures in the terminal" |
 | `carrel/render.rs`, `annotation_render.rs` | `carrel/src/render*.blood` | done, all tests, and those of `tests/` that look at a frame; see "Drawing" |
 | Mermaid (`merman`, `merman-core`, `merman-ascii` 0.8.0-alpha.5) | `diagrams/src/*.blood` | done, all 14 kinds of diagram; see `diagrams/tools/oracle/run.sh` |
-| `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood`, `carrel/src/diagrams.blood` | done but for the worker, which is the loop's |
+| `carrel/diagrams.rs` | `diagrams/src/{art,limits}.blood`, `carrel/src/diagrams.blood` | done; the worker is `art.blood` |
 | `carrel-gtk` | `gtk/`, `carrel_gtk/` | done, all tests, and looked at beside the Rust; see "The desktop reader" |
 | packaging, CI | `release/` | waits for the switch; see "Releases and the switch" |
 
@@ -898,9 +944,10 @@ changes**, and copy again what it names.
 
 ### The switch
 
-1. Finish the terminal reader: no `not_ported` in `command.blood`, and nothing left
-   under "Tests that wait". `pty.rs` holds the man page to the help overlay, and
-   that guard has to be ported too: `check-packaging.sh` compares flags only.
+1. The terminal reader is whole. `against.sh` compiles the Rust's `pty.rs` and
+   `command_line.rs` from `crates/carrel/tests`, so decide where those live once
+   the Rust is gone. The guards among them that hold the man page to the help
+   sheets, gestures included, and to the settings are `release/scripts/man-page.py`.
 2. `release/scripts/check-copies.sh`, `test.sh --desktop`, `check-discipline.sh`,
    `check-packaging.sh`, `break-checks.py`, and the oracles a last time.
 3. Tag the last commit with the Rust `rust-final` and push the tag. `main` is

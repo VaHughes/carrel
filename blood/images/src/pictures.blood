@@ -144,6 +144,9 @@ fn Pictures.taken(mut p: Pictures, move m: Message) -> News {
     }
 }
 
+/// Count `bytes` against what this document may have.
+pub fn Pictures.spend(mut p: Pictures, bytes: u64) { p.spent += bytes }
+
 /// Have a block's picture without a worker: for whoever has the picture.
 pub fn Pictures.put(mut p: Pictures, block: carrel_core.BlockIdx, move picture: Picture, picker: Picker) {
     p.slots.insert(block.raw, Slot.new(move picture, picker, p.id))
@@ -167,6 +170,12 @@ priv fn Pictures.sweep(mut p: Pictures) {
 /// that is partly scrolled away is fitted into what is left of its place.
 pub fn Pictures.paint(mut p: Pictures, block: carrel_core.BlockIdx, area: term.Rect, mut buf: term.Buffer) -> bool {
     p.slots.modify(block.raw, { mut s => s.paint(area, mut buf) })
+}
+
+/// Has every worker ended, so that `end` would not wait?
+pub fn Pictures.is_over(p: Pictures) -> bool {
+    for job in p.jobs { if !job.is_over() { return false } }
+    true
 }
 
 /// Let go of everything, waiting for the workers to stop.

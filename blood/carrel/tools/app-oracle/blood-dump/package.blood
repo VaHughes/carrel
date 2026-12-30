@@ -1,9 +1,9 @@
 Package {
     name: "appdump"
     entry: "appdump.main"
-    caps: [.Fs, .Clock, .Env, .Stdio]
+    caps: [.Fs, .Clock, .Env, .Stdio, .Tty, .Process, .Scheduler]
     deps: [
-        Dep { name: "carrel", source: .Path { path: "../carrel" }, caps: [.Fs, .Clock, .Env, .Stdio], allow_ffi: true }
+        Dep { name: "carrel", source: .Path { path: "../carrel" }, caps: [.Fs, .Clock, .Env, .Stdio, .Tty, .Process, .Scheduler], allow_ffi: true }
         Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }
         Dep { name: "carrel_state", source: .Path { path: "../state" }, caps: [.Clock, .Env], allow_ffi: true }
         Dep { name: "hyphen", source: .Path { path: "../hyphen" }, caps: [] }

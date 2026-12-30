@@ -5,6 +5,12 @@
 /// What they check of `/dev/full` and of closed pipes is in compare_cli.py.
 namespace carrel.command
 
+/// What only the full screen asks for, and no test here reaches.
+priv layer Live = { std.sys.Threads.Live, std.sys.Tty.Live }
+priv layer Screen = {
+    std.sys.Poll.Test, std.sys.Process.Test, std.sys.Signals.Test, std.os.ExitCleanup, std.os.EpollSys, std.sys.ProcSys,
+}
+
 priv struct Run { out: str, err: str, code: u8 }
 
 /// Did it exit with `code`, writing nothing that a terminal would obey?
@@ -14,8 +20,8 @@ priv fn Run.ended(r: Run, code: u8) -> bool {
 
 /// `args` with `input` piped in, `NO_COLOR` as given, and `/home` that is not
 /// there for the user's folder.
-priv fn run_with(args: [Vec<u8>], input: [u8], no_color: str) -> Run needs { carrel_state.Disk } {
-    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+priv fn run_with(args: [Vec<u8>], input: [u8], no_color: str) -> Run needs { carrel_state.Disk, std.sys.Threads, std.sys.Tty, std.sys.Fs } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture, Screen } {
         std.sys.Env.Test.set("HOME", "/nowhere/home")
         std.sys.Env.Test.set("NO_COLOR", no_color)
         std.sys.Stdio.Capture.feed(input)
@@ -28,17 +34,17 @@ priv fn run_with(args: [Vec<u8>], input: [u8], no_color: str) -> Run needs { car
     }
 }
 
-priv fn run_bytes(args: [Vec<u8>], input: [u8]) -> Run needs { carrel_state.Disk } { run_with(args, input, "1") }
+priv fn run_bytes(args: [Vec<u8>], input: [u8]) -> Run needs { carrel_state.Disk, std.sys.Threads, std.sys.Tty, std.sys.Fs } { run_with(args, input, "1") }
 
 priv fn args_of(args: [str]) -> Vec<Vec<u8>> { [std.bytes.of_str(a) for a in args] }
 
-priv fn piped(args: [str], input: [u8]) -> Run needs { carrel_state.Disk } { run_bytes(args_of(args), input) }
+priv fn piped(args: [str], input: [u8]) -> Run needs { carrel_state.Disk, std.sys.Threads, std.sys.Tty, std.sys.Fs } { run_bytes(args_of(args), input) }
 
 /// `s` as an argument with `~` standing for the byte `b`.
 priv fn odd(s: str, b: u8) -> Vec<u8> { carrel.plain.raw(s, b) }
 
 test "piped in and out renders plain" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         let r = piped([], "# Title\n\nbody text\n")
         assert r.code == 0 && r.out == "Title\n\nbody text\n" && r.err == ""
         let dash = piped(["-"], "# Title\n\nbody text\n")
@@ -47,7 +53,7 @@ test "piped in and out renders plain" {
 }
 
 test "a pattern with a dash prints the match report" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         let r = piped(["-", "beta"], "alpha\n\nbeta gamma beta\n")
         assert r.code == 0 && r.out.contains("\n  2 match(es) for \"beta\"\n")
         assert r.out.ends_with("    1. cols 0..4  │ beta gamma beta\n    2. cols 11..15  │ beta gamma beta\n")
@@ -57,7 +63,7 @@ test "a pattern with a dash prints the match report" {
 }
 
 test "a report counts past the ten it shows and quotes as Rust does" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         let r = piped(["-", "a"], "a a a a a a a a a a a\n")
         assert r.out.contains("  11 match(es)") && r.out.ends_with("    10. cols 18..19  │ a a a a a a a a a a a\n    … and 1 more\n")
         assert piped(["-", "a"], "a a a a a a a a a a\n").out.ends_with("    10. cols 18..19  │ a a a a a a a a a a\n")
@@ -66,7 +72,7 @@ test "a report counts past the ten it shows and quotes as Rust does" {
 }
 
 test "plain dash reads stdin at a width" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         let r = piped(["--plain", "-", "30"], "# W\n\nword word word word word word word\n")
         assert r.code == 0 && r.out == "W\n\nword word word word word word\nword\n"
     }
@@ -75,7 +81,7 @@ test "plain dash reads stdin at a width" {
 test "piped linear output keeps the width contract a file gets" {
     let hash = "0123456789abcdef0123456789abcdef0123456789abcdef"
     let src = "A hash $hash and more words after it.\n"
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>
             let file = carrel.temp.at(d, "h.md")
             carrel.temp.put(file, src)?
@@ -98,7 +104,7 @@ test "piped linear output keeps the width contract a file gets" {
 priv const BINARY: str = "\x7fELF\x02\x01\x01\0\0\0\0\0~\0>\0\x01\0"
 
 test "binary on a pipe is refused by every path that reads it whole" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         for args in [["--plain", "-"].to_vec(), ["--render", "-"].to_vec(), ["-", "ELF"].to_vec()] {
             let r = piped(args, odd(BINARY, 0xff))
             assert r.code == 1 && r.out == "" && r.err.contains("not text")
@@ -107,7 +113,7 @@ test "binary on a pipe is refused by every path that reads it whole" {
 }
 
 test "a pipe and a file decide alike" {
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>
             let file = carrel.temp.at(d, "doc.md")
             for (input, code) in [("caf~ au lait\n", 0u8), (BINARY, 1), ("a\0b\n", 1)] {
@@ -124,7 +130,7 @@ test "a pipe and a file decide alike" {
 }
 
 test "a file name that is not utf8 opens and is named escaped" {
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>
             let file = carrel.temp.at(d, odd("caf~.md", 0xe9))
             carrel.temp.put(file, "# Latin\n\nhello there\n")?
@@ -145,7 +151,7 @@ test "a file name that is not utf8 opens and is named escaped" {
 }
 
 test "a pattern width or option that is not utf8 is refused by name" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         let none = std.bytes.of_str("/dev/null")
         for (args, says) in [
             ([none.clone(), odd("~", 0xff)].to_vec(), "not a pattern"),
@@ -160,7 +166,7 @@ test "a pattern width or option that is not utf8 is refused by name" {
 }
 
 test "an argument in an error is never echoed raw" {
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>
             let file = carrel.temp.at(d, "t.md")
             carrel.temp.put(file, "# T\n\nhello\n")?
@@ -185,7 +191,7 @@ test "an argument in an error is never echoed raw" {
 }
 
 test "nothing after a double dash is an option without a terminal" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         // Every name is of a file that is not there, and said to be.
         for name in ["-weird.md", "--no-mouse", "--diff", "-R", "-", "--help"] {
             let missing = "carrel: $name: there is no such file"
@@ -205,7 +211,7 @@ test "nothing after a double dash is an option without a terminal" {
 }
 
 test "a pager's flags are ignored on a pipe and a long option is not" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         for flags in [["-R"].to_vec(), ["-FRX"].to_vec(), ["-F", "-R", "-X"].to_vec(), ["-x4"].to_vec(), ["-+F"].to_vec(), ["-z"].to_vec()] {
             let r = piped(flags, "# piped\n\ntext\n")
             assert r.code == 0 && r.out == "piped\n\ntext\n"
@@ -223,7 +229,7 @@ test "a pager's flags are ignored on a pipe and a long option is not" {
 }
 
 test "at a terminal a pager's flag is a typo and a dash has no document" {
-    provide { carrel_state.RealDisk, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live, std.sys.Env.Test, std.sys.Stdio.Capture, Screen } {
         std.sys.Stdio.Capture.set_tty(true)
         assert run(args_of(["-R"])) == 1
         assert std.sys.Stdio.Capture.stderr_text()?.ends_with("carrel: unknown option -R\n")
@@ -236,7 +242,7 @@ test "at a terminal a pager's flag is a typo and a dash has no document" {
 }
 
 test "a cut pipe is reported by every mode that prints" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         let input = std.bytes.of_str("word\n")
         for _ in 0..2000500 { input.push('\n') }
         for args in [["-", "nothing-matches"].to_vec(), ["--plain", "-"].to_vec(), ["--render", "-"].to_vec()] {
@@ -252,7 +258,7 @@ test "a cut pipe is reported by every mode that prints" {
 }
 
 test "the newest document under a folder is the one printed" {
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>
             let flag = std.bytes.of_str("--latest")
             assert run_bytes([flag.clone(), d.clone()], "").err.starts_with("carrel: no markdown documents under ")
@@ -266,7 +272,7 @@ test "the newest document under a folder is the one printed" {
 }
 
 test "a slip in a file's name is answered with the file that is there" {
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>
             carrel.temp.put(carrel.temp.at(d, "PLAN.md"), "# Plan\n\n- [ ] one\n")?
             let r = run_bytes([carrel.temp.at(d, "PLAM.md")], "")
@@ -282,7 +288,7 @@ test "a slip in a file's name is answered with the file that is there" {
 
 test "a stray latin1 byte reads through every mode" {
     let latin = odd("# caf~ latin1\n\nna~ve text\n", 0xe9)
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         for args in [["--plain", "-"].to_vec(), ["-"].to_vec(), ["--render", "-"].to_vec()] {
             let r = piped(args, latin)
             assert r.code == 0 && r.err == "" && r.out.contains("caf\u{FFFD}")
@@ -300,7 +306,7 @@ test "a stray latin1 byte reads through every mode" {
 }
 
 test "a folder with a pattern is called a folder" {
-    provide { carrel_state.RealDisk } {
+    provide { carrel_state.RealDisk, std.sys.SystemFs, Live } {
         let r = piped(["/", "TODO"], "")
         assert r.code == 1 && r.err.contains("folder") && !r.err.contains("pipe or device")
     }
@@ -309,7 +315,7 @@ test "a folder with a pattern is called a folder" {
 priv const HOSTILE: str = "# T\n\nHello world \x1b]0;PWNED\x07 and \x1b[2J clear \u{9b}31m c1 \r\x08 end\n\n- [ ] ta\x1b]0;X\x07sk \u{9b}2J\n- [x] do\x1bc\rne\n"
 
 test "the reports strip control characters from the document's lines" {
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         let r = piped(["-", "world"], HOSTILE)
         assert r.code == 0 && r.out.contains("Hello world") && !carrel.plain.has_control(r.out)
         carrel.temp.in_temp { d =>
@@ -325,7 +331,7 @@ test "the reports strip control characters from the document's lines" {
 /// Escaped where it can be seen, and not dropped: two names that differ in one
 /// control character must still read as two.
 test "the piped listing escapes hostile names and keeps them apart" {
-    provide { carrel.temp.OnDisk } {
+    provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>
             for (name, spelled) in [
                 (std.bytes.of_str("evil\x1b]0;OWNED\x07\x1b[31m.md"), "evil\\x1b]0;OWNED\\x07\\x1b[31m.md"),

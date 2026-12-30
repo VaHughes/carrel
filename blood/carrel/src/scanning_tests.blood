@@ -1,0 +1,90 @@
+/// The walks that fill the file list and keep it true.
+namespace carrel.scanning
+
+priv fn put(dir: [u8], name: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(carrel.temp.at(dir, name), std.bytes.of_str("# $name\n"))?
+}
+
+/// Turn until the walk there is has ended.
+priv fn settle(mut s: Scan, mut r: carrel.fixture.Rig, now: u64) needs { carrel_state.Disk, std.sys.Threads } {
+    let _ = s.turn(mut r.app, true, now)
+    while s.walk.is_busy() { let _ = s.turn(mut r.app, true, now) }
+}
+
+/// The last report is there a moment before its thread has ended, and a turn in
+/// between took that for a walk that broke off.
+@timeout(ms: 60000)
+test "a walk that ended well is never called interrupted" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            put(d, "a.md")?
+            for _ in 0..200 {
+                let r = carrel.fixture.at_home(d, [], 80, 24)
+                r.app.home.scanning = true
+                let s = Scan.new()
+                defer s.end()
+                settle(mut s, mut r, 0)
+                for _ in 0..20 { let _ = s.turn(mut r.app, true, 0) }
+                assert !r.app.home.scanning && r.app.home.entries.len() == 1
+                assert r.app.home.note is .None
+            }
+        }?
+    }
+}
+
+@timeout(ms: 60000)
+test "the list keeps up with its folder and follows it to another" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            let sub = carrel.temp.at(d, "sub")
+            carrel_state.make_dirs(sub)?
+            put(d, "a.md")?
+            put(sub, "b.md")?
+            let r = carrel.fixture.at_home(d, [], 80, 24)
+            let s = Scan.new()
+            defer s.end()
+            settle(mut s, mut r, 0)
+            assert r.app.home.entries.len() == 2
+            put(d, "new.md")?
+            carrel_state.remove(carrel.temp.at(d, "a.md"))?
+            // Not before it is time, and not while a search walks the files.
+            let due = s.next
+            assert !s.turn(mut r.app, false, due - 1) && !s.walk.is_busy()
+            assert !s.turn(mut r.app, true, due) && !s.walk.is_busy()
+            let _ = s.turn(mut r.app, false, due)
+            // Quiet: nothing on the screen says so.
+            assert s.walk.is_busy() && !s.is_busy(r.app) && !r.app.home.scanning
+            settle(mut s, mut r, due)
+            let names: Vec<str> = [std.text.from_utf8_lossy(carrel_state.path.file_name(e.path) ?? Vec.new()) for e in r.app.home.entries]
+            names.sort()
+            assert names == ["b.md", "new.md"]
+
+            // Another folder is a new list, whose reading times are to be found.
+            r.app.home.root = sub.clone()
+            r.app.home.entries.clear()
+            r.app.home.begin_rescan()
+            assert s.turn(mut r.app, false, due)
+            settle(mut s, mut r, due)
+            assert r.app.home.entries.len() == 1
+        }?
+    }
+}
+
+/// The Rust takes the reports in and drops them, so the list comes back short.
+@timeout(ms: 60000)
+test "what a walk finds behind a document is on the list afterwards" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        carrel.temp.in_temp { d =>
+            for n in ["a.md", "b.md", "c.md"] { put(d, n)? }
+            let r = carrel.fixture.at_home(d, [], 80, 24)
+            let s = Scan.new()
+            defer s.end()
+            let _ = s.turn(mut r.app, false, 0)
+            r.app.open_path(mut r.words, carrel.temp.at(d, "a.md"))?
+            while !s.is_over() { let _ = s.turn(mut r.app, false, 0) }
+            let _ = r.go(.CloseFile)
+            settle(mut s, mut r, 0)
+            assert r.app.home.entries.len() == 3
+        }?
+    }
+}
