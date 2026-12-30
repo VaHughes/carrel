@@ -52,7 +52,7 @@ if [ "${1:-}" != --program ]; then
   echo "== blood check"
   blood check --frozen
   echo "== blood test"
-  run_tests 1000 --skip-tag program
+  run_tests 1000 --skip-tag program --skip-tag window --skip-tag built
 fi
 
 echo "== the program, from outside"

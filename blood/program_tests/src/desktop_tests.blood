@@ -1,0 +1,345 @@
+/// A desktop that is nobody's, and the finished desktop reader on it.
+///
+/// `CARREL_GTK_PROGRAM` names the program. Without one these tests fail.
+///
+/// - Each test has an X server, a session bus and a home of its own, in a folder of
+///   its own. What it starts gets the variables listed here and no others, so that
+///   the display, the bus, the clipboard, the settings and the files of whoever runs
+///   the tests are not even known to it. The first test in `window_tests` looks.
+/// - Nothing is started on that bus by name: it knows no services.
+/// - No test sleeps for an effect. It waits for the window, the log, a file or the
+///   pixels to say that something happened, for a minute at most.
+/// - `CARREL_SHOTS=/whole/folder` leaves a picture there of every `shot`, and of how a
+///   failed test stood.
+/// - What a test starts ends with it, even when the test is killed.
+///
+/// Needs Xvfb, dbus-daemon and setpriv.
+namespace program_tests
+
+struct Child { pid: i32, exit: Option<std.sys.Exit> }
+
+linear struct Desktop {
+    dir: str,
+    env: Vec<str>,
+    bus: Child,
+    server: Child,
+    reader: Child,
+    x: X,
+    /// Tells the pictures of the tests apart.
+    shots: str,
+    /// Set when the test is through.
+    well: bool,
+}
+
+/// When to give up. Every test here has minutes of its own.
+fn patience() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + 60_000_000_000 }
+
+fn Child.ended(mut c: Child) -> bool needs { std.sys.ProcSys } {
+    if c.pid < 0 || c.exit.is_some() { return true }
+    let status = std.sys.SpawnStatus { value: 0 }
+    if ((try std.sys.ProcSys.wait(c.pid, mut status, std.sys.WNOHANG)).ok() ?? 0) == c.pid { c.exit = .Some(std.sys.wait_exit(status.value)) }
+    c.exit.is_some()
+}
+/// Ask it to end, and after five seconds see to it. The X server takes its lock and
+/// its socket away when it is asked.
+fn Child.stop(mut c: Child) needs { std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    if c.ended() { return }
+    let _ = std.sys.ProcSys.kill(c.pid, std.os.SIGTERM)
+    let end = std.sys.Clock.now() + 5_000_000_000
+    while !c.ended() && std.sys.Clock.now() < end { pause(10) }
+    // What it started is in its group.
+    let _ = std.sys.ProcSys.kill(-c.pid, std.sys.SIGKILL)
+    while !c.ended() { pause(5) }
+}
+fn pause(ms: i32) needs { std.os.Libc } {
+    let none = std.os.poll_batch(-1, 0)
+    let _ = try std.os.Libc.poll(mut none, std.ffi.CNfds.from_u64(0), ms)
+}
+
+/// Start a program in `dir` with only this environment, what it says going to `log`.
+/// The kernel ends it if the test goes first. `tell` becomes its descriptor 3.
+fn launch(dir: str, env: [str], argv: [str], log: str, tell: i32) -> Child needs { Real } fails { std.os.Errno } {
+    no_core_files()
+    let actions = std.sys.SpawnActions { words: [0u64; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    defer std.sys.ProcSys.actions_destroy(mut actions)
+    let _ = std.sys.ProcSys.actions_open(mut actions, 0, "/dev/null", std.os.O_RDONLY, 0)
+    let _ = std.sys.ProcSys.actions_open(mut actions, 1, log, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o600)
+    let _ = std.sys.ProcSys.actions_dup(mut actions, 1, 2)
+    if tell >= 0 { let _ = std.sys.ProcSys.actions_dup(mut actions, tell, 3) }
+    let all: Vec<str> = ["sh", "-c", "cd \"$$1\" || exit 99; shift; exec setpriv --pdeathsig TERM -- \"$@\"", "sh", dir.clone()]
+    for a in argv { all.push(a.clone()) }
+    Child { pid: spawned(mut actions, all, env.to_vec())?, exit: .None }
+}
+
+/// Start a server that writes a line to its descriptor 3 when it is ready, and give
+/// that line.
+fn serve(dir: str, env: [str], argv: [str], log: str) -> (Child, str) needs { Real } fails { Wrong, std.os.Errno } {
+    let told = a_pipe()?
+    defer shut(mut told.read)
+    let c = try launch(dir, env, argv, log, told.write)
+    shut(mut told.write)
+    let c = c?
+    let said = std.bytes.Bytes.new()
+    let end = patience()
+    while said.is_empty() || said.view_of()[said.len() - 1] != '\n' {
+        let fds = std.os.poll_batch(told.read, std.os.POLLIN)
+        let ready = ((try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 100)).ok() ?? 0) > 0
+        if ready && !read_some(told.read, mut said) || std.sys.Clock.now() > end {
+            c.stop()
+            fail wrong("${argv[0]} did not start", (try std.sys.Fs.read_text(log)).ok() ?? "")
+        }
+    }
+    (c, std.text.trim(said.to_str() ?? "").clone())
+}
+
+/// All that a program on this desktop is told of the world.
+fn surroundings(dir: str) -> Vec<str> needs { std.sys.ProcSys } {
+    let env: Vec<str> = [
+        "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "HOME=$dir/home", "XDG_CONFIG_HOME=$dir/config", "XDG_STATE_HOME=$dir/state", "XDG_CACHE_HOME=$dir/cache",
+        "XDG_DATA_HOME=$dir/data", "XDG_RUNTIME_DIR=$dir/run", "DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/run/bus", "XAUTHORITY=$dir/run/xauth",
+        "GDK_BACKEND=x11", "GSK_RENDERER=cairo", "LIBGL_ALWAYS_SOFTWARE=1", "GTK_A11Y=none", "GSETTINGS_BACKEND=memory", "GDK_DEBUG=no-portals",
+        "NO_AT_BRIDGE=1", "GIO_USE_VFS=local", "CARREL_GTK_DEBUG=1",
+    ]
+    // What a sanitizer build is told, such as ASAN_OPTIONS=detect_leaks=0.
+    for v in std.sys.inherited_env() { if v.starts_with("ASAN_") || v.starts_with("LSAN_") { env.push(v.clone()) } }
+    env
+}
+
+/// A bus with nothing on it: a portal or a settings daemon would start with the
+/// session's bus, and stay a while after the test.
+const BUS: str = "<busconfig><type>session</type><listen>unix:path=@/run/bus</listen><auth>EXTERNAL</auth><policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n"
+
+fn Desktop.new(dir: str, name: str) -> Desktop needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
+    for sub in ["home", "config", "state", "cache", "data"] { std.sys.Fs.make_dir_all("$dir/$sub")? }
+    std.sys.Fs.create_dir_mode("$dir/run", 0o700)?
+    let env = surroundings(dir)
+    put(dir, "run/bus.conf", BUS.replace("@", dir))?
+    let cookie = std.bytes.Bytes.new()
+    let random = std.os.Libc.open("/dev/urandom", std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+    let _ = read_some_of(random, mut cookie, 16)
+    shut(mut random)
+    // One line of an Xauthority file: any display, the name of the scheme, the cookie.
+    let auth = std.bytes.Bytes.new()
+    auth.push_bytes([0xFF, 0xFF, 0, 0, 0, 0, 0, 18])
+    auth.push_str("MIT-MAGIC-COOKIE-1")
+    auth.push_bytes([0, 16])
+    auth.push_bytes(cookie.view_of())
+    put_named(dir, "run/xauth", auth.view_of())?
+
+    let (bus, _) = serve(dir, env, ["dbus-daemon", "--config-file=$dir/run/bus.conf", "--nofork", "--nopidfile", "--print-address=3"], "$dir/run/bus.log")?
+    errdefer bus.stop()
+    // It takes a number that is free, and says which.
+    let (server, number) = serve(dir, env, ["Xvfb", "-displayfd", "3", "-screen", "0", "1280x900x24", "-nolisten", "tcp", "-auth", "$dir/run/xauth"], "$dir/run/x.log")?
+    errdefer server.stop()
+    env.push("DISPLAY=:$number")
+    let x = X.connect("/tmp/.X11-unix/X$number", cookie.view_of())?
+    Desktop { dir: dir.clone(), env, bus, server, reader: Child { pid: -1, exit: .None }, x, shots: name.clone(), well: false }
+}
+fn read_some_of(fd: i32, mut into: std.bytes.Bytes, n: u64) needs { std.os.Libc } {
+    let f = std.os.from_raw(fd)
+    let _ = try into.read_from_fd_upto(f, n)
+    let _ = std.os.into_raw(move f)
+}
+
+fn Desktop.end(move d: Desktop) needs { Real } {
+    if !d.well {
+        let _: Option<()> = try d.shot("failed")
+        let log = d.log()
+        std.sys.Stdio.eprintln("--- the last it said (${d.shots})\n${log[log.floor_char_boundary(log.len() - std.num.min(log.len(), 4000))..]}")
+    }
+    let Desktop { bus, server, reader, x, .. } = move d
+    reader.stop()
+    shut(mut x.fd)
+    server.stop()
+    bus.stop()
+}
+
+/// Run `body` on a new desktop, whose folder is `dir` and gone afterwards.
+fn on_desktop(name: str, body: (mut Desktop) -> () fails E) needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError, E } {
+    in_temp { dir =>
+        let d = Desktop.new(dir, name)?
+        defer d.end()
+        body(mut d)?
+        d.well = true
+    }?
+}
+
+// --- the reader ---
+
+fn the_desktop_program() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let p = std.sys.Env.var("CARREL_GTK_PROGRAM") ?? ""
+    check(p.starts_with("/") && (std.sys.Fs.exists(p) ?? false), "CARREL_GTK_PROGRAM is to name the desktop reader to test, by its whole path", "It is \"$p\".")?
+    p
+}
+
+/// Start the reader with these files.
+fn Desktop.open(mut d: Desktop, files: [str]) needs { Real } fails { Wrong, std.os.Errno } {
+    let argv: Vec<str> = [the_desktop_program()?]
+    for f in files { argv.push(f.clone()) }
+    d.reader = launch(d.dir, d.env, argv, "${d.dir}/log", -1)?
+}
+fn Desktop.log(d: Desktop) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.read("${d.dir}/log") { .Ok(b) => std.text.from_utf8_lossy(b), .Err(_) => "" }
+}
+fn Desktop.said(d: Desktop, text: str) -> u64 needs { std.sys.Fs } { std.text.count(d.log(), text) }
+
+/// A moment, in which something waited for may happen. It fails when the time is up,
+/// or when the reader had ended already.
+fn Desktop.turn(mut d: Desktop, end: u64, what: str) needs { Real } fails { Wrong } {
+    if d.reader.exit.is_some() { fail wrong("it ended (${d.reader.exit}) before $what", "") }
+    if std.sys.Clock.now() > end { fail wrong("it never came to $what", "") }
+    let _ = d.reader.ended()
+    pause(20)
+}
+
+/// Wait until it has said this so many times.
+fn Desktop.says(mut d: Desktop, text: str, times: u64) needs { Real } fails { Wrong } {
+    let end = patience()
+    while d.said(text) < times { d.turn(end, "saying “$text” ($times)")? }
+}
+/// Wait until the page is there, so many having come before it, and nothing moves.
+fn Desktop.page(mut d: Desktop, title: str, times: u64) -> u32 needs { Real } fails { Wrong } {
+    let w = d.window(title)?
+    d.says("ready: true", times)?
+    let _ = d.still(DISPLAY)?
+    w
+}
+/// The byte at the top of the page, as it said last.
+fn Desktop.top(d: Desktop) -> u64 needs { std.sys.Fs } {
+    let top: u64 = 0
+    for line in d.log().split("\n") {
+        if (try line.split_once("carrel-gtk: top=")) is .Ok(p) { top = std.num.parse_u64(p.after.split(" ")[0]) ?? 0 }
+    }
+    top
+}
+
+// --- its windows ---
+
+fn Desktop.find(mut d: Desktop, title: str) -> Option<u32> needs { Real } fails { Wrong } {
+    for w in d.x.windows()? { if w.title == title { return .Some(w.id) } }
+    .None
+}
+/// Wait for a window of this title, and give it the keys.
+fn Desktop.window(mut d: Desktop, title: str) -> u32 needs { Real } fails { Wrong } {
+    let end = patience()
+    loop {
+        if d.find(title)? is .Some(w) {
+            d.x.focus(w)?
+            return w
+        }
+        d.turn(end, "a window called “$title”")?
+    }
+}
+fn Desktop.no_window(mut d: Desktop, title: str) needs { Real } fails { Wrong } {
+    let end = patience()
+    while d.find(title)?.is_some() { d.turn(end, "closing “$title”")? }
+}
+
+// --- what is seen ---
+
+/// Whether two looks are the same, but for specks: text that goes away can leave a
+/// row of six pixels or so under GTK 4.24. The least that anything here means is a
+/// digit, which is over forty.
+fn alike(a: [u8], b: [u8]) -> bool {
+    if a == b { return true }
+    let other: u64 = 0
+    for i in 0..a.len / 4 { if std.bytes.load_u32_le(a, i * 4) != std.bytes.load_u32_le(b, i * 4) { other += 1 } }
+    other <= 16
+}
+
+/// Wait until nothing moves there, and give what is seen.
+fn Desktop.still(mut d: Desktop, a: Area) -> Vec<u8> needs { Real } fails { Wrong } {
+    let end = patience()
+    let was = d.x.look(a)?
+    let same: u32 = 0
+    loop {
+        for _ in 0..5 { d.turn(end, "rest")? }
+        let now = d.x.look(a)?
+        same = if now == was { same + 1 } else { 0 }
+        // Half a second without a change; a caret blinks no faster.
+        if same == 4 { return now }
+        was = now
+    }
+}
+/// Wait until it looks otherwise there than it did, and is still again.
+fn Desktop.changes(mut d: Desktop, a: Area, was: [u8], what: str) -> Vec<u8> needs { Real } fails { Wrong } {
+    let end = patience()
+    while alike(d.x.look(a)?, was) { d.turn(end, what)? }
+    d.still(a)?
+}
+/// Wait until it looks as it did.
+fn Desktop.returns(mut d: Desktop, a: Area, was: [u8], what: str) needs { Real } fails { Wrong } {
+    let end = patience()
+    while !alike(d.x.look(a)?, was) { d.turn(end, what)? }
+}
+/// How light it is there, from 0 to 255.
+fn Desktop.light(mut d: Desktop, a: Area) -> u64 needs { Real } fails { Wrong } { lightness(d.x.look(a)?) }
+fn lightness(seen: [u8]) -> u64 {
+    let sum: u64 = 0
+    for i in 0..seen.len { if i % 4 != 3 { sum += seen[i].to_u64() } }
+    sum / (seen.len / 4 * 3)
+}
+
+/// A picture for whoever asked for them.
+fn Desktop.shot(mut d: Desktop, name: str) needs { Real } fails { Wrong, std.sys.IoError } {
+    if std.sys.Env.var("CARREL_SHOTS") is .Some(to) { std.sys.Fs.write("$to/${d.shots}-$name.png", d.x.shot()?)? }
+}
+
+/// Copy what is marked, and wait until another program would paste this.
+fn Desktop.copies(mut d: Desktop, text: str) needs { Real } fails { Wrong } {
+    d.x.keys(["Control", "c"])?
+    let end = patience()
+    while d.x.clipboard()? != .Some(text.clone()) { d.turn(end, "“$text” on the clipboard")? }
+}
+
+// --- files ---
+
+fn Desktop.read(d: Desktop, name: str) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.read("${d.dir}/$name") { .Ok(b) => std.text.from_utf8_lossy(b), .Err(_) => "" }
+}
+/// Wait until a file holds this.
+fn Desktop.keeps(mut d: Desktop, name: str, text: str) needs { Real } fails { Wrong } {
+    let end = patience()
+    while !d.read(name).contains(text) { d.turn(end, "“$text” in $name")? }
+}
+
+// --- how it ends ---
+
+/// The lines in which GTK, WebKit or Blood said that something was wrong, but for
+/// those that are known and not the reader's:
+/// - The desktop has no accessibility bus, which WebKit's web process (2 in its own
+///   sandbox) mentions when it starts, and at times when it ends.
+/// - GDK 4.24 warns of itself when a menu opens on X11, in any program.
+/// - GDK's X11 side says it of every drop that is made here, in any program.
+fn complaints(log: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in log.split("\n") {
+        let bad = false
+        for w in ["CRITICAL", "WARNING", "blood failure", "blood trap", "Sanitizer"] { if line.contains(w) { bad = true } }
+        let known = line.contains("a11y") || line.contains("gdk_frame_timings_submitted() called on submitted frame")
+            || line.contains("(process:2): GLib-GIO-CRITICAL") && line.ends_with("The connection is closed")
+            || line.contains("gdk_drop_get_actions: assertion 'GDK_IS_DROP")
+        if bad && !known { out.push(line.clone()) }
+    }
+    out
+}
+
+/// Wait for its end: with 0, nothing complained of, and every widget, handler and
+/// file watch let go.
+fn Desktop.ends_well(mut d: Desktop) needs { Real } fails { Wrong } {
+    let end = patience()
+    while !d.reader.ended() {
+        if std.sys.Clock.now() > end { fail wrong("it does not end", "") }
+        pause(10)
+    }
+    check(d.reader.exit is .Some(.Code { code: 0 }), "it ended with ${d.reader.exit}", "")?
+    let bad = complaints(d.log())
+    check(bad.is_empty(), "something was complained of", std.text.join(bad, "\n"))?
+    check(d.said("ended with 0 kept") == 1, "something was kept at the end", "")?
+}
+/// Close the only window, and see the reader end well.
+fn Desktop.close(mut d: Desktop) needs { Real } fails { Wrong } {
+    d.x.keys(["Control", "w"])?
+    d.ends_well()?
+}

@@ -108,6 +108,8 @@ enum Input {
 fn usual_size() -> Option<(u16, u16)> { .Some((76, 20)) }
 
 struct How {
+    /// Another program than the one that `CARREL_PROGRAM` names.
+    program: str = "",
     args: Vec<str> = [],
     /// In place of `args`, where one is not UTF-8.
     raw_args: Vec<Vec<u8>> = [],
@@ -221,15 +223,38 @@ fn a_terminal(cols: u16, rows: u16) -> (i32, str) needs { C, std.os.Libc } fails
     (fd, name.to_str_range(0, len) ?? "")
 }
 
+/// A crash is a failure here and no core file, which some desktops tell their
+/// user of. One byte, for where a program takes them Linux still hands it one
+/// that is limited to none. That is more than some may set, and then it stays.
+fn no_core_files() needs { C } { let _ = try C.setrlimit(RLIMIT_CORE, Limit { soft: 1, hard: 1 }) }
+
+/// Start `/bin/sh` with these arguments and this environment, in a session of its
+/// own and with signals as they were.
+fn spawned(mut actions: std.sys.SpawnActions, argv: Vec<str>, env: Vec<str>) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let attrs = std.sys.SpawnAttrs { words: [0u64; 48] }
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    defer std.sys.ProcSys.attrs_destroy(mut attrs)
+    // Whoever runs the tests may ignore or hold back signals, and that is passed on.
+    let usual = std.sys.SigSet { words: [0u64; 16] }
+    for n in [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, std.os.SIGPIPE, std.os.SIGTERM, std.os.SIGTSTP, std.os.SIGCONT, std.os.SIGWINCH] {
+        usual.words[0] |= 1u64 << (n - 1).to_u64()
+    }
+    let none = std.sys.SigSet { words: [0u64; 16] }
+    let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut usual)
+    let _ = std.sys.ProcSys.attrs_sigmask(mut attrs, mut none)
+    let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETSID | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK)
+    let pid = std.sys.SpawnPid { value: -1 }
+    let code = std.sys.ProcSys.spawn_attrs(mut pid, "/bin/sh", .Some(actions), .Some(attrs), argv, env)?
+    if code != 0 { fail std.os.Errno { code } }
+    pid.value
+}
+
 /// Start it in `dir`.
 fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Errno } {
-    let program = the_program()?
+    let program = if how.program == "" { the_program()? } else { how.program.clone() }
     // A program that ends before it has read everything is no reason to die.
     let _ = std.sys.ProcSys.signal(std.os.SIGPIPE, std.os.SIG_IGN)
-    // A crash is a failure here and no core file, which some desktops tell their
-    // user of. One byte, for where a program takes them Linux still hands it one
-    // that is limited to none. That is more than some may set, and then it stays.
-    let _ = try C.setrlimit(RLIMIT_CORE, Limit { soft: 1, hard: 1 })
+    no_core_files()
     let home = "$dir${how.home}"
     let env: Vec<str> = []
     let vars: Vec<(str, str)> = [
@@ -311,22 +336,7 @@ fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Err
         let _ = std.sys.ProcSys.actions_dup(mut actions, theirs.read, 0)
     }
 
-    let attrs = std.sys.SpawnAttrs { words: [0u64; 48] }
-    let _ = std.sys.ProcSys.attrs_init(mut attrs)
-    defer std.sys.ProcSys.attrs_destroy(mut attrs)
-    // Whoever runs the tests may ignore or hold back signals, and that is passed on.
-    let usual = std.sys.SigSet { words: [0u64; 16] }
-    for n in [std.os.SIGHUP, std.os.SIGINT, std.os.SIGQUIT, std.os.SIGPIPE, std.os.SIGTERM, std.os.SIGTSTP, std.os.SIGCONT, std.os.SIGWINCH] {
-        usual.words[0] |= 1u64 << (n - 1).to_u64()
-    }
-    let none = std.sys.SigSet { words: [0u64; 16] }
-    let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut usual)
-    let _ = std.sys.ProcSys.attrs_sigmask(mut attrs, mut none)
-    let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETSID | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK)
-    let pid = std.sys.SpawnPid { value: -1 }
-    let code = std.sys.ProcSys.spawn_attrs(mut pid, "/bin/sh", .Some(actions), .Some(attrs), argv, env)?
-    if code != 0 { fail std.os.Errno { code } }
-    p.pid = pid.value
+    p.pid = spawned(mut actions, argv, env)?
     if p.to_feed == 0 && !p.hold { shut(mut p.input) }
     p
 }

@@ -47,11 +47,12 @@ vhs contrib/demo.tape                  # re-render assets/demo.gif (needs vhs + 
 `ci.yml` also runs `test.sh --desktop` and drives the desktop reader's window:
 
 ```bash
-mkdir /tmp/window && python3 blood/carrel_gtk/tools/window.py target/blood/carrel-gtk /tmp/window
+cd blood && CARREL_GTK_PROGRAM=$PWD/../target/blood/carrel-gtk BLOOD_NO_VERDICT_CACHE=1 blood test --tag window
 ```
 
-It starts a display and a session bus of its own (Xvfb, dbus, python-xlib), so nothing of the
-desktop you sit at is touched.
+Each test starts a display and a session bus of its own (Xvfb and dbus-daemon, and setpriv to
+end them with the test), so nothing of the desktop you sit at is touched. With
+`CARREL_SHOTS=/whole/folder` they leave pictures there, one of every failure among them.
 
 While working on one package, `blood test NAME` from `blood/` is quicker, but it runs whatever
 *depends on* NAME too, the desktop reader included. `blood lint` exits 1 on a warning and 0 on
@@ -103,8 +104,14 @@ real programs, on a pseudo-terminal and in a window.
   pseudo-terminal of the test's own size, with its own `HOME` and folder, by keys, clicks,
   signals and pipes. `scripts/test.sh` builds it first. For one test:
   `CARREL_PROGRAM=/whole/path blood test --tag program -k 'words of its name'`. Without
-  that variable each of them fails, so a bare `blood test` wants `--skip-tag program`. How the
-  harness works is in `blood/PORTING.md`, under "The finished program, from outside".
+  that variable each of them fails, so a bare `blood test` wants `--skip-tag program`, and
+  `--skip-tag window --skip-tag built` too. How the harness works is in `blood/PORTING.md`,
+  under "The finished program, from outside".
+- **The desktop reader is tested from outside** in the same package, tag `window`: keys, clicks
+  and drops in, and window titles, the clipboard, files, pixels and its debug log out.
+- **After a change to `term/` or `gtk/`** run `blood test --tag built` in `blood/`. It builds two
+  small programs and tries what a reader cannot be made to do: a trap, a signal while it is
+  busy, a hostile page, 150 windows made and thrown away. No script and no CI job runs it.
 - **To try a build by hand without a terminal**, set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and
   `XDG_CACHE_HOME` to a scratch folder and run
   `( sleep 1; printf 'q' ) | script -qec "stty rows 20 cols 76; ./target/blood/carrel README.md" /dev/null`.

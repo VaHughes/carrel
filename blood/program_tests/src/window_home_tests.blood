@@ -1,0 +1,257 @@
+/// The desktop reader's home page and its drawer, by keys, by the pointer and by
+/// files dropped on the window; and how the lamp's light spreads.
+namespace program_tests
+
+const HOME: str = "Carrel"
+const PLAN: str = "plan.md — Carrel"
+const CONFIG: str = "config/carrel/config"
+/// Of the drawer, the names of the documents.
+const TREE: Area = Area { x: 0, y: 220, w: 290, h: 500 }
+/// Of the page, what stands under the greeting.
+const DESK: Area = Area { x: 340, y: 280, w: 760, h: 500 }
+
+/// A folder to read in, and two more that were read in before, one of them gone.
+fn library(dir: str) needs { std.sys.Fs, C } fails { std.sys.IoError, std.os.Errno } {
+    put(dir, "other/else.md", "# Else\n")?
+    std.sys.Fs.make_dir_all("$dir/library/empty")?
+    put(dir, "library/README.md", "# The library\n\nIts front page.\n")?
+    put(dir, "library/guides/one.md", "# One\n\nA guide.\n")?
+    put(dir, "library/guides/deep/two.md", "# Two\n\nDeeper.\n")?
+    put(dir, "library/plans/plan.md", "# The plan\n\nIt begins.\n\n## Step\n\n${std.text.repeat("More of it, a line.\n\n", 150)}")?
+    // Neither hides a document: git's ignore file for every folder is not read,
+    // and a pipe that calls itself one must not hang the walk.
+    put(dir, "config/git/ignore", "*.md\n")?
+    mkfifo(dir, "library/.gitignore")?
+    put(dir, CONFIG, "root = $dir/library\nplace = $dir/library\nplace = $dir/other\nplace = $dir/gone\n")?
+}
+/// The home page of that folder, at rest.
+fn Desktop.home(mut d: Desktop) -> u32 needs { Real } fails { Wrong, std.os.Errno, std.sys.IoError } {
+    library(d.dir)?
+    d.open([])?
+    let w = d.at_home()?
+    d.says("walked in", 1)?
+    let _ = d.still(DISPLAY)?
+    d.shot("home")?
+    w
+}
+fn Desktop.at_home(mut d: Desktop) -> u32 needs { Real } fails { Wrong } {
+    let w = d.window(HOME)?
+    let _ = d.still(DISPLAY)?
+    w
+}
+/// What is kept of a document's place: the line that names it.
+fn Desktop.place(mut d: Desktop, name: str) -> str needs { Real } fails { Wrong } {
+    let end = patience()
+    loop {
+        for line in d.read("state/carrel/positions").split("\n") { if line.contains(name) { return line.clone() } }
+        d.turn(end, "the place in $name to be written")?
+    }
+}
+
+/// The big card is where to begin; Back goes home from a document opened there. One
+/// found by its name is read on in, left, and come back to where it was left.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "a document is opened from home and read on where it was left" {
+    provide { Live } {
+        on_desktop("home") { d =>
+            let _ = d.home()?
+            d.x.click((700, 400), 1)?
+            let _ = d.page("README.md — Carrel", 1)?
+            d.x.keys(["Alt", "Left"])?
+            let _ = d.at_home()?
+
+            let all = d.still(TREE)?
+            d.x.keys(["Control", "p"])?
+            d.x.word("pla")?
+            let _ = d.changes(TREE, all, "fewer names")?
+            d.shot("filter")?
+            d.x.keys(["Return"])?
+            let _ = d.page(PLAN, 2)?
+            for _ in 0..3 {
+                let was = d.top()
+                d.x.keys(["Next"])?
+                let end = patience()
+                while d.top() == was { d.turn(end, "the next page")? }
+                let _ = d.still(PAGE)?
+            }
+            let left = d.top()
+            d.shot("left")?
+            d.x.keys(["Alt", "Home"])?
+            let _ = d.at_home()?
+            let place = d.place("plan.md")?
+            // The place in the text, when, and how far through in thousandths.
+            let through = std.num.parse_u64(place.split("\t")[2])?
+            check(through > 100 && through < 900, "the place that is kept", place)?
+            d.shot("keep-reading")?
+            d.x.click((700, 420), 1)?
+            let _ = d.page(PLAN, 3)?
+            d.shot("resumed")?
+            check(d.top() == left && left > 0, "it was left at $left and is at ${d.top()}", place)?
+            d.x.keys(["Alt", "Home"])?
+            let _ = d.at_home()?
+            d.close()?
+        }?
+    }
+}
+
+/// The filter's Escape clears it; arrows and Return fold and open. A new file shows
+/// up by itself, and another folder comes from the list of them.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "the drawer is used by keys and sees a new file and goes to another folder" {
+    provide { Live } {
+        on_desktop("tree") { d =>
+            let _ = d.home()?
+            d.x.move_to(700, 860)?
+            let whole = d.still(TREE)?
+            d.x.keys(["Control", "p"])?
+            d.x.word("pla")?
+            let _ = d.changes(TREE, whole, "fewer names")?
+            d.x.keys(["Escape"])?
+            d.returns(TREE, whole, "all names again")?
+            d.x.keys(["Down"])?
+            let picked = d.changes(TREE, whole, "a name picked")?
+            d.x.keys(["Left"])?
+            let _ = d.changes(TREE, picked, "a folder folded")?
+            d.shot("folded")?
+            d.x.keys(["Right"])?
+            d.returns(TREE, picked, "the folder unfolded")?
+            for key in ["Right", "Down", "Down", "Return"] { d.x.keys([key.clone()])? }
+            let _ = d.page("one.md — Carrel", 1)?
+            d.shot("by-keys")?
+            d.x.keys(["Alt", "Home"])?
+            let _ = d.at_home()?
+
+            let before = d.still(TREE)?
+            put(d.dir, "library/plans/fresh.md", "# Fresh\n")?
+            let _ = d.changes(TREE, before, "the new file")?
+            d.shot("fresh")?
+
+            let main = d.still(DISPLAY)?
+            d.x.click((150, 136), 1)?
+            let _ = d.changes(DISPLAY, main, "the other folders")?
+            d.shot("places")?
+            d.x.click((150, 185), 1)?
+            d.keeps(CONFIG, "root = ${d.dir}/other\n")?
+            let _ = d.at_home()?
+            d.shot("other")?
+            d.close()?
+        }?
+    }
+}
+
+/// A file opens and a folder is gone to, wherever they are dropped: on the home page
+/// or on a document. Where there is nothing to read an invitation stands, until there is.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "files and folders are dropped on the window" {
+    provide { Live } {
+        on_desktop("drop") { d =>
+            let main = d.home()?
+            d.x.drop(main, "file://${d.dir}/library/guides/one.md")?
+            let _ = d.page("one.md — Carrel", 1)?
+            d.x.drop(main, "file://${d.dir}/library/empty")?
+            let _ = d.at_home()?
+            d.keeps(CONFIG, "root = ${d.dir}/library/empty\n")?
+            let empty = d.still(DESK)?
+            d.shot("empty")?
+            put(d.dir, "library/empty/first.md", "# First\n")?
+            let _ = d.changes(DESK, empty, "a document in place of the invitation")?
+            d.shot("first")?
+
+            d.x.keys(["Control", "Shift", "o"])?
+            let _ = d.window("Open a folder")?
+            let _ = d.still(DISPLAY)?
+            d.x.keys(["Escape"])?
+            d.no_window("Open a folder")?
+            d.x.focus(main)?
+            d.close()?
+        }?
+    }
+}
+
+/// In a narrow window the drawer lies over the page, and a click beside puts it away.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "a narrow window has its drawer over the page" {
+    provide { Live } {
+        on_desktop("narrow") { d =>
+            let main = d.home()?
+            let wide = d.still(DISPLAY)?
+            d.x.configure(main, [(1, 0), (2, 0), (4, 560), (8, 700)])?
+            let _ = d.changes(DISPLAY, wide, "a narrow window")?
+            d.shot("narrow")?
+            let left = Area { x: 10, y: 60, w: 270, h: 600 }
+            let right = Area { x: 320, y: 60, w: 220, h: 500 }
+            let page = d.still(left)?
+            let beside = d.still(right)?
+            d.x.keys(["F9"])?
+            let _ = d.changes(left, page, "the drawer")?
+            check(alike(d.still(right)?, beside), "the drawer moved the page", "")?
+            d.shot("drawer")?
+            d.x.click((500, 600), 1)?
+            d.returns(left, page, "the page without the drawer")?
+            d.shot("put-away")?
+            let day = d.light(right)?
+            d.x.keys(["Control", "l"])?
+            let _ = d.changes(right, beside, "the dark")?
+            check(d.light(right)? + 60 < day, "it is as light as before", "")?
+            d.shot("lamp")?
+            d.x.keys(["Control", "l"])?
+            d.keeps(CONFIG, "gtk.lamp = off\n")?
+            d.close()?
+        }?
+    }
+}
+
+/// GTK's minor version, from the name of the library that the reader has open.
+fn Desktop.gtk_minor(d: Desktop) -> u64 needs { Real } fails { Wrong } {
+    let maps = (try std.sys.Fs.read("/proc/${d.reader.pid}/maps")).ok() ?? []
+    let parts = std.text.from_utf8_lossy(maps).split("libgtk-4.so.1.")
+    if parts.len() < 2 { fail wrong("which GTK is it?", "") }
+    // libgtk-4.so.1.2400.2 is a 4.24.
+    (std.num.parse_u64(parts[1].split(".")[0]) ?? 0) / 100
+}
+
+/// From the drawer's lower left corner to beside the bulb of the lamp.
+const ROOM: Area = Area { x: 100, y: 145, w: 830, h: 636 }
+
+/// Turn the lamp so many times at most, and say whether it was ever seen with the
+/// light of one kind by the lamp and of the other in the far corner. One look takes
+/// in both, so a slow machine can miss the light on its way and never invent it.
+fn Desktop.light_spreads(mut d: Desktop, times: u64) -> bool needs { Real } fails { Wrong } {
+    let row = ROOM.w.to_u64() * 4
+    for i in 0..times {
+        d.x.keys(["Control", "l"])?
+        let dark = i % 2 == 0
+        let end = patience()
+        loop {
+            let seen = d.x.look(ROOM)?
+            let by_the_lamp = lightness(seen[row - 16..row]) < 100
+            let far_away = lightness(seen[seen.len() - row..seen.len() - row + 16]) < 100
+            if by_the_lamp != far_away { return true }
+            if far_away == dark { break }
+            if std.sys.Clock.now() > end { fail wrong("the lamp does nothing", "") }
+        }
+        let _ = d.still(ROOM)?
+    }
+    false
+}
+
+/// The light spreads from the lamp, unless the desktop asks for less motion.
+@tag("window") @target(os: "linux") @timeout(ms: 300000)
+test "the light spreads from the lamp where motion is wanted" {
+    provide { Live } {
+        for (n, wish, moves) in [
+            (0u64, "gtk-enable-animations=0", false), (1, "gtk-interface-reduced-motion=no-preference", true), (2, "gtk-interface-reduced-motion=reduce", false),
+        ] {
+            let skip = false
+            on_desktop("motion-$n") { d =>
+                put(d.dir, "config/gtk-4.0/settings.ini", "[Settings]\n$wish\n")?
+                let _ = d.home()?
+                check(d.light_spreads(if moves { 20 } else { 4 })? == moves, "$wish: the light ${if moves { "never spread" } else { "spread" }}", "")?
+                // The other two wishes came with GTK 4.22.
+                skip = d.gtk_minor()? < 22
+                d.close()?
+            }?
+            if skip { break }
+        }
+    }
+}
