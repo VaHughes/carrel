@@ -190,8 +190,8 @@ jobs:
       # Mac's runs on Apple silicon, under Rosetta.
       - name: Run what was built
         run: |
-          try="$RUNNER_TEMP/try"
-          mkdir "$try"
+          # Our own machine keeps its folder for such things from job to job.
+          try=$(mktemp -d)
           tar xf "target/distrib/carrel-${{ join(matrix.targets, '-') }}.tar.xz" -C "$try" --strip-components 1
           [ "$("$try/carrel" --version)" = "carrel $(cat blood/VERSION)" ]
           "$try/carrel" --plain README.md > "$try/plain.txt"
