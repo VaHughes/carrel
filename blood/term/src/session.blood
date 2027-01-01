@@ -86,8 +86,10 @@ priv fn size_signals() -> i32 needs { std.os.EpollSys, std.sys.ProcSys } {
     (try std.os.EpollSys.signalfd(-1, just_winch(), std.os.SFD_NONBLOCK_CLOEXEC)).ok() ?? -1
 }
 
-/// Take in what it told.
+/// Take in what it told. The first line is for the compiler, as `sized` is known
+/// only when running: a program for macOS may not reach `signalfd_read`.
 priv fn Session.hear_size(s: Session) needs { std.os.EpollSys } {
+    if !std.os.linux() { return }
     if s.sized < 0 { return }
     let info = std.os.SignalfdSiginfo { words: [0u32; 32] }
     while ((try std.os.EpollSys.signalfd_read(s.sized, mut info, 128)).ok() ?? 0) > 0 {}
