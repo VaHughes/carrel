@@ -188,6 +188,9 @@ fn no_mode() -> Mode { Mode { words: [0u64; 16] } }
 fn mode_of(fd: i32) -> Mode needs { C } {
     let m = no_mode()
     let _ = try C.tcgetattr(fd, mut m)
+    // macOS sets PENDIN by itself when a terminal takes lines again, until the
+    // next read. It is the kernel's, in the fourth of its words.
+    if !std.os.linux() { m.words[3] &= 0xFFFF_FFFF_DFFF_FFFF }
     m
 }
 
@@ -301,6 +304,11 @@ fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Err
         // It leads a session with no terminal, and so the first that it opens is
         // its own.
         for n in 0i32..3 { let _ = std.sys.ProcSys.actions_open(mut actions, n, name, std.os.O_RDWR, 0) }
+        // macOS opens those before there is a session, so the shell opens it again.
+        if !std.os.linux() {
+            let keys = if how.input is .Usual { "0>&1" } else { "" }
+            argv[2] = "exec 1<>$name 2>&1 $keys\n${argv[2]}"
+        }
     } else {
         let out = a_pipe()?
         p.out = out.read

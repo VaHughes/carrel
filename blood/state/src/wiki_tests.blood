@@ -117,6 +117,8 @@ priv fn fill(dir: [u8], mut t: std.Tape) needs { carrel_state.TestNeeds } fails 
     carrel_state.put(at(dir, "sub/deep.md"), "x")?
     carrel_state.make_dirs(at(dir, "folder.md"))?
     carrel_state.link("nowhere.md", at(dir, "Dangling.md"))?
+    // macOS refuses such a name.
+    if !std.os.linux() { return }
     let raw = carrel_state.bytes("caf")
     raw.push(0xe9)
     raw.push_bytes(".md")

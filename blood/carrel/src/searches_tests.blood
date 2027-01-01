@@ -101,7 +101,8 @@ test "a search waits for the typing to stop" {
             g.turn(mut r.app, 1000 + GREP_DEBOUNCE_NS)
             assert !g.job.is_busy()
             g.turn(mut r.app, 1000 + 2 * GREP_DEBOUNCE_NS)
-            assert g.job.is_busy()
+            // One file is soon searched, and it may be over by now.
+            assert g.job.is_busy() || r.app.home.grep_done
             // Leaving the search lets go of it.
             let _ = r.go(.HomeKey(.Cancel))
             let _ = r.go(.HomeKey(.Cancel))
