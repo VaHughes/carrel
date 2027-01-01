@@ -1,0 +1,168 @@
+/// Bare URLs: `document.rs`'s tests and `tests/bare_urls.rs`.
+namespace carrel_core
+
+/// Every link run as `shown -> address`, in order, one a line.
+priv fn link_runs(src: str) -> str {
+    let doc = Document.parse(src)
+    let out = ""
+    for id in doc.layout_order {
+        for r in doc.node(id).inlines {
+            if r.link is .Some(l) { out.push("${span_text(doc, r.doc)} -> ${doc.links[l.raw.to_u64()].dest}\n") }
+        }
+    }
+    out
+}
+priv fn same_link(url: str) -> str { "${url} -> ${url}\n" }
+
+test "a code block is never linkified" {
+    let doc = Document.parse("```\nsee www.example.com\n```\n")
+    assert doc.links.len() == 0
+    assert doc.text.contains("www.example.com")
+    assert Document.parse("see www.example.com\n").links.len() == 1
+}
+
+test "a bare www becomes a link without its trailing comma" {
+    assert link_runs("Visit www.example.com, then stop.\n") == "www.example.com -> http://www.example.com\n"
+}
+
+test "only unbalanced trailing parens are trimmed" {
+    let src = "see (www.example.com/a_(b)) end"
+    let hits = document.extended_autolinks(src)
+    assert hits.len() == 1
+    assert text.cut(src, hits[0].at) == "www.example.com/a_(b)"
+}
+
+test "a bare scheme url is a link" {
+    let u = "https://example.com/a/b?c=d#e"
+    assert link_runs("see ${u} now\n") == same_link(u)
+    assert link_runs("${u}\n") == same_link(u)
+    assert link_runs("http://localhost:8080/x\n") == same_link("http://localhost:8080/x")
+    for src in ["# see https://e.com\n", "- see https://e.com\n", "| a |\n|---|\n| https://e.com |\n", "> see https://e.com\n"] {
+        assert link_runs(src) == same_link("https://e.com")
+    }
+}
+
+test "a bare url leaves its punctuation and its wrapping outside" {
+    for src in [
+        "Go to https://e.com/a.\n", "Go to https://e.com/a, then\n", "(see https://e.com/a)\n",
+        "say \"https://e.com/a\" twice\n", "say 'https://e.com/a' twice\n", "and so on https://e.com/a...\n",
+        "see https://e.com/a?\n", "[https://e.com/a] bracketed\n", "see https://e.com/a<b\n",
+    ] { assert link_runs(src) == same_link("https://e.com/a") }
+    assert link_runs("see https://e.com/a_(b)\n") == same_link("https://e.com/a_(b)")
+    assert link_runs("say \"www.e.com\" twice\n") == "www.e.com -> http://www.e.com\n"
+}
+
+/// The address of link `i`.
+priv fn address(src: str, i: u64) -> str { Document.parse(src).links[i].dest.clone() }
+
+test "a bare url is the one typed and not the smartened text" {
+    assert Document.parse("see https://e.com/it's--here now\n").links.len() == 1
+    assert address("see https://e.com/it's--here now\n", 0) == "https://e.com/it's--here"
+    assert address("see www.e.com/it's--here now\n", 0) == "http://www.e.com/it's--here"
+}
+
+test "a bare url is the typed one whatever else the paragraph holds" {
+    assert address("Q&A: see https://en.wikipedia.org/wiki/Murphy's_law today\n", 0) == "https://en.wikipedia.org/wiki/Murphy's_law"
+    assert address("C:\\dir and https://e.com/a--b today\n", 0) == "https://e.com/a--b"
+    let doc = Document.parse("a'www.a.com and www.b.com/it's here\n")
+    assert doc.links[doc.links.len() - 1].dest == "http://www.b.com/it's"
+    let two = "https://e.com/?a=1&amp;b=2 and https://e.com/it's\n"
+    assert address(two, 0) == "https://e.com/?a=1&b=2"
+    assert address(two, 1) == "https://e.com/it's"
+    assert address("see https://e.com/it\u{2019}s now\n", 0) == "https://e.com/it\u{2019}s"
+    let twins: [(str, str); 3] = [("it\u{2019}s", "it's"), ("it's", "it\u{2019}s"), ("a\u{2013}b", "a--b")]
+    for (one, other) in twins {
+        let src = "see https://e.com/${one} and https://e.com/${other} now\n"
+        assert address(src, 0) == "https://e.com/${one}"
+        assert address(src, 1) == "https://e.com/${other}"
+    }
+}
+
+test "what only looks like a url is not a link" {
+    for src in [
+        "https:// alone\n", "xhttps://e.com glued to a word\n", "ftp://e.com another scheme\n", "the https: scheme\n",
+        "`https://e.com` in code\n", "```\nhttps://e.com\n```\n", "    https://e.com\n",
+    ] { assert link_runs(src) == "" }
+    // One already linked is linked once.
+    assert link_runs("[https://e.com](https://e.com)\n") == same_link("https://e.com")
+    assert link_runs("<https://e.com>\n") == same_link("https://e.com")
+    assert link_runs("https://www.e.com\n") == same_link("https://www.e.com")
+}
+
+test "a url cut short by markup stays text" {
+    for src in [
+        "see https://x.com/a\\_b end\n", "see https://x.com/_private_ end\n", "see https://x.com/a`b` end\n",
+        "see https://x.com[^1] end\n\n[^1]: n\n", "see www.x.com/a\\_b end\n",
+    ] { assert link_runs(src) == "" }
+    for src in ["**https://x.com**\n", "*see https://x.com*\n"] { assert link_runs(src) == same_link("https://x.com") }
+    for src in ["see https://x.com/a\nnext line\n", "see https://x.com/a<br>next\n", "see https://x.com/a.\\_b\n"] {
+        assert link_runs(src) == same_link("https://x.com/a")
+    }
+    assert link_runs("a https://a.com/it's and https://b.com/_x_ end\n") == "https://a.com/it’s -> https://a.com/it's\n"
+}
+
+test "bare urls link beside each other and in frontmatter" {
+    assert link_runs("a https://a.com and http://b.org/x end\n") == "${same_link("https://a.com")}${same_link("http://b.org/x")}"
+    assert link_runs("---\nsource: \"https://e.com/p\"\n---\n\nbody\n") == same_link("https://e.com/p")
+}
+
+test "a bare www with no host is not a link" { assert document.extended_autolinks("www. alone").len() == 0 }
+
+test "a www beside a link is linked and one inside it is not again" {
+    let doc = Document.parse("[label](https://x.test) and www.example.com\n")
+    assert linked(doc).len() == 2
+}
+
+/// What a url may be made of: smart punctuation, a dash typed as one, and the
+/// entity that keeps a url from pairing with the source.
+const SEGMENTS: [str; 13] = [
+    "x", "1--2", "1\u{2013}2", "a---b", "a\u{2014}b", "10--20", "p...q", "it's", "?k&amp;v", "&amp;", "-", ".", "/",
+]
+/// The same characters around it, where they mean nothing to an address.
+const AROUND: [str; 13] = [
+    "word", "1\u{2013}2", "1--2", "10\u{2014}20", "a---b", "and...", "it's", "\"quoted\"", "\u{2014}", "--",
+    "Q&amp;A", "(see", "here)",
+]
+
+priv fn plain_quotes(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        match c {
+            0x2026 => out.push("..."),
+            0x2018 | 0x2019 => out.push("'"),
+            0x201C | 0x201D => out.push("\""),
+            _ => out.push_char(c),
+        }
+    }
+    out
+}
+
+/// 4,000 cases, as in Rust. Reaches a fresh parse a case.
+test "every bare url is copied and shown as typed" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..500 {
+        let src = ""
+        let typed: Vec<str> = []
+        for i in 0..1 + roll(mut d, 6) {
+            if i > 0 { src.push(" ") }
+            if roll(mut d, 2) == 0 {
+                src.push(AROUND[roll(mut d, 13)])
+                continue
+            }
+            let url = ["https://a.b/", "http://c.d/", "www.e.f/"][roll(mut d, 3)].clone()
+            for _ in 0..1 + roll(mut d, 4) { url.push(SEGMENTS[roll(mut d, 13)]) }
+            url.push("z")
+            src.push(url)
+            typed.push(std.text.replace(url, "&amp;", "&"))
+        }
+        let doc = Document.parse("${src}\n")
+        assert doc.links.len() == typed.len()
+        let shown = plain_quotes(doc.text)
+        let from: u64 = 0
+        for i in 0..typed.len() {
+            assert doc.links[i].dest == (if typed[i].starts_with("www.") { "http://${typed[i]}" } else { typed[i].clone() })
+            let .Some(at) = std.text.find_sub_in(shown, from, shown.len(), typed[i]) else { return std.test.fail_msg(src) }
+            from = at + typed[i].len()
+        }
+    }
+}

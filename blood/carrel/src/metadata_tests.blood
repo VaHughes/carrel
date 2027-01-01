@@ -1,0 +1,19 @@
+/// The frontmatter card, as it is printed and searched. From tests/metadata.rs.
+namespace carrel.app
+
+test "plain mode renders frontmatter as ascii key value lines" {
+    let out = carrel.plain.render(carrel_core.Document.parse("---\ntitle: My Note\n---\n\ntext\n"), 72)
+    assert out.contains("title: My Note")
+    assert is_plain_safe(out)
+}
+
+/// The value column is padding in the text, and a reader types what the source
+/// says: `title: A` finds `title:   A`, as a phrase is found across the padded
+/// cells of a table.
+test "a key and its value are found as the source writes them" {
+    let doc = carrel_core.Document.parse(
+        "---\ntitle: A rather long title that will not fit on one narrow row at all\ntags: [alpha, beta, gamma, delta, epsilon, zeta, eta, theta, iota, kappa]\na_key_wider_than_the_cap: value\nsummary: 日本語の文章がここにあります、とても長いです\nurl: https://example.com/a/very/long/path/that/cannot/break/anywhere/at/all\naliases:\n  - one\n  - two\n---\n\n# Heading\n\nbody\n",
+    )
+    assert !doc.text.contains("title: A rather")
+    assert doc.search("title: A rather", true).len() == 1
+}

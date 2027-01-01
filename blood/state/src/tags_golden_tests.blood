@@ -1,0 +1,22 @@
+/// Made by blood/state/tools/state-oracle/golden.py in the tag rust-final.
+/// Do not edit.
+namespace carrel_state.tags
+
+/// The tags in `src`, then what all of it holds read as YAML and as TOML, and
+/// where, each with its key.
+priv fn agree(src: str, want: str) {
+    let got = "${if may_hold_inline_tag(src) { "true" } else { "false" }} ${std.text.join(tags_in(src), ";")}\n"
+    for format in [carrel_core.MetaFormat.Yaml, .Toml] {
+        got.push("${std.text.join(parse_tags(src, format), ";")}\n")
+        for p in spans(src, format) { got.push("${p.at.start} ${p.at.end} ${p.tag} ${key(p.tag)}\n") }
+    }
+    assert got == want
+}
+
+test "tags are read where the Rust reads them" {
+    agree("---\ntags: [rust, \"web  dev\", 'a, b', dev] # why\ntitle: rust\n---\n\nOn #Rust and #notes/daily, **#bold**\n", "true rust;web dev;a, b;dev;notes/daily;bold\nrust;web dev;a, b;dev\n11 15 rust rust\n18 26 web dev web dev\n30 34 a, b a, b\n37 40 dev dev\n\n")
+    agree("tags:\n  - rustlang\n\n  - rust # x\n  - \"#in box\"\n-\n- null\nx: y\n- stray\n", "true \nrustlang;rust;in box\n10 18 rustlang rustlang\n24 28 rust rust\n39 45 in box in box\n\n")
+    agree("'tags' = [\"a\",\n  'b/c', # d\n  \"\u{c9}t\u{e9}\"]\r\nTAG = c# \u{130} \u{3a3}\u{3a3}\n", "false \n\na;b/c;\u{c9}t\u{e9};c#;\u{130};\u{3a3}\u{3a3}\n11 12 a a\n18 21 b/c b/c\n31 36 \u{c9}t\u{e9} \u{e9}t\u{e9}\n46 48 c# c#\n49 51 \u{130} i\u{307}\n52 56 \u{3a3}\u{3a3} \u{3c3}\u{3c2}\n")
+    agree("tag: valentine's day, rock'n'roll\ntags: a//B /\u{a0}c\n", "false \nvalentine's day;rock'n'roll;a//B;/;c\n5 20 valentine's day valentine's day\n22 33 rock'n'roll rock'n'roll\n40 44 a//B a/b\n45 46 / /\n48 49 c c\n\n")
+    agree("+++\ntags=[a,A , ~, ]\n+++\n`#no` C#x page#y \\#z #42 #4x\n", "true a;4x\n\na\n10 11 a a\n")
+}

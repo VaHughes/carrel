@@ -1,0 +1,169 @@
+/// Menus: what they own while they are up, and what a row does.
+namespace carrel.app
+
+priv fn menu_reader() -> carrel.fixture.Rig { carrel.fixture.reader("# Head\n\nbody text here\n", 60, 20) }
+
+priv fn open_global_menu(mut r: carrel.fixture.Rig) needs { carrel_state.Disk } { let _ = r.act(.MenuOpen { at: (10, 5), byte: .None }) }
+
+priv fn menu_items(app: App) -> Vec<carrel.menu.Item> { if app.menu is .Some(m) { m.items.clone() } else { [] } }
+
+priv fn menu_row_called(app: App, label: str) -> u32 {
+    let items = menu_items(app)
+    for i in 0..items.len() { if items[i].label == label { return i.to_u32() } }
+    assert "a menu row" == label
+    0
+}
+
+/// From the scrollbar half-way down, the global menu's last row and border were
+/// drawn over the status row and the hint row.
+test "a menu that fits above the chrome stays above it" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Head\n\nbody\n", 100, 30)
+        let places: Vec<(u16, u16)> = [(99, 10), (10, 29), (10, 28), (50, 0)]
+        for at in places {
+            let _ = r.act(.MenuOpen { at: at, byte: .None })
+            assert r.app.menu is .Some(_)
+            let rows = r.app.menu_rows()
+            if r.app.menu is .Some(m) {
+                let z = m.zone(r.app.cols, rows)
+                // Whole, and clear of the status row.
+                assert z.h.to_u64() == m.items.len() + 2
+                assert z.y + z.h <= 28
+            }
+            let _ = r.act(.MenuClose)
+        }
+        // A window too short to hold it above them gives it the frame: a menu
+        // that scrolls more is worse than a covered row.
+        r.app.on_resize(mut r.words, 100, 12)
+        let _ = r.act(.MenuOpen { at: (10, 3), byte: .None })
+        assert r.app.menu_rows() == 12
+    }
+}
+
+test "a menu owns the keyboard while it is up" {
+    provide { carrel_state.RealDisk } {
+        let r = menu_reader()
+        let before = r.app.view.scroll_row
+        open_global_menu(mut r)
+        // The document must not move under a menu that is being read.
+        assert r.go(.Scroll(.Page, 1)) == .Idle
+        assert r.go(.GoToEnd) == .Idle
+        assert r.act(.HintsToggle) == .Idle
+        assert r.app.view.scroll_row == before
+        assert r.app.hints
+        // What opens a pane does not act under the menu: it replaces it.
+        assert r.go(.InfoToggle) == .Redraw
+        assert r.app.menu is .None && r.app.info
+    }
+}
+
+test "choosing a row runs its action and closes" {
+    provide { carrel_state.RealDisk } {
+        let r = menu_reader()
+        open_global_menu(mut r)
+        let i = menu_row_called(r.app, "Document info")
+        assert r.act(.MenuPick(i)) == .Redraw
+        // The row did what the key does, and the menu got out of the way.
+        assert r.app.info
+        assert r.app.menu is .None
+    }
+}
+
+test "a grayed row and a gap are both inert" {
+    provide { carrel_state.RealDisk } {
+        let r = menu_reader()
+        open_global_menu(mut r)
+        let items = menu_items(r.app)
+        let gap: Option<u64> = .None
+        let gray: Option<u64> = .None
+        for i in 0..items.len() {
+            if gap is .None && items[i].action is .None { gap = .Some(i) }
+            if gray is .None && items[i].action is .Some(_) && !items[i].enabled { gray = .Some(i) }
+        }
+        assert gap is .Some(_) && gray is .Some(_)
+        for i in [gap ?? 0, gray ?? 0, items.len() + 5] {
+            assert r.act(.MenuPick(i.to_u32())) == .Idle
+            // And the menu stays open.
+            assert r.app.menu is .Some(_)
+        }
+    }
+}
+
+test "enter chooses nothing until something is lit" {
+    provide { carrel_state.RealDisk } {
+        let r = menu_reader()
+        open_global_menu(mut r)
+        assert r.act(.MenuChoose) == .Idle
+        // Nothing was selected, so nothing happened.
+        assert r.app.menu is .Some(_)
+        let _ = r.act(.MenuMove(1))
+        assert r.act(.MenuChoose) == .Redraw
+        assert r.app.menu is .None
+    }
+}
+
+test "an unchanged hover asks for no repaint" {
+    provide { carrel_state.RealDisk } {
+        let r = menu_reader()
+        open_global_menu(mut r)
+        let items = menu_items(r.app)
+        let row: u64 = 0
+        while !items[row].pickable() { row += 1 }
+        assert r.act(.MenuHover(row.to_u32())) == .Redraw
+        // The pointer moving inside one row must not redraw the screen.
+        assert r.act(.MenuHover(row.to_u32())) == .Idle
+        // Off every row the light goes out, which is a change.
+        let gap: u64 = 0
+        while items[gap].action is .Some(_) { gap += 1 }
+        assert r.act(.MenuHover(gap.to_u32())) == .Redraw
+        assert r.app.menu is .Some(m) && m.selected is .None
+    }
+}
+
+test "opening a context menu aims at what the pointer was on" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [it](notes.md)\n\n```rust\nlet x = 1;\n```\n", 60, 20)
+        let link = r.byte_of("it")
+        let _ = r.act(.MenuOpen { at: (0, 0), byte: .Some(link) })
+        // The status row names the link the menu is about.
+        assert r.app.selected_link == Option.Some(carrel_core.LinkId { raw: 0 })
+        let _ = r.act(.MenuClose)
+
+        let code = r.byte_of("let x")
+        let _ = r.act(.MenuOpen { at: (0, 0), byte: .Some(code) })
+        // "Copy code block" copies the one that was clicked.
+        assert r.app.code_focus is .Some(_)
+        if r.app.code_focus is .Some(b) {
+            let at = r.app.doc.node_for_block(b).doc
+            assert at.start <= code && code < at.end
+        }
+    }
+}
+
+test "the theme leaves through the outbox so a menu row can cycle it" {
+    provide { carrel_state.RealDisk } {
+        let r = menu_reader()
+        assert r.act(.ThemeCycle) == .Redraw
+        // The loop takes this and changes the palette.
+        assert r.app.theme_cycle
+        r.app.theme_cycle = false
+        // And through a menu row, which is why it comes this way at all.
+        open_global_menu(mut r)
+        let i = menu_row_called(r.app, "Themes")
+        let _ = r.act(.MenuPick(i))
+        assert r.app.theme_cycle
+    }
+}
+
+test "copy link puts a local path on the clipboard" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [it](notes/other.md)", 60, 20)
+        // No link yet.
+        assert r.go(.LinkCopy) == .Idle
+        let _ = r.go(.LinkStep(1))
+        assert r.go(.LinkCopy) == .Redraw
+        assert take_clip(mut r) == Option.Some("notes/other.md")
+        // To copy a local link does not follow it.
+        assert r.app.file is .None
+    }
+}

@@ -1,0 +1,135 @@
+/// Syntax highlighting as semantic tokens: the grammars' scopes, sorted into a
+/// few kinds. Each frontend maps kinds to its own colors; no color and no
+/// escape code appears here.
+///
+/// The languages and their grammars are syntect's, by way of
+/// `grammar_engine`. Blocks over `MAX_HIGHLIGHT_BYTES` are left plain: some
+/// expressions backtrack, and a block must not stall the reader.
+namespace carrel_core.highlight
+
+/// Blocks larger than this render plain. The Rust sized it from fancy-regex's
+/// 230 KiB/s on dense Rust: a block's tokens are made on its first paint, so
+/// this is the longest that paint may take.
+pub const MAX_HIGHLIGHT_BYTES: u64 = 32768
+
+/// What a run of code is. Frontends map these to colors.
+@derive(Copy, Eq, Show)
+pub enum TokenKind {
+    Keyword, String, Comment, Number, Function, Type, Punctuation,
+    /// A diff line that adds, and one that removes.
+    Inserted, Deleted,
+    /// A diff's `@@` hunk header.
+    Meta,
+    /// A changed word within a replacement run, on either side.
+    InsertedWord, DeletedWord,
+    /// Unclassified. Never stored: a gap between tokens is `Plain`.
+    Plain,
+}
+
+/// A classified run of the display text.
+@derive(Copy, Eq, Show)
+pub struct Token { pub doc: carrel_core.Span, pub kind: TokenKind }
+
+/// Scopes that decide for all they hold, whatever stands inside: a quote is
+/// punctuation in a string, and looks like the string.
+priv fn container(scope: str) -> TokenKind {
+    if within(scope, "comment") { .Comment }
+    else if within(scope, "string") { .String }
+    else if within(scope, "markup.inserted") { .Inserted }
+    else if within(scope, "markup.deleted") { .Deleted }
+    else { .Plain }
+}
+
+/// The rest, by the innermost scope that says anything. The first match wins,
+/// so the more specific come first.
+priv fn specific(scope: str) -> TokenKind {
+    if within(scope, "meta.diff.range") || within(scope, "meta.diff.header") { .Meta }
+    else if within(scope, "constant.numeric") { .Number }
+    else if within(scope, "constant.language") { .Keyword }
+    else if within(scope, "constant") { .Number }
+    else if within(scope, "keyword.operator") { .Punctuation }
+    else if within(scope, "keyword") || within(scope, "storage") { .Keyword }
+    else if within(scope, "entity.name.function") || within(scope, "support.function") { .Function }
+    else if within(scope, "entity.name.type") || within(scope, "entity.name.class") { .Type }
+    else if within(scope, "entity.name.struct") || within(scope, "entity.name.enum") { .Type }
+    else if within(scope, "support.type") || within(scope, "support.class") { .Type }
+    else if within(scope, "punctuation") { .Punctuation }
+    else { .Plain }
+}
+
+/// Is `scope` the scope `prefix`, or one below it? `stringy` is not `string`.
+priv fn within(scope: str, prefix: str) -> bool {
+    scope.starts_with(prefix) && (scope.len() == prefix.len() || scope.byte(prefix.len()) == '.')
+}
+
+@derive(Copy)
+priv struct Meaning { holds: TokenKind, says: TokenKind }
+
+/// The grammars, and what each scope they have named means. Unpacking a
+/// language takes a moment, so the program makes one of these and lends it.
+pub struct Highlighter { priv grammars: grammar_engine.Grammars, priv meanings: Vec<Meaning> }
+
+pub fn Highlighter.new() -> Highlighter {
+    Highlighter { grammars: grammar_engine.Grammars.new(), meanings: [] }
+}
+
+priv fn classify(meanings: [Meaning], scopes: [u32]) -> TokenKind {
+    for s in scopes {
+        let kind = meanings[s.to_u64()].holds
+        if kind != .Plain { return kind }
+    }
+    let i = scopes.len()
+    while i > 0 {
+        i -= 1
+        let kind = meanings[scopes[i].to_u64()].says
+        if kind != .Plain { return kind }
+    }
+    .Plain
+}
+
+/// Adds a run, joined to the last if it goes on from it.
+priv fn add(mut out: Vec<Token>, start: u32, end: u32, kind: TokenKind) {
+    if start >= end || kind == .Plain { return }
+    let n = out.len()
+    if n > 0 && out[n - 1].kind == kind && out[n - 1].doc.end == start {
+        out[n - 1].doc.end = end
+        return
+    }
+    out.push(Token { doc: carrel_core.Span { start: start, end: end }, kind: kind })
+}
+
+/// One code block's tokens. `text` is its slice of the display text, and
+/// `base` is where that starts. An unknown `lang` gives none, and a line the
+/// grammar cannot parse stays plain.
+pub fn Highlighter.highlight(mut h: Highlighter, lang: str, text: str, base: u32) -> Vec<Token> {
+    if text.len() > MAX_HIGHLIGHT_BYTES { return [] }
+    let .Some(language) = h.grammars.by_token(lang) else { return [] }
+    let state = grammar_engine.State.new(h.grammars, language)
+    let stack = grammar_engine.ScopeStack.new()
+    let out: Vec<Token> = []
+    let ops: Vec<grammar_engine.Op> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = (text[at..].find("\n") ?? (text.len() - at - 1)) + at + 1
+        let line: view str = text[at..end]
+        ops.clear()
+        if h.grammars.parse_line(mut state, line, mut ops) {
+            for i in h.meanings.len()..h.grammars.scope_count() {
+                let name = h.grammars.scope(i.to_u32())
+                h.meanings.push(Meaning { holds: container(name), says: specific(name) })
+            }
+            let from = base + at.to_u32()
+            let last = from
+            for op in ops {
+                if from + op.at > last { add(mut out, last, from + op.at, classify(h.meanings, stack.scopes)) }
+                // A grammar may put back what it never set aside: no matter.
+                let _ = stack.apply(op.change)
+                last = from + op.at
+            }
+            add(mut out, last, base + end.to_u32(), classify(h.meanings, stack.scopes))
+        }
+        at = end
+    }
+    if h.grammars.name(language) == "Diff" { return carrel_core.diff.emphasize(text, base, out) }
+    out
+}

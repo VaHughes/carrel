@@ -1,0 +1,85 @@
+namespace carrel_state
+
+test "paths are cut and compared as Rust cuts and compares them" {
+    for c in [
+        ("a", ""), ("/a", "/"), ("a/b/", "a"), ("a/./b", "a"), ("a//b", "a"), ("./a", "."),
+        ("/./a", "/"), ("a/..", "a"), ("/a/b/.", "/a"), (".", ""), ("..", ""),
+    ] {
+        let got = path.parent(c.0)
+        assert (got ?? bytes("none")) == bytes(c.1)
+    }
+    assert path.parent("/") is .None
+    assert path.parent("") is .None
+    for c in [("a/b.md", "b.md"), ("a/", "a"), ("a/.", "a"), ("/x//y", "y")] {
+        assert (path.file_name(c.0) ?? bytes("none")) == bytes(c.1)
+    }
+    for s in ["", "/", ".", "..", "a/.."] { assert path.file_name(s) is .None }
+    for c in [("a.md", "a", "md"), (".md", ".md", ""), ("a.b.c", "a.b", "c"), ("a.", "a", ""), ("...", "..", "")] {
+        assert (path.file_stem(c.0) ?? bytes("none")) == bytes(c.1)
+        assert (path.extension(c.0) ?? bytes("")) == bytes(c.2)
+    }
+    assert path.eq("/a//b/./c/", "/a/b/c")
+    assert !path.eq("./a", "a")
+    assert path.starts_with("/a/b", "/a/")
+    assert !path.starts_with("/ab", "/a")
+    assert path.cmp("/a/b", "/a-b") is .Less
+    assert path.join("a", "") == bytes("a/")
+    assert path.join("a/", "b") == bytes("a/b")
+    assert path.join("", "b") == bytes("b")
+    assert path.join("a", "/b") == bytes("/b")
+}
+
+@target(os: "linux")
+test "the calls below std answer for bytes that are not text" {
+    provide { OnDisk } {
+        in_temp { dir =>
+            let odd = path.join(dir, [0xFFu8, '.', 'm', 'd'])
+            put(odd, "x")?
+            assert get(odd)? == bytes("x")
+            assert is_file(odd)
+            assert canonicalize(path.join(dir, "./"))? == dir
+            assert canonicalize(odd)? == odd
+            remove(odd)?
+            assert !exists(odd)
+            assert (try canonicalize(odd)).err() == Option.Some(os_fault(2))
+            make_dirs(path.join(dir, "a/b/c"))?
+            assert is_dir(path.join(dir, "a/b/c"))
+            assert Native.getpid() > 0
+        }?
+    }
+}
+
+/// ELOOP.
+const LOOP: i32 = if std.os.linux() { 40 } else { 62 }
+
+test "what macOS numbers otherwise is the same failure" {
+    for (code, kind, text) in [
+        (2i32, Kind.NotFound, "No such file or directory (os error 2)"),
+        (11, Kind.Other, "Resource deadlock avoided (os error 11)"),
+        (35, Kind.WouldBlock, "Resource temporarily unavailable (os error 35)"),
+        (45, Kind.Unsupported, "Operation not supported (os error 45)"),
+        (60, Kind.TimedOut, "Connection timed out (os error 60)"),
+        (61, Kind.Other, "Connection refused (os error 61)"),
+        (62, Kind.FilesystemLoop, "Too many levels of symbolic links (os error 62)"),
+        (63, Kind.InvalidFilename, "File name too long (os error 63)"),
+        (66, Kind.DirectoryNotEmpty, "Directory not empty (os error 66)"),
+        (69, Kind.StorageFull, "Disk quota exceeded (os error 69)"),
+        (78, Kind.Unsupported, "Function not implemented (os error 78)"),
+        (92, Kind.Other, "Invalid or incomplete multibyte or wide character (os error 92)"),
+        (93, Kind.Other, "Unknown error 93 (os error 93)"),
+    ] {
+        assert fault_of(from_macos(code), code) == fault(kind, text)
+    }
+}
+
+test "a link that leads to itself is told apart from a missing file" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let round = carrel_state.path.join(d, "round")
+            carrel_state.link("round", round)?
+            let e = carrel_state.store.unreadable(round) ?? carrel_state.fault(.Other, "nothing wrong")
+            assert e.kind == .FilesystemLoop
+            assert e.text == "Too many levels of symbolic links (os error ${LOOP})"
+        }?
+    }
+}

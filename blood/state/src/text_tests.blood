@@ -1,0 +1,90 @@
+namespace carrel_state.text
+
+priv fn b(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+priv fn kind_of(bytes: [u8], max: u64) -> Option<carrel_state.Kind> {
+    match try decode_document_bounded(bytes, max) { .Ok(_) => .None, .Err(e) => .Some(e.kind) }
+}
+
+test "decoded size counts replacements before allocating the result" {
+    let raw = b("valid")
+    raw.push(0xFF)
+    assert kind_of(raw, 7) == Option.Some(carrel_state.Kind.FileTooLarge)
+    assert decode_document_bounded(raw, 8)? == Decoded { text: "valid\u{FFFD}", replaced: 1 }
+}
+
+test "utf8 is taken whole and nothing is replaced" {
+    assert decode_document("café # ok\n")? == Decoded { text: "café # ok\n", replaced: 0 }
+}
+
+test "a mostly text document with stray bytes decodes lossily" {
+    let raw = b("# caf")
+    raw.push(0xE9)
+    raw.push_str("\n\nna")
+    raw.push(0xEF)
+    raw.push_str("ve latin1\n")
+    assert decode_document(raw)? == Decoded { text: "# caf\u{FFFD}\n\nna\u{FFFD}ve latin1\n", replaced: 2 }
+}
+
+test "a truncated last character is counted" {
+    assert decode_document([0x6Fu8, 0x6B, 0x20, 0xE2, 0x82])? == Decoded { text: "ok \u{FFFD}", replaced: 1 }
+}
+
+test "what looks binary is still refused" {
+    let png: Vec<u8> = [0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]
+    match try decode_document(png) {
+        .Ok(_) => { assert false },
+        .Err(e) => {
+            assert e.kind is .InvalidData
+            assert e.text.contains("not text")
+        },
+    }
+    assert kind_of(Vec.filled(64, 0xFFu8), 1000) == Option.Some(carrel_state.Kind.InvalidData)
+    assert kind_of([0x61u8, 0x62, 0xFF, 0xFE, 0xFD], 1000) == Option.Some(carrel_state.Kind.InvalidData)
+}
+
+test "a nul is binary even in valid utf8" {
+    let utf16: Vec<u8> = []
+    for c in b("# Title\n") {
+        utf16.push(c)
+        utf16.push(0)
+    }
+    assert std.bytes.is_valid_utf8(utf16)
+    assert kind_of(utf16, 1000) == Option.Some(carrel_state.Kind.InvalidData)
+    assert kind_of([0x61u8, 0, 0x62], 1000) == Option.Some(carrel_state.Kind.InvalidData)
+    assert decode_document("plain\n")? == Decoded { text: "plain\n", replaced: 0 }
+}
+
+test "minutes left rounds and goes quiet under half a minute" {
+    assert minutes_left(4000, 0.36) == Option.Some(13u32)
+    assert minutes_left(300, 0.0) == Option.Some(2u32) // 1.5 rounds up
+    assert minutes_left(290, 0.0) == Option.Some(1u32)
+    assert minutes_left(99, 0.0) == Option<u32>.None
+    assert minutes_left(4000, 1.0) == Option<u32>.None
+    assert minutes_left(0, 0.0) == Option<u32>.None
+    assert minutes_left(4000, 2.0) == Option<u32>.None
+    assert minutes_left(4000, -1.0) == Option.Some(20u32)
+    assert minutes_left(4000, 0.0 / 0.0) == Option.Some(20u32)
+}
+
+// Not in the Rust tests, which leave the split to `stream.rs`.
+test "a stream cut anywhere decodes as the whole does" {
+    let raw = b("é—🏳 ok ")
+    raw.push(0xE2)
+    raw.push(0x28)
+    raw.push(0xF0)
+    raw.push(0x9F)
+    for cut in 0..raw.len() + 1 {
+        let u = Utf8Carry.new()
+        let got = u.push(raw.view_of()[0..cut])
+        got.push(u.push(raw.view_of()[cut..raw.len()]))
+        assert u.replaced() == 1
+        got.push(u.finish())
+        assert got == "é—🏳 ok \u{FFFD}(\u{FFFD}"
+    }
+}
+
+test "an open failure is said in words" {
+    assert open_failure_reason(carrel_state.os_fault(2)) == "there is no such file"
+    assert open_failure_reason(carrel_state.os_fault(13)) == "you do not have permission to read it"
+    assert open_failure_reason(carrel_state.os_fault(5)) == "Input/output error (os error 5)"
+}

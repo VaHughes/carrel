@@ -1,0 +1,170 @@
+/// What the toolkit tells the program.
+namespace gtk
+
+pub struct Event {
+    pub scope: Scope,
+    /// The number the program gave when it asked to be told.
+    pub tag: u32,
+    pub what: What,
+    /// Which timer this is of, or 0.
+    priv serial: u32 = 0,
+}
+
+@derive(Eq, Show)
+pub enum What {
+    /// A button was pressed, an action run, an entry entered, a menu shown.
+    Fired,
+    /// The row was chosen with Enter or a click.
+    Row { at: i32 },
+    /// The split became narrow, or no longer is.
+    Narrow { on: bool },
+    /// The window is asked to close. It stays until `Ui.destroy`.
+    CloseAsked,
+    /// A key a `KeyRule` was waiting for; nothing else sees it.
+    Key { key: u32 },
+    /// A file or a folder dropped on the widget.
+    Dropped { path: Vec<u8> },
+    /// A pointer dragged so far from where it was pressed.
+    Dragged { start_x: f64, dx: f64 },
+    /// A timer ran out.
+    Time,
+    /// A frame is about to be drawn, at this time in microseconds.
+    Frame { at: i64 },
+    /// A watched file changed; `gone` when it was deleted or moved away.
+    Changed { gone: bool },
+    /// The page asked for with `Ui.load` has loaded.
+    Loaded { page: str },
+    /// A click on a link within the page, to this fragment.
+    Fragment { page: str, name: str },
+    /// The pointer is over a link, or over none.
+    Hover { uri: Option<str> },
+    /// The library in the page's process says this.
+    Said { message: Message },
+    /// What it answered `Ui.tell_page`, or why there is no answer.
+    Answer { value: Result<Vec<u32>, str> },
+    /// A file dialog closed.
+    Chosen { choice: Choice },
+    /// The button pressed in an alert, from the left; `.None` when it was
+    /// closed without one.
+    Pressed { button: Option<i32> },
+    /// The text on the clipboard.
+    Pasted { text: Option<str> },
+}
+
+@derive(Eq, Show)
+pub enum Choice {
+    Path { path: Vec<u8> },
+    /// Something was chosen that is no local file.
+    Elsewhere,
+    Nothing,
+    Failed { why: str },
+}
+
+/// A key to take, and the modifiers it must and must not have.
+@derive(Copy)
+pub struct KeyRule { pub key: u32, pub with: u32 = 0, pub without: u32 = 0 }
+
+/// What a handler carries. GObject frees it with the connection.
+priv struct Hook {
+    queue: u64,
+    scope: u32,
+    tag: u32,
+    serial: u32 = 0,
+    keys: Vec<KeyRule> = [],
+    /// What was told last: 0 nothing, 1 wide, 2 narrow.
+    last: u32 = 0,
+}
+
+/// Where a hook sends, copied out so that nothing is held while C is called.
+@derive(Copy)
+priv struct Line { queue: u64, scope: u32, tag: u32, serial: u32 }
+
+fn line(data: u64) -> Option<Line> {
+    std.hot.try_with_box<Hook, Line>(data, { h => Line { queue: h.queue, scope: h.scope, tag: h.tag, serial: h.serial } })
+}
+
+fn put(l: Line, move what: What) {
+    // Taken for the push alone. A handler runs inside a call the program
+    // makes, and the program never holds the queue while it calls.
+    let .Some(q) = std.hot.try_box_take<Vec<Event>>(l.queue) else { return }
+    q.push(Event { scope: Scope { n: l.scope }, tag: l.tag, what, serial: l.serial })
+    std.hot.box_put<Vec<Event>>(l.queue, move q)
+}
+
+fn post(data: u64, move what: What) {
+    let .Some(l) = line(data) else { return }
+    put(l, move what)
+}
+
+/// The events that have come in, oldest first. With none and `wait`, sleep
+/// until something happens: an event, or a `wake` from another thread, which
+/// gives an empty list.
+pub fn Ui.next(mut ui: Ui, wait: bool) -> Vec<Event> needs { Toolkit } {
+    let some = ui.taken()
+    if !some.is_empty() { return some }
+    let _ = C.g_main_context_iteration(.None, if wait { 1 } else { 0 })
+    ui.taken()
+}
+
+priv fn Ui.taken(mut ui: Ui) -> Vec<Event> {
+    let all = std.hot.box_take<Vec<Event>>(ui.queue)
+    std.hot.box_put<Vec<Event>>(ui.queue, [])
+    let out: Vec<Event> = []
+    for e in move all {
+        if !ui.scopes.contains(e.scope.n) { continue }
+        // A timer stopped after it ran out is not told of.
+        if e.serial != 0 && !ui.ran_out(e.serial) { continue }
+        out.push(e)
+    }
+    out
+}
+
+/// Forget a timer that ran out. Whether it was still wanted.
+priv fn Ui.ran_out(mut ui: Ui, serial: u32) -> bool {
+    let .Some(at) = ui.timers.find_index({ t => t.serial == serial }) else { return false }
+    let _ = ui.timers.remove(at) ?? Timer { source: 0, scope: 0, tag: 0, serial: 0 }
+    true
+}
+
+/// Have an event of `s` with `tag` after `ms`, once. A timer of the same scope
+/// and tag that is still running is stopped: it starts again.
+pub fn Ui.after(mut ui: Ui, s: Scope, ms: u32, tag: u32) needs { Toolkit } {
+    ui.stop(s, tag)
+    ui.last_timer += 1
+    let serial = ui.last_timer
+    let hook = std.hot.box_new<Hook>(Hook { queue: ui.queue, scope: s.n, tag, serial })
+    let source = C.g_timeout_add_full(0, ms, Own.time(), hook, Own.unhook_1())
+    ui.timers.push(Timer { source, scope: s.n, tag, serial })
+}
+
+/// Stop the timer `tag` of `s`, if it is running.
+pub fn Ui.stop(mut ui: Ui, s: Scope, tag: u32) needs { Toolkit } {
+    let .Some(at) = ui.timers.find_index({ t => t.scope == s.n && t.tag == tag }) else { return }
+    let t = ui.timers[at]
+    let _ = ui.timers.remove(at) ?? t
+    // One that has run out is gone from GLib, whose number may be another's.
+    if ui.queued(t.serial) { return }
+    let _ = C.g_source_remove(t.source)
+}
+
+/// Whether timer `serial` has run out and its event waits in the queue.
+fn Ui.queued(ui: Ui, serial: u32) -> bool {
+    std.hot.with_box<Vec<Event>, bool>(ui.queue, { q => q.any({ e => e.serial == serial }) })
+}
+
+/// Have the first thread's `Ui.next` return. The one call here that another
+/// thread may make.
+pub fn wake() needs { Toolkit } { C.g_main_context_wakeup(.None) }
+
+/// Whether the hook `data` has yet to be freed. Good while no other is made.
+fn is_hook(data: u64) -> bool { line(data).is_some() }
+
+fn Ui.hook(ui: Ui, s: Scope, tag: u32) -> u64 {
+    std.hot.box_new<Hook>(Hook { queue: ui.queue, scope: s.n, tag })
+}
+
+/// Have `Fired`, in scope `s`, when the last hold on the object is let go,
+/// here or in GTK.
+pub fn Ui.on_gone<T>(ui: Ui, id: Id<T>, s: Scope, tag: u32) needs { Toolkit } {
+    C.g_object_set_data_full(ui.of(id), c"blood-gone", ui.hook(s, tag), Own.gone())
+}

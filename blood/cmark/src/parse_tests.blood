@@ -1,0 +1,228 @@
+/// The crate's own unit tests, from parse.rs, scanners.rs, linklabel.rs,
+/// firstpass.rs and puncttable.rs, but for those of what is left out here.
+namespace cmark
+
+/// The options Carrel reads documents with.
+priv fn carrel() -> Options {
+    Options {
+        tables: true, footnotes: true, strikethrough: true, tasklists: true, smart_punctuation: true,
+        math: true, gfm: true, definition_list: true, superscript: true, subscript: true, wikilinks: true,
+    }
+}
+priv fn with_metadata() -> Options {
+    let o = carrel()
+    o.yaml_metadata = true
+    o.pluses_metadata = true
+    o
+}
+/// The crate's `parser_with_extensions`.
+priv fn extended() -> Options {
+    Options { tables: true, footnotes: true, strikethrough: true, tasklists: true, superscript: true, subscript: true }
+}
+priv fn events(text: str, options: Options) -> Vec<Spanned> {
+    let Parsed { events, .. } = parse(text, options)
+    events
+}
+/// Each event's span, as `start..end`, with spaces between.
+priv fn spans(text: str, options: Options) -> str {
+    let out = ""
+    for e in events(text, options) { out.push(" ${e.span.start}..${e.span.end}") }
+    out[1..].clone()
+}
+/// The lines of the description of `text` that hold `part`.
+priv fn lines_with(text: str, options: Options, part: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in describe(text, options).split("\n") {
+        if line.contains(part) { out.push(line.clone()) }
+    }
+    out
+}
+
+test "a lone bracket or hash is a whole document" {
+    assert events("<", Options {}).len() == 3
+    assert events("#", Options {}).len() == 2
+}
+
+/// Every start has an end, and nothing ends that did not start.
+priv fn assert_nested(text: str, options: Options) {
+    let open: u64 = 0
+    for e in events(text, options) {
+        if e.event is .Start(_) { open += 1 }
+        if e.event is .End(_) { open -= 1 }
+    }
+    assert open == 0
+}
+
+test "inputs that once crashed the crate are read" {
+    assert_nested("\\\\\r\r", Options {})
+    assert_nested("\\\r\r\\.\\\\\r\r\\.\\", Options {})
+    assert_nested("- [n]:Z\r\n\t\t", with_metadata())
+    assert_nested("* [ ] ~![=?\\*\u{c}\u{0}\u{0}  \r* [  1=1\u{0}\r<!]:[=?\\\r\u{c}\n* [ ] \r\u{c}%    ", Options { tasklists: true, strikethrough: true })
+    for text in [
+        ":\r\t> |\r:\r\t> |\r", "|\r-]([^|\r-]([^", "|\r\r=][^|\r\r=][^car", "[^\r\ra]",
+        "\r\r]Z[^\u{0}\r\r]Z[^\u{0}", "*]0[^\r\r*]0[^", "[^\r> `][^\r> `][^\r> `][", "\\\r-\t\\\r-\t",
+        "\u{1bc9f}<td:^\u{1bc9f}", "> - \\\n> - ", "- \n\n", "*\r_<__*\r_<__*\r_<__*\r_<__", "_6**6*_*", "*__#_#__*",
+    ] {
+        assert_nested(text, extended())
+    }
+}
+
+test "spans are the source's" {
+    assert spans("*hello* world", Options {}) == "0..13 0..7 1..6 0..7 7..13 0..13"
+    assert spans("a [b](c) d", Options {}) == "0..10 0..2 2..8 3..4 2..8 8..10 0..10"
+    assert spans("###\n", Options {}) == "0..4 0..4"
+    let wiki = Options { wikilinks: true }
+    assert spans("For a new ferrari, [[Wikientry|click here]]!", wiki) == "0..44 0..19 19..43 31..41 19..43 43..44 0..44"
+}
+
+test "a definition's span starts and ends between characters" {
+    let text = "%\n:\u{301}\n\t:"
+    for e in events(text, Options { definition_list: true }) {
+        assert text.is_char_boundary(e.span.start.to_u64()) && text.is_char_boundary(e.span.end.to_u64())
+    }
+}
+
+test "references cover their label and a footnote leaves the mark before it" {
+    let text = "# H1\n[testing][Some reference]\n\n[Some reference]: https://github.com"
+    assert lines_with(text, Options {}, "+link") == ["5..30 +link reference @50..68 \"\" @15..29"]
+    let note = "Testing this[^1] out.\n\n[^1]: Footnote."
+    assert lines_with(note, extended(), "footnote_reference") == ["12..16 footnote_reference @14..15"]
+    let marked = "Testing this![^1] out.\n\n[^1]: Footnote."
+    assert lines_with(marked, extended(), "..13 text") == ["12..13 text \"!\""]
+    assert lines_with(marked, extended(), "footnote_reference") == ["13..17 footnote_reference @15..16"]
+}
+
+test "tables and their empty cells have spans" {
+    let text = "a\n\nTesting|This|Outtt\n--|:--:|--:\nSome Data|Other data|asdf"
+    assert lines_with(text, extended(), "+table ") == ["3..59 +table ncr"]
+    let cells = lines_with("a|b|c\n--|--|--\na|  |c", extended(), "+table_cell")
+    assert cells[4] == "17..19 +table_cell"
+}
+
+test "definitions are read to the end of the text" {
+    let text = "[My site][world]\n\n[world]: https://vincentprouillet.com"
+    assert lines_with(text, Options {}, "+link") == ["0..16 +link reference @27..55 \"\" @10..15"]
+    // Without footnotes this is a definition like any other.
+    assert lines_with("a [^a]\n\n[^a]: yolo", Options {}, "+link") == ["2..6 +link shortcut @14..18 \"\" @3..5"]
+    assert events("[test]:\\", Options {}).is_empty()
+    assert lines_with("[a]: /u\r\n\n[a]", Options {}, "+link") == ["10..13 +link shortcut @5..7 \"\" @11..12"]
+    assert lines_with("[a]:", Options {}, "text").len() > 0
+}
+
+test "code blocks say how they are written" {
+    assert lines_with("hello\n```test\ntadam\n```", Options {}, "+code_block") == ["6..23 +code_block fenced @9..13"]
+    assert lines_with("hello\n\n    ```test\n    tadam\nhello", Options {}, "+code_block").len() == 1
+}
+
+test "definitions are found whatever the case of their label" {
+    let text = "[a B c]: http://example.com\n[another]: https://google.com\n\ntext\n\n[final ONE]: http://wikipedia.org\n"
+    let Parsed { definitions, .. } = parse(text, Options {})
+    assert definitions.len() == 3
+    let last = definitions[2].span
+    assert text[last.start.to_u64()..last.end.to_u64()] == "[final ONE]: http://wikipedia.org"
+    assert lines_with("${text}[A b C][FINAL one]", Options {}, "+link reference").len() == 1
+}
+
+test "a tag that goes on past a quote's marker is joined" {
+    assert describe("> <foo\n> bar>", Options {}) == "0..13 +blockquote -\n2..13 +paragraph\n2..13 inline_html \"<foo\\x0abar>\"\n2..13 -paragraph\n0..13 -blockquote -\n"
+}
+
+test "wikilinks say whether they have a text of their own" {
+    let links = lines_with("[[foo]] [[bar|baz]]", Options { wikilinks: true }, "+link")
+    assert links == ["0..7 +link wikilink @2..5 \"\" \"\"", "8..19 +link wikilink-pothole @10..13 \"\" \"\""]
+}
+
+test "nested wikilinks give events in proportion" {
+    let one = "[[[[^(\n|]]]]=]]]]]]]]\n"
+    let eight = ""
+    for _ in 0..8 { eight.push(one) }
+    let wiki = Options { wikilinks: true }
+    assert events(eight, wiki).len() <= events(one, wiki).len() * 20
+}
+
+test "a closer that finds nothing says so for its like" {
+    let tree = Tree.new(4)
+    let stack = RunStack { items: [], bounds: [0; 9] }
+    for _ in 0..3 {
+        let start = tree.append(0, 1, TEXT)
+        stack.push(Opening { start: start, count: 1, length: 1, c: '*', both: false })
+    }
+    assert stack.find(mut tree, '_', 1, false).is_none()
+    let places = bound_places('_', 1)
+    assert stack.bounds[places.any] == 3
+    assert stack.bounds[places.closer] == 3
+}
+
+test "list numbers are not read past nine digits" {
+    assert scan_list_item("4444444444444444444444444444444444444444444444444444444444!").is_none()
+    assert scan_list_item("1844674407370955161615!").is_none()
+    assert lines_with("123456789. a", Options {}, "+list") == ["0..12 +list 123456789"]
+    assert lines_with("1234567890. a", Options {}, "+list").is_empty()
+}
+
+test "email addresses" {
+    for good in [
+        "<a@b.c>", "<a@b>", "<a-zA-Z0-9.!#$$%&'*+/=?^_`{|}~-@example.com>",
+        "<a@sixty-three-letters-in-this-identifier-----------------------63>",
+    ] {
+        assert scan_email(good, 1).is_some()
+    }
+    for bad in [
+        "<@b.c>", "<foo@-example.com>", "<foo@example-.com>", "<a@notrailingperiod.>",
+        "<a(noparens)@example.com>", "<\"noquotes\"@example.com>",
+        "<a@sixty-four-letters-in-this-identifier-------------------------64>",
+    ] {
+        assert scan_email(bad, 1).is_none()
+    }
+}
+
+test "labels have their white space collapsed" {
+    let text = "«\t\tBlurry Eyes\t\t»][blurry_eyes]"
+    let .Some(label) = scan_label(text, 0, text.len(), false, { _ => .None }) else { assert false }
+    assert label.text.of(text) == "« Blurry Eyes »"
+    let lines = "hello\r\nworld\r\n]"
+    assert scan_label(lines, 0, lines.len(), false, { _ => .Some(0) }).is_some()
+}
+
+test "punctuation" {
+    let ascii: [u8; 3] = ['!', '@', '~']
+    for c in ascii { assert is_ascii_punctuation(c) }
+    let not_ascii: [u8; 4] = [' ', '0', 'A', 0xA1]
+    for c in not_ascii { assert !is_ascii_punctuation(c) }
+    let marks: [u32; 5] = ['~', 0xA1, 0x60C, 0xFF65, 0x1BC9F]
+    for c in marks { assert is_punctuation(c) }
+    let others: [u32; 2] = [' ', 0x1BCA0]
+    for c in others { assert !is_punctuation(c) }
+}
+
+/// `s` written `n` times.
+priv fn times(s: str, n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..n { out.push_str(s) }
+    out.to_str() ?? ""
+}
+
+priv fn nested_link(n: u64) -> u64 {
+    lines_with("[a](${times("(", n)}x${times(")", n)})", Options {}, "+link").len()
+}
+/// Each byte of a character that is not ASCII counts.
+priv fn long_label(n: u64) -> u64 { lines_with("[${times("é", n)}]: /u", Options {}, " def ").len() }
+
+test "limits are where the crate has them" {
+    assert nested_link(33) == 1 && nested_link(34) == 0
+    assert long_label(499) == 1 && long_label(500) == 0
+    // Short rows are filled up with 262,144 cells, and then the table ends.
+    let wide = "${times("|a", 513)}|\n${times("|-", 513)}|\n${times("|b\n", 600)}"
+    assert lines_with(wide, extended(), "+table_row").len() == 513
+}
+
+test "hostile documents take time in proportion" {
+    for unit in [
+        "> ", "- ", "[", "![", "[[", "*", "_", "a**b ", "`a``", "$", "$${", "<", "<!--", "<?", "<![CDATA[", "[a](",
+        "[a](<b", "[a][", "\\", "&", "\"", "~", "|", "[^a", "<a b=\"", "[a]: /u \"\n", "T\n: a\n",
+    ] {
+        let text = times(unit, 200_000 / unit.len())
+        let Parsed { events, definitions } = parse(text, with_metadata())
+        assert events.len() + definitions.len() > 0
+    }
+}

@@ -1,0 +1,214 @@
+/// The grid of cells a frame is painted into, and which of them changed.
+namespace term
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: u16, pub y: u16, pub width: u16, pub height: u16 }
+
+pub fn Rect.new(x: u16, y: u16, width: u16, height: u16) -> Rect {
+    Rect { x: x, y: y, width: plus(x, width) - x, height: plus(y, height) - y }
+}
+
+priv fn plus(a: u16, b: u16) -> u16 { if a > std.u16.MAX - b { std.u16.MAX } else { a + b } }
+priv fn less(a: u16, b: u16) -> u16 { if a > b { a - b } else { 0 } }
+
+/// One past the last column, and the last row.
+pub fn Rect.right(r: Rect) -> u16 { plus(r.x, r.width) }
+pub fn Rect.bottom(r: Rect) -> u16 { plus(r.y, r.height) }
+pub fn Rect.area(r: Rect) -> u64 { r.width.to_u64() * r.height.to_u64() }
+pub fn Rect.is_empty(r: Rect) -> bool { r.width == 0 || r.height == 0 }
+
+pub fn Rect.contains(r: Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+}
+
+/// What both cover: empty when they do not meet.
+pub fn Rect.intersection(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    Rect {
+        x: x,
+        y: y,
+        width: less(std.num.min(a.right(), b.right()), x),
+        height: less(std.num.min(a.bottom(), b.bottom()), y),
+    }
+}
+
+/// What the diff does with a cell besides comparing it.
+@derive(Copy, Eq, Show)
+pub enum DiffOption {
+    Compare,
+    /// Never written: something else, an image, owns the place.
+    Skip,
+    /// Written every time.
+    AlwaysUpdate,
+    /// Takes this many columns, whatever its text measures. What stops an
+    /// emoji with U+FE0F from shifting the rest of its row; see
+    /// `declare_wide_cells`.
+    ForcedWidth(u16),
+}
+
+@derive(Eq, Show)
+pub struct Cell {
+    pub symbol: str,
+    pub fg: Color,
+    pub bg: Color,
+    pub underline_color: Color,
+    pub modifier: Modifier,
+    pub diff: DiffOption,
+}
+
+pub fn Cell.empty() -> Cell {
+    Cell { symbol: " ", fg: .Reset, bg: .Reset, underline_color: .Reset, modifier: PLAIN, diff: .Compare }
+}
+
+pub fn Cell.set_style(mut c: Cell, s: Style) {
+    if s.fg is .Some(v) { c.fg = v }
+    if s.bg is .Some(v) { c.bg = v }
+    if s.underline_color is .Some(v) { c.underline_color = v }
+    c.modifier = c.modifier.union(s.add_modifier).without(s.sub_modifier)
+}
+
+/// The style that would give an empty cell this one's look.
+pub fn Cell.style(c: Cell) -> Style {
+    Style {
+        fg: .Some(c.fg),
+        bg: .Some(c.bg),
+        underline_color: .Some(c.underline_color),
+        add_modifier: c.modifier,
+    }
+}
+
+/// The columns a cell's text takes in a terminal: `unicode-width`'s answer,
+/// and one for each halfwidth katakana voiced mark, which it counts as none.
+/// This is ratatui's rule and not `cluster_width`'s: the diff must skip what
+/// ratatui skips.
+pub fn symbol_width(s: view str) -> u16 {
+    if s.len() == 1 { return 1 }
+    let marks: u64 = 0
+    for c in s.chars() {
+        if c == 0xFF9E || c == 0xFF9F { marks += 1 }
+    }
+    let width = carrel_core.width.str_width(s)
+    std.num.min(width + marks, std.u16.MAX.to_u64()).to_u16()
+}
+
+pub fn Cell.width(c: Cell) -> u16 {
+    if c.diff is .ForcedWidth(w) { w } else { symbol_width(c.symbol) }
+}
+
+/// A screenful of cells, row by row. Painting outside it does nothing.
+pub struct Buffer { pub area: Rect, priv cells: Vec<Cell> }
+
+pub fn Buffer.empty(area: Rect) -> Buffer {
+    Buffer { area: area, cells: Vec.filled(area.area(), Cell.empty()) }
+}
+
+priv fn cell_index(b: Buffer, x: u16, y: u16) -> Option<u64> {
+    if !b.area.contains(x, y) { return .None }
+    .Some((y - b.area.y).to_u64() * b.area.width.to_u64() + (x - b.area.x).to_u64())
+}
+
+/// The cell at a column and row, or `None` outside the buffer.
+pub fn Buffer.cell(b: view Buffer, x: u16, y: u16) -> Option<view Cell> from { b } {
+    let .Some(i) = cell_index(b, x, y) else { return .None }
+    b.cells.get_view(i)
+}
+
+/// What a cell shows, and a space outside the buffer.
+pub fn Buffer.symbol(b: Buffer, x: u16, y: u16) -> str {
+    if cell_index(b, x, y) is .Some(i) { b.cells[i].symbol.clone() } else { " " }
+}
+
+pub fn Buffer.set_symbol(mut b: Buffer, x: u16, y: u16, symbol: view str) {
+    if cell_index(b, x, y) is .Some(i) { b.cells[i].symbol = symbol.to_owned() }
+}
+
+pub fn Buffer.set_cell_style(mut b: Buffer, x: u16, y: u16, s: Style) {
+    if cell_index(b, x, y) is .Some(i) { b.cells[i].set_style(s) }
+}
+
+pub fn Buffer.set_diff(mut b: Buffer, x: u16, y: u16, d: DiffOption) {
+    if cell_index(b, x, y) is .Some(i) { b.cells[i].diff = d }
+}
+
+pub fn Buffer.reset_cell(mut b: Buffer, x: u16, y: u16) {
+    if cell_index(b, x, y) is .Some(i) { b.cells[i] = Cell.empty() }
+}
+
+/// Restyle a rectangle, leaving its text alone. How a highlight is painted.
+pub fn Buffer.set_style(mut b: Buffer, area: Rect, s: Style) {
+    let r = b.area.intersection(area)
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() { b.set_cell_style(x, y, s) }
+    }
+}
+
+/// Take a rectangle over: blank cells that have this style and nothing of what
+/// they had. `set_style` and `set_string` only add attributes, so what is laid
+/// over other text starts with this, or that text's underline shows through.
+/// Which cells are written to the terminal stays as it was.
+pub fn Buffer.cover(mut b: Buffer, area: Rect, s: Style) {
+    let r = b.area.intersection(area)
+    let blank = Cell.empty()
+    blank.set_style(s)
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() {
+            if cell_index(b, x, y) is .Some(i) { b.cells[i] = Cell { diff: b.cells[i].diff, ..blank.clone() } }
+        }
+    }
+}
+
+priv fn has_control(s: view str) -> bool {
+    for c in s.chars() {
+        if c < 0x20 || (c >= 0x7F && c < 0xA0) { return true }
+    }
+    false
+}
+
+/// Where a string ended.
+@derive(Copy, Eq, Show)
+pub struct At { pub x: u16, pub y: u16 }
+
+/// Write `text` from a cell to the right, at most `max` columns of it, and
+/// return the column after it. Clusters with a control character and those of
+/// no width are left out; a wide one that does not fit ends the string.
+pub fn Buffer.set_string(mut b: Buffer, x: u16, y: u16, text: view str, max: u64, s: Style) -> At {
+    let left = std.num.min(less(b.area.right(), x).to_u64(), max)
+    let at: u64 = 0
+    let col = x
+    while at < text.len() {
+        let end = carrel_core.grapheme.next(text, at)
+        let symbol = text[at..end]
+        at = end
+        if has_control(symbol) { continue }
+        let w = symbol_width(symbol)
+        if w == 0 { continue }
+        if w.to_u64() > left { break }
+        left -= w.to_u64()
+        b.set_symbol(col, y, symbol)
+        b.set_cell_style(col, y, s)
+        for i in 1..w { b.reset_cell(col + i, y) }
+        col += w
+    }
+    At { x: col, y: y }
+}
+
+pub fn Buffer.reset(mut b: Buffer) {
+    for i in 0..b.cells.len() { b.cells[i] = Cell.empty() }
+}
+
+/// Say how wide every emoji with U+FE0F is.
+///
+/// The diff has a rule of its own for those, which writes the column under
+/// the emoji right after it, and the cursor is moved only when the next cell
+/// is not the next column. A terminal that gives the emoji two columns then
+/// has the cursor one too far, and the rest of the row follows it. With the
+/// width declared, the diff steps over the covered column, and the jump makes
+/// it move the cursor. ratatui#2651.
+pub fn declare_wide_cells(mut b: Buffer) {
+    for i in 0..b.cells.len() {
+        if !b.cells[i].symbol.contains("\u{FE0F}") { continue }
+        let w = carrel_core.layout.display_width(b.cells[i].symbol)
+        if w > 1 { b.cells[i].diff = .ForcedWidth(w) }
+    }
+}

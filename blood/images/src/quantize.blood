@@ -1,0 +1,318 @@
+/// Choosing 256 colors for a picture and dithering it into them: a port of what
+/// icy_sixel asks of quantette 0.6.0 and palette 0.7.7 (both MIT OR Apache-2.0;
+/// see `notices/images.txt`), answering with the same colors in the same order.
+///
+/// Colors are compared as Oklab. Wu's method sorts them into 32 by 16 by 16
+/// bins, then cuts the box of all bins again and again where that lowers the
+/// variance most. Floyd and Steinberg's dithering then goes over the rows one
+/// way and back, with seven eighths of the error handed on.
+namespace images
+
+const BINS: u64 = 32 * 16 * 16
+
+/// A picture in at most 256 colors.
+struct Indexed { palette: Vec<(u8, u8, u8)>, at: Vec<u8> }
+
+@derive(Copy)
+struct Lab { l: f32, a: f32, b: f32 }
+
+/// The cube root of FreeBSD's `s_cbrtf.c`, in single precision throughout.
+/// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed
+/// at SunPro, a Sun Microsystems, Inc. business. Permission to use, copy,
+/// modify, and distribute this software is freely granted, provided that this
+/// notice is preserved.
+@inline
+priv fn cbrt(x: f32) -> f32 {
+    if x == 0.0f32 { return x }
+    let bits = x.to_bits()
+    let a = std.f32.from_bits((bits & 0x8000_0000) | ((bits & 0x7FFF_FFFF) / 3 + 709_958_130))
+    let a3 = a * a * a
+    a = a * (x + x + a3) / (x + a3 + a3)
+    a3 = a * a * a
+    a * (x + x + a3) / (x + a3 + a3)
+}
+
+priv fn lab_of(r8: u8, g8: u8, b8: u8) -> Lab {
+    let r = std.f32.from_bits(SRGB_LIGHT[r8.to_u64()])
+    let g = std.f32.from_bits(SRGB_LIGHT[g8.to_u64()])
+    let b = std.f32.from_bits(SRGB_LIGHT[b8.to_u64()])
+    let l = cbrt(0.4122214708f32 * r + 0.5363325363f32 * g + 0.0514459929f32 * b)
+    let m = cbrt(0.2119034982f32 * r + 0.6806995451f32 * g + 0.1073969566f32 * b)
+    let s = cbrt(0.0883024619f32 * r + 0.2817188376f32 * g + 0.6299787005f32 * b)
+    Lab {
+        l: 0.2104542553f32 * l + 0.7936177850f32 * m - 0.0040720468f32 * s,
+        a: 1.9779984951f32 * l + -2.4285922050f32 * m + 0.4505937099f32 * s,
+        b: 0.0259040371f32 * l + 0.7827717662f32 * m - 0.8086757660f32 * s,
+    }
+}
+
+priv fn rgb_of(c: Lab) -> (u8, u8, u8) {
+    let l1 = c.l + 0.3963377774f32 * c.a + 0.2158037573f32 * c.b
+    let m1 = c.l - 0.1055613458f32 * c.a - 0.0638541728f32 * c.b
+    let s1 = c.l - 0.0894841775f32 * c.a - 1.2914855480f32 * c.b
+    let (l, m, s) = (l1 * l1 * l1, m1 * m1 * m1, s1 * s1 * s1)
+    (
+        srgb_of(4.0767416621f32 * l - 3.3077115913f32 * m + 0.2309699292f32 * s),
+        srgb_of(-1.2684380046f32 * l + 2.6097574011f32 * m - 0.3413193965f32 * s),
+        srgb_of(-0.0041960863f32 * l - 0.7034186147f32 * m + 1.7076147010f32 * s),
+    )
+}
+
+/// The least light the table knows, 2 to the -13th, as bits.
+priv const LEAST_LIGHT: u32 = 956_301_312
+
+priv fn srgb_of(light: f32) -> u8 {
+    let bits = LEAST_LIGHT
+    if light > std.f32.from_bits(LEAST_LIGHT) { bits = std.num.min(light.to_bits(), 0x3F7F_FFFF) }
+    let entry = LIGHT_SRGB[((bits - LEAST_LIGHT) >> 20).to_u64()]
+    let t = (bits >> 12) & 255
+    ((((entry >> 16) << 9) + (entry & 0xFFFF) * t) >> 16).to_u8()
+}
+
+/// What an 8-bit color can be in Oklab, cut into bins.
+@inline
+priv fn bin_of(c: Lab) -> u64 {
+    let l = std.num.min((c.l * 32.0f32).to_u8(), 31).to_u64()
+    let a = std.num.min(((c.a - -0.2338874f32) * (16.0f32 / (0.2762164f32 - -0.2338874f32))).to_u8(), 15).to_u64()
+    let b = std.num.min(((c.b - -0.31152815f32) * (16.0f32 / (0.19856972f32 - -0.31152815f32))).to_u8(), 15).to_u64()
+    l * 256 + a * 16 + b
+}
+
+/// What is known of the pixels of some bins: how many, their sum and the sum of
+/// their squares.
+@derive(Copy)
+struct Moments { n: u32 = 0, l: f64 = 0.0, a: f64 = 0.0, b: f64 = 0.0, square: f64 = 0.0 }
+
+@inline
+priv fn plus(x: Moments, y: Moments) -> Moments {
+    Moments { n: x.n + y.n, l: x.l + y.l, a: x.a + y.a, b: x.b + y.b, square: x.square + y.square }
+}
+
+@inline
+priv fn minus(x: Moments, y: Moments) -> Moments {
+    Moments { n: x.n.wrapping_sub(y.n), l: x.l - y.l, a: x.a - y.a, b: x.b - y.b, square: x.square - y.square }
+}
+
+priv fn squares(m: Moments) -> f64 { m.l * m.l + m.a * m.a + m.b * m.b }
+
+/// A box of bins, `max` being past its last.
+@derive(Copy)
+struct Cube { min: [u8; 3], max: [u8; 3] }
+
+@derive(Copy)
+struct Ranked { cube: Cube, variance: f64 }
+
+/// Each bin with all the bins below it in every direction.
+priv fn add_up(mut h: Vec<Moments>) {
+    for l in 0..32u64 {
+        let area: [Moments; 16] = [Moments {}; 16]
+        for a in 0..16u64 {
+            let line = Moments {}
+            for b in 0..16u64 {
+                let i = l * 256 + a * 16 + b
+                line = plus(line, h[i])
+                area[b] = plus(area[b], line)
+                h[i] = if l == 0 { area[b] } else { plus(h[i - 256], area[b]) }
+            }
+        }
+    }
+}
+
+/// The sum over the box, taken from its corners. The order of the subtractions
+/// is quantette's, for the last bit of every sum.
+priv fn volume(h: Vec<Moments>, c: Cube) -> Moments {
+    let upper = slab(h, c, 0, c.max[0] - 1)
+    let lower = if c.min[0] == 0 { Moments {} } else { slab(h, c, 0, c.min[0] - 1) }
+    minus(upper, lower)
+}
+
+/// The sum below and at `bin` along `dim`, within the box in the other two.
+priv fn slab(h: Vec<Moments>, c: Cube, dim: u64, bin: u8) -> Moments {
+    let (p, q): (u64, u64) = if dim == 0 { (1, 2) } else if dim == 1 { (0, 2) } else { (0, 1) }
+    let at: [u8; 3] = [0; 3]
+    at[dim] = bin
+    at[p] = c.max[p] - 1
+    let upper = strip(h, c, at, q)
+    let lower = Moments {}
+    if c.min[p] != 0 {
+        at[p] = c.min[p] - 1
+        lower = strip(h, c, at, q)
+    }
+    minus(upper, lower)
+}
+
+priv fn strip(h: Vec<Moments>, c: Cube, at: [u8; 3], q: u64) -> Moments {
+    let to = at
+    to[q] = c.max[q] - 1
+    let upper = h[index(to)]
+    let lower = Moments {}
+    if c.min[q] != 0 {
+        to[q] = c.min[q] - 1
+        lower = h[index(to)]
+    }
+    minus(upper, lower)
+}
+
+priv fn index(at: [u8; 3]) -> u64 { at[0].to_u64() * 256 + at[1].to_u64() * 16 + at[2].to_u64() }
+
+priv fn variance(h: Vec<Moments>, c: Cube) -> f64 {
+    if c.max[0] - c.min[0] == 1 && c.max[1] - c.min[1] == 1 && c.max[2] - c.min[2] == 1 { return 0.0 }
+    let m = volume(h, c)
+    m.square - squares(m) / m.n.to_f64()
+}
+
+/// The box cut where the two halves differ most; `None` when all its pixels
+/// are in one bin.
+priv fn cut(h: Vec<Moments>, c: Cube) -> Option<(Cube, Cube)> {
+    let sum = volume(h, c)
+    let best: Option<(u64, u8, f64)> = .None
+    for d in 0..3u64 {
+        let base = if c.min[d] == 0 { Moments {} } else { slab(h, c, d, c.min[d] - 1) }
+        let bin = c.min[d] + 1
+        while bin < c.max[d] {
+            let upper = minus(slab(h, c, d, bin - 1), base)
+            let lower = minus(sum, upper)
+            if upper.n != 0 && lower.n != 0 {
+                let v = -(squares(upper) / upper.n.to_f64() + squares(lower) / lower.n.to_f64())
+                if best is .Some(b) { if v < b.2 { best = .Some((d, bin, v)) } } else { best = .Some((d, bin, v)) }
+            }
+            bin += 1
+        }
+    }
+    let (d, bin, _) = best?
+    let one = c
+    let two = c
+    one.max[d] = bin
+    two.min[d] = bin
+    .Some((one, two))
+}
+
+/// Rust's `BinaryHeap`, whose inner order is the palette's.
+priv fn push(mut q: Vec<Ranked>, x: Ranked) {
+    q.push(x)
+    rise(mut q, q.len() - 1)
+}
+
+priv fn rise(mut q: Vec<Ranked>, from: u64) {
+    let at = from
+    let x = q[at]
+    while at > 0 {
+        let up = (at - 1) / 2
+        if x.variance <= q[up].variance { break }
+        q[at] = q[up]
+        at = up
+    }
+    q[at] = x
+}
+
+/// The greatest, which is there.
+priv fn pop(mut q: Vec<Ranked>) -> Ranked {
+    let last = q[q.len() - 1]
+    q.truncate(q.len() - 1)
+    let end = q.len()
+    if end == 0 { return last }
+    let top = q[0]
+    let at: u64 = 0
+    let child: u64 = 1
+    // Down to the bottom by the greater child, and then up again.
+    while child + 1 < end {
+        if q[child].variance <= q[child + 1].variance { child += 1 }
+        q[at] = q[child]
+        at = child
+        child = 2 * at + 1
+    }
+    if child + 1 == end {
+        q[at] = q[child]
+        at = child
+    }
+    q[at] = last
+    rise(mut q, at)
+    top
+}
+
+priv fn cubes(h: Vec<Moments>) -> Vec<Ranked> {
+    let q: Vec<Ranked> = []
+    push(mut q, Ranked { cube: Cube { min: [0, 0, 0], max: [32, 16, 16] }, variance: std.f64.INFINITY })
+    while q.len() < 256 {
+        let r = pop(mut q)
+        if !(r.variance > 0.0) {
+            push(mut q, r)
+            break
+        }
+        if cut(h, r.cube) is .Some((one, two)) {
+            push(mut q, Ranked { cube: one, variance: variance(h, one) })
+            push(mut q, Ranked { cube: two, variance: variance(h, two) })
+        } else {
+            push(mut q, Ranked { cube: r.cube, variance: 0.0 })
+        }
+    }
+    q
+}
+
+/// The picture `px`, of 3 bytes to a pixel and `width` pixels to a row.
+fn quantize(px: [u8], width: u64) -> Indexed {
+    let n = px.len / 3
+    let labs: Vec<Lab> = Vec.with_capacity(n)
+    let h: Vec<Moments> = Vec.filled(BINS, Moments {})
+    for i in 0..n {
+        let c = lab_of(px[i * 3], px[i * 3 + 1], px[i * 3 + 2])
+        labs.push(c)
+        let (l, a, b) = (c.l.to_f64(), c.a.to_f64(), c.b.to_f64())
+        h[bin_of(c)] = plus(h[bin_of(c)], Moments { n: 1, l, a, b, square: l * l + a * a + b * b })
+    }
+    add_up(mut h)
+    let boxes = cubes(h)
+    let colors: Vec<Lab> = []
+    let palette: Vec<(u8, u8, u8)> = []
+    let near: Vec<u8> = Vec.filled(BINS, 0)
+    for i in 0..boxes.len() {
+        let c = boxes[i].cube
+        let m = volume(h, c)
+        let k = m.n.to_f64()
+        let lab = Lab { l: (m.l / k).to_f32(), a: (m.a / k).to_f32(), b: (m.b / k).to_f32() }
+        colors.push(lab)
+        palette.push(rgb_of(lab))
+        for l in c.min[0].to_u64()..c.max[0].to_u64() {
+            for a in c.min[1].to_u64()..c.max[1].to_u64() {
+                for b in c.min[2].to_u64()..c.max[2].to_u64() { near[l * 256 + a * 16 + b] = i.to_u8() }
+            }
+        }
+    }
+    Indexed { palette, at: dither(labs, width, colors, near) }
+}
+
+@inline
+priv fn add(mut e: Vec<Lab>, i: u64, k: f32, by: Lab) {
+    let o = e[i]
+    e[i] = Lab { l: o.l + k * by.l, a: o.a + k * by.a, b: o.b + k * by.b }
+}
+
+priv fn dither(px: Vec<Lab>, width: u64, colors: Vec<Lab>, near: Vec<u8>) -> Vec<u8> {
+    let zero = Lab { l: 0.0f32, a: 0.0f32, b: 0.0f32 }
+    let out: Vec<u8> = Vec.filled(px.len(), 0)
+    let here: Vec<Lab> = Vec.filled(width + 2, zero)
+    let next: Vec<Lab> = Vec.filled(width + 2, zero)
+    for y in 0..px.len() / width {
+        let back = y % 2 == 1
+        for k in 0..width {
+            let i = if back { width - 1 - k } else { k }
+            let p = px[y * width + i]
+            let e = here[i + 1]
+            let c = Lab { l: p.l + e.l, a: p.a + e.a, b: p.b + e.b }
+            let to = near[bin_of(c)]
+            out[y * width + i] = to
+            let got = colors[to.to_u64()]
+            let off = Lab { l: 0.875f32 * (c.l - got.l), a: 0.875f32 * (c.a - got.a), b: 0.875f32 * (c.b - got.b) }
+            let (ahead, behind) = if back { (i, i + 2) } else { (i + 2, i) }
+            add(mut here, ahead, 0.4375f32, off)
+            add(mut next, behind, 0.1875f32, off)
+            add(mut next, i + 1, 0.3125f32, off)
+            next[ahead] = Lab { l: 0.0625f32 * off.l, a: 0.0625f32 * off.a, b: 0.0625f32 * off.b }
+        }
+        std.mem.swap(mut here, mut next)
+        // The rest of the row is written before it is read.
+        next[1] = zero
+        next[width] = zero
+    }
+    out
+}

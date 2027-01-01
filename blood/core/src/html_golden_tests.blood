@@ -1,0 +1,69 @@
+/// Made by blood/state/tools/state-oracle/golden.py in the tag rust-final.
+/// Do not edit.
+///
+/// An image is vouched for when its address has an odd length.
+namespace carrel_core.html
+
+priv fn agree(src: str, want: str) {
+    let h = carrel_core.highlight.Highlighter.new()
+    let p = page_with(carrel_core.Document.parse(src), mut h, { u => if u.len() % 2 == 1 { Option.Some("file:///$u") } else { .None } })
+    let got = p.html
+    for s in p.segments { got.push("\n${s.start}-${s.end}") }
+    assert got == want
+}
+
+test "the page matches the Rust: text cannot become markup" {
+    agree("a < b && c > \"d\" 'e' &lt;script&gt;\n", "<p data-b=\"0\">a &lt; b &amp;&amp; c &gt; \u{201c}d\u{201d} \u{2018}e\u{2019} &lt;script&gt;</p>\n0-37")
+    agree("`<img src=x onerror=alert(1)>`\n", "<p data-b=\"0\"><code>&lt;img src=x onerror=alert(1)&gt;</code></p>\n0-28")
+    agree("```\n</pre><script>alert(1)</script>\n```\n", "<pre class=\"code\" data-b=\"0\">\n&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;\n</pre>\n0-32")
+    agree("<script>alert(1)</script>\n\n<b onclick=x>shown</b>\n", "<p data-b=\"0\">shown</p>\n0-5")
+    agree("$$<b>$$ and $$$$</pre><i>$$$$\n", "<p data-b=\"0\"> &lt; b &gt;  and </p><pre class=\"math\" data-b=\"1\">\n&lt;/pre&gt;&lt;i&gt;</pre>\n0-12\n13-22")
+    agree("| <x | \\| &lt;td> |\n|---|---|\n| </table> | `<` |\n", "<table data-b=\"0\"><thead><tr><th>&lt;x</th><th>| &lt;td&gt;</th></tr></thead><tr><td></td><td><code>&lt;</code></td></tr></table>\n0-2\n5-11\n17-18")
+    agree("&#0;a\u{0}b &#13;c\n", "<p data-b=\"0\">\u{fffd}a\u{fffd}b &#13;c</p>\n0-9")
+    agree("&amp;amp; &amp;lt;\n", "<p data-b=\"0\">&amp;amp; &amp;lt;</p>\n0-10")
+}
+
+test "the page matches the Rust: attributes cannot be left" {
+    agree("```a\"onload=x&<b>\nx\n```\n", "<pre class=\"code\" data-lang=\"a&quot;onload=x&amp;&lt;b>\" data-b=\"0\">\nx\n</pre>\n0-2")
+    agree("# a\" onclick=\"x\n", "<h1 id=\"a-onclickx\" data-b=\"0\">a\u{201c} onclick=\u{201c}x</h1>\n0-17")
+    agree("# <b>&amp;\"\n", "<h1 id=\"\" data-b=\"0\">&amp;\u{201c}</h1>\n0-4")
+    agree("[^\"x<]\n\n[^\"x<]: note\n", "<p data-b=\"0\">[^\"x&lt;]</p><p data-b=\"1\" data-p=\"[^&quot;x&lt;]:\" style=\"--indent:8;--pw:8\">note</p>\n0-6\n7-11")
+    agree("![a](x\"onerror=\"y) ![b](<a&b <c>)\n\n![c](javascript:x)\n", "<p data-b=\"0\">a ![b](&lt;a&amp;b )</p><figure data-b=\"1\"><figcaption>c</figcaption></figure>\n0-13\n14-15")
+    agree("12345\\. x\n\n7) y\n", "<p data-b=\"0\">12345. x</p><p class=\"item\" data-b=\"1\" data-p=\"7.\" style=\"--indent:3;--pw:3\">y</p>\n0-8\n9-10")
+}
+
+test "the page matches the Rust: links name only themselves" {
+    agree("[a](javascript:alert(1)) [b](https://x.example/\"><b>) <me@x.org>\n", "<p data-b=\"0\"><a href=\"#carrel-link-0\">a</a> <a href=\"#carrel-link-1\">b</a> <a href=\"#carrel-link-2\">me@x.org</a></p>\n0-1\n1-2\n2-3\n3-4\n4-12")
+    agree("[[page\"|<b>]] and [[#x]]\n", "<p data-b=\"0\"> and <a href=\"#carrel-link-1\">#x</a></p>\n0-5\n5-7")
+    agree("[**a** `b` *c*](u) https://x.example/a?b&c\n", "<p data-b=\"0\"><a href=\"#carrel-link-0\"><strong>a</strong></a><a href=\"#carrel-link-0\"> </a><a href=\"#carrel-link-0\"><code>b</code></a><a href=\"#carrel-link-0\"> </a><a href=\"#carrel-link-0\"><em>c</em></a> <a href=\"#carrel-link-1\">https://x.example/a?b&amp;c</a></p>\n0-1\n1-2\n2-3\n3-4\n4-5\n5-6\n6-29")
+    agree("[go](#carrel-link-9)\n\n# carrel-link-0\n", "<p data-b=\"0\"><a href=\"#carrel-link-0\">go</a></p><h1 id=\"carrel-link-0\" data-b=\"1\">carrel-link-0</h1>\n0-2\n3-16")
+    agree("[a [b](c) d](e) [](empty)\n", "<p data-b=\"0\">[a <a href=\"#carrel-link-0\">b</a> d](e) </p>\n0-3\n3-4\n4-11")
+}
+
+test "the page matches the Rust: blocks" {
+    agree("# A\n\n## A\n\n### B *i*\n\npara\nsoft  \nhard\n", "<h1 id=\"a\" data-b=\"0\">A</h1><h2 id=\"a-1\" data-b=\"1\">A</h2><h3 id=\"b-i\" data-b=\"2\">B <em>i</em></h3><p data-b=\"3\">para soft\nhard</p>\n0-1\n2-3\n4-6\n6-7\n8-22")
+    agree("- a\n  1. b\n- [ ] c\n- [x] d\n\n> q\n> > r\n> - s\n", "<p class=\"item\" data-b=\"0\" data-p=\"\u{2022}\" style=\"--indent:2;--pw:2\">a</p><p class=\"item\" data-b=\"1\" data-p=\"1.\" style=\"--indent:5;--pw:3\">b</p><p class=\"item\" data-b=\"2\" data-p=\"\u{2610}\u{fe0e}\" style=\"--indent:6;--pw:6\">c</p><p class=\"item\" data-b=\"3\" data-p=\"\u{2611}\u{fe0e}\" style=\"--indent:6;--pw:6\">d</p><p data-b=\"4\" data-q=\"1\" style=\"--indent:2;--quote:1;--b1:0\">q</p><p data-b=\"5\" data-q=\"2\" style=\"--indent:4;--quote:2;--b1:0;--b2:2\">r</p><p class=\"item\" data-b=\"6\" data-q=\"1\" data-p=\"\u{2022}\" style=\"--indent:4;--quote:1;--b1:0;--pw:2\">s</p>\n0-1\n2-3\n4-5\n6-7\n8-9\n10-11\n12-13")
+    agree("> [!NOTE]\n> n\n\n> [!CAUTION]\n> - c\n", "<p class=\"alert-label\" data-b=\"0\" data-q=\"1\" data-alert=\"note\" style=\"--indent:2;--quote:1;--b1:0\">Note</p><p data-b=\"1\" data-q=\"1\" data-alert=\"note\" style=\"--indent:2;--quote:1;--b1:0\">n</p><p class=\"alert-label\" data-b=\"2\" data-q=\"1\" data-alert=\"caution\" style=\"--indent:2;--quote:1;--b1:0\">Caution</p><p class=\"item\" data-b=\"3\" data-q=\"1\" data-alert=\"caution\" data-p=\"\u{2022}\" style=\"--indent:4;--quote:1;--b1:0;--pw:2\">c</p>\n0-4\n5-6\n7-14\n15-16")
+    agree("---\ntitle: <t>\ntags: [a, b]\n---\n\nx\n", "<pre class=\"meta\" data-b=\"0\" style=\"--indent:2\">\ntitle: &lt;t&gt;\ntags:  [a, b]\n</pre><p data-b=\"1\">x</p>\n0-25\n26-27")
+    agree("| a | b |\n|:-:|--:|\n| 1 | **2** |\n| | [c](d) |\n", "<table data-b=\"0\"><thead><tr><th>a</th><th>b</th></tr></thead><tr><td>1</td><td><strong>2</strong></td></tr><tr><td></td><td><a href=\"#carrel-link-0\">c</a></td></tr></table>\n0-1\n4-5\n6-7\n10-11\n16-17")
+    agree("T\n: D\n\n***\n\n![cap *x*](u.png)\n", "<p class=\"dt\" data-b=\"0\">T</p><p class=\"dd\" data-b=\"1\" style=\"--indent:2\">D</p><hr data-b=\"2\"><figure data-b=\"3\"><img src=\"file:///u.png\" alt=\"\"><figcaption>cap x</figcaption></figure>\n0-1\n2-3\n5-10")
+    agree("a[^1]\n\n[^1]: one\n", "<p data-b=\"0\">a[^1]</p><p data-b=\"1\" data-p=\"[^1]:\" style=\"--indent:6;--pw:6\">one</p>\n0-5\n6-9")
+    agree("- - - a\n\n1. - > b\n", "<p class=\"item\" data-b=\"0\" data-p=\"\u{2022}\" style=\"--indent:2;--pw:2\"></p><p class=\"item\" data-b=\"1\" data-p=\"\u{2022}\" style=\"--indent:4;--pw:2\"></p><p class=\"item\" data-b=\"2\" data-p=\"\u{2022}\" style=\"--indent:6;--pw:2\">a</p><p class=\"item\" data-b=\"3\" data-p=\"1.\" style=\"--indent:3;--pw:3\"></p><p class=\"item\" data-b=\"4\" data-q=\"1\" data-p=\"\u{2022}\" style=\"--indent:7;--quote:1;--b1:5;--pw:2\">b</p>\n2-3\n5-6")
+    agree("> > > > deep\n", "<p data-b=\"0\" data-q=\"4\" style=\"--indent:8;--quote:4;--b1:2;--b2:4;--b3:6\">deep</p>\n0-4")
+    agree("<details>\n<summary>S</summary>\n\nb\n\n</details>\n", "<p data-b=\"0\">S\n</p><p data-b=\"1\">b</p>\n0-2\n3-4")
+    agree("", "")
+}
+
+test "the page matches the Rust: code and formulas" {
+    agree("```rust\nfn main() { /* \"<\" */ let x = 1 < 2; }\n```\n", "<pre class=\"code\" data-lang=\"rust\" data-b=\"0\">\n<span class=\"t-keyword\">fn</span> <span class=\"t-function\">main</span><span class=\"t-punctuation\">()</span> <span class=\"t-punctuation\">{</span> <span class=\"t-comment\">/* \"&lt;\" */</span> <span class=\"t-keyword\">let</span> x <span class=\"t-punctuation\">=</span> <span class=\"t-number\">1</span> <span class=\"t-punctuation\">&lt;</span> <span class=\"t-number\">2</span><span class=\"t-punctuation\">;</span> <span class=\"t-punctuation\">}</span>\n</pre>\n0-2\n2-3\n3-7\n7-9\n9-10\n10-11\n11-12\n12-21\n21-22\n22-25\n25-28\n28-29\n29-30\n30-31\n31-32\n32-33\n33-34\n34-35\n35-36\n36-37\n37-38\n38-39")
+    agree("```diff\n-a <b\n+a &b\n```\n", "<pre class=\"code\" data-lang=\"diff\" data-b=\"0\">\n<span class=\"t-deleted\">-a </span><span class=\"t-deleted-word\">&lt;</span><span class=\"t-deleted\">b\n</span><span class=\"t-inserted\">+a </span><span class=\"t-inserted-word\">&amp;</span><span class=\"t-inserted\">b\n</span></pre>\n0-3\n3-4\n4-6\n6-9\n9-10\n10-12")
+    agree("```\n\nfirst line blank\n```\n", "<pre class=\"code\" data-b=\"0\">\n\nfirst line blank\n</pre>\n0-18")
+    agree("$$$$\n\\frac{a}{b}\n$$$$\n\nx $$y^2$$ z\n", "<pre class=\"math\" data-b=\"0\">\n\n\\frac{a}{b}\n</pre><p data-b=\"1\">x y\u{b2} z</p>\n0-13\n14-21")
+    agree("    a\r\n    b\n", "<pre class=\"code\" data-b=\"0\">\na\nb\n</pre>\n0-4")
+}
+
+test "the page matches the Rust: styles" {
+    agree("***a** b* ~~c `d`~~ x^2^ H~2~O\n", "<p data-b=\"0\"><em><strong>a</strong></em><em> b</em> <s>c </s><code><s>d</s></code> x<sup>2</sup> H<sub>2</sub>O</p>\n0-1\n1-3\n3-4\n4-6\n6-7\n7-9\n9-10\n10-12\n12-13\n13-14")
+    agree("**a***b*`c` **`d`**\n", "<p data-b=\"0\"><strong>a</strong><em>b</em><code>c</code> <strong><code>d</code></strong></p>\n0-1\n1-2\n2-3\n3-4\n4-5")
+    agree("caf\u{e9} **\u{4e2d}\u{6587}** \u{1f468}\u{200d}\u{1f469} *\u{301}x*\n", "<p data-b=\"0\">caf\u{e9} <strong>\u{4e2d}\u{6587}</strong> \u{1f468}\u{200d}\u{1f469} <em>\u{301}x</em></p>\n0-6\n6-12\n12-25\n25-28")
+}

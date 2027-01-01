@@ -1,0 +1,39 @@
+/// Work that is begun, dropped and joined.
+namespace carrel.errand
+
+/// Counts up to what it is asked, and then, if it is `stubborn`, stays until left.
+priv fn count(move p: carrel_state.Post<(u32, bool), u32>) {
+    let (n, stubborn) = p.ask
+    for i in 0..n { let _ = p.send(i) }
+    while stubborn && !p.is_left() {}
+    p.release()
+}
+priv fn counting(n: u32, stubborn: bool) -> carrel_state.Job<u32> needs { std.sys.Threads } fails { carrel_state.Fault } {
+    carrel_state.start_job((n, stubborn), { move p => count(move p) })?
+}
+
+@timeout(ms: 60000)
+test "only the latest work is heard and all of it is" {
+    provide { std.sys.Threads.Live } {
+        let e: Errand<u32> = Errand.new()
+        defer e.end()
+        let got: Vec<u32> = []
+        assert !e.is_busy() && !e.take(mut got)
+        e.begin(counting(3, true)?)
+        // Another in its place: the first is told to stop, and says no more.
+        e.begin(counting(5, false)?)
+        assert e.is_busy()
+        while !e.take(mut got) {}
+        assert got == [0u32, 1, 2, 3, 4]
+        assert !e.is_busy()
+        while !e.is_over() {}
+        e.sweep()
+        assert e.jobs.is_empty()
+        // Left, nothing more is heard of it.
+        e.begin(counting(2, true)?)
+        e.leave()
+        got.clear()
+        assert !e.is_busy() && !e.take(mut got) && got.is_empty()
+        e.begin(counting(2, true)?)
+    }
+}

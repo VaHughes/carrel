@@ -1,0 +1,267 @@
+/// The menus. A context menu is made for the byte under the pointer, once that
+/// is known, so that its rows act on what the pointer was on. The global one is
+/// the same everywhere, and is behind the `≡`.
+///
+/// The key a row prints is `carrel.keymap.accel`'s and never written here: a
+/// menu that lies about a key teaches it to the one reader who was learning.
+namespace carrel.menu
+
+/// So that a menu of two short words is still a box.
+priv const MIN_W: u16 = 14
+/// The border, and a blank on each side.
+priv const CHROME_W: u16 = 4
+/// Between the labels and the keys.
+priv const COLUMN_GAP: u16 = 2
+
+/// A row. Without an action it is the blank between two groups. One that is not
+/// enabled says what the menu could do, and does not do it.
+@derive(Eq, Show)
+pub struct Item { pub label: str, pub accel: str, pub action: Option<carrel.Action>, pub enabled: bool }
+
+/// The key that does what `keyed` does, unless a menu takes that key itself:
+/// pressed where it was read, `q` closes the menu and not the file.
+priv fn key_of(keyed: carrel.Action) -> str {
+    let key = if carrel.keymap.accel(keyed) is .Some(keys) { carrel.keymap.first(keys) } else { "" }
+    if carrel.keymap.menu_takes(key) { "" } else { key }
+}
+
+priv fn item(label: str, action: carrel.Action) -> Item { like(label, action, action) }
+
+/// A row that acts on the byte under the pointer, beside the key that does the
+/// same from the keyboard.
+priv fn like(label: str, keyed: carrel.Action, action: carrel.Action) -> Item {
+    Item { label: label.clone(), accel: key_of(keyed), action: .Some(action), enabled: true }
+}
+
+/// A row that no key does. It must not borrow one that does something close.
+priv fn plain(label: str, action: carrel.Action) -> Item {
+    Item { label: label.clone(), accel: "", action: .Some(action), enabled: true }
+}
+
+priv fn gap() -> Item { Item { label: "", accel: "", action: .None, enabled: false } }
+priv fn Item.when(move i: Item, on: bool) -> Item { Item { enabled: on, ..move i } }
+
+pub fn Item.pickable(i: Item) -> bool { i.action is .Some(_) && i.enabled }
+
+/// An open menu. Its box is worked out from where it was opened each time, so a
+/// resize moves it back onto the screen.
+@derive(Eq, Show)
+pub struct Menu {
+    pub items: Vec<Item>,
+    /// Nothing is lit when a menu opens: no row has been chosen.
+    pub selected: Option<u64> = .None,
+    /// The first row shown, kept while the pointer moves in a menu that scrolls.
+    pub top: u64 = 0,
+    /// The cell it was opened at.
+    pub at: (u16, u16),
+}
+
+pub fn Menu.new(move items: Vec<Item>, at: (u16, u16)) -> Menu { Menu { items: move items, at: at } }
+
+/// The first row shown in the box `Menu.zone` gives.
+pub fn Menu.first(m: Menu, cols: u16, rows: u16) -> u64 {
+    let height = carrel.layout.less16(m.zone(cols, rows).h, 2)
+    carrel.home.window_first(m.top, m.selected ?? m.top, m.items.len(), height.to_u64())
+}
+
+/// The widest label and the widest key.
+priv fn Menu.columns(m: Menu) -> (u16, u16) {
+    let label: u16 = 0
+    let accel: u16 = 0
+    for i in m.items {
+        label = std.num.max(label, carrel_core.layout.display_width(i.label))
+        accel = std.num.max(accel, carrel_core.layout.display_width(i.accel))
+    }
+    (label, accel)
+}
+
+/// The box: a row below where it was opened, or above when it would run off the
+/// bottom.
+pub fn Menu.zone(m: Menu, cols: u16, rows: u16) -> carrel.Zone {
+    let (label, accel) = m.columns()
+    let content = label + (if accel == 0 { 0u16 } else { COLUMN_GAP + accel })
+    let w = std.num.min(std.num.max(content + CHROME_W, MIN_W), std.num.max(cols, 1))
+    let h = std.num.min(m.items.len().to_u16() + 2, std.num.max(rows, 1))
+    let below = carrel.layout.plus16(m.at.1, 1)
+    let y = if carrel.layout.plus16(below, h) <= rows { below } else { carrel.layout.less16(m.at.1, h) }
+    carrel.Zone.new(
+        std.num.min(m.at.0, carrel.layout.less16(cols, w)), std.num.min(y, carrel.layout.less16(rows, h)), w, h,
+    )
+}
+
+/// Where the keys start, from the left edge of a box `w` wide.
+pub fn Menu.accel_dx(m: Menu, w: u16) -> u16 {
+    let (_, accel) = m.columns()
+    std.num.max(carrel.layout.less16(w, 2 + accel), 2)
+}
+
+/// Move by `n` rows that can be picked, stopping at the ends. From none lit it
+/// goes to the first, or going up to the last.
+pub fn Menu.step(mut m: Menu, n: i32) {
+    let picks: Vec<u64> = []
+    let at: Option<u64> = .None
+    for i in 0..m.items.len() {
+        if !m.items[i].pickable() { continue }
+        if m.selected == Option.Some(i) { at = .Some(picks.len()) }
+        picks.push(i)
+    }
+    if picks.is_empty() { return }
+    let to = if at is .Some(k) { carrel.home.stepped(k, n, picks.len()) } else if n >= 0 { 0 } else { picks.len() - 1 }
+    m.selected = .Some(picks[to])
+}
+
+/// Light row `i`, or none if it cannot be picked.
+pub fn Menu.hover(mut m: Menu, i: u64) { m.selected = if m.item(i) is .Some(_) { .Some(i) } else { .None } }
+
+/// What Enter would do.
+pub fn Menu.chosen(m: Menu) -> Option<carrel.Action> { m.item(m.selected?) }
+
+/// What a click on row `i` would do.
+pub fn Menu.item(m: Menu, i: u64) -> Option<carrel.Action> {
+    if i >= m.items.len() || !m.items[i].pickable() { return .None }
+    m.items[i].action
+}
+
+/// The global menu: what is a switch or a place to go. It is kept short, for the
+/// help sheet is there already. A row that could only refuse is left out.
+pub fn global(app: carrel.app.App) -> Vec<Item> {
+    let out: Vec<Item> = []
+    if app.is_home() {
+        out.push(item("Filter names", .Do(.HomeFilterMode)))
+        out.push(item("Search in files", .Do(.HomeSearchMode)))
+        if app.tags_readable() { out.push(item("Tags", .Do(.HomeTags))) }
+        out.push(item("Change the order", .Do(.HomeSort)))
+        out.push(item("Choose a folder…", .Do(.PickerOpen)))
+        out.push(gap())
+        out.push(item("Themes", .ThemeCycle))
+        out.push(item("Hint row", .HintsToggle))
+        out.push(item("Settings…", .Do(.SettingsToggle)))
+        out.push(gap())
+        out.push(item("Help", .Do(.HelpToggle)))
+        // Quitting is another key here than in the reader, so it would have to
+        // be written out, and a menu keeps `q` for itself.
+        out.push(plain("Quit", .Do(.Quit)))
+        return out
+    }
+    // Greyed when there is nothing to go back to: it still says that one can.
+    out.push(item("Back", .Do(.Back)).when(!app.history.is_empty()))
+    if !app.changed.is_empty() { out.push(item("Next change", .Do(.ChangeStep(1)))) }
+    out.push(gap())
+    out.push(item("Notes and highlights…", .Do(.NotesToggle)))
+    out.push(item("Document info", .Do(.InfoToggle)))
+    if !images.image_blocks(app.doc).is_empty() { out.push(item("Images…", .Do(.ImageOpen(.None)))) }
+    if app.tags_readable() { out.push(item("Tags", .Do(.HomeTags))) }
+    out.push(item("Focus on one paragraph", .Do(.FocusToggle)))
+    out.push(item("Auto-read", .Do(.AutoToggle)))
+    out.push(item("Keep up with the end", .Do(.FollowToggle)).when(app.can_follow()))
+    out.push(gap())
+    out.push(item("Themes", .ThemeCycle))
+    out.push(item("Hint row", .HintsToggle))
+    out.push(item("Heading bar", .BreadcrumbToggle))
+    out.push(item("Settings…", .Do(.SettingsToggle)))
+    out.push(gap())
+    out.push(item("Help", .Do(.HelpToggle)))
+    out.push(item(if app.has_home { "Close file" } else { "Close" }, .Do(.CloseFile)))
+    out.push(item("Quit", .Do(.Quit)))
+    out
+}
+
+/// The menu for the byte under the pointer: rows about what is there, and then
+/// the ones every such menu has.
+pub fn context(app: carrel.app.App, byte: u32) -> Vec<Item> {
+    let out: Vec<Item> = []
+    push_head(app, byte, mut out)
+    push_tail(app, byte, mut out)
+    out
+}
+
+priv fn push_head(app: carrel.app.App, byte: u32, mut out: Vec<Item>) {
+    let b = app.doc.block_at_doc(carrel_core.DocByte { raw: byte })
+    let node = app.doc.node_for_block(b)
+    // A link in a heading is a link first.
+    if app.link_at(byte) is .Some(id) {
+        // One that leads out is copied and never opened.
+        if !carrel_state.links.has_scheme(app.doc.links[id.raw.to_u64()].dest) {
+            out.push(like("Open link", .Do(.LinkFollow), .Do(.LinkOpen(id.raw))))
+        }
+        out.push(plain("Copy link", .Do(.LinkCopy)))
+        // Nothing can link to a pipe.
+        if app.file is .Some(_) { out.push(item("What links here", .Do(.BacklinksToggle))) }
+        out.push(item("What this points at", .Do(.ForwardToggle)))
+        return
+    }
+    match node.kind {
+        .Heading(_) => {
+            out.push(like("Collapse this section", .Do(.FoldToggle), .Do(.FoldAt(byte))))
+            out.push(item("Collapse all", .Do(.FoldAll)))
+            if !app.folded.is_empty() || !app.folded_details.is_empty() { out.push(item("Expand all", .Do(.UnfoldAll))) }
+            return
+        },
+        .CodeBlock(lang) => {
+            out.push(item("Copy code block", .Do(.YankBlock)))
+            // Opening the menu has put the code cursor on this block.
+            if app.next_code_block(1) is .Some(_) { out.push(item("Next code block", .Do(.CodeStep(1)))) }
+            if lang == Option.Some("mermaid") && app.diagram_art.contains(b) {
+                out.push(item("Drawn ↔ text", .Do(.RenderedToggle)))
+            }
+            return
+        },
+        // The code cursor is never on a formula, so nothing of code is here.
+        .Math => {
+            out.push(item("Drawn ↔ text", .Do(.RenderedToggle)))
+            return
+        },
+        .Table { .. } => {
+            let max = app.table_max_offset(b)
+            let at = app.table_offset(b)
+            let left: carrel.Action = .Do(.TableScroll { block: .Some(b), delta: -1 })
+            let right: carrel.Action = .Do(.TableScroll { block: .Some(b), delta: 1 })
+            out.push(item("Cards ↔ columns", .Do(.TableToggle)))
+            out.push(item("Scroll table left", left).when(max > 0 && (!app.wrap_tables || at > 0)))
+            out.push(item("Scroll table right", right).when(max > 0 && at < max))
+            return
+        },
+        // This opens the viewer, which can name the file and ask.
+        .Image(_) => if app.image_outside.contains(b) {
+            out.push(plain("Outside this folder: see where…", .Do(.ImageOpen(.Some(b)))))
+            return
+        },
+        _ => {},
+    }
+    // A mark without a footnote reads as plain text. No key beside this: `%`
+    // goes by the top of the view and may do something else.
+    if carrel.app.footnote_at(app.doc, byte) is .Some(f) && f.def is .Some(_) {
+        out.push(plain("Go to the footnote text", .Do(.FootnoteJumpAt(byte))))
+        return
+    }
+    if node.prefix is .Some(p) && p.task is .Some(_) {
+        out.push(item("Next task", .Do(.TaskStep(1))))
+        return
+    }
+    // A row that copied nothing would look as if it had worked.
+    if app.selection is .Some(_) {
+        out.push(plain("Copy selection", .Do(.SelectRelease)))
+        out.push(plain("Copy as a quote", .Do(.CopyQuote)))
+    }
+    out.push(plain("Select word", .Do(.SelectWord(byte))))
+    out.push(plain("Select paragraph", .Do(.SelectBlock(byte))))
+}
+
+priv fn push_tail(app: carrel.app.App, byte: u32, mut out: Vec<Item>) {
+    out.push(gap())
+    out.push(item("Bookmark here", .Do(.MarkToggle)))
+    // Where this is, as one tells a tool. Greyed without a file or a heading to
+    // name.
+    let named = app.file is .Some(_)
+    out.push(plain("Copy path and line", .Do(.CopyRef(byte))).when(named))
+    let in_section = !app.doc.section_path(byte).is_empty()
+    out.push(plain("Copy link to this section", .Do(.CopySection(byte))).when(named && in_section))
+    out.push(gap())
+    // `…` is for what asks for more.
+    out.push(like("Highlight text", .Do(.HighlightAdd), .Do(.HighlightAt(byte))))
+    out.push(like("Add note", .Do(.NoteEdit), .Do(.NoteAt(byte))))
+    out.push(item("Notes and highlights…", .Do(.NotesToggle)))
+    out.push(item("Search…", .Do(.SearchOpen(.Forward))))
+    if !app.headings().is_empty() { out.push(item("Outline…", .Do(.OutlineToggle))) }
+    if !app.marks.is_empty() { out.push(item("Bookmarks…", .Do(.MarkListToggle))) }
+}

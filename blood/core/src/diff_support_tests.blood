@@ -1,0 +1,56 @@
+/// What the diff tests share: what the reader shows of a diff.
+namespace carrel_core.diff
+
+priv fn read(src: str) -> carrel_core.Document { carrel_core.Document.parse(to_markdown(src)) }
+priv fn diff_shown(src: str) -> str { std.mem.take(mut read(src).text) }
+
+/// The blocks of `src` whose kind passes, as the reader holds them, in order.
+priv fn of_kind(src: str, wanted: carrel_core.NodeKind -> bool) -> Vec<str> {
+    let doc = read(src)
+    let out: Vec<str> = []
+    for n in doc.nodes {
+        if wanted(n.kind) { out.push(carrel_core.text.cut(doc.text, n.doc).to_owned()) }
+    }
+    out
+}
+priv fn fences(src: str) -> Vec<str> { of_kind(src, { k => k is .CodeBlock(_) }) }
+priv fn headings(src: str) -> Vec<str> { of_kind(src, { k => k is .Heading(_) }) }
+priv fn items(src: str) -> u64 { of_kind(src, { k => k is .Item }).len() }
+
+/// Every structural node of the parse `to_markdown` would not have written:
+/// what a commit message managed to turn into structure.
+priv fn stolen(src: str) -> Vec<str> {
+    let doc = read(src)
+    let out: Vec<str> = []
+    for n in doc.nodes {
+        let named = match n.kind {
+            .CodeBlock(.Some(lang)) => if lang == "diff" { "" } else { "CodeBlock $lang" },
+            .CodeBlock(.None) => "CodeBlock",
+            .BlockQuote => "BlockQuote",
+            .Table { .. } => "Table",
+            .Rule => "Rule",
+            .DefTerm | .DefDetails => "Definition",
+            .Metadata { .. } => "Metadata",
+            .AlertLabel(_) => "AlertLabel",
+            _ => "",
+        }
+        if !named.is_empty() { out.push(named) }
+    }
+    out
+}
+
+/// One commit whose message is `msg`, indented as git indents it.
+priv fn commit_of(msg: str) -> str {
+    let s = "commit 0abcdef0123456789abcdef0123456789abcdef\nAuthor: A\n\n"
+    for l in msg.split("\n") { s.push("    $l\n") }
+    s
+}
+priv fn shown(msg: str) -> str { diff_shown(commit_of(msg)) }
+
+priv fn dests(doc: carrel_core.Document) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in doc.links { out.push(l.dest.clone()) }
+    out
+}
+priv fn dashed(text: str) -> bool { text.contains("–") || text.contains("—") }
+priv fn count_in(text: str, needle: str) -> u64 { std.text.split(text, needle).len() - 1 }

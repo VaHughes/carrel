@@ -1,0 +1,165 @@
+/// What the terminal can be asked to do, and what a pointer can act on.
+///
+/// Keys and clicks both end in an `Action`, and `App`'s `update` is the only
+/// thing that carries one out. Most are the intents every frontend shares; the
+/// rest are of the terminal's own making: they carry a cell or a row, or work
+/// a surface only the terminal draws.
+namespace carrel
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    /// What any frontend can ask for.
+    Do(carrel_state.intent.Intent),
+
+    /// `{count}G`: an absolute visual row, as `less` treats lines.
+    GoToRow(u32),
+    /// `T`: the next theme, live. `update` leaves it to the loop, which owns
+    /// the palette.
+    ThemeCycle,
+    /// `H`, or a click on the lamp: show or hide the footer. Remembered.
+    HintsToggle,
+    /// `B`: show or hide the heading bar. Remembered.
+    BreadcrumbToggle,
+    /// A click on a footnote mark: show its text where the mark is. `at` is
+    /// the cell, `byte` a doc byte inside the `[^name]`.
+    FootnotePeek { at: (u16, u16), byte: u32 },
+    /// From an open footnote box, go to the footnote itself.
+    PeekGo,
+    /// Scroll a footnote longer than its box by this many rows.
+    PeekScroll(i32),
+    /// The loop's heartbeat while the page scrolls by itself. Inert otherwise,
+    /// so a stray late tick can never move anything.
+    AutoTick,
+    /// The loop's clock while a selection is dragged above or below the text,
+    /// at the pointer's cell: scroll toward it and select to the row that
+    /// comes into view.
+    DragScroll((u16, u16)),
+    /// A keystroke into the help sheet's filter.
+    HelpKey(carrel_state.intent.SearchKey),
+    /// A click on a row of the help sheet, by index into its table: close the
+    /// sheet and do what the row says.
+    HelpRun(u32),
+    /// To an absolute visual row, from the scrollbar.
+    ScrollTo(u32),
+    /// The pointer moved to this cell. It decorates and decides nothing: every
+    /// click goes by its own coordinates, so a terminal that reports no motion
+    /// loses the decoration only. The cell is kept and not what was under it,
+    /// so a scroll under a still pointer lights what is there now.
+    Hover((u16, u16)),
+    /// Open a menu at a cell: the one for the doc byte under the pointer, or
+    /// with none the global one.
+    MenuOpen { at: (u16, u16), byte: Option<u32> },
+    /// Move the menu's selection, stopping at both ends.
+    MenuMove(i32),
+    /// Select an item by index, as hovering does. An index that is out of
+    /// range, a gap or a grayed row selects nothing.
+    MenuHover(u32),
+    /// Do the selected item, and close.
+    MenuChoose,
+    /// Do an item by index, and close.
+    MenuPick(u32),
+    MenuClose,
+    /// A click a pane swallowed. A pane registers its whole area as this, under
+    /// its rows, so a click on a blank part of it never reaches the document
+    /// behind. The loop drops it where it looks a click up.
+    Absorb,
+    /// A click beside an open pane: close it and do nothing else. Painted over
+    /// the whole frame, under the pane and above all it covers.
+    PaneClose,
+    /// Widen or narrow the text column by a step.
+    MeasureStep(i32),
+    SettingsMove(i32),
+    /// Change the selected setting: a switch flips whatever the sign, the text
+    /// width steps by it.
+    SettingsAdjust(i32),
+    /// Select a row of the settings and change it.
+    SettingsPickAt(u32),
+}
+
+/// The part every frontend shares, or `None` for the terminal's own.
+///
+/// No catch-all here or in any match over `Action`: a new action does not
+/// compile until each says what it means there.
+pub fn Action.intent(a: Action) -> Option<carrel_state.intent.Intent> {
+    match a {
+        .Do(i) => .Some(i),
+        .GoToRow(_) | .ThemeCycle | .HintsToggle | .BreadcrumbToggle
+        | .FootnotePeek { .. } | .PeekGo | .PeekScroll(_) | .AutoTick | .DragScroll(_)
+        | .HelpKey(_) | .HelpRun(_) | .ScrollTo(_) | .Hover(_)
+        | .MenuOpen { .. } | .MenuMove(_) | .MenuHover(_) | .MenuChoose | .MenuPick(_) | .MenuClose
+        | .Absorb | .PaneClose | .MeasureStep(_)
+        | .SettingsMove(_) | .SettingsAdjust(_) | .SettingsPickAt(_) => .None,
+    }
+}
+
+/// Whether this is what stands behind a pane's rows and beside it, and not a
+/// button: nothing to light.
+pub fn Action.is_backdrop(a: Action) -> bool { a is .Absorb | .PaneClose }
+
+/// A rectangle of cells. Its right and bottom edges are outside.
+@derive(Copy, Eq, Show)
+pub struct Zone { pub x: u16, pub y: u16, pub w: u16, pub h: u16 }
+
+pub fn Zone.new(x: u16, y: u16, w: u16, h: u16) -> Zone { Zone { x: x, y: y, w: w, h: h } }
+
+pub fn Zone.contains(z: Zone, col: u16, row: u16) -> bool {
+    col >= z.x && col - z.x < z.w && row >= z.y && row - z.y < z.h
+}
+
+/// One thing on screen a pointer can act on. `z` orders those that overlap: a
+/// pane stands above the document it covers.
+@derive(Copy, Eq, Show)
+pub struct Target { pub action: Action, pub zone: Zone, pub z: u8 }
+
+/// What a pointer landed on. `dx` and `dy` are where inside the zone.
+@derive(Copy, Eq, Show)
+pub struct Hit { pub action: Action, pub zone: Zone, pub dx: u16, pub dy: u16 }
+
+/// The targets of one frame. Every draw starts it over, so what was not
+/// painted this frame cannot be clicked.
+@derive(Default)
+pub struct Targets { priv list: Vec<Target> }
+
+pub fn Targets.new() -> Targets { Targets { list: [] } }
+pub fn Targets.clear(mut t: Targets) { t.list.clear() }
+pub fn Targets.is_empty(t: Targets) -> bool { t.list.is_empty() }
+pub fn Targets.as_slice(t: Targets) -> [Target] { t.list[..] }
+
+/// Add a target. A zone with no cell is left out.
+pub fn Targets.push(mut t: Targets, action: Action, zone: Zone, z: u8) {
+    if zone.w > 0 && zone.h > 0 { t.list.push(Target { action: action, zone: zone, z: z }) }
+}
+
+/// The topmost target at a cell: the highest `z`, and of equals the last
+/// painted.
+pub fn Targets.hit(t: Targets, col: u16, row: u16) -> Option<Hit> {
+    let best: Option<Target> = .None
+    for one in t.list {
+        if !one.zone.contains(col, row) { continue }
+        if best is .Some(b) && b.z > one.z { continue }
+        best = .Some(one)
+    }
+    let .Some(b) = best else { return .None }
+    .Some(Hit { action: b.action, zone: b.zone, dx: col - b.zone.x, dy: row - b.zone.y })
+}
+
+/// The zone a pointer at a cell should light: its topmost target's, if that is
+/// a button. Over a blank part of a pane that is nothing, and never what lies
+/// under the pane.
+pub fn Targets.hoverable(t: Targets, col: u16, row: u16) -> Option<Zone> {
+    let .Some(h) = t.hit(col, row) else { return .None }
+    if h.action.is_backdrop() { .None } else { .Some(h.zone) }
+}
+
+/// Whether `zone` is what shows at a cell. A button partly under a pane is lit
+/// only where it shows.
+pub fn Targets.shows(t: Targets, zone: Zone, col: u16, row: u16) -> bool {
+    match t.hoverable(col, row) { .Some(z) => z == zone, .None => false }
+}
+
+/// Whether anything at `z` or above covers a cell. With a pane open, a click
+/// that hits none of its rows must still not reach what is behind it.
+pub fn Targets.covered_at(t: Targets, col: u16, row: u16, z: u8) -> bool {
+    for one in t.list { if one.z >= z && one.zone.contains(col, row) { return true } }
+    false
+}

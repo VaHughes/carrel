@@ -1,0 +1,23 @@
+/// The palettes on a real page. From tests/theme_switching.rs.
+namespace carrel.frames
+
+test "a palette's page color is in every cell and terminal has none" {
+    provide { carrel_state.RealDisk } {
+        let r = bare("# Title\n\nbody text\n", 80, 24)
+        let theme = carrel.theme.Theme.new()
+        let pictures = no_pictures()
+        assert theme.set("dracula")
+        let dark = shot_with(mut r, theme, mut pictures)
+        // Out to the margins.
+        assert dark.style(0, 0).bg == .Some(term.rgb(0x28, 0x2A, 0x36))
+        assert dark.style(carrel.app.PAD_LEFT, carrel.app.PAD_TOP).fg == .Some(term.rgb(0xBD, 0x93, 0xF9))
+
+        assert theme.set("terminal")
+        assert shot_with(mut r, theme, mut pictures).style(0, 3).bg == .Some(.Reset)
+
+        let _ = theme.install_omarchy(carrel.omarchy.parsed(carrel.omarchy.AETHER))
+        assert theme.set(carrel.theme.OMARCHY)
+        assert shot_with(mut r, theme, mut pictures).style(0, 0).bg == .Some(term.rgb(0x0e, 0x09, 0x1d))
+        pictures.end()
+    }
+}

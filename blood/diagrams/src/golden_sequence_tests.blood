@@ -1,0 +1,1507 @@
+// Made by blood/diagrams/tools/oracle/golden.py in the tag rust-final.
+namespace diagram_art
+
+priv const GOLDEN_SEQUENCE: str = r##"%%%%
+sequenceDiagram
+autonumber 5
+participant Bob@{ "type": "database" }
+Bob--xBob: 漢字を送る
+
+%%%%
+┌─────┐
+│ Bob │
+└──┬──┘
+   │
+   │ 5. 漢字を送る
+   ├──┐
+   │  │
+   │×─┘
+   │
+%%%%
+sequenceDiagram
+Alice->Bob: Hello Bob, how are you?
+alt;Bob-->Alice: I am good thanks!
+else # comment
+Bob-->Alice: I am good thanks!
+end
+%%%%
+┌───────┐     ┌─────┐
+│ Alice │     │ Bob │
+└───┬───┘     └──┬──┘
+    │            │
+    │ Hello Bob, how are you?
+    ├───────────>│
+┌ alt ───────────────────┐
+│   │            │       │
+│   │ I am good thanks!  │
+│   │<┈┈┈┈┈┈┈┈┈┈┈┤       │
+├ else ──────────────────┤
+│   │            │       │
+│   │ I am good thanks!  │
+│   │<┈┈┈┈┈┈┈┈┈┈┈┤       │
+└────────────────────────┘
+    │            │
+%%%%
+sequenceDiagram
+participant A
+activate A
+create participant N1
+A->>N1: make
+A->>N1: again
+destroy N1
+A-xN1: 
+
+%%%%
+┌───┐
+│ A │
+└─┬─┘
+  ┃          │
+  ┃       ┌────┐
+  ┃       │ N1 │
+  ┃       └──┬─┘
+  ┃ make     │
+  ├─────────►│
+  ┃          │
+  ┃ again    │
+  ├─────────►│
+  ┃          │
+  ├──────────×
+  ┃
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+autonumber 5
+actor A
+create participant N1 as New one
+A->>N1: make
+A->>N1: again
+destroy N1
+A-xN1: 
+A->>Bob: café é
+note right of Bob: 漢字を送る
+
+%%%%
+┌───┐                     ┌─────┐
+│ A │                     │ Bob │
+└─┬─┘                     └──┬──┘
+  │            │             │
+  │       ┌─────────┐        │
+  │       │ New one │        │
+  │       └────┬────┘        │
+  │ 5. make    │             │
+  ├───────────►│             │
+  │            │             │
+  │ 6. again   │             │
+  ├───────────►│             │
+  │            │             │
+  │ 7          │             │
+  ├────────────×             │
+  │                          │
+  │ 8. café é               │
+  ├─────────────────────────►│
+  │                          │
+  │                          │ ┌────────────┐
+  │                          │ │ 漢字を送る │
+  │                          │ └────────────┘
+  │                          │
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+title: 👨‍👩‍👧 family
+box wrap: a long title for the box to wrap
+participant A
+actor Bob@{ type: queue, alias: Q q }
+actor C3
+actor 漢@{ "type": "database" }
+end
+Bob->A: a very long message about nothing in particular
+note left of A: #quot;q#quot;
+Bob->>Bob: x
+
+%%%%
+                 👨‍👩‍👧 family
+┌─ a long title for the box to wrap ───────┐
+│ ┌───┐     ┌─────┐     ┌────┐     ┌────┐  │
+│ │ A │     │ Q q │     │ C3 │     │ 漢 │  │
+│ └─┬─┘     └──┬──┘     └──┬─┘     └──┬─┘  │
+│   │          │           │          │    │
+│   │ a very   │           │          │    │
+│   │ long     │           │          │    │
+│   │ message  │           │          │    │
+│   │ about    │           │          │    │
+│   │ nothing  │           │          │    │
+│   │ in       │           │          │    │
+│   │ particula│           │          │    │
+│   │ r        │           │          │    │
+│   │<─────────┤           │          │    │
+│   │          │           │          │    │
+│ ┌───────────────────┐    │          │    │
+│ │ ﬂ°quot¶ßqﬂ°quot¶ß │    │          │    │
+│ └───────────────────┘    │          │    │
+│   │          │           │          │    │
+│   │          │ x         │          │    │
+│   │          ├──┐        │          │    │
+│   │          │  │        │          │    │
+│   │          │◄─┘        │          │    │
+│   │          │           │          │    │
+└──────────────────────────────────────────┘
+%%%%
+sequenceDiagram
+title: #quot;q#quot;
+box wrap: a long title for the box to wrap
+actor A@{ type: queue, alias: Q q }
+end
+participant C3@{ "type": "database" }
+C3-->C3: wrap: this text is long enough to need wrapping somewhere
+
+%%%%
+        ﬂ°quot¶ßqﬂ°quot¶ß
+┌─ a long title ┐
+│  for the box  │
+│  to wrap      │
+│ ┌─────┐     ┌────┐
+│ │ Q q │     │ C3 │
+│ └──┬──┘     └──┬─┘
+│    │          ││
+│    │          ││ this text is
+│    │          ││ long enough to
+│    │          ││ need wrapping
+│    │          ││ somewhere
+│    │          │├──┐
+│    │          ││  │
+│    │          ││<─┘
+│    │          ││
+└───────────────┘
+%%%%
+sequenceDiagram
+    participant A
+    participant B
+    A->>B:
+    B-->>A:
+
+%%%%
+┌───┐     ┌───┐
+│ A │     │ B │
+└─┬─┘     └─┬─┘
+  │         │
+  ├────────►│
+  │         │
+  │◄┈┈┈┈┈┈┈┈┤
+  │         │
+%%%%
+sequenceDiagram
+box plain title here
+participant A@{ type: queue, alias: Q q }
+end
+participant Bob as load the page
+C3--xBob: 漢字を送る
+note over C3,C3: one<br/>two
+
+%%%%
+┌─ plain title here ┐
+│ ┌─────┐     ┌───────────────┐     ┌────┐
+│ │ Q q │     │ load│the page │     │ C3 │
+│ └──┬──┘     └───────┬───────┘     └──┬─┘
+│    │              │ │                │
+│    │              │ │ 漢字を送る     │
+│    │              │ │×┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┤
+│    │              │ │                │
+│    │              │ │             ┌─────┐
+│    │              │ │             │ one │
+│    │              │ │             │ two │
+│    │              │ │             └─────┘
+│    │              │ │                │
+└───────────────────┘
+%%%%
+sequenceDiagram
+title: wrap: this text is long enough to need wrapping somewhere
+actor A@{ type: queue, alias: Q q }
+A-xA: x\ny
+loop 漢字を送る
+A--xA: 👨‍👩‍👧 family
+A->>A: #quot;q#quot;
+end
+note over A,A: nowrap: a b c
+par_over café é
+A-->A: a very long message about nothing in particular
+end
+alt red
+A-->A: 👨‍👩‍👧 family
+A->A: 漢字を送る
+end
+A-xA: 👨‍👩‍👧 family
+
+%%%%
+wrap: this text is long enough to need wrapping somewhere
+┌─────┐
+│ Q q │
+└──┬──┘
+   │
+   │ x\ny
+   ├──┐
+   │  │
+   │×─┘
+┌ loop 漢字を送る ──────┐
+│  │                    │
+│  │ 👨‍👩‍👧 family    │
+│  ├──┐                 │
+│  │  │                 │
+│  │×─┘                 │
+│  │                    │
+│  │ ﬂ°quot¶ßqﬂ°quot¶ß  │
+│  ├──┐                 │
+│  │  │                 │
+│  │◄─┘                 │
+└───────────────────────┘
+   │
+┌───────┐
+│ a b c │
+└───────┘
+┌ par_over café é ───────────────────────────────────┐
+│  │                                                  │
+│  │ a very long message about nothing in particular  │
+│  ├──┐                                               │
+│  │  │                                               │
+│  │<─┘                                               │
+└─────────────────────────────────────────────────────┘
+┌ alt red ────────────┐
+│  │                  │
+│  │ 👨‍👩‍👧 family  │
+│  ├──┐               │
+│  │  │               │
+│  │<─┘               │
+│  │                  │
+│  │ 漢字を送る       │
+│  ├──┐               │
+│  │  │               │
+│  │<─┘               │
+└─────────────────────┘
+   │
+   │ 👨‍👩‍👧 family
+   ├──┐
+   │  │
+   │×─┘
+   │
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+participant Bob@{ "type": "database" }
+actor C3@{ "type": "database" }
+rect 👨‍👩‍👧 family
+note right of Bob: nowrap: a b c
+rect load the page
+opt 
+A->>Bob: x
+A--xBob: load the page
+end
+end
+Bob-x+C3: load the page
+end
+Bob-->A: 
+C3-->-Bob: <b>z</b>
+
+%%%%
+┌─────┐     ┌────┐     ┌───┐
+│ Bob │     │ C3 │     │ A │
+└──┬──┘     └──┬─┘     └─┬─┘
+┌ rect 👨‍👩‍👧 family ───────────┐
+│  │           │         │        │
+│  │ ┌───────┐ │         │        │
+│  │ │ a b c │ │         │        │
+│  │ └───────┘ │         │        │
+│ ┌ rect load the page ────────┐  │
+│ │ ┌ opt ──────────────────┐  │  │
+│ │││          │         │  │  │  │
+│ │││x         │         │  │  │  │
+│ │││────────────────────┤  │  │  │
+│ │││          │         │  │  │  │
+│ │││load the page       │  │  │  │
+│ │││┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┤  │  │  │
+│ │ └───────────────────────┘  │  │
+│ └────────────────────────────┘  │
+│  │           │         │        │
+│  │ load the  │         │        │
+│  │ page      │         │        │
+│  ├──────────×│         │        │
+└─────────────────────────────────┘
+   │           ┃         │
+   ├┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈>│
+   │           ┃         │
+   │ <b>z</b>  ┃         │
+   │<┈┈┈┈┈┈┈┈┈┈┤         │
+   │           │         │
+%%%%
+sequenceDiagram
+participant Bob
+C3-->A: 漢字を送る
+note left of 漢: café é
+Bob->>C3: café é
+note over 漢,Bob: 
+create participant N1
+Bob->>N1: make
+Bob->>N1: again
+destroy N1
+N1-->>Bob: bye
+note right of 漢: load the page
+
+%%%%
+┌─────┐     ┌────┐     ┌───┐     ┌────┐
+│ Bob │     │ C3 │     │ A │     │ 漢 │
+└──┬──┘     └──┬─┘     └─┬─┘     └──┬─┘
+   │           │         │          │
+   │           │ 漢字を送る         │
+   │           ├┈┈┈┈┈┈┈┈>│          │
+   │           │         │          │
+   │           │        ┌────────┐  │
+   │           │        │ café é│  │
+   │           │        └────────┘  │
+   │           │         │          │
+   │ café é   │         │          │
+   ├──────────►│         │          │
+   │           │         │          │
+  ┌──────────────────────────────────┐
+  │                                  │
+  └──────────────────────────────────┘
+   │           │         │          │          │
+   │           │         │          │       ┌────┐
+   │           │         │          │       │ N1 │
+   │           │         │          │       └──┬─┘
+   │ make      │         │          │          │
+   ├──────────────────────────────────────────►│
+   │           │         │          │          │
+   │ again     │         │          │          │
+   ├──────────────────────────────────────────►│
+   │           │         │          │          │
+   │ bye       │         │          │          │
+   │◄┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈×
+   │           │         │          │
+   │           │         │          │ ┌───────────────┐
+   │           │         │          │ │ load the page │
+   │           │         │          │ └───────────────┘
+   │           │         │          │
+%%%%
+sequenceDiagram
+actor A as one<br/>two
+activate A
+A->>A: 
+rect 漢字を送る
+note right of A: Hi
+A-x-A: x\ny
+end
+
+%%%%
+┌─────┐
+│ one │
+│ two │
+└──┬──┘
+   ┃
+   ├──┐
+   ┃  │
+   ┃◄─┘
+┌ rect 漢字を送る ┐
+│  ┃              │
+│  ┃ ┌────┐       │
+│  ┃ │ Hi │       │
+│  ┃ └────┘       │
+│  ┃              │
+│  ┃ x\ny         │
+│  ├──┐           │
+│  ┃  │           │
+│  ┃×─┘           │
+└─────────────────┘
+   │
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+actor A@{ type: queue, alias: Q q }
+actor Bob as x\ny
+actor C3 as 👨‍👩‍👧 family
+漢->+Bob: café é
+par café é
+C3--x+Bob: 漢字を送る
+end
+A-x+C3: nowrap: a b c
+
+%%%%
+┌─────┐     ┌───┐     ┌───────────┐     ┌────┐
+│ Q q │     │ x │     │ 👨‍👩‍👧 f│     │ 漢 │
+│     │     │ y │     │           │     │    │
+└──┬──┘     └─┬─┘     └─────┬─────┘     └──┬─┘
+   │          │             │              │
+   │          │ café é     │              │
+   │          │<───────────────────────────┤
+┌ par café é ────────────────────────────────┐
+│  │          ┃             │              │  │
+│  │          ┃ 漢字を送る  │              │  │
+│  │          ┃×┈┈┈┈┈┈┈┈┈┈┈┈┤              │  │
+└─────────────────────────────────────────────┘
+   │          ┃             │              │
+   │ a b c    ┃             │              │
+   ├───────────────────────×│              │
+   │          ┃             ┃              │
+%%%%
+sequenceDiagram
+    autonumber
+    Alice->>Bob: Hello
+    Bob->>Bob: Think
+    Bob-->>Alice: Hi
+    Alice->>Bob: Bye
+
+%%%%
+┌───────┐     ┌─────┐
+│ Alice │     │ Bob │
+└───┬───┘     └──┬──┘
+    │            │
+    │ 1. Hello   │
+    ├───────────►│
+    │            │
+    │            │ 2. Think
+    │            ├──┐
+    │            │  │
+    │            │◄─┘
+    │            │
+    │ 3. Hi      │
+    │◄┈┈┈┈┈┈┈┈┈┈┈┤
+    │            │
+    │ 4. Bye     │
+    ├───────────►│
+    │            │
+%%%%
+sequenceDiagram
+participant A
+participant B
+critical Must lock
+A->>B: Lock
+option Timeout
+B-->>A: Backoff
+end
+%%%%
+┌───┐     ┌───┐
+│ A │     │ B │
+└─┬─┘     └─┬─┘
+┌ critical Must lock ┐
+│ │         │        │
+│ │ Lock    │        │
+│ ├────────►│        │
+├ option Timeout ────┤
+│ │         │        │
+│ │ Backoff │        │
+│ │◄┈┈┈┈┈┈┈┈┤        │
+└────────────────────┘
+  │         │
+%%%%
+sequenceDiagram
+participant A
+participant B
+A->>B:wrap: Alpha Beta Gamma
+%%%%
+┌───┐     ┌───┐
+│ A │     │ B │
+└─┬─┘     └─┬─┘
+  │         │
+  │ Alpha   │
+  │ Beta    │
+  │ Gamma   │
+  ├────────►│
+  │         │
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+title: 漢字を送る
+box red
+participant A@{ type: queue, alias: Q q }
+participant Bob@{ "type": "database" }
+participant C3
+actor 漢 as Hi
+end
+A-->Bob: 漢字を送る
+C3-->>Bob: 
+C3--x漢: one<br/>two
+A->C3: x\ny
+alt nowrap: a b c
+C3-->>+A: 漢字を送る
+end
+
+%%%%
+                  漢字を送る
+┌─────────────────────────────────────────────┐
+│ ┌─────┐     ┌─────┐     ┌────┐     ┌────┐   │
+│ │ Q q │     │ Bob │     │ C3 │     │ Hi │   │
+│ └──┬──┘     └──┬──┘     └──┬─┘     └──┬─┘   │
+│    │           │           │          │     │
+│    │ 漢字を送る│           │          │     │
+│    ├┈┈┈┈┈┈┈┈┈┈>│           │          │     │
+│    │           │           │          │     │
+│    │           │◄┈┈┈┈┈┈┈┈┈┈┤          │     │
+│    │           │           │          │     │
+│    │           │           │ one<br/>t│     │
+│    │           │           │ wo       │     │
+│    │           │           ├┈┈┈┈┈┈┈┈┈×│     │
+│    │           │           │          │     │
+│    │ x\ny      │           │          │     │
+│    ├──────────────────────>│          │     │
+│ ┌ alt a b c ─────────────────────────────┐  │
+│ │  │           │           │          │  │  │
+│ │  │ 漢字を送る│           │          │  │  │
+│ │  │◄┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┤          │  │  │
+│ └────────────────────────────────────────┘  │
+│    ┃           │           │          │     │
+└─────────────────────────────────────────────┘
+%%%%
+sequenceDiagram
+actor U as User
+participant S as System
+U->>S: Click
+%%%%
+┌──────┐     ┌────────┐
+│ User │     │ System │
+└───┬──┘     └────┬───┘
+    │             │
+    │ Click       │
+    ├────────────►│
+    │             │
+%%%%
+sequenceDiagram
+    participant A
+    participant B
+    A-->>B: Return value
+
+%%%%
+┌───┐     ┌───┐
+│ A │     │ B │
+└─┬─┘     └─┬─┘
+  │         │
+  │ Return value
+  ├┈┈┈┈┈┈┈┈►│
+  │         │
+%%%%
+sequenceDiagram
+title: Hi
+participant A@{ type: queue, alias: Q q }
+note right of A: one<br/>two
+activate A
+A-->A: one<br/>two
+A-->A: Hi
+A->>A: one<br/>two
+
+%%%%
+       Hi
+┌─────┐
+│ Q q │
+└──┬──┘
+   │
+   │ ┌─────┐
+   │ │ one │
+   │ │ two │
+   │ └─────┘
+   ┃
+   ┃ one<br/>two
+   ├──┐
+   ┃  │
+   ┃<─┘
+   ┃
+   ┃ Hi
+   ├──┐
+   ┃  │
+   ┃<─┘
+   ┃
+   ┃ one<br/>two
+   ├──┐
+   ┃  │
+   ┃◄─┘
+   ┃
+%%%%
+sequenceDiagram
+participant A
+participant B
+Note over A,B:wrap: Alpha Beta Gamma Delta Epsilon Zeta
+%%%%
+┌───┐     ┌───┐
+│ A │     │ B │
+└─┬─┘     └─┬─┘
+  │         │
+ ┌────────────────────────┐
+ │ Alpha Beta Gamma Delta │
+ │      Epsilon Zeta      │
+ └────────────────────────┘
+  │         │
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+title: #quot;q#quot;
+note left of Bob: 
+activate C3
+create participant N1 as New one
+C3->>N1: make
+C3->>N1: again
+destroy N1
+C3--xN1: kill
+Bob-->C3: x\ny
+
+%%%%
+        ﬂ°quot¶ßqﬂ°quot¶ß
+┌─────┐                     ┌────┐
+│ Bob │                     │ C3 │
+└──┬──┘                     └──┬─┘
+   │                           │
+┌───┐                          │
+│   │                          │
+└───┘                          │
+   │             │             ┃
+   │        ┌─────────┐        ┃
+   │        │ New one │        ┃
+   │        └────┬────┘        ┃
+   │             │ make        ┃
+   │             │◄────────────┤
+   │             │             ┃
+   │             │ again       ┃
+   │             │◄────────────┤
+   │             │             ┃
+   │             │ kill        ┃
+   │             ×┈┈┈┈┈┈┈┈┈┈┈┈┈┤
+   │                           ┃
+   │ x\ny                      ┃
+   ├┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈>┃
+   │                           ┃
+%%%%
+sequenceDiagram
+title: load the page
+A--xA: one<br/>two
+A->>A: 
+note over A,A: x\ny
+critical one<br/>two
+par_over load the page
+A->A: 👨‍👩‍👧 family
+A-->A: 👨‍👩‍👧 family
+par café é
+A->>A: x
+note left of A: load the page
+A->>A: x
+end
+end
+activate A
+note right of A: nowrap: a b c
+end
+A-->>+A: x\ny
+
+%%%%
+         load the page
+┌───┐
+│ A │
+└─┬─┘
+  │
+  │ one<br/>two
+  ├──┐
+  │  │
+  │×─┘
+  │
+  ├──┐
+  │  │
+  │◄─┘
+  │
+┌───┐
+│ x │
+│ y │
+└───┘
+┌ critical one<br/>two ───────┐
+│ ┌ par_over load the page ┐  │
+│ │                        │  │
+│ │ 👨‍👩‍👧 family        │  │
+│ │──┐                     │  │
+│ │  │                     │  │
+│ │<─┘                     │  │
+│ │                        │  │
+│ │ 👨‍👩‍👧 family        │  │
+│ │──┐                     │  │
+│ │  │                     │  │
+│ │<─┘                     │  │
+│ │ ┌ par café é ─┐       │  │
+│ │ │              │       │  │
+│ │ │              │       │  │
+│ │─│┐             │       │  │
+│ │ ││             │       │  │
+│ │◄│┘             │       │  │
+│ │ │              │       │  │
+│─│─│───────────┐  │       │  │
+│ │o│d the page │  │       │  │
+│─│─│───────────┘  │       │  │
+│ │ │              │       │  │
+│ │ │              │       │  │
+│ │─│┐             │       │  │
+│ │ ││             │       │  │
+│ │◄│┘             │       │  │
+│ │ └──────────────┘       │  │
+│ └────────────────────────┘  │
+│ ┃                           │
+│ ┃ ┌───────┐                 │
+│ ┃ │ a b c │                 │
+│ ┃ └───────┘                 │
+└─────────────────────────────┘
+  ┃
+  ┃ x\ny
+  ├──┐
+  ┃  │
+  ┃◄─┘
+  ┃
+%%%%
+sequenceDiagram
+  participant A as Alpha
+  participant B as Beta
+  A->>B: Hello
+  Note over A,B: Profile note
+%%%%
+┌───────┐     ┌──────┐
+│ Alpha │     │ Beta │
+└───┬───┘     └───┬──┘
+    │             │
+    │ Hello       │
+    ├────────────►│
+    │             │
+   ┌───────────────┐
+   │ Profile note  │
+   └───────────────┘
+    │             │
+%%%%
+sequenceDiagram
+actor A@{ type: queue, alias: Q q }
+A->A: a very long message about nothing in particular
+
+%%%%
+┌─────┐
+│ Q q │
+└──┬──┘
+   │
+   │ a very long message about nothing in particular
+   ├──┐
+   │  │
+   │<─┘
+   │
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+title: load the page
+activate Bob
+Bob-xA: 漢字を送る
+create participant N1
+Bob->>N1: make
+
+%%%%
+       load the page
+┌─────┐     ┌───┐
+│ Bob │     │ A │
+└──┬──┘     └─┬─┘
+   ┃          │
+   ┃ 漢字を送 │
+   ┃ る       │
+   ├─────────×│
+   ┃          │          │
+   ┃          │       ┌────┐
+   ┃          │       │ N1 │
+   ┃          │       └──┬─┘
+   ┃ make     │          │
+   ├────────────────────►│
+   ┃          │          │
+%%%%
+sequenceDiagram
+title: wrap: this text is long enough to need wrapping somewhere
+A->+A: 
+A--xA: #quot;q#quot;
+A-xA: #quot;q#quot;
+A->>A: load the page
+A-->A: x\ny
+
+%%%%
+wrap: this text is long enough to need wrapping somewhere
+┌───┐
+│ A │
+└─┬─┘
+  │
+  ├──┐
+  │  │
+  │<─┘
+  ┃
+  ┃ ﬂ°quot¶ßqﬂ°quot¶ß
+  ├──┐
+  ┃  │
+  ┃×─┘
+  ┃
+  ┃ ﬂ°quot¶ßqﬂ°quot¶ß
+  ├──┐
+  ┃  │
+  ┃×─┘
+  ┃
+  ┃ load the page
+  ├──┐
+  ┃  │
+  ┃◄─┘
+  ┃
+  ┃ x\ny
+  ├──┐
+  ┃  │
+  ┃<─┘
+  ┃
+%%%%
+sequenceDiagram
+title: x\ny
+alt 👨‍👩‍👧 family
+A-->A: x\ny
+end
+Bob-->>Bob: 漢字を送る
+Bob--xBob: café é
+
+%%%%
+          x\ny
+┌───┐     ┌─────┐
+│ A │     │ Bob │
+└─┬─┘     └──┬──┘
+┌ alt 👨‍👩‍👧 fa
+│ │          │  │
+│ │ x\ny     │  │
+│ ├──┐       │  │
+│ │  │       │  │
+│ │<─┘       │  │
+└───────────────┘
+  │          │
+  │          │ 漢字を送る
+  │          ├──┐
+  │          │  │
+  │          │◄─┘
+  │          │
+  │          │ café é
+  │          ├──┐
+  │          │  │
+  │          │×─┘
+  │          │
+%%%%
+sequenceDiagram
+participant A
+actor Bob
+participant C3 as nowrap: a b c
+participant 漢@{ type: queue, alias: Q q }
+A-x漢: <b>z</b>
+Bob->>+Bob: Hi
+A-->+Bob: load the page
+activate A
+
+%%%%
+┌───┐     ┌─────┐     ┌───────┐     ┌─────┐
+│ A │     │ Bob │     │ a b c │     │ Q q │
+└─┬─┘     └──┬──┘     └───┬───┘     └──┬──┘
+  │          │            │            │
+  │ <b>z</b> │            │            │
+  ├───────────────────────────────────×│
+  │          │            │            │
+  │          │ Hi         │            │
+  │          ├──┐         │            │
+  │          │  │         │            │
+  │          │◄─┘         │            │
+  │          ┃            │            │
+  │ load the page         │            │
+  ├┈┈┈┈┈┈┈┈┈>┃            │            │
+  ┃          ┃            │            │
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+autonumber 5
+actor Bob@{ type: queue, alias: Q q }
+Bob->>+C3: load the page
+A->A: nowrap: a b c
+par_over one<br/>two
+note over C3,Bob: wrap: this text is long enough to need wrapping somewhere
+C3->-C3: café é
+end
+note left of A: 👨‍👩‍👧 family
+A->Bob: wrap: this text is long enough to need wrapping somewhere
+note over C3: café é
+
+%%%%
+┌─────┐     ┌────┐     ┌───┐
+│ Q q │     │ C3 │     │ A │
+└──┬──┘     └──┬─┘     └─┬─┘
+   │           │         │
+   │ 5. load   │         │
+   │ the page  │         │
+   ├──────────►│         │
+   │           ┃         │
+   │           ┃         │ 6. a b c
+   │           ┃         ├──┐
+   │           ┃         │  │
+   │           ┃         │<─┘
+┌ par_over one<br/>two ─────────┐
+│  │           ┃         │      │
+│ ┌──────────────────────────┐  │
+│ │ this text is long enough │  │
+│ │     to need wrapping     │  │
+│ │        somewhere         │  │
+│ └──────────────────────────┘  │
+│  │           ┃         │      │
+│  │           ┃ 7. café é     │
+│  │           ├──┐      │      │
+│  │           ┃  │      │      │
+│  │           ┃<─┘      │      │
+└───────────────────────────────┘
+   │           │         │
+   │      ┌───────────┐  │
+   │      │ 👨‍👩‍👧 f│  │
+   │      └───────────┘  │
+   │           │         │
+   │ 8. this text is long│
+   │ enough to need      │
+   │ wrapping somewhere  │
+   │<────────────────────┤
+   │           │         │
+   │      ┌────────┐     │
+   │      │ café é│     │
+   │      └────────┘     │
+   │           │         │
+%%%%
+sequenceDiagram
+actor A@{ "type": "database" }
+participant Bob as café é
+A-->>Bob: load the page
+Bob--xBob: Hi
+
+%%%%
+┌───┐     ┌────────┐
+│ A │     │ café é│
+└─┬─┘     └────┬───┘
+  │            │
+  │ load the page
+  ├┈┈┈┈┈┈┈┈┈┈┈►│
+  │            │
+  │            │ Hi
+  │            ├──┐
+  │            │  │
+  │            │×─┘
+  │            │
+%%%%
+---
+config:
+  sequence:
+    wrap: true
+---
+sequenceDiagram
+autonumber 10 10
+actor A@{ type: queue, alias: Q q }
+participant C3@{ type: queue, alias: Q q }
+A->>A: x
+alt 
+A->A: wrap: this text is long enough to need wrapping somewhere
+activate A
+C3-->>Bob: #quot;q#quot;
+end
+note left of C3: <b>z</b>
+
+%%%%
+┌─────┐     ┌─────┐     ┌─────┐
+│ Q q │     │ Q q │     │ Bob │
+└──┬──┘     └──┬──┘     └──┬──┘
+   │           │           │
+   │ 10. x     │           │
+   ├──┐        │           │
+   │  │        │           │
+   │◄─┘        │           │
+┌ alt ────────────────────────┐
+│  │           │           │  │
+│  │ 20. this text         │  │
+│  │ is long enough        │  │
+│  │ to need   │           │  │
+│  │ wrapping  │           │  │
+│  │ somewhere │           │  │
+│  ├──┐        │           │  │
+│  │  │        │           │  │
+│  │<─┘        │           │  │
+│  ┃           │           │  │
+│  ┃           │ 30.       │  │
+│  ┃           │ ﬂ°quot¶ßqﬂ│  │
+│  ┃           │ °quot¶ß   │  │
+│  ┃           ├┈┈┈┈┈┈┈┈┈┈►│  │
+└─────────────────────────────┘
+   ┃           │           │
+ ┌──────────┐  │           │
+ │ <b>z</b> │  │           │
+ └──────────┘  │           │
+   ┃           │           │
+%%%%
+sequenceDiagram
+title: a very long message about nothing in particular
+autonumber
+box rgb(1,2,3) x
+actor A@{ type: queue, alias: Q q }
+participant Bob as nowrap: a b c
+end
+actor C3@{ type: queue, alias: Q q }
+actor 漢@{ "type": "database" }
+漢-xBob: 漢字を送る
+
+%%%%
+a very long message about nothing in particular
+┌─ x ──────────────────┐
+│ ┌─────┐     ┌───────┐│    ┌─────┐     ┌────┐
+│ │ Q q │     │ a b c ││    │ Q q │     │ 漢 │
+│ └──┬──┘     └───┬───┘│    └──┬──┘     └──┬─┘
+│    │            │    │       │           │
+│    │            │ 1. 漢字を送る          │
+│    │            │×───────────────────────┤
+│    │            │    │       │           │
+└──────────────────────┘
+%%%%
+sequenceDiagram
+A->>+Bob: load the page
+Bob-->>A: load the page
+opt 
+A->A: 漢字を送る
+end
+note right of Bob: #quot;q#quot;
+
+%%%%
+┌───┐     ┌─────┐
+│ A │     │ Bob │
+└─┬─┘     └──┬──┘
+  │          │
+  │ load the page
+  ├─────────►│
+  │          ┃
+  │ load the page
+  │◄┈┈┈┈┈┈┈┈┈┤
+┌ opt ──────────┐
+│ │          ┃  │
+│ │ 漢字を送る  │
+│ ├──┐       ┃  │
+│ │  │       ┃  │
+│ │<─┘       ┃  │
+└───────────────┘
+  │          ┃
+  │          ┃ ┌───────────────────┐
+  │          ┃ │ ﬂ°quot¶ßqﬂ°quot¶ß │
+  │          ┃ └───────────────────┘
+  │          ┃
+%%%%
+sequenceDiagram
+autonumber 1.25 .05
+participant Bob@{ type: queue, alias: Q q }
+participant C3
+note over C3,A: wrap: this text is long enough to need wrapping somewhere
+note over A: #quot;q#quot;
+Bob-->C3: café é
+Bob->>Bob: x
+note right of A: 👨‍👩‍👧 family
+
+%%%%
+┌─────┐     ┌────┐     ┌───┐
+│ Q q │     │ C3 │     │ A │
+└──┬──┘     └──┬─┘     └─┬─┘
+   │           │         │
+   │          ┌──────────────────────────┐
+   │          │ this text is long enough │
+   │          │     to need wrapping     │
+   │          │        somewhere         │
+   │          └──────────────────────────┘
+   │           │         │
+   │           ┌───────────────────┐
+   │           │ ﬂ°quot¶ßqﬂ°quot¶ß │
+   │           └───────────────────┘
+   │           │         │
+   │ 1.25. café é       │
+   ├┈┈┈┈┈┈┈┈┈┈>│         │
+   │           │         │
+   │ 1.3. x    │         │
+   ├──┐        │         │
+   │  │        │         │
+   │◄─┘        │         │
+   │           │         │
+   │           │         │ ┌───────────┐
+   │           │         │ │ 👨‍👩‍👧 f│
+   │           │         │ └───────────┘
+   │           │         │
+%%%%
+sequenceDiagram
+Alice->>Bob: Hello
+Bob->>Charlie: Forward
+Charlie-->>Bob: Reply
+Bob-->>Alice: Done
+
+%%%%
+┌───────┐     ┌─────┐     ┌─────────┐
+│ Alice │     │ Bob │     │ Charlie │
+└───┬───┘     └──┬──┘     └────┬────┘
+    │            │             │
+    │ Hello      │             │
+    ├───────────►│             │
+    │            │             │
+    │            │ Forward     │
+    │            ├────────────►│
+    │            │             │
+    │            │ Reply       │
+    │            │◄┈┈┈┈┈┈┈┈┈┈┈┈┤
+    │            │             │
+    │ Done       │             │
+    │◄┈┈┈┈┈┈┈┈┈┈┈┤             │
+    │            │             │
+%%%%
+sequenceDiagram
+title: <script>alert(1)</script><b>t</b>
+accTitle: <script>alert(1)</script><b>a</b>
+accDescr { <script>alert(1)</script>line1
+    line2
+}
+Alice->Bob:Hello
+%%%%
+      <b>t</b>
+┌───────┐     ┌─────┐
+│ Alice │     │ Bob │
+└───┬───┘     └──┬──┘
+    │            │
+    │ Hello      │
+    ├───────────>│
+    │            │
+%%%%
+sequenceDiagram
+    participant UserInterface
+    participant BackendAPI
+    participant DatabaseServer
+    UserInterface->>BackendAPI: Send Request
+    BackendAPI->>DatabaseServer: Query Data
+    DatabaseServer-->>BackendAPI: Return Results
+    BackendAPI-->>UserInterface: Send Response
+
+%%%%
+┌───────────────┐     ┌────────────┐     ┌────────────────┐
+│ UserInterface │     │ BackendAPI │     │ DatabaseServer │
+└───────┬───────┘     └──────┬─────┘     └────────┬───────┘
+        │                    │                    │
+        │ Send Request       │                    │
+        ├───────────────────►│                    │
+        │                    │                    │
+        │                    │ Query Data         │
+        │                    ├───────────────────►│
+        │                    │                    │
+        │                    │ Return Results     │
+        │                    │◄┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┤
+        │                    │                    │
+        │ Send Response      │                    │
+        │◄┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┤                    │
+        │                    │                    │
+%%%%
+sequenceDiagram
+title: nowrap: a b c
+autonumber off
+actor Bob@{ type: queue, alias: Q q }
+note over A: x\ny
+create participant N1 as New one
+A->>N1: make
+A->>N1: again
+destroy N1
+N1-->>A: bye
+
+%%%%
+          nowrap: a b c
+┌─────┐     ┌───┐
+│ Q q │     │ A │
+└──┬──┘     └─┬─┘
+   │          │
+   │        ┌───┐
+   │        │ x │
+   │        │ y │
+   │        └───┘
+   │          │            │
+   │          │       ┌─────────┐
+   │          │       │ New one │
+   │          │       └────┬────┘
+   │          │ make       │
+   │          ├───────────►│
+   │          │            │
+   │          │ again      │
+   │          ├───────────►│
+   │          │            │
+   │          │ bye        │
+   │          │◄┈┈┈┈┈┈┈┈┈┈┈×
+   │          │
+%%%%
+sequenceDiagram
+autonumber 5
+actor A@{ "type": "database" }
+participant Bob@{ type: queue, alias: Q q }
+actor C3 as 👨‍👩‍👧 family
+actor 漢@{ type: queue, alias: Q q }
+Bob->C3: one<br/>two
+
+%%%%
+┌───┐     ┌─────┐     ┌───────────┐     ┌─────┐
+│ A │     │ Q q │     │ 👨‍👩‍👧 f│     │ Q q │
+└─┬─┘     └──┬──┘     └─────┬─────┘     └──┬──┘
+  │          │              │              │
+  │          │ 5. one<br/>two              │
+  │          ├─────────────>│              │
+  │          │              │              │
+%%%%
+sequenceDiagram
+title: a very long message about nothing in particular
+autonumber off
+box 
+actor A as <b>z</b>
+end
+participant Bob@{ type: queue, alias: Q q }
+note right of Bob: a very long message about nothing in particular
+
+%%%%
+              a very long message about nothing in particular
+┌─────────────┐
+│ ┌──────────┐│    ┌─────┐
+│ │ <b>z</b> ││    │ Q q │
+│ └─────┬────┘│    └──┬──┘
+│       │     │       │
+│       │     │       │ ┌─────────────────────────────────────────────────┐
+│       │     │       │ │ a very long message about nothing in particular │
+│       │     │       │ └─────────────────────────────────────────────────┘
+│       │     │       │
+└─────────────┘
+%%%%
+sequenceDiagram
+accDescr {desc} participant A
+%%%%
+┌───┐
+│ A │
+└─┬─┘
+  │
+%%%%
+sequenceDiagram
+    participant A
+    participant B
+    participant C
+    participant D
+    A->>B: Msg1
+    B->>C: Msg2
+    C->>D: Msg3
+    D-->>A: Response
+
+%%%%
+┌───┐     ┌───┐     ┌───┐     ┌───┐
+│ A │     │ B │     │ C │     │ D │
+└─┬─┘     └─┬─┘     └─┬─┘     └─┬─┘
+  │         │         │         │
+  │ Msg1    │         │         │
+  ├────────►│         │         │
+  │         │         │         │
+  │         │ Msg2    │         │
+  │         ├────────►│         │
+  │         │         │         │
+  │         │         │ Msg3    │
+  │         │         ├────────►│
+  │         │         │         │
+  │ Response│         │         │
+  │◄┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┤
+  │         │         │         │
+%%%%
+sequenceDiagram
+title: wrap: this text is long enough to need wrapping somewhere
+actor A@{ "type": "database" }
+A-xA: café é
+
+%%%%
+wrap: this text is long enough to need wrapping somewhere
+┌───┐
+│ A │
+└─┬─┘
+  │
+  │ café é
+  ├──┐
+  │  │
+  │×─┘
+  │
+%%%%
+sequenceDiagram
+actor A
+actor Bob as 漢字を送る
+participant 漢 as load the page
+C3--x+Bob: <b>z</b>
+漢->>漢: one<br/>two
+漢-->C3: 👨‍👩‍👧 family
+note over Bob,C3: café é
+A->>A: x
+Bob->>+A: nowrap: a b c
+
+%%%%
+┌───┐     ┌────────────┐     ┌───────────────┐     ┌────┐
+│ A │     │ 漢字を送る │     │ load the page │     │ C3 │
+└─┬─┘     └──────┬─────┘     └───────┬───────┘     └──┬─┘
+  │              │                   │                │
+  │              │ <b>z</b>          │                │
+  │              │×┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┤
+  │              ┃                   │                │
+  │              ┃                   │ one<br/>two    │
+  │              ┃                   ├──┐             │
+  │              ┃                   │  │             │
+  │              ┃                   │◄─┘             │
+  │              ┃                   │                │
+  │              ┃                   │ 👨‍👩‍👧 family│
+  │              ┃                   ├┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈>│
+  │              ┃                   │                │
+  │             ┌──────────────────────────────────────┐
+  │             │                café é               │
+  │             └──────────────────────────────────────┘
+  │              ┃                   │                │
+  │ x            ┃                   │                │
+  ├──┐           ┃                   │                │
+  │  │           ┃                   │                │
+  │◄─┘           ┃                   │                │
+  │              ┃                   │                │
+  │ a b c        ┃                   │                │
+  │◄─────────────┤                   │                │
+  ┃              ┃                   │                │
+%%%%
+sequenceDiagram
+autonumber 1.25 .05
+actor 漢@{ type: queue, alias: Q q }
+C3--xD-x: a very long message about nothing in particular
+
+%%%%
+-
+%%%%
+sequenceDiagram
+  participant A
+  participant B
+  loop operation-scoped-block
+
+%%%%
+-
+%%%%
+sequenceDiagram
+box wrap: a long title for the box to wrap
+actor A@{ type: queue, alias: Q q }
+actor D-x
+end
+A->>A: one<br/>two
+Bob-xD-x: #quot;q#quot;
+activate A
+note over D-x: nowrap: a b c
+
+%%%%
+-
+%%%%
+sequenceDiagram
+participant Alice
+participant John
+Alice->>()John: Hello John
+Alice()->>John: How are you?
+John()->>()Alice: Great!
+%%%%
+-
+%%%%
+sequenceDiagram
+%%%%
+-
+%%%%
+sequenceDiagram
+box wrap: a long title for the box to wrap
+participant A as one<br/>two
+participant C3 as nowrap: a b c
+actor 漢@{ type: queue, alias: Q q }
+end
+漢-->>A: nowrap: a b c
+create participant N1
+C3->>N1: make
+D-x-xA: one<br/>two
+
+%%%%
+-
+%%%%
+---
+title: mismatched YAML front-matter
+   ---
+sequenceDiagram
+Alice->Bob: Hi
+
+%%%%
+-
+%%%%
+sequenceDiagram
+participant A as 漢字を送る
+participant Bob@{ type: queue, alias: Q q }
+participant C3@{ type: queue, alias: Q q }
+actor 漢@{ "type": "database" }
+actor D-x as nowrap: a b c
+C3->>A: load the page
+C3-x漢: <b>z</b>
+漢->>Bob: x
+
+%%%%
+-
+%%%%
+sequenceDiagram
+actor Bob
+actor C3@{ "type": "database" }
+actor 漢@{ "type": "database" }
+participant D-x@{ type: queue, alias: Q q }
+A->C3: load the page
+
+%%%%
+-
+%%%%
+sequenceDiagram
+box plain title here
+actor C3@{ type: queue, alias: Q q }
+actor 漢@{ "type": "database" }
+participant D-x@{ type: queue, alias: Q q }
+end
+D-x--xC3: x\ny
+
+%%%%
+-
+%%%%
+sequenceDiagram
+participant Alice
+<
+participant Bob
+Alice->>Bob: Hello
+
+%%%%
+-
+%%%%
+sequenceDiagram
+box transparent T<br/>U
+participant Bob@{ "type": "database" }
+actor C3
+participant 漢 as wrap: this text is long enough to need wrapping somewhere
+end
+actor D-x@{ type: queue, alias: Q q }
+漢--x漢: x\ny
+note over D-x: #quot;q#quot;
+
+%%%%
+-
+"##
+
+test "sequence: the art is the Rust renderer's" { assert_golden(GOLDEN_SEQUENCE) }

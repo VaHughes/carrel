@@ -1,0 +1,241 @@
+/// What carrel learns before the first frame, and the four things it can open
+/// with. The loop looks around once and hands what it found in here, so that all
+/// of this can be run by a test in a folder of its own.
+namespace carrel.start
+
+/// Where this program runs.
+pub struct Surroundings {
+    /// The settings, the reading places and the kept lists. `None` when neither
+    /// the environment nor `$HOME` says where.
+    pub config_dir: Option<Vec<u8>> = .None,
+    pub state_dir: Option<Vec<u8>> = .None,
+    pub cache_dir: Option<Vec<u8>> = .None,
+    /// The working folder, and `$HOME`.
+    pub cwd: Option<Vec<u8>> = .None,
+    pub user_home: Vec<u8> = [],
+    /// The file with the desktop's palette, whether or not there is one.
+    pub palette: Option<Vec<u8>> = .None,
+    /// `NO_COLOR`.
+    pub mono: bool = false,
+    /// A cell in pixels, and how pictures are shown.
+    pub font_px: (u16, u16),
+    pub image_kind: str,
+}
+
+/// A file to read, as the command line has read it already.
+pub struct File {
+    pub path: Vec<u8>,
+    pub text: str,
+    /// The place asked for.
+    pub at: Option<carrel.cli.Start> = .None,
+    /// The file's time from before it was read.
+    pub loaded: Option<carrel_state.scan.Time> = .None,
+    /// How many bytes were no text.
+    pub replaced: u64 = 0,
+}
+
+pub enum Opening {
+    File { file: File },
+    /// `--tutorial`.
+    Welcome,
+    /// A document that is still arriving.
+    Pipe,
+    /// The file list, and what to say on it.
+    List { root: Vec<u8>, note: Option<str> },
+}
+
+/// Put on the saved theme, and say so if there is none of that name.
+///
+/// The desktop's palette comes first, so that `omarchy` is a theme there is. Who
+/// never chose one is shown the desktop's, where there is a desktop to follow.
+pub fn dress(mut theme: carrel.theme.Theme, around: Surroundings) -> Option<str> needs { carrel_state.Disk } {
+    theme.set_mono(around.mono)
+    let _ = follow_desktop(mut theme, around)
+    let saved = config_of(around).theme
+    let .Some(name) = saved else {
+        let _ = theme.set(carrel.theme.OMARCHY)
+        return .None
+    }
+    if theme.set(name) { .None } else { .Some("unknown theme \"$name\" — using terminal") }
+}
+
+/// Whether the settings leave the pointer to carrel. Absent, they do.
+pub fn wants_mouse(around: Surroundings) -> bool needs { carrel_state.Disk } { config_of(around).mouse ?? true }
+
+/// Take the desktop's palette as it is now; whether that changed any color.
+///
+/// The file is read and not looked at for its time: it is a few hundred bytes
+/// behind a link that Omarchy moves, so its time says nothing about the change.
+pub fn follow_desktop(mut theme: carrel.theme.Theme, around: Surroundings) -> bool needs { carrel_state.Disk } {
+    let .Some(path) = around.palette else { return false }
+    let .Ok(bytes) = try carrel_state.store.read_regular(path) else { return false }
+    let .Some(colors) = carrel.omarchy.read(bytes) else { return false }
+    theme.install_omarchy(colors)
+}
+
+priv fn config_of(around: Surroundings) -> carrel_state.config.Config needs { carrel_state.Disk } {
+    match around.config_dir { .Some(d) => carrel_state.config.load_all_in(d), .None => carrel_state.config.Config {} }
+}
+
+/// The settings every screen takes, and where this program runs.
+priv fn settle(mut app: carrel.app.App, around: Surroundings, c: carrel_state.config.Config, theme: carrel.theme.Theme)
+    needs { carrel_state.Disk } {
+    app.config_dir = around.config_dir.clone()
+    app.cache_dir = around.cache_dir.clone()
+    // Where the folder chooser opens: where the command was typed.
+    app.launch_dir = around.cwd.clone()
+    app.cwd = around.cwd.clone() ?? []
+    app.user_home = around.user_home.clone()
+    app.font_px = around.font_px
+    app.image_kind = .Some(around.image_kind.clone())
+    app.hints = c.hints ?? true
+    app.breadcrumb = c.breadcrumb ?? true
+    app.outline_margin = c.outline_margin ?? false
+    app.hyphenate = c.hyphenate ?? true
+    app.max_width = c.max_width ?? carrel_state.config.DEFAULT_MEASURE
+    app.theme_name = theme.name()
+    app.setting_unsaved = unread(around.config_dir, "config") is .Some(_)
+    // A note that waits is of an unknown theme, so of a config that was read:
+    // the two are never there together.
+    let quiet = app.note is .None && app.home.note is .None
+    if quiet && unread_note(around.config_dir, app.state_dir) is .Some(note) { app.set_note(note) }
+}
+
+priv fn unread(dir: Option<Vec<u8>>, name: str) -> Option<str> needs { carrel_state.Disk } {
+    let .Some(d) = dir else { return .None }
+    let .Some(e) = carrel_state.store.unreadable(carrel_state.path.join(d, name)) else { return .None }
+    .Some(e.text)
+}
+
+/// Said of a file of ours that is there and was not read: too large, no regular
+/// file, not allowed. It is left as it is and nothing is saved over it, which
+/// without a word looks as if carrel forgot every setting and every place.
+fn unread_note(config_dir: Option<Vec<u8>>, state_dir: Option<Vec<u8>>) -> Option<str> needs { carrel_state.Disk } {
+    if unread(config_dir, "config") is .Some(e) {
+        return .Some("could not read the config, so it is left alone and settings are not saved: $e")
+    }
+    let .Some(e) = unread(state_dir, "positions") else { return .None }
+    .Some("could not read the saved reading positions, so they are left alone and none is saved: $e")
+}
+
+/// Whether to say how to begin. With no place to remember that it was said, it
+/// would be said for ever.
+priv fn is_first_run(around: Surroundings) -> bool needs { carrel_state.Disk } {
+    match around.state_dir { .Some(d) => carrel_state.state.is_first_run_in(d), .None => false }
+}
+
+/// Is a document that may be a diff looked at for one? `forced` by an option,
+/// else by its name; a `.md` never is.
+pub fn is_diff_name(path: [u8]) -> bool {
+    let .Some(e) = carrel_state.path.extension(path) else { return false }
+    std.bytes.eq(e, std.bytes.of_str("diff")) || std.bytes.eq(e, std.bytes.of_str("patch"))
+}
+
+/// The state to begin with. `diff` is `--diff` or `--no-diff`, and `theme_note`
+/// what `dress` said.
+pub fn open(
+    what: Opening,
+    around: Surroundings,
+    theme: carrel.theme.Theme,
+    theme_note: Option<str>,
+    diff: Option<bool>,
+    size: term.Size,
+    mut words: hyphen.Hyphenators,
+) -> carrel.app.App needs { carrel_state.Disk } {
+    match what {
+        .File { file } => reader(file, around, theme, theme_note, diff, size, mut words),
+        .Welcome => {
+            let app = blank("welcome", size, mut words)
+            app.note = theme_note.clone()
+            app.state_dir = around.state_dir.clone()
+            carrel.notes.load(mut app)
+            settle(mut app, around, config_of(around), theme)
+            app.open_welcome(mut words)
+            app
+        },
+        .Pipe => {
+            let app = blank("(stdin — streaming…)", size, mut words)
+            app.streaming = true
+            // `git show | carrel` is what a pager is for.
+            app.diff_ok = diff ?? true
+            app.diff_forced = diff
+            app.piped = .Some("")
+            app.note = theme_note.clone()
+            // No `state_dir`: it has no name to remember a place under.
+            app.library_root = around.cwd.clone()
+            settle(mut app, around, config_of(around), theme)
+            app.on_resize(mut words, size.cols, size.rows)
+            app
+        },
+        .List { root, note } => list(root, note, around, theme, theme_note, size, mut words),
+    }
+}
+
+priv fn blank(path: str, size: term.Size, mut words: hyphen.Hyphenators) -> carrel.app.App {
+    carrel.app.App.new(path, carrel_core.Document.parse(""), size.cols, size.rows, mut words)
+}
+
+priv fn reader(
+    file: File,
+    around: Surroundings,
+    theme: carrel.theme.Theme,
+    theme_note: Option<str>,
+    diff: Option<bool>,
+    size: term.Size,
+    mut words: hyphen.Hyphenators,
+) -> carrel.app.App needs { carrel_state.Disk } {
+    // Empty at first: a long document is laid out once, when the settings are in.
+    let app = blank(std.text.from_utf8_lossy(carrel_state.path.file_name(file.path) ?? []), size, mut words)
+    app.mtime = file.loaded
+    app.diff_ok = diff ?? is_diff_name(file.path)
+    app.diff_forced = diff
+    app.file = .Some(file.path.clone())
+    app.note = theme_note.clone()
+    app.state_dir = around.state_dir.clone()
+    settle(mut app, around, config_of(around), theme)
+    app.show_document(mut words, carrel.app.adapt(file.text, app.diff_ok))
+    carrel.notes.load(mut app)
+    app.first_run = is_first_run(around)
+    app.library_root = .Some(carrel.app.direct_open_root(file.path, match around.cwd { .Some(d) => .Some(d.view_of()), .None => .None }))
+    // Now that the file and its folder are known.
+    app.index_links()
+    app.restore_position(mut words)
+    // A place asked for goes before one remembered.
+    if file.at is .Some(at) {
+        app.note = .None
+        app.start_at(mut words, at)
+    }
+    // And over both: what is shown is not quite what the file holds.
+    if carrel.app.replaced_note(file.replaced) is .Some(note) { app.note = .Some(note) }
+    app
+}
+
+priv fn list(
+    root: [u8],
+    note: Option<str>,
+    around: Surroundings,
+    theme: carrel.theme.Theme,
+    theme_note: Option<str>,
+    size: term.Size,
+    mut words: hyphen.Hyphenators,
+) -> carrel.app.App needs { carrel_state.Disk } {
+    // What was kept of the list shows at once, and the walk puts it right.
+    let kept: Vec<carrel_state.scan.Entry> = match around.cache_dir { .Some(d) => carrel_state.scan.load_cache_in(d, root), .None => [] }
+    let app = carrel.app.App.new_home(root, move kept, size.cols, size.rows, mut words)
+    app.state_dir = around.state_dir.clone()
+    app.first_run = is_first_run(around)
+    let c = config_of(around)
+    app.home.note = if note is .Some(n) { .Some(n.clone()) } else { theme_note.clone() }
+    settle(mut app, around, c, theme)
+    app.titles = c.titles ?? false
+    app.preview = c.preview ?? true
+    app.home.show_titles = app.titles
+    app.home.show_preview = app.preview
+    app.home.places = c.places.clone()
+    // A word this version does not know is no error.
+    app.home.sort = if c.sort is .Some(s) { carrel.home.sort_from_name(s) ?? .Newest } else { .Newest }
+    app.home.refilter()
+    carrel.glance.came_home(mut app)
+    app.on_resize(mut words, size.cols, size.rows)
+    app
+}

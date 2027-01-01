@@ -1,0 +1,637 @@
+namespace carrel_state.state
+
+priv fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
+
+/// A place in the old spelling, for tests about the file and not the place.
+priv fn old(d: u32) -> carrel_state.place.Place { .Legacy(d) }
+priv fn src(s: u32, delta: i32) -> carrel_state.place.Place { .Src { src: s, delta, block: .None } }
+priv fn some(d: u32) -> Option<carrel_state.place.Place> { .Some(old(d)) }
+
+priv fn count_lines(s: str) -> u64 { carrel_state.record.text_lines(s).len() }
+
+/// Is one line of `b` exactly `line`?
+priv fn has_line(b: [u8], line: [u8]) -> bool {
+    for l in carrel_state.record.byte_lines(b) { if std.bytes.eq(l, line) { return true } }
+    false
+}
+
+/// Append `more` to the file at `path`.
+priv fn append(path: [u8], more: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let b = carrel_state.get(path)?
+    b.push_bytes(more)
+    carrel_state.put(path, b)?
+}
+
+test "viewed documents are newest first, once each and capped" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            assert viewed_in(dir).is_empty()
+            carrel_state.put(
+                at(dir, "viewed"),
+                "5\t/a.md\n99999999999\t/future.md\nnot a line\n7\t/b.md\n1\t2\t/newer-form.md\n",
+            )?
+            note_viewed_in(dir, "/a.md")?
+            let got = viewed_in(dir)
+            assert got.len() == 3
+            assert got[0].path == carrel_state.bytes("/a.md") // opened now outranks a bad clock
+            assert got[2].path == carrel_state.bytes("/b.md")
+            let text = carrel_state.text(at(dir, "viewed"))?
+            assert text.contains("not a line") && text.contains("1\t2\t/newer-form.md")
+            for i in 0..VIEWED_CAP + 5 { note_viewed_in(dir, "/many/$i.md")? }
+            assert viewed_in(dir).len() == VIEWED_CAP
+        }?
+    }
+}
+
+test "a viewed path that is not text comes back as itself" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let odd = [0x2Fu8, 0x6E, 0x2F, 0xFF, 0x09, 0x78, 0x0A, 0x2E].to_vec()
+            note_viewed_in(dir, odd)?
+            assert viewed_in(dir)[0].path == odd
+        }?
+    }
+}
+
+test "files written by older and newer carrels read line by line" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            for n in ["old.md", "new.md", "future.md"] { carrel_state.put(at(dir, n), "x")? }
+            let a = spelled(at(dir, "old.md"))
+            let b = spelled(at(dir, "new.md"))
+            let c = spelled(at(dir, "future.md"))
+            carrel_state.put(
+                at(dir, "positions"),
+                "300\t5\t10\t20\t$a\ns40+2\t6\t10\t20\t$b\nv9:1\t7\t10\t20\t$c\n",
+            )?
+            assert load_position_in(dir, at(dir, "old.md")) == some(300)
+            assert load_position_in(dir, at(dir, "new.md")) == Option.Some(src(40, 2))
+            assert load_position_in(dir, at(dir, "future.md")) is .None
+            carrel_state.put(at(dir, "bookmarks"), "$a\t5,s40-1,z9,s40-1\n")?
+            assert load_marks_in(dir, at(dir, "old.md")) == [old(5), src(40, -1)].to_vec()
+        }?
+    }
+}
+
+test "what this version cannot read it writes back" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let a = at(dir, "a.md")
+            carrel_state.put(a, "x")?
+            let future = "v9:1\t7\t10\t20\t/x/future.md"
+            carrel_state.put(at(dir, "positions"), "$future\n")?
+            save_position_in(dir, a, some(5), 0, 0)?
+            save_position_in(dir, a, some(6), 0, 0)?
+            let text = carrel_state.text(at(dir, "positions"))?
+            assert count_lines(text) == 2
+            assert text.starts_with("6\t") && text.ends_with("\n$future\n")
+            assert load_position_in(dir, a) == some(6)
+
+            let k = spelled(a)
+            carrel_state.put(at(dir, "bookmarks"), "$k\t5,w2:9\n")?
+            save_marks_in(dir, a, [old(5), old(8)])?
+            assert carrel_state.text(at(dir, "bookmarks"))? == "$k\t5,8,w2:9\n"
+            save_marks_in(dir, a, [])?
+            assert carrel_state.text(at(dir, "bookmarks"))? == "$k\tw2:9\n"
+        }?
+    }
+}
+
+test "bookmarks round trip and keep other documents" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let a = at(dir, "a.md")
+            let b = at(dir, "b.md")
+            carrel_state.put(a, "x")?
+            carrel_state.put(b, "y")?
+            assert load_marks_in(dir, a).is_empty()
+            save_marks_in(dir, a, [old(300), old(100), old(100)])?
+            assert load_marks_in(dir, a) == [old(300), old(100)].to_vec()
+            save_marks_in(dir, b, [old(7)])?
+            assert load_marks_in(dir, a) == [old(300), old(100)].to_vec()
+            assert load_marks_in(dir, b) == [old(7)].to_vec()
+            save_marks_in(dir, a, [])?
+            assert load_marks_in(dir, a).is_empty()
+            assert load_marks_in(dir, b) == [old(7)].to_vec()
+        }?
+    }
+}
+
+test "a position round trips, is replaced, and no place deletes it" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let f = at(dir, "doc.md")
+            carrel_state.put(f, "x")?
+            assert is_first_run_in(dir)
+            assert load_position_in(dir, f) is .None
+            save_position_in(dir, f, some(1234), 0, 0)?
+            assert load_position_in(dir, f) == some(1234)
+            save_position_in(dir, f, some(99), 0, 0)?
+            assert load_position_in(dir, f) == some(99)
+            save_position_in(dir, f, .None, 0, 0)?
+            assert load_position_in(dir, f) is .None
+            assert !is_first_run_in(dir)
+        }?
+    }
+}
+
+test "two files keep independent positions" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            save_position_in(dir, at(dir, "a.md"), some(10), 0, 0)?
+            save_position_in(dir, at(dir, "b.md"), some(20), 0, 0)?
+            assert load_position_in(dir, at(dir, "a.md")) == some(10)
+            assert load_position_in(dir, at(dir, "b.md")) == some(20)
+        }?
+    }
+}
+
+test "the caps evict the oldest and the files never exceed them" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            for i in 0..CAP + 10 {
+                save_position_in(dir, at(dir, "f$i.md"), some(1), 0, 0)?
+                save_marks_in(dir, at(dir, "f$i.md"), [old(1)])?
+            }
+            assert count_lines(carrel_state.text(at(dir, "positions"))?) == CAP
+            assert count_lines(carrel_state.text(at(dir, "bookmarks"))?) == CAP
+            assert load_marks_in(dir, at(dir, "f${CAP + 9}.md")) == [old(1)].to_vec()
+            assert load_marks_in(dir, at(dir, "f9.md")).is_empty()
+            assert load_marks_in(dir, at(dir, "f10.md")) == [old(1)].to_vec()
+        }?
+    }
+}
+
+test "malformed lines are ignored, not fatal" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            carrel_state.put(at(dir, "positions"), "garbage\n12\tnotanum\t/x\n")?
+            assert load_position_in(dir, at(dir, "doc.md")) is .None
+        }?
+    }
+}
+
+test "collapsed sections round trip and an empty list removes the entry" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let a = at(dir, "a.md")
+            let b = at(dir, "b\tweird\nname.md")
+            save_folds_in(dir, a, ["h:setup", "d:0:A tab\there"])?
+            save_folds_in(dir, b, ["h:x"])?
+            let got = load_folds_in(dir, a)
+            assert got.len() == 2 && got[0] == "h:setup" && got[1] == "d:0:A tab\there"
+            assert std.text.join(load_folds_in(dir, b), "|") == "h:x"
+            save_folds_in(dir, a, [])?
+            assert load_folds_in(dir, a).is_empty()
+            assert std.text.join(load_folds_in(dir, b), "|") == "h:x"
+            assert load_folds_in(dir, at(dir, "never.md")).is_empty()
+            assert load_folds_in(at(dir, "no-such-dir"), a).is_empty()
+        }?
+    }
+}
+
+test "a document with nothing collapsed writes no file" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            save_folds_in(dir, at(dir, "a.md"), [])?
+            assert !carrel_state.exists(at(dir, "folds"))
+        }?
+    }
+}
+
+test "a missing directory is not an error on load" {
+    provide { carrel_state.OnDisk } {
+        assert load_position_in("/nonexistent/xyzzy", "/tmp/x.md") is .None
+    }
+}
+
+test "a path with a tab, newline or backslash round trips" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            for name in ["with\ttab.md", "with\nnewline.md", "with\\slash.md"] {
+                let f = at(dir, name)
+                carrel_state.put(f, "x")?
+                save_position_in(dir, f, .Some(src(42, -3)), 500, 100)?
+                assert load_position_in(dir, f) == Option.Some(src(42, -3))
+                save_marks_in(dir, f, [src(5, 0), src(9, 2)])?
+                assert load_marks_in(dir, f) == [src(5, 0), src(9, 2)].to_vec()
+            }
+            assert count_lines(carrel_state.text(at(dir, "positions"))?) == 3
+            assert count_lines(carrel_state.text(at(dir, "bookmarks"))?) == 3
+        }?
+    }
+}
+
+test "saving the same document repeatedly writes exactly one line" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let f = at(dir, "a\tb.md")
+            carrel_state.put(f, "x")?
+            for i in 1..21 { save_marks_in(dir, f, [old(i.to_u32())])? }
+            assert count_lines(carrel_state.text(at(dir, "bookmarks"))?) == 1
+            assert load_marks_in(dir, f) == [old(20)].to_vec()
+        }?
+    }
+}
+
+test "a line that is not utf-8 costs only itself" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let a = at(dir, "a.md")
+            let b = at(dir, "b.md")
+            let torn = carrel_state.bytes("s1+0\t5\t0\t0\t/tmp/")
+            torn.push_bytes([0xFFu8, 0xFE])
+            save_position_in(dir, a, some(3), 100, 10)?
+            append(at(dir, "positions"), torn)?
+            append(at(dir, "positions"), "\n")?
+            assert load_position_in(dir, a) == some(3)
+            save_position_in(dir, b, some(5), 100, 10)?
+            assert load_position_in(dir, a) == some(3)
+            assert load_position_in(dir, b) == some(5)
+            assert has_line(carrel_state.get(at(dir, "positions"))?, torn)
+            assert recent_in(dir).len() == 2
+
+            let bad = [0x2Fu8, 0xFF].to_vec()
+            bad.push_str("\t1,2")
+            save_marks_in(dir, a, [old(7)])?
+            append(at(dir, "bookmarks"), bad)?
+            assert load_marks_in(dir, a) == [old(7)].to_vec()
+            save_marks_in(dir, b, [old(8)])?
+            assert load_marks_in(dir, a) == [old(7)].to_vec()
+            assert has_line(carrel_state.get(at(dir, "bookmarks"))?, bad)
+
+            save_folds_in(dir, a, ["h:x"])?
+            append(at(dir, "folds"), bad)?
+            assert std.text.join(load_folds_in(dir, a), "|") == "h:x"
+            save_folds_in(dir, b, ["h:z"])?
+            assert std.text.join(load_folds_in(dir, a), "|") == "h:x"
+            assert has_line(carrel_state.get(at(dir, "folds"))?, bad)
+        }?
+    }
+}
+
+test "a state file it cannot read is never overwritten" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let names = ["positions", "bookmarks", "folds"]
+            for n in names {
+                carrel_state.put(at(dir, n), "precious\n")?
+                carrel_state.chmod(at(dir, n), 0o200)?
+                // As root, permissions cannot stop a read.
+                if (try carrel_state.get(at(dir, n))).is_ok() { return }
+            }
+            let a = at(dir, "a.md")
+            assert (try save_position_in(dir, a, some(1), 0, 0)).is_err()
+            assert (try save_marks_in(dir, a, [old(1)])).is_err()
+            assert (try save_folds_in(dir, a, ["h:x"])).is_err()
+            for n in names {
+                carrel_state.chmod(at(dir, n), 0o600)?
+                assert carrel_state.text(at(dir, n))? == "precious\n"
+            }
+        }?
+    }
+}
+
+test "writing through a symlink keeps the link, a dangling one too" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let dots = at(dir, "dotfiles")
+            let state = at(dir, "state")
+            carrel_state.make_dirs(dots)?
+            carrel_state.make_dirs(state)?
+            carrel_state.put(at(dots, "positions"), "")?
+            carrel_state.link(at(dots, "positions"), at(state, "positions"))?
+            let a = at(dir, "a.md")
+            save_position_in(state, a, some(9), 0, 0)?
+            assert carrel_state.kind_of(at(state, "positions"))? is .Symlink
+            assert carrel_state.text(at(dots, "positions"))?.starts_with("9\t")
+            assert load_position_in(state, a) == some(9)
+            carrel_state.link("../dotfiles/bookmarks", at(state, "bookmarks"))?
+            save_marks_in(state, a, [old(4)])?
+            assert carrel_state.kind_of(at(state, "bookmarks"))? is .Symlink
+            assert load_marks_in(state, a) == [old(4)].to_vec()
+            assert carrel_state.is_file(at(dots, "bookmarks"))
+        }?
+    }
+}
+
+@target(os: "linux")
+test "paths that are not utf-8 are their own documents" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let a = carrel_state.path.join(dir, [0xFFu8, 0x2E, 0x6D])
+            let b = carrel_state.path.join(dir, [0xFEu8, 0x2E, 0x6D])
+            let c = at(dir, "lit\\xff\t")
+            c.push(0xFF)
+            for f in [a.clone(), b.clone(), c.clone()] { carrel_state.put(f, "x")? }
+            save_position_in(dir, a, some(7), 500, 10)?
+            assert load_position_in(dir, b) is .None
+            save_position_in(dir, c, some(8), 500, 10)?
+            assert load_position_in(dir, a) == some(7)
+            assert load_position_in(dir, c) == some(8)
+            let recent = recent_in(dir)
+            assert recent.len() == 2
+            for e in recent { assert e.path == a || e.path == c }
+            save_marks_in(dir, a, [old(1)])?
+            assert load_marks_in(dir, b).is_empty()
+            save_folds_in(dir, a, ["h:x"])?
+            assert load_folds_in(dir, b).is_empty()
+            assert load_folds_in(dir, a).len() == 1
+        }?
+    }
+}
+
+test "the entry being saved always survives the cap" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let t = ""
+            for i in 0..CAP { t.push("s0+5\t${4000000000 + i}\t100\t10\t/old/$i.md\n") }
+            carrel_state.put(at(dir, "positions"), t)?
+            let doc = at(dir, "doc.md")
+            save_position_in(dir, doc, some(7), 500, 10)?
+            assert load_position_in(dir, doc) == some(7)
+            assert recent_in(dir)[0].path == doc
+            assert count_lines(carrel_state.text(at(dir, "positions"))?) == CAP
+        }?
+    }
+}
+
+test "a line with more fields than this version writes is kept unchanged" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let doc = at(dir, "doc.md")
+            let newer = "s10+0\t1794000000\t500\t100\tnewfield=1\t/docs/plan.md"
+            carrel_state.put(at(dir, "positions"), "$newer\n")?
+            assert recent_in(dir).is_empty()
+            save_position_in(dir, doc, some(7), 500, 10)?
+            assert carrel_state.text(at(dir, "positions"))?.ends_with("\n$newer\n")
+            let k = spelled(doc)
+            carrel_state.put(at(dir, "bookmarks"), "$k\t5,6\tcolor=blue\n")?
+            assert load_marks_in(dir, doc).is_empty()
+            save_marks_in(dir, doc, [old(9)])?
+            assert carrel_state.text(at(dir, "bookmarks"))? == "$k\t5,6\tcolor=blue\n$k\t9\n"
+            assert load_marks_in(dir, doc) == [old(9)].to_vec()
+        }?
+    }
+}
+
+test "a rewrite keeps the mode the file had and a new file is private" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let a = at(dir, "a.md")
+            save_position_in(dir, a, some(1), 0, 0)?
+            save_marks_in(dir, a, [old(1)])?
+            save_folds_in(dir, a, ["h:x"])?
+            note_viewed_in(dir, a)?
+            for n in ["positions", "bookmarks", "folds", "viewed", ".lock"] {
+                assert carrel_state.mode_of(at(dir, n))? == 0o600
+            }
+            for m in [0o600u32, 0o640, 0o604] {
+                carrel_state.chmod(at(dir, "positions"), m)?
+                save_position_in(dir, a, some(2), 0, 0)?
+                assert carrel_state.mode_of(at(dir, "positions"))? == m
+            }
+            assert load_position_in(dir, a) == some(2)
+        }?
+    }
+}
+
+@timeout(ms: 5000)
+test "a fifo where a state file should be is not read and does not block" {
+    provide { carrel_state.OnDisk } {
+        for name in ["positions", "bookmarks", "folds"] {
+            carrel_state.in_temp { dir =>
+                carrel_state.make_fifo(at(dir, name))?
+                assert recent_in(dir).is_empty()
+                assert load_position_in(dir, "/tmp/x.md") is .None
+                assert load_marks_in(dir, "/tmp/x.md").is_empty()
+                assert load_folds_in(dir, "/tmp/x.md").is_empty()
+                // Only the save whose own file it is fails.
+                assert (try save_position_in(dir, "/tmp/x.md", some(7), 500, 100)).is_err() == (name == "positions")
+                assert (try save_marks_in(dir, "/tmp/x.md", [old(3)])).is_err() == (name == "bookmarks")
+                assert (try save_folds_in(dir, "/tmp/x.md", ["a"])).is_err() == (name == "folds")
+                assert carrel_state.kind_of(at(dir, name))? is .Other
+            }?
+        }
+    }
+}
+
+@timeout(ms: 5000)
+test "a fifo where a merging save rereads is refused without blocking" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            carrel_state.make_fifo(at(dir, "bookmarks"))?
+            let mine = [old(3)]
+            assert (try sync_marks_in(dir, "/tmp/x.md") { move disk => carrel_state.store.merge3([], mine, disk) }).is_err()
+            assert carrel_state.kind_of(at(dir, "bookmarks"))? is .Other
+        }?
+    }
+}
+
+/// What one saver of the tests below is given.
+priv struct Saver { priv dir: Vec<u8>, priv i: u32 }
+
+/// Twelve savers queue behind one lock, and the last can wait longer than the
+/// limit; these tests are about what is written, not how long it takes.
+priv fn is_busy(e: carrel_state.Fault) -> bool { e.kind is .WouldBlock }
+
+@timeout(ms: 60000)
+test "concurrent syncs of one document's marks lose none" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { dir =>
+            carrel_state.put(at(dir, "doc.md"), "x")?
+            let ok = savers(dir, 0) { move s =>
+                let mine = [old(s.i)]
+                let file = at(s.dir, "doc.md")
+                while true {
+                    match try sync_marks_in(s.dir, file, { move disk => carrel_state.store.merge3([], mine, disk) }) {
+                        .Ok(_) => return true,
+                        .Err(e) => { if !is_busy(e) { return false } },
+                    }
+                }
+                false
+            }
+            assert ok
+            let got: Vec<u32> = []
+            for p in load_marks_in(dir, at(dir, "doc.md")) {
+                match p { .Legacy(n) => got.push(n), .Src { .. } => { assert false } }
+            }
+            got.sort()
+            assert got == [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].to_vec()
+            assert std.text.join(carrel_state.names(dir)?, " ") == ".lock bookmarks doc.md"
+            assert carrel_state.get(at(dir, ".lock"))?.is_empty()
+        }?
+    }
+}
+
+@timeout(ms: 60000)
+test "concurrent position saves for different documents lose none" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { dir =>
+            let ok = savers(dir, 0) { move s =>
+                let file = at(s.dir, "doc${s.i}.md")
+                while true {
+                    match try save_position_in(s.dir, file, some(s.i + 1), 0, 0) {
+                        .Ok(_) => break,
+                        .Err(e) => { if !is_busy(e) { return false } },
+                    }
+                }
+                while true {
+                    match try save_folds_in(s.dir, file, ["h${s.i}"]) {
+                        .Ok(_) => break,
+                        .Err(e) => { if !is_busy(e) { return false } },
+                    }
+                }
+                true
+            }
+            assert ok
+            assert recent_in(dir).len() == 12
+            for i in 0..12 {
+                assert std.text.join(load_folds_in(dir, at(dir, "doc$i.md")), "|") == "h$i"
+            }
+        }?
+    }
+}
+
+/// Run `save` on a thread for each of `from..12` at once; did all succeed?
+priv fn savers(dir: [u8], from: u32, save: (move Saver) -> bool) -> bool needs { std.sys.Threads } {
+    if from == 12 { return true }
+    match std.sys.Thread.spawn(Saver { dir: dir.to_vec(), i: from }, save) {
+        .Ok(t) => {
+            let rest = savers(dir, from + 1, save)
+            std.sys.Thread.join(move t) && rest
+        },
+        .Err(_) => false,
+    }
+}
+
+@timeout(ms: 60000)
+test "a concurrent reader never sees a partial file" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { dir =>
+            let t = ""
+            for i in 0..CAP { t.push("1\t5\t0\t0\t${spelled(at(dir, "f$i.md"))}\n") }
+            carrel_state.put(at(dir, "positions"), t)?
+            let reader = carrel_state.in_thread(at(dir, "")) { move d =>
+                let worst = std.u64.MAX
+                while !carrel_state.exists(at(d, "stop")) {
+                    if (try carrel_state.get(at(d, "positions"))) is .Ok(b) {
+                        worst = std.num.min(worst, carrel_state.record.byte_lines(b).len())
+                    }
+                }
+                worst
+            }?
+            let saved = try {
+                for i in 0..200 {
+                    save_position_in(dir, at(dir, "f${i % 50}.md"), some(i.to_u32() + 1), 0, 0)?
+                }
+            }
+            let stopped = try carrel_state.put(at(dir, "stop"), "")
+            let worst = std.sys.Thread.join(move reader)
+            assert saved.is_ok() && stopped.is_ok()
+            assert worst == CAP
+        }?
+    }
+}
+
+test "any places round trip through both files" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            // Every field at its extremes as often as anywhere else: a zero
+            // hash is the first and last block's neighbor.
+            verify.property(seed: 812, trials: 200) { mut t =>
+                let marks: Vec<carrel_state.place.Place> = []
+                for _ in 0..t.pick(6) { marks.push(any_place(mut t)) }
+                let once: Vec<carrel_state.place.Place> = []
+                for m in marks { if !once.contains(m) { once.push(m) } }
+                let place = any_place(mut t)
+                (try holds(dir, marks, once, place)) == Result.Ok(true)
+            }
+        }?
+    }
+}
+
+priv fn holds(dir: [u8], marks: [carrel_state.place.Place], once: Vec<carrel_state.place.Place>, place: carrel_state.place.Place) -> bool
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let doc = "/tmp/round-trip.md"
+    save_marks_in(dir, doc, marks)?
+    if load_marks_in(dir, doc) != once { return false }
+    let _ = sync_marks_in(dir, doc) { move disk => disk }?
+    if load_marks_in(dir, doc) != once { return false }
+    if once.is_empty() && !carrel_state.get(at(dir, "bookmarks"))?.is_empty() { return false }
+    save_position_in(dir, doc, .Some(place), 1, 2)?
+    load_position_in(dir, doc) == Option.Some(place)
+}
+
+priv fn edge(mut t: std.Tape, hi: u64) -> u64 {
+    match t.pick(3) { 0 => 0, 1 => hi, _ => if hi == std.u64.MAX { t.draw<u64>() } else { t.draw<u64>() % (hi + 1) } }
+}
+priv fn signed(mut t: std.Tape) -> i32 { (edge(mut t, 4294967295).to_i64() - 2147483648).to_i32() }
+
+priv fn any_place(mut t: std.Tape) -> carrel_state.place.Place {
+    if t.pick(2) == 0 { return old(edge(mut t, 4294967295).to_u32()) }
+    let block: Option<carrel_state.place.Kept> = .None
+    if t.pick(2) == 0 {
+        let near = t.pick(3)
+        block = .Some(carrel_state.place.Kept {
+            hash: edge(mut t, std.u64.MAX),
+            nth: edge(mut t, 4294967295).to_u32(),
+            off: signed(mut t),
+            prev: if near > 0 { .Some(edge(mut t, std.u64.MAX)) } else { .None },
+            next: if near > 1 { .Some(edge(mut t, std.u64.MAX)) } else { .None },
+        })
+    }
+    .Src { src: edge(mut t, 4294967295).to_u32(), delta: signed(mut t), block }
+}
+
+test "a bookmarks line split inside a place reads whole and heals" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let doc = "/tmp/x.md"
+            let file = at(dir, "bookmarks")
+            let last = split_place(50, 0)
+            let mid = split_place(9, 0x123456789abcdef0)
+            let head = "/tmp/other.md\t7\n/tmp/x.md\t"
+            // The last block's place: its `next` is the zero hash.
+            carrel_state.put(file, "${head}s50+0@6a390c8c7379fd27.0+0^76d2133d6be28f48,0000000000000000\n")?
+            assert load_marks_in(dir, doc) == [last].to_vec()
+            // Two places, then the halves a mis-split save moved to the end.
+            carrel_state.put(
+                file,
+                "${head}s50+0@6a390c8c7379fd27.0+0^76d2133d6be28f48,0000000000000000,s9+0@6a390c8c7379fd27.0+0^76d2133d6be28f48,123456789abcdef0,0000000000000000,3637cc82b99a2297\n",
+            )?
+            assert load_marks_in(dir, doc) == [last, mid].to_vec()
+            let _ = sync_marks_in(dir, doc) { move disk => disk }?
+            assert load_marks_in(dir, doc) == [last, mid].to_vec()
+            let text = carrel_state.text(file)?
+            assert text.split(",").len() == 2
+            assert !text.contains("3637cc82b99a2297")
+            // What a set-then-cleared bookmark left is taken away.
+            for half in ["3637cc82b99a2297", "0000000000000000"] {
+                carrel_state.put(file, "$head$half\n")?
+                assert load_marks_in(dir, doc).is_empty()
+            }
+            save_marks_in(dir, doc, [])?
+            assert carrel_state.text(file)? == "/tmp/other.md\t7\n"
+            assert load_marks_in(dir, "/tmp/other.md") == [old(7)].to_vec()
+            // A mark in a form no version here wrote is kept as it is.
+            carrel_state.put(file, "${head}s9+0,future!form\n")?
+            save_marks_in(dir, doc, [old(3)])?
+            assert carrel_state.text(file)? == "${head}3,future!form\n"
+        }?
+    }
+}
+
+priv fn split_place(at_byte: u32, next: u64) -> carrel_state.place.Place {
+    .Src {
+        src: at_byte,
+        delta: 0,
+        block: .Some(carrel_state.place.Kept {
+            hash: 0x6a390c8c7379fd27,
+            nth: 0,
+            off: 0,
+            prev: .Some(0x76d2133d6be28f48),
+            next: .Some(next),
+        }),
+    }
+}

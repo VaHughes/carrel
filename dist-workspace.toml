@@ -3,11 +3,13 @@
 # NOTE: `dist init` rewrites this file and DELETES its comments — re-add them
 # after any regeneration (it happened once already, 2026-08-17).
 [workspace]
-members = ["cargo:."]
+# "dist:" is a package described by dist.toml, which is how dist builds what is
+# not Rust.
+members = ["dist:."]
 
 # Config for 'dist'
 [dist]
-# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+# The preferred dist version to use in CI (SemVer syntax)
 cargo-dist-version = "0.32.0"
 # CI backends to support
 ci = "github"
@@ -51,13 +53,21 @@ install-path = "CARGO_HOME"
 # NOTE: dist FLATTENS these to the archive root — `contrib/carrel.1` arrives as
 # `carrel.1`. Packaging recipes must use the flat names.
 # THIRD-PARTY-NOTICES is here because dist picks up LICENSE* on its own but not
-# this: it carries the licences of the hyphenation data inside the binary, and
-# the Portuguese patterns' BSD-3-Clause requires their notice in the materials
-# shipped with every binary copy.
-include = ["contrib/carrel.desktop", "contrib/carrel.1", "contrib/completions/carrel.bash", "contrib/completions/carrel.zsh", "contrib/completions/carrel.fish", "THIRD-PARTY-NOTICES"]
+# this: it carries the notices of all the code and data in the program that is
+# not Carrel's own, and most of those licenses want them with every copy.
+include = ["contrib/carrel.desktop", "contrib/carrel.1", "contrib/completions/carrel.bash", "contrib/completions/carrel.zsh", "contrib/completions/carrel.fish", "contrib/carrel.png", "THIRD-PARTY-NOTICES"]
 
-# GitHub retired the macos-14 image dist 0.32 picks for Apple Silicon: the
-# 2026.11.24 tag's job was refused in one second ("The configuration
-# 'macos-14-arm64-us-default' is not supported"). Pin a current image.
+# The Blood packages, for the recipes that build without a network.
+[[dist.extra-artifacts]]
+artifacts = ["carrel-blood-packages.tar.xz"]
+build = ["blood", "run", "--", "fetch-packages", "carrel-blood-packages.tar.xz"]
+
+# Which machine builds what. release.yml sets the containers and what is
+# installed in them.
+#   macOS: Blood has no toolchain for an Intel Mac, so both are built on Apple
+#   silicon. macos-14, dist 0.32's own choice, is retired.
+#   Linux: ubuntu-22.04 stands for "x86_64 Linux" in release.yml, which runs
+#   the build on our own machine in a container.
 [dist.github-custom-runners]
 aarch64-apple-darwin = "macos-15"
+x86_64-apple-darwin = "macos-15"

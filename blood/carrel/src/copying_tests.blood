@@ -1,0 +1,193 @@
+/// Copying things out of a document in the shape they get pasted in. From
+/// tests/copying.rs.
+///
+/// The reader this is for is talking to an agent in the next pane. What they copy
+/// is an instruction in the making ("look at PLAN.md:42", a quoted passage with
+/// its source, their notes), so each of these has to be text that means the same
+/// on the other side of the paste.
+namespace carrel.app
+
+priv const COPY_SRC: str = "# Rollout\n\nAn opening paragraph that is long enough to wrap onto a second row when the window is narrow, and then some.\n\n## Step 3: Do it\n\nThe first line of the step.\nThe second line of the step.\n\n```sh\nmake build\nmake test\n```\n\nSome prose between.\n\n```rust\nlet x = 1;\n```\n\n## Step 3: Do it\n\nA second section with the same name.\n"
+
+priv fn copy_reader(cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let r = carrel.fixture.named("PLAN.md", COPY_SRC, cols, rows)
+    r.app.file = .Some(std.bytes.of_str("/work/repo/docs/PLAN.md"))
+    r.app.launch_dir = .Some(std.bytes.of_str("/work/repo"))
+    r.app.on_resize(mut r.words, cols, rows)
+    r
+}
+
+test "a reference is the path from where you ran carrel and the file's own line" {
+    provide { carrel_state.RealDisk } {
+        // Narrow, so that the opening paragraph wraps: the line copied is the
+        // line of the file, which no row on the screen would give.
+        let r = copy_reader(30, 40)
+        let at = r.byte_of("The second line")
+        assert r.go(.CopyRef(at)) == .Redraw
+        assert carrel.steps.copied(r.app) == Option.Some("docs/PLAN.md:8")
+        assert std.text.split(COPY_SRC, "\n")[7] == "The second line of the step."
+        assert carrel.steps.said(r.app).contains("docs/PLAN.md:8")
+    }
+}
+
+test "a file outside the launch folder is named in full" {
+    provide { carrel_state.RealDisk } {
+        let r = copy_reader(80, 40)
+        r.app.launch_dir = .Some(std.bytes.of_str("/somewhere/else"))
+        let _ = r.go(.CopyRef(0))
+        assert carrel.steps.copied(r.app) == Option.Some("/work/repo/docs/PLAN.md:1")
+    }
+}
+
+test "a document with no file has nothing to point at" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin)", COPY_SRC, 80, 40)
+        let acts: [carrel_state.intent.Intent; 2] = [.CopyRef(0), .CopySection(40)]
+        for act in acts {
+            let _ = r.go(act)
+            // Not a path that was made up.
+            assert r.app.clipboard is .None
+            assert carrel.steps.said(r.app).contains("no file")
+        }
+    }
+}
+
+test "a diff is referred to without a line" {
+    provide { carrel_state.RealDisk } {
+        // Its lines are the lines of the markdown that carrel wrote, not the
+        // file's.
+        let r = copy_reader(80, 40)
+        r.app.diff_ok = true
+        let _ = r.go(.CopyRef(30))
+        assert carrel.steps.copied(r.app) == Option.Some("docs/PLAN.md")
+    }
+}
+
+test "a section link names the innermost heading and resolves back to it" {
+    provide { carrel_state.RealDisk } {
+        let r = copy_reader(80, 60)
+        let first = r.byte_of("The first line")
+        let _ = r.go(.CopySection(first))
+        assert carrel.steps.copied(r.app) == Option.Some("docs/PLAN.md#step-3-do-it")
+        r.app.clipboard = .None
+
+        // The second heading of the same name is a different link, and it lands
+        // on the heading above what was clicked.
+        let second = r.byte_of("A second section")
+        let _ = r.go(.CopySection(second))
+        let link = carrel.steps.copied(r.app) ?? ""
+        assert link == "docs/PLAN.md#step-3-do-it-1"
+        let target = r.app.doc.fragment_target(link.split_once("#")?.after)
+        assert target is .Some(_)
+        assert (target ?? 0) > first && (target ?? 0) < second
+    }
+}
+
+test "above the first heading there is no section to link" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("n.md", "intro\n\n# Later\n", 80, 20)
+        r.app.file = .Some(std.bytes.of_str("/w/n.md"))
+        let _ = r.go(.CopySection(0))
+        assert r.app.clipboard is .None
+        assert carrel.steps.said(r.app).contains("no heading")
+    }
+}
+
+test "a quote carries its text line for line and says where it came from" {
+    provide { carrel_state.RealDisk } {
+        let r = copy_reader(80, 60)
+        r.app.selection = .Some(carrel_core.Span { start: r.byte_of("The first line"), end: r.byte_of("The second line") + 28 })
+        let _ = r.go(.CopyQuote)
+        assert carrel.steps.copied(r.app)
+            == Option.Some("> The first line of the step. The second line of the step.\n\n— docs/PLAN.md:7 (Rollout › Step 3: Do it)\n")
+    }
+}
+
+test "a quote needs a selection and a pathless one is signed with its label" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin)", "# T\n\nsome text\n", 80, 20)
+        let _ = r.go(.CopyQuote)
+        assert r.app.clipboard is .None
+        assert carrel.steps.said(r.app).contains("select")
+
+        let at = r.byte_of("some")
+        r.app.selection = .Some(carrel_core.Span { start: at, end: at + 9 })
+        let _ = r.go(.CopyQuote)
+        assert carrel.steps.copied(r.app) == Option.Some("> some text\n\n— (stdin) (T)\n")
+    }
+}
+
+test "a block's own chip copies that block" {
+    provide { carrel_state.RealDisk } {
+        let r = copy_reader(80, 60)
+        let blocks: Vec<carrel_core.BlockIdx> = []
+        for i in 0..r.app.doc.block_count().to_u32() {
+            let b = carrel_core.BlockIdx { raw: i }
+            if r.app.doc.node_for_block(b).kind is .CodeBlock(_) { blocks.push(b) }
+        }
+        assert blocks.len() == 2
+        // The second one, with nothing focused: `y` would have taken the first.
+        let _ = r.go(.YankBlockAt(blocks[1]))
+        assert carrel.steps.copied(r.app) == Option.Some("let x = 1;\n")
+        r.app.clipboard = .None
+        // And it is the focused block now.
+        assert r.app.code_focus == Option.Some(blocks[1])
+
+        // A chip from a frame the document has outlived does nothing, and a
+        // heading is not a code block.
+        assert r.go(.YankBlockAt(carrel_core.BlockIdx { raw: 999 })) == .Idle
+        assert r.go(.YankBlockAt(carrel_core.BlockIdx { raw: 0 })) == .Idle
+        assert r.app.clipboard is .None
+    }
+}
+
+/// A soft hyphen (U+00AD) is where the author allows a word to be divided, and
+/// shows only when a row ends at it. A double click takes the word it divides
+/// whole, and a copy leaves it out: pasted into a prompt or a shell it would sit
+/// inside the word, unseen, and break a search or a command.
+test "a soft hyphenated word selects and copies whole" {
+    provide { carrel_state.RealDisk } {
+        let word = "super\u{AD}cali\u{AD}fragi\u{AD}listic"
+        let r = carrel.fixture.named("w.md", "One $word word.\n", 80, 10)
+        r.app.on_resize(mut r.words, 80, 10)
+        let at = r.byte_of("fragi")
+        let _ = r.go(.SelectWord(at))
+        assert r.app.selection is .Some(_)
+        assert carrel_core.text.cut(r.app.doc.text, r.app.selection ?? carrel_core.Span { start: 0, end: 0 }) == word
+        let _ = r.go(.SelectRelease)
+        assert carrel.steps.copied(r.app) == Option.Some("supercalifragilistic")
+
+        // A triple click: the whole block, and still none of them.
+        let _ = r.go(.SelectBlock(at))
+        let _ = r.go(.SelectRelease)
+        assert carrel.steps.copied(r.app) == Option.Some("One supercalifragilistic word.")
+    }
+}
+
+/// The `copy` chips of a frame, and the block each is for.
+priv fn copy_chips(s: carrel.frames.Shot) -> Vec<(carrel_core.BlockIdx, carrel.Zone)> {
+    let out: Vec<(carrel_core.BlockIdx, carrel.Zone)> = []
+    for t in s.painted.targets.as_slice() { if t.action is .Do(.YankBlockAt(b)) { out.push((b, t.zone)) } }
+    out
+}
+
+test "every code block on screen offers to be copied" {
+    provide { carrel_state.RealDisk } {
+        let r = copy_reader(80, 60)
+        let s = carrel.frames.shot(mut r)
+        let chips = copy_chips(s)
+        assert [r.app.doc.block_text(b).to_owned() for (b, _) in chips] == ["make build\nmake test\n", "let x = 1;\n"]
+        for (_, z) in chips {
+            assert s.label(z) == "copy"
+            // It is on the gap over the block, and shares its row with nothing.
+            assert std.text.trim(s.span(z.y, 0, z.x)).is_empty()
+        }
+    }
+}
+
+test "a window too narrow for a margin still offers the chip" {
+    provide { carrel_state.RealDisk } {
+        let r = copy_reader(16, 60)
+        assert copy_chips(carrel.frames.shot(mut r)).len() == 2
+    }
+}

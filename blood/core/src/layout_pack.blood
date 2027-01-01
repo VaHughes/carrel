@@ -1,0 +1,219 @@
+/// Break units to rows. **Knows nothing about text.** Every invariant the
+/// reflow layer promises lives here, checkable against units built by hand.
+namespace carrel_core.layout
+
+/// Cells a mark at the end of a cut row takes.
+pub const MARK_COLS: u32 = 1
+
+/// How a row ends when it ends inside a word.
+@derive(Copy, Eq, Show)
+pub enum Cut { Plain, Hyphen, Marked }
+
+/// One unbreakable run, measured. Offsets are relative to the block.
+@derive(Copy, Eq, Show)
+pub struct Unit {
+    pub start: u32,
+    pub end: u32,
+    pub width: u32,
+    pub trailing_ws: u32 = 0,
+    pub trailing_ws_bytes: u32 = 0,
+    pub mandatory: bool = false,
+    pub soft_hyphen: bool = false,
+}
+
+priv fn less(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
+priv fn plus(a: u32, b: u32) -> u32 { if a > std.u32.MAX - b { std.u32.MAX } else { a + b } }
+
+pub fn Unit.content_width(u: Unit) -> u32 { less(u.width, u.trailing_ws) }
+pub fn Unit.content_end(u: Unit) -> u32 { less(u.end, u.trailing_ws_bytes) }
+/// The cells a row must have for this unit to end it: a soft hyphen there is
+/// drawn, so it takes one.
+pub fn Unit.end_width(u: Unit) -> u32 {
+    plus(u.content_width(), if u.soft_hyphen && !u.mandatory { MARK_COLS } else { 0 })
+}
+
+/// A unit cut in two, and how the row holding the head is marked.
+@derive(Copy, Eq, Show)
+pub struct Halves { pub head: Unit, pub tail: Unit, pub cut: Cut }
+
+/// The two budgets of one logical line.
+@derive(Copy, Eq, Show)
+pub struct LineFit {
+    pub first_indent: u16,
+    pub cont_indent: u16,
+    pub first_avail: u16,
+    pub cont_avail: u16,
+}
+
+/// One visual row: a contiguous range of the display text.
+@derive(Copy, Eq, Show)
+pub struct Row {
+    pub block: carrel_core.BlockIdx,
+    pub doc: carrel_core.Span,
+    pub indent: u16,
+    pub first_in_block: bool,
+    pub continued: bool,
+    /// Ends with a hyphen the frontend draws; it is in no text.
+    pub hyphen: bool,
+    /// Ends with a continuation mark the frontend draws.
+    pub split: bool,
+}
+
+/// Rows in a row that may end with a hyphen before the layout stops adding
+/// divisions of its own. Authored hyphens and emergency cuts count toward it
+/// and are never refused for it.
+const MAX_LADDER: u64 = 2
+
+/// The smallest hole worth filling with half a word; it grows with the row.
+pub fn min_room(avail: u32) -> u32 { std.num.max(avail / 8, 4) }
+
+/// Is this an honest answer for cutting `u` on an empty row? The halves meet,
+/// each holds something (so asking again ends), and a marked head fits with
+/// its mark. An unmarked head may overhang: it is a first cluster wider than
+/// the whole row, which goes on a row alone.
+priv fn believable(u: Unit, h: Halves, avail: u32) -> bool {
+    let fits = h.cut == .Plain || plus(h.head.content_width(), MARK_COLS) <= avail
+    h.head.start == u.start && h.head.end == h.tail.start
+        && u.start < h.head.end && h.head.end < u.content_end() && fits
+}
+
+/// What a unit is asked to be cut for.
+@derive(Copy, Eq, Show)
+pub enum Room {
+    /// The rest of a row it missed the end of.
+    Rest,
+    /// A whole empty row it is wider than.
+    Row,
+}
+
+/// Greedily pack one logical line's units into rows, returning the row count.
+///
+/// `divide` is asked, when a unit misses the end of a row, for a head no wider
+/// than the room less its hyphen. `split` is asked when a unit misses an EMPTY
+/// row, and again for its tail until what is left fits. Whether to believe
+/// either is decided here, because that is geometry.
+pub fn pack(
+    units: [Unit],
+    doc_base: u32,
+    block: carrel_core.BlockIdx,
+    fit: LineFit,
+    mut first: bool,
+    sink: Row -> (),
+    divide: (Unit, u32) -> Option<Halves>,
+    split: (Unit, u32) -> Option<Halves>,
+) -> u32 {
+    pack_asking(units, doc_base, block, fit, mut first, sink, { room, u, n =>
+        if room == .Rest { divide(u, n) } else { split(u, n) }
+    })
+}
+
+/// `pack` with both questions in one closure, for a caller whose two answers
+/// need the same things: two closures may not capture one closure.
+pub fn pack_asking(
+    units: [Unit],
+    doc_base: u32,
+    block: carrel_core.BlockIdx,
+    fit: LineFit,
+    mut first: bool,
+    sink: Row -> (),
+    ask: (Room, Unit, u32) -> Option<Halves>,
+) -> u32 {
+    let rows: u32 = 0
+    let indent = fit.first_indent
+    let continued = false
+    let avail = fit.first_avail.to_u32()
+    let col: u32 = 0
+    let row_start: Option<u32> = .None
+    let content_end: u32 = 0
+    let ladder: u64 = 0
+    let soft = false
+
+    for unit in units {
+        let u = unit
+        // Whitespace a break elides may overhang, as in UAX #14.
+        if col > 0 && plus(col, u.end_width()) > avail {
+            let s = row_start ?? u.start
+            row_start = .None
+            let room = less(avail, col)
+            // A line's last word is never divided: its tail would be a row.
+            let divided: Option<Halves> = .None
+            if ladder < MAX_LADDER && !u.mandatory && room >= min_room(avail) {
+                if ask(.Rest, u, room) is .Some(h) {
+                    if plus(h.head.content_width(), MARK_COLS) <= room { divided = .Some(h) }
+                }
+            }
+            let end = content_end
+            let cut: Cut = .Plain
+            if divided is .Some(h) {
+                end = h.head.end
+                cut = .Hyphen
+                u = h.tail
+            } else if soft && col < avail {
+                cut = .Hyphen
+            }
+            ladder = if cut == .Hyphen { ladder + 1 } else { 0 }
+            sink(row_of(block, doc_base, s, end, indent, first, continued, cut))
+            first = false
+            rows += 1
+            col = 0
+            continued = true
+            indent = fit.cont_indent
+            avail = fit.cont_avail.to_u32()
+        }
+        while col == 0 && u.end_width() > avail {
+            let .Some(h) = ask(.Row, u, avail) else { break }
+            if !believable(u, h, avail) { break }
+            let s = row_start ?? h.head.start
+            row_start = .None
+            sink(row_of(block, doc_base, s, h.head.content_end(), indent, first, continued, h.cut))
+            first = false
+            rows += 1
+            ladder = if h.cut == .Hyphen { ladder + 1 } else { 0 }
+            continued = true
+            indent = fit.cont_indent
+            avail = fit.cont_avail.to_u32()
+            u = h.tail
+        }
+        if row_start.is_none() { row_start = .Some(u.start) }
+        col = plus(col, u.width)
+        content_end = u.content_end()
+        soft = u.soft_hyphen
+
+        if u.mandatory {
+            let s = row_start ?? u.start
+            row_start = .None
+            sink(row_of(block, doc_base, s, content_end, indent, first, continued, .Plain))
+            first = false
+            rows += 1
+            col = 0
+            ladder = 0
+            continued = false
+            indent = fit.first_indent
+            avail = fit.first_avail.to_u32()
+        }
+    }
+    if row_start is .Some(s) {
+        sink(row_of(block, doc_base, s, content_end, indent, first, continued, .Plain))
+        first = false
+        rows += 1
+    }
+    // An empty block is one empty row, not zero rows.
+    if rows == 0 {
+        sink(row_of(block, doc_base, 0, 0, indent, first, continued, .Plain))
+        first = false
+        rows = 1
+    }
+    rows
+}
+
+priv fn row_of(block: carrel_core.BlockIdx, base: u32, start: u32, end: u32, indent: u16, first: bool, continued: bool, cut: Cut) -> Row {
+    Row {
+        block: block,
+        doc: carrel_core.Span { start: base + start, end: base + std.num.max(end, start) },
+        indent: indent,
+        first_in_block: first,
+        continued: continued,
+        hyphen: cut == .Hyphen,
+        split: cut == .Marked,
+    }
+}

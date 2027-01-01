@@ -1,0 +1,294 @@
+/// The tests of `home.rs` that are about the folder chooser: what it offers,
+/// where it is on the screen, and going up and down in it.
+namespace carrel.home
+
+// --- the box ---
+
+priv fn choosing(move roots: Vec<Vec<u8>>) -> Home {
+    let h = three()
+    h.mode = .Picker
+    h.picker.roots = move roots
+    h
+}
+
+test "a click in the picker lands on the row under it" {
+    let h = choosing([bytes("/a"), bytes("/b")])
+    let g = h.picker_view(80, 24).0
+    assert h.picker_row_at(g.x + 1, g.y, 80, 24) is .None // the title
+    assert h.picker_row_at(g.x + 1, g.y + 1, 80, 24) is .None // the input
+    assert h.picker_row_at(g.x + 1, g.y + 2, 80, 24) == Option.Some(0u64)
+    assert h.picker_row_at(g.x + 1, g.y + 3, 80, 24) == Option.Some(1u64)
+    assert h.picker_row_at(g.x + 1, g.y + 4, 80, 24) is .None // past them
+    assert h.picker_row_at(g.x - 1, g.y + 2, 80, 24) is .None // left of the box
+    assert h.picker_row_at(g.x + g.w, g.y + 2, 80, 24) is .None // right of it
+}
+
+test "a match list taller than the screen scrolls inside the box" {
+    let roots: Vec<Vec<u8>> = []
+    for i in 0..100u64 { roots.push(bytes("/d$i")) }
+    let h = choosing(move roots)
+    let (g, _, visible) = h.picker_view(80, 12)
+    // The box stops at the screen.
+    assert g.h == 12
+    assert visible == 12 - 3
+
+    h.picker.selected = 40
+    h.clamp_picker_scroll(80, 12)
+    let first = h.picker_view(80, 12).1
+    assert first == 40 + 1 - visible
+    // The top row is the first folder that shows.
+    assert h.picker_row_at(40, g.y + 2, 80, 12) == Option.Some(first)
+
+    // The box shrinks to its matches and its top edge stays, or the line typed
+    // on would move with every letter.
+    let full = h.picker_view(80, 40).0
+    h.picker.roots.truncate(2)
+    let small = h.picker_view(80, 40).0
+    assert small.y == full.y
+    assert small.h == 2 + 3
+    assert small.h < full.h
+
+    // With no match there is a row to say so on.
+    h.picker.roots.clear()
+    assert h.picker_view(80, 40).0.y == full.y
+    assert h.picker_view(80, 40).2 == 1
+}
+
+/// Inside the box is the chooser's. A click outside it goes back.
+test "picker contains splits the screen at the box edge" {
+    let h = choosing([bytes("/a"), bytes("/b")])
+    let g = h.picker_view(80, 24).0
+    assert h.picker_contains(g.x + 1, g.y + 2, 80, 24) // a folder
+    assert h.picker_contains(g.x, g.y, 80, 24) // the title
+    assert !h.picker_contains(g.x + g.w, g.y + 2, 80, 24) // past the edge
+    assert !h.picker_contains(g.x + 1, g.y + g.h, 80, 24) // below the box
+}
+
+// --- what is offered ---
+
+priv fn dir(at: [u8], name: str) -> Vec<u8> { carrel.temp.at(at, name) }
+
+/// Run `body` in a folder with `work`, `workshop`, `.hidden` and `note.md`.
+priv fn in_tree(body: (Vec<u8>) -> () fails E) needs { carrel.temp.TestNeeds } fails { carrel_state.Fault, std.sys.IoError, E } {
+    carrel.temp.in_temp { d =>
+        for sub in ["work", "workshop", ".hidden"] { carrel_state.make_dirs(dir(d, sub))? }
+        carrel.temp.put(dir(d, "note.md"), "x")?
+        body(d.clone())?
+    }?
+}
+
+/// Run `body` with an empty folder to work in, and a home directory that holds
+/// `alpha`, `beta` and `.cache`.
+priv fn with_home(body: (Vec<u8>, Vec<u8>) -> () fails E) needs { carrel.temp.TestNeeds } fails { carrel_state.Fault, std.sys.IoError, E } {
+    carrel.temp.in_temp { cwd =>
+        carrel.temp.in_temp { h =>
+            for sub in ["alpha", "beta", ".cache"] { carrel_state.make_dirs(dir(h, sub))? }
+            body(cwd.clone(), h.clone())?
+        }?
+    }?
+}
+
+/// `directory_matches_in` for a full path, with no home directory.
+priv fn completing(query: [u8]) -> Vec<Vec<u8>> needs { carrel_state.Disk } {
+    directory_matches_in(words_of(query), bytes("/"), [])
+}
+
+priv fn all_folders(roots: [Vec<u8>]) -> bool needs { carrel_state.Disk } {
+    for r in roots { if !carrel_state.is_dir(r) { return false } }
+    true
+}
+
+test "nothing typed offers the current directory first" {
+    provide { carrel.temp.OnDisk } {
+        with_home { _, home =>
+            in_tree { d =>
+                let roots = directory_matches_in("", d, home)
+                assert roots[0] == d
+                assert all_folders(roots)
+            }?
+        }?
+    }
+}
+
+/// Walking all of it reads every cache and container there. It must not be one
+/// keystroke away; `~` is there for whoever means it.
+test "the home directory itself is never offered" {
+    provide { carrel.temp.OnDisk } {
+        with_home { cwd, home => assert !directory_matches_in("", cwd, home).contains(home) }?
+    }
+}
+
+/// Where you are and then the top of the home directory, without `.cache`.
+test "nothing typed offers the home directorys subdirectories" {
+    provide { carrel.temp.OnDisk } {
+        with_home { cwd, home =>
+            assert directory_matches_in("", cwd, home) == [cwd.clone(), dir(home, "alpha"), dir(home, "beta")]
+        }?
+    }
+}
+
+/// As in a container where `HOME` is not set.
+test "no home at all still offers the current directory" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { cwd => assert directory_matches_in("", cwd, []) == [cwd.clone()] }?
+    }
+}
+
+test "a typed prefix lists the directories it matches" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d =>
+            assert completing(dir(d, "wor")) == [dir(d, "work"), dir(d, "workshop")]
+            // A file is no folder, and case does not matter.
+            assert completing(dir(d, "NOTE")).is_empty()
+            assert completing(dir(d, "WORKS")) == [dir(d, "workshop")]
+        }?
+    }
+}
+
+/// The hidden one stays hidden.
+test "a trailing slash lists the directory whole" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d =>
+            assert completing(carrel.temp.both(d, "/")) == [dir(d, "work"), dir(d, "workshop")]
+        }?
+    }
+}
+
+test "a hidden directory appears only when the prefix asks for it" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d => assert completing(dir(d, ".hid")) == [dir(d, ".hidden")] }?
+    }
+}
+
+test "a bare word completes against the current directory" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d => assert directory_matches_in("work", d, []) == [dir(d, "work"), dir(d, "workshop")] }?
+    }
+}
+
+test "a tilde expands to the home directory" {
+    provide { carrel.temp.OnDisk } {
+        with_home { _, home =>
+            assert expand_typed_in("~", home) == home
+            assert expand_typed_in("~/notes", home) == dir(home, "notes")
+            // `~user` is the shell's to resolve. It stays as it is, and never
+            // becomes the wrong person's home.
+            assert expand_typed_in("~root/x", home) == bytes("~root/x")
+            // With no home there is nothing for `~` to be.
+            assert expand_typed_in("~/notes", []) == bytes("~/notes")
+            assert directory_matches_in("~", bytes("/tmp"), home) == [dir(home, "alpha"), dir(home, "beta")]
+        }?
+    }
+}
+
+test "a slash marks a filter as a path and a bare word as text" {
+    assert !picker_path_mode("")
+    assert !picker_path_mode("live")
+    assert picker_path_mode("/live")
+    assert picker_path_mode("a/b")
+    assert picker_path_mode("~/notes")
+    assert picker_path_mode("~")
+}
+
+/// The folder above first, which is the pointer's way up; then where you are,
+/// what is in it, the places, and the top of the home directory.
+test "an empty filter offers the neighborhood in browsing order" {
+    provide { carrel.temp.OnDisk } {
+        with_home { _, home =>
+            in_tree { d =>
+                let browsing = dir(d, "work")
+                carrel_state.make_dirs(dir(browsing, "inner"))?
+                let fav = dir(d, "workshop")
+                let roots = picker_contents_in(browsing, "", [fav.clone()], home, bytes("/"))
+                assert roots.len() >= 4
+                assert roots[0] == d
+                assert roots[1] == browsing
+                assert roots[2] == dir(browsing, "inner")
+                assert roots[3] == fav
+                assert roots.contains(dir(home, "alpha"))
+                // The home directory itself, never.
+                assert !roots.contains(home)
+            }?
+        }?
+    }
+}
+
+test "a bare word filters fuzzily not as a prefix" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d =>
+            assert picker_contents_in(d, "worsh", [], [], bytes("/")).contains(dir(d, "workshop"))
+            // `wk` is no prefix of it, and finds it.
+            assert picker_contents_in(d, "wk", [], [], bytes("/")).contains(dir(d, "work"))
+            // What finds one only has letters that the temporary folder's own
+            // random name cannot hold: the whole path is looked through.
+            carrel_state.make_dirs(dir(d, "één-ö"))?
+            assert picker_contents_in(d, "éö", [], [], bytes("/")) == [dir(d, "één-ö")]
+            assert picker_contents_in(d, "éöé", [], [], bytes("/")).is_empty()
+        }?
+    }
+}
+
+/// Its row could only answer that it is no folder.
+test "a place that is gone is not offered" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d =>
+            let roots = picker_contents_in(d, "", [bytes("/no/such/place/at/all")], [], bytes("/"))
+            assert !roots.is_empty()
+            assert all_folders(roots)
+        }?
+    }
+}
+
+test "a query that matches nothing is an empty list" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d =>
+            assert completing(dir(d, "zzz")).is_empty()
+            assert completing("/no/such/place/at/all").is_empty()
+        }?
+    }
+}
+
+// --- up and down ---
+
+test "descending lists what is inside and climbing comes back" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d =>
+            let work = dir(d, "work")
+            let h = three()
+            h.picker.browsing = d.clone()
+            h.picker.roots = picker_contents_in(d, "", [], [], bytes("/"))
+            assert h.picker.roots.contains(work)
+            for i in 0..h.picker.roots.len() { if h.picker.roots[i] == work { h.picker.selected = i } }
+            assert h.picker_descend(bytes("/"), [])
+            assert h.picker.browsing == work
+            assert h.picker.typed == ""
+            // The highlight is on the folder itself again.
+            assert h.picker.roots[h.picker.selected] == work
+
+            assert h.picker_up(bytes("/"), [])
+            assert h.picker.browsing == d
+            assert h.picker.roots.contains(dir(d, "workshop"))
+        }?
+    }
+}
+
+test "climbing stops at the filesystem root" {
+    provide { carrel_state.RealDisk } {
+        let h = three()
+        h.picker.browsing = bytes("/")
+        assert !h.picker_up(bytes("/"), [])
+        assert h.picker.browsing == bytes("/")
+    }
+}
+
+test "descending onto a file commits nothing" {
+    provide { carrel.temp.OnDisk } {
+        in_tree { d =>
+            let h = three()
+            h.picker.browsing = d.clone()
+            h.picker.roots = [dir(d, "note.md")]
+            assert !h.picker_descend(bytes("/"), [])
+            assert h.picker.browsing == d
+        }?
+    }
+}

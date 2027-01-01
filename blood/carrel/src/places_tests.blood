@@ -1,0 +1,61 @@
+/// Saved places against real documents. From tests/places.rs.
+namespace carrel.places
+
+/// The Rust tests' corpus/wide-glyph.md, which is these two lines fifteen times.
+priv fn wide_glyphs() -> str {
+    let out = "# Wide glyph drift\n\n"
+    for i in 1..=15u64 {
+        out.push("⚠️ warning $i returned HTTP 403 to automated fetch and bot-protected monitoring\n\n")
+        out.push("dense filler paragraph $i packed with words so every column of the row holds a letter\n\n")
+    }
+    out
+}
+
+/// Under the core that saved it, a place gives back the display byte it was
+/// taken from: every one, and not only the row starts that a reader saves. In
+/// smart quotes, an address, a table's padding, an alert's label and a formula a
+/// source byte alone fails, because a rewritten run maps all of its display
+/// bytes to its first source byte. The correction is for that.
+test "under the core that saved it every place resolves exactly" {
+    // The size of the file it stands for.
+    assert wide_glyphs().len() == 2582
+    let checked: u64 = 0
+    for src in [carrel.CONFORMANCE.clone(), wide_glyphs()] {
+        let doc = carrel_core.Document.parse(src)
+        let at: u64 = 0
+        while at < doc.text.len() {
+            let d = carrel_core.DocByte { raw: at.to_u32() }
+            assert carrel_state.place.Place.of(doc, d).resolve(doc).raw == d.raw
+            at += std.text.decode_char(doc.text, at).len
+            checked += 1
+        }
+    }
+    assert checked > 1000
+}
+
+/// A kept place survives an edit made while carrel was closed. With a paragraph
+/// put in at the top, every display byte of the old document resolves to the
+/// same character, moved down: in headings, lists, code, quotes, tables, and in
+/// the separators that a gap row is named by. A plain source place lands that
+/// many bytes early, in other text.
+test "a kept place follows its text down past an insertion" {
+    let old = "# Title\n\nA paragraph with \"quotes\" -- and more.\n\n- item one\n- item two\n\n> quoted words\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nLast line.\n"
+    let a = carrel_core.Document.parse(old)
+    let b = carrel_core.Document.parse("Inserted while carrel was closed.\n\n$old")
+    let shift = (b.text.len() - a.text.len()).to_u32()
+    // The text has to move as a whole.
+    assert b.text.ends_with(a.text)
+    let moved: u64 = 0
+    let at: u64 = 0
+    while at < a.text.len() {
+        let d = carrel_core.DocByte { raw: at.to_u32() }
+        let kept = carrel_state.place.Place.kept(a, d)
+        assert kept.resolve(b).raw == d.raw + shift
+        // In the same document it is still exact.
+        assert kept.resolve(a).raw == d.raw
+        if carrel_state.place.Place.of(a, d).resolve(b).raw != d.raw + shift { moved += 1 }
+        at += std.text.decode_char(a.text, at).len
+    }
+    // A plain source place does move, or this shows nothing.
+    assert moved > 0
+}

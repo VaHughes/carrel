@@ -1,0 +1,576 @@
+/// The loose pass of `SourceFilter`: the needle's characters in order, each as
+/// itself in any case or as any entity, with a gap between any two that takes in
+/// whatever the parser hides.
+///
+/// A search asks this of every file at every keystroke, and most of what it asks
+/// is answered no, so it is a machine of its own and no regular expression: one
+/// walk over the bytes, with all the ways to match so far in one word. Bit `i`
+/// of a set says that the first `i` characters are matched and that the next may
+/// follow here. A letter or digit that is not the next character ends a way, and
+/// so nearly every start is over a byte or two later.
+///
+/// A gap is any run of these, and any of them may instead be read through:
+///
+/// - A byte that is no ASCII letter or digit: white space, every block marker
+///   and delimiter, soft hyphens. Other letters too, which costs a parse and
+///   never a miss.
+/// - An entity.
+/// - A tag, to any place in it: an `<img alt="..">` shows what is in it. The
+///   rest of one after a quoted value it shows (`" src=x.png>`). A whole one
+///   whose quoted values hold a `>`: the first two strand what follows it, and
+///   after an inline `<script>` the stripper takes every later tag whole while
+///   the text between them still shows. A `>` that starts a line is a quote's
+///   bar, and ends none of these.
+/// - A comment, and a script's or style's body, to any later `>` or line end:
+///   the HTML block, or a `<? .. ?>` around it, may end before its closer, and
+///   then only the rest of that was hidden. After any `<`, whatever stands before a later closer of
+///   either: a script left open in a paragraph has every tag and comment after
+///   it for its body, and the closer may be inside the comment.
+/// - `](..`, a link's destination and title, to any place before a blank line: a
+///   title may hold `)` and may wrap. `][label]`.
+/// - `[label]:` or `[^n]:`, to any place before a blank line. The label ends at
+///   its first bare `]`, or, where it holds a wikilink, at any before a blank
+///   line.
+/// - A wikilink's target, from `[[` to the first `|`. It may hold a `]`. Or to
+///   any place before a blank line: code, a formula or an image that holds the
+///   `|` is shown whole.
+/// - `[x]`, a task box, and `12.` or `12)`, an ordered item's number.
+/// - A fence and its info string, to any place in the line.
+/// - The rest of a line after a `|`: cells past the header's count are dropped.
+/// - The rest of a line after a bare carriage return, which the parser loses
+///   after an indented code block.
+namespace carrel_core
+
+/// A needle as the machine reads it. In every set of ways the lowest bit is a
+/// match not begun, which holds everywhere.
+struct Loose {
+    /// By byte: the ways that it moves on by one character.
+    one: Vec<u64>,
+    /// By byte: what else it may be, a `KIND`.
+    kind: Vec<u8>,
+    /// The spellings longer than a byte.
+    wide: Vec<Wide>,
+    /// Ways whose next character may be left out.
+    maybe: u64,
+    /// Ways before three dots or hyphens, and before two: one glyph or one
+    /// entity may stand for the run.
+    three: u64,
+    two: u64,
+    /// The ways that hold everywhere, and the one that is a match.
+    start: u64,
+    done: u64,
+    /// The bytes that may begin a match, as `std.bytes.find_stop_nibble` reads
+    /// them.
+    low: [u8; 16],
+    high: [u8; 16],
+}
+
+/// Text that moves the ways of `from` on by `by` characters.
+priv struct Wide { text: str, from: u64, by: u64 }
+
+priv const LETTER: u8 = 0
+/// Ends no gap and starts nothing.
+priv const OTHER: u8 = 1
+/// Starts or ends something hidden, see `Walk.meet`. A digit or an `x` is a
+/// letter besides.
+priv const MARK: u8 = 2
+priv const LETTER_MARK: u8 = 3
+/// Begins one of `wide`.
+priv const LEAD: u8 = 4
+
+/// A longer needle is looked for by its first characters: a text that holds it
+/// holds those.
+priv const MAX_PIECES: u64 = 32
+/// The most ways that a set has room for, a run counted in full.
+priv const MAX_WAYS: u64 = 60
+
+/// The machine for a needle with no character that no screen draws. Its
+/// punctuation is read greedily, as `fold_punctuation` reads it; white space and
+/// soft hyphens are no characters, for the gap stands for them.
+fn Loose.new(needle: str) -> Loose {
+    let m = Loose {
+        one: std.Vec.filled(256, 0), kind: kinds(), wide: [],
+        maybe: 0, three: 0, two: 0, start: 1, done: 0,
+        low: [0; 16], high: [0; 16],
+    }
+    let way: u64 = 0
+    let taken: u64 = 0
+    let i: u64 = 0
+    let prev: u32 = 0
+    while i < needle.len() && taken < MAX_PIECES && way < MAX_WAYS {
+        let d = std.text.decode_char(needle, i)
+        let c: u32 = d.c
+        let rest: view str = needle[i..]
+        i += d.len
+        if text.is_space(c) || c == 0xAD {
+            prev = c
+            continue
+        }
+        taken += 1
+        match c {
+            '\'' | '‘' | '’' => m.any_of(mut way, ['\'', '‘', '’']),
+            '"' | '“' | '”' => m.any_of(mut way, ['"', '“', '”']),
+            '…' => m.run(mut way, '.', 3, "…"),
+            '—' => m.run(mut way, '-', 3, "—"),
+            '–' => m.run(mut way, '-', 2, "–"),
+            _ => {
+                if rest.starts_with("...") {
+                    m.run(mut way, '.', 3, "…")
+                    i += 2
+                } else if rest.starts_with("---") {
+                    m.run(mut way, '-', 3, "—")
+                    i += 2
+                } else if rest.starts_with("--") {
+                    m.run(mut way, '-', 2, "–")
+                    i += 1
+                } else {
+                    // `&fjlig;` shows `fj`: one entity for the two letters.
+                    if is_entity_tail(c) || ((c == 'j' || c == 'J') && (prev == 'f' || prev == 'F')) { m.maybe |= 1 << way }
+                    m.any_of(mut way, any_case(c))
+                }
+            },
+        }
+        prev = c
+    }
+    m.done = 1 << way
+    m.start = m.settled(1)
+    m.set_stops()
+    m
+}
+
+/// The next character is any of `these`.
+priv fn Loose.any_of(mut m: Loose, mut way: u64, these: Vec<u32>) {
+    let here: u64 = 1 << way
+    for c in these {
+        if c < 128 {
+            m.one[c.to_u64()] = m.one[c.to_u64()] | here
+        } else {
+            let s = ""
+            std.text.push_scalar(mut s, c)
+            m.push_wide(s, here, 1)
+        }
+    }
+    way += 1
+}
+
+/// The next `n` characters are `c`, which the text may show as one glyph, or as
+/// they are with markup between (`-\-` shows `--`).
+priv fn Loose.run(mut m: Loose, mut way: u64, c: u32, n: u64, glyph: str) {
+    let here: u64 = 1 << way
+    if n == 3 { m.three |= here } else { m.two |= here }
+    m.push_wide(glyph, here, n)
+    for _ in 0..n { m.any_of(mut way, [c]) }
+}
+
+priv fn Loose.push_wide(mut m: Loose, s: str, from: u64, by: u64) {
+    m.kind[s.byte(0).to_u64()] = LEAD
+    for w in mut m.wide {
+        if w.by == by && w.text == s {
+            w.from |= from
+            return
+        }
+    }
+    m.wide.push(Wide { text: s.clone(), from, by })
+}
+
+/// `ways`, and those that leaving out a character makes of them.
+priv fn Loose.settled(m: Loose, ways: u64) -> u64 {
+    let all = ways
+    loop {
+        let more = all | ((all & m.maybe) << 1)
+        if more == all { return all }
+        all = more
+    }
+}
+
+/// `ways` after one entity, which may be any character or run.
+priv fn Loose.after_entity(m: Loose, ways: u64) -> u64 { (ways << 1) | ((ways & m.two) << 2) | ((ways & m.three) << 3) }
+
+/// A high half has a bit of its own while there are eight at most; past that two
+/// share one, and the walk stops where it need not.
+priv fn Loose.set_stops(mut m: Loose) {
+    let bits: u64 = 0
+    for c in 0u64..256 {
+        let lead = false
+        for w in m.wide { if (w.from & m.start) != 0 && w.text.byte(0).to_u64() == c { lead = true } }
+        if (m.one[c] & m.start) == 0 && !lead && c != '&' { continue }
+        if m.high[c >> 4] == 0 {
+            m.high[c >> 4] = 1u8 << (bits % 8).to_u8()
+            bits += 1
+        }
+        m.low[c & 15] = m.low[c & 15] | m.high[c >> 4]
+    }
+}
+
+priv fn kinds() -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.filled(256, OTHER)
+    for c in 0u64..128 { if std.text.is_ascii_alpha(c.to_u8()) { out[c] = LETTER } }
+    for c in '0'..='9' { out[c] = LETTER_MARK }
+    for c in [120u64, 88] { out[c] = LETTER_MARK }
+    let marks = "&<>\"'[]\\:(|.)`~\r\n"
+    for i in 0..marks.len() { out[marks.byte(i).to_u64()] = MARK }
+    out
+}
+
+/// `c` in any case, as `regex` folds it.
+priv fn any_case(c: u32) -> Vec<u32> {
+    let out: Vec<u32> = [c]
+    if c < 128 && !std.text.is_ascii_alpha(c.to_u8()) { return out }
+    let folds = regex.ucd.simple_folds()
+    let low = c.to_u64()
+    for i in 0..folds.len() { if folds[i].plain == c.to_u64() { low = folds[i].folded } }
+    if low.to_u32() != c { out.push(low.to_u32()) }
+    for i in 0..folds.len() {
+        if folds[i].folded == low && folds[i].plain != c.to_u64() { out.push(folds[i].plain.to_u32()) }
+    }
+    out
+}
+
+/// The second characters of the HTML entities that stand for two (`&nlt;` is
+/// `<` and U+20D2). A needle's may come from the same entity as the character
+/// before it, so it may be left out.
+priv fn is_entity_tail(c: u32) -> bool {
+    match c { 0x331 | 0x333 | 0x338 | 0x20D2 | 0x20E5 | 0xFE00 => true, _ => false }
+}
+
+/// The ways that are inside something hidden, by what. None holds a way of
+/// `Loose.start`, which needs no gap.
+priv struct Walk {
+    /// In a tag; in one read with its quoted values, outside and inside them;
+    /// after a quoted value, waiting for the tag's end.
+    tag: u64 = 0,
+    attributes: u64 = 0,
+    in_double: u64 = 0,
+    in_single: u64 = 0,
+    tail: u64 = 0,
+    /// The end of any `>` run that starts a line and was looked at.
+    bar_to: u64 = 0,
+    /// After a comment's or a script's opener; after any `<`; in a script's
+    /// closer. The first two last to the end of the text.
+    body: u64 = 0,
+    opened: u64 = 0,
+    closing: u64 = 0,
+    /// In a destination, a definition or a target, up to a blank line.
+    paragraph: u64 = 0,
+    /// In `][label]` and in `[label]:`, and the same after a backslash, which
+    /// holds for the byte at `escaped_at`.
+    reference: u64 = 0,
+    reference_escaped: u64 = 0,
+    label: u64 = 0,
+    label_escaped: u64 = 0,
+    escaped_at: u64 = 0,
+    /// In a definition's label that may hold brackets; at the colon after one.
+    long_label: u64 = 0,
+    colon: u64 = 0,
+    /// Before a target's `|`; after a cell's.
+    target: u64 = 0,
+    cells: u64 = 0,
+    /// To the end of the line.
+    line: u64 = 0,
+    /// What the byte before was, when that was at `.._at - 1`.
+    number: u64 = 0,
+    number_at: u64 = 0,
+    open: u64 = 0,
+    open_at: u64 = 0,
+    close: u64 = 0,
+    close_at: u64 = 0,
+    /// The ways that begin at `due`, after an entity or a wide character that
+    /// began before it.
+    owed: u64 = 0,
+    due: u64 = std.u64.MAX,
+    /// Where the text's last script closer and last `]:` begin, once asked.
+    last_closer: Option<u64> = .None,
+    last_colon: Option<u64> = .None,
+}
+
+/// Is there a match in `src`?
+fn Loose.is_in(m: Loose, src: str) -> bool {
+    if (m.start & m.done) != 0 { return true }
+    let b: [u8] = src
+    let one: [u64] = m.one
+    let kind: [u8] = m.kind
+    let w = Walk {}
+    // The ways that hold here, those that hold everywhere just now, and whether
+    // `w` has none.
+    let ways = m.start
+    let steady = m.start
+    let idle = true
+    let at: u64 = 0
+    loop {
+        if at == w.due {
+            ways |= m.settled(w.owed)
+            if (ways & m.done) != 0 { return true }
+            w.owed = 0
+            w.due = std.u64.MAX
+        }
+        if at == b.len { return false }
+        if ways == steady {
+            // Nothing changes until a byte that moves one of them on, or a mark.
+            let to = std.num.min(w.due, b.len)
+            if idle {
+                at = std.bytes.find_stop_nibble(b, at, to, m.low, m.high)
+            } else {
+                while at < to && kind[b[at].to_u64()] < MARK && (one[b[at].to_u64()] & ways) == 0 { at += 1 }
+            }
+            if at == to { continue }
+        }
+        let c = b[at]
+        let k = kind[c.to_u64()]
+        let next = (one[c.to_u64()] & ways) << 1
+        if next != 0 {
+            if m.maybe != 0 { next = m.settled(next) }
+            if (next & m.done) != 0 { return true }
+        }
+        if k >= MARK {
+            if k == LEAD {
+                m.meet_wide(mut w, b, at, ways)
+            } else if c == '&' {
+                let end = entity_end(b, at)
+                if end > 0 {
+                    w.owed = (ways & ~m.start) | m.after_entity(ways)
+                    w.due = end
+                }
+            } else if !idle || ways != m.start {
+                next |= w.meet(b, at, ways & ~m.start)
+                steady = m.start | w.tag | w.attributes | w.paragraph | w.line
+                idle = steady == m.start && w.is_idle()
+            }
+        }
+        ways = if k == LETTER || k == LETTER_MARK { next | steady } else { ways | next | steady }
+        at += 1
+    }
+}
+
+priv fn Loose.meet_wide(m: Loose, mut w: Walk, b: [u8], at: u64, ways: u64) {
+    for s in m.wide {
+        if (s.from & ways) == 0 || !is_at(b, at, s.text) { continue }
+        w.owed |= (s.from & ways) << s.by
+        w.due = at + s.text.len()
+    }
+}
+
+priv fn Walk.is_idle(w: Walk) -> bool {
+    (w.in_double | w.in_single | w.tail | w.body | w.opened | w.closing | w.reference | w.reference_escaped
+        | w.label | w.label_escaped | w.long_label | w.colon | w.target | w.cells | w.number) == 0
+}
+
+/// Meet the mark at `at` with the ways that hold there. Gives those that a
+/// hidden thing which ends here lets through.
+@inline(never)
+priv fn Walk.meet(mut w: Walk, b: [u8], at: u64, ways: u64) -> u64 {
+    let after = at + 1
+    let next = if after < b.len { b[after] } else { 0u8 }
+    match b[at] {
+        '<' => {
+            w.tag |= ways
+            w.attributes |= ways
+            if is_at(b, at, "<!--") || is_named(b, after) { w.body |= ways }
+            if at <= w.closer_after(b) {
+                if next == '/' && is_named(b, at + 2) { w.closing |= w.opened }
+                w.opened |= ways
+            }
+            0
+        },
+        '>' => {
+            let out = w.tail | w.closing | w.body
+            w.closing = 0
+            if (w.tag | w.attributes | w.tail) != 0 && !w.is_bar(b, at) {
+                w.tag = 0
+                w.attributes = 0
+                w.tail = 0
+            }
+            out
+        },
+        '"' => {
+            let inside = w.in_double
+            w.in_double = w.attributes
+            w.attributes = inside
+            w.tail |= ways
+            0
+        },
+        '\'' => {
+            let inside = w.in_single
+            w.in_single = w.attributes
+            w.attributes = inside
+            w.tail |= ways
+            0
+        },
+        '[' => {
+            if w.close_at == at { w.reference |= w.close }
+            if w.open_at == at {
+                w.target |= w.open
+                w.paragraph |= w.open
+            }
+            if at < w.colon_after(b) {
+                w.label |= ways
+                w.long_label |= ways
+            }
+            w.open = ways
+            w.open_at = after
+            0
+        },
+        ']' => {
+            w.settle_escapes(at)
+            let out = w.reference
+            if next == ':' { w.colon = w.label | w.long_label }
+            w.reference = w.reference_escaped
+            w.label = w.label_escaped
+            w.reference_escaped = 0
+            w.label_escaped = 0
+            w.close = ways
+            w.close_at = after
+            out
+        },
+        '\\' => {
+            w.settle_escapes(at)
+            let (r, l) = (w.reference_escaped, w.label_escaped)
+            w.reference_escaped = w.reference
+            w.label_escaped = w.label
+            w.reference = r
+            w.label = l
+            w.escaped_at = after
+            0
+        },
+        ':' => {
+            w.paragraph |= w.colon
+            w.colon = 0
+            0
+        },
+        '(' => {
+            if w.close_at == at { w.paragraph |= w.close }
+            0
+        },
+        '|' => {
+            let out = w.target
+            w.target = 0
+            w.cells |= ways
+            out
+        },
+        'x' | 'X' => if w.open_at == at && next == ']' { w.open } else { 0 },
+        '.' | ')' => {
+            let out = if w.number_at == at { w.number } else { 0 }
+            w.number = 0
+            out
+        },
+        '`' | '~' => {
+            if next == b[at] && at + 2 < b.len && b[at + 2] == next { w.line |= ways }
+            0
+        },
+        '\r' => {
+            w.line |= ways
+            w.body | w.cells
+        },
+        '\n' => {
+            let out = w.body | w.cells
+            w.cells = 0
+            w.line = 0
+            if (w.paragraph | w.long_label) != 0 && is_blank_before(b, at) {
+                w.paragraph = 0
+                w.long_label = 0
+            }
+            out
+        },
+        _ => {
+            // A digit. More than nine make no item, which is not looked at.
+            w.number = if w.number_at == at { w.number | ways } else { ways }
+            w.number_at = after
+            0
+        },
+    }
+}
+
+/// A backslash holds for one byte.
+priv fn Walk.settle_escapes(mut w: Walk, at: u64) {
+    if w.escaped_at == at { return }
+    w.reference |= w.reference_escaped
+    w.label |= w.label_escaped
+    w.reference_escaped = 0
+    w.label_escaped = 0
+}
+
+/// Does the `>` at `at` start its line, but for blanks and others?
+priv fn Walk.is_bar(mut w: Walk, b: [u8], at: u64) -> bool {
+    if at < w.bar_to { return true }
+    let i = at
+    while i > 0 && is_bar_byte(b[i - 1]) { i -= 1 }
+    if i == 0 || (b[i - 1] != '\n' && b[i - 1] != '\r') { return false }
+    i = at
+    while i < b.len && is_bar_byte(b[i]) { i += 1 }
+    w.bar_to = i
+    true
+}
+priv fn is_bar_byte(c: u8) -> bool { c == '>' || c == ' ' || c == '\t' }
+
+/// Where the last closer of a script or style begins; 0 when there is none.
+priv fn Walk.closer_after(mut w: Walk, b: [u8]) -> u64 {
+    if w.last_closer is .Some(at) { return at }
+    let last: u64 = 0
+    let at = std.bytes.find(b, 0, b.len, std.bytes.of_str("</"))
+    while at < b.len {
+        if is_named(b, at + 2) { last = at }
+        at = std.bytes.find(b, at + 2, b.len, std.bytes.of_str("</"))
+    }
+    w.last_closer = .Some(last)
+    last
+}
+
+/// Where the last `]:` begins; 0 when there is none.
+priv fn Walk.colon_after(mut w: Walk, b: [u8]) -> u64 {
+    if w.last_colon is .Some(at) { return at }
+    let last: u64 = 0
+    let at = std.bytes.find(b, 0, b.len, std.bytes.of_str("]:"))
+    while at < b.len {
+        last = at
+        at = std.bytes.find(b, at + 2, b.len, std.bytes.of_str("]:"))
+    }
+    w.last_colon = .Some(last)
+    last
+}
+
+/// Is the line that ends at `at` blank, the first one aside?
+priv fn is_blank_before(b: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && (b[i - 1] == ' ' || b[i - 1] == '\t') { i -= 1 }
+    i > 0 && b[i - 1] == '\n'
+}
+
+priv fn is_at(b: [u8], at: u64, s: str) -> bool {
+    if at + s.len() > b.len { return false }
+    for i in 0..s.len() { if b[at + i] != s.byte(i) { return false } }
+    true
+}
+
+/// Does `script` or `style` begin at `at`, in any case?
+priv fn is_named(b: [u8], at: u64) -> bool { is_at_fold(b, at, "script") || is_at_fold(b, at, "style") }
+
+priv fn is_at_fold(b: [u8], at: u64, s: str) -> bool {
+    if at + s.len() > b.len { return false }
+    for i in 0..s.len() { if (b[at + i] | 32) != s.byte(i) { return false } }
+    true
+}
+
+/// The end of the entity at `at`, or 0: up to seven decimal digits, six hex
+/// digits, or a name, of which HTML's longest has 31 characters.
+priv fn entity_end(b: [u8], at: u64) -> u64 {
+    let i = at + 1
+    if i >= b.len { return 0 }
+    let most: u64 = 32
+    let from = i
+    if b[i] == '#' {
+        i += 1
+        most = 7
+        let hex = i < b.len && (b[i] | 32) == 'x'
+        if hex {
+            i += 1
+            most = 6
+        }
+        from = i
+        while i < b.len && i - from <= most && (if hex { std.text.is_ascii_hexdigit(b[i]) } else { std.text.is_ascii_digit(b[i]) }) { i += 1 }
+        if i == from { return 0 }
+    } else {
+        if !std.text.is_ascii_alpha(b[i]) { return 0 }
+        while i < b.len && i - from <= most && (std.text.is_ascii_alpha(b[i]) || std.text.is_ascii_digit(b[i])) { i += 1 }
+        if i - from < 2 { return 0 }
+    }
+    if i - from > most || i == b.len || b[i] != ';' { 0 } else { i + 1 }
+}

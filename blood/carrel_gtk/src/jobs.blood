@@ -1,0 +1,229 @@
+/// Work done off the first thread: reading and preparing documents, walking
+/// folders, and writing down what is to be remembered. A worker never touches
+/// a window. It puts its answer in a channel and wakes the first thread.
+namespace carrel_gtk
+
+/// Where a document is to be opened at.
+pub enum Landing {
+    At { byte: u32 },
+    /// A place noted in this session and perhaps not written yet, or the one
+    /// that a reload keeps.
+    Kept { place: carrel_state.place.Place },
+    /// The place in the file of places, in this folder.
+    Saved { dir: Option<Vec<u8>> },
+}
+
+pub enum Job {
+    /// Read `path`, in `root` or in the folder it belongs to. `pens` color its
+    /// code, and come back with the answer: they take long to make.
+    Open { path: Vec<u8>, root: Option<Vec<u8>>, home: Option<Vec<u8>>, land: Landing, pens: Option<carrel_core.highlight.Highlighter> },
+    /// Note in `dir` that `path` was opened.
+    Viewed { dir: Vec<u8>, path: Vec<u8> },
+    /// Keep a setting of the desktop reader in `dir`.
+    Setting { dir: Vec<u8>, name: str, value: str },
+    /// Walk the folder `root`. What cards said before comes back with the
+    /// answer, for the next walk.
+    Walk { root: Option<Vec<u8>>, dirs: Dirs, known: std.Map<Vec<u8>, Known> },
+    /// Only what was read before, wherever it is.
+    Look { dirs: Dirs },
+    /// Read in `root` from now on, here and in the terminal reader.
+    Root { dir: Option<Vec<u8>>, root: Vec<u8> },
+    /// Keep a reading place in `dir`.
+    Position { dir: Option<Vec<u8>>, what: Snapshot },
+}
+
+pub enum Done {
+    Opened { path: Vec<u8>, result: Result<Read, carrel_state.Fault> },
+    /// `found` is nothing when the walk was called off.
+    Walked { found: Option<Survey>, known: std.Map<Vec<u8>, Known>, took: u64 },
+    Looked { past: Past },
+    /// The folder that will not be remembered, and why.
+    Forgotten { why: str },
+    /// A place was written, or why not.
+    Placed { path: Vec<u8>, failed: Option<str> },
+    /// Something could not be written down.
+    Unkept { why: str },
+    Kept,
+}
+/// A document, and the byte to open it at.
+pub struct Read { pub opened: Opened, pub land: u32 }
+
+/// What a job is one of. A window has at most one of each but the last that
+/// counts: another of the same kind calls off the one before.
+@derive(Copy, Eq, Show)
+pub enum Lane { Document, Folder, Past, Writing }
+
+/// An answer, and for which window and request it is.
+pub struct Answer {
+    pub scope: gtk.Scope,
+    pub request: u32,
+    pub done: Done,
+    /// The pens of an `Open`, for the next one.
+    pub pens: Option<carrel_core.highlight.Highlighter>,
+    priv serial: u32,
+}
+
+priv linear struct Order {
+    priv job: Job,
+    priv scope: gtk.Scope,
+    priv request: u32,
+    priv serial: u32,
+    priv to: std.sync.Sink<Answer>,
+    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+/// How a job that is under way is told that nobody wants it any more.
+priv linear struct Reins {
+    priv scope: gtk.Scope,
+    priv lane: Lane,
+    priv serial: u32,
+    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+priv fn Reins.release(move r: Reins) {
+    let Reins { left, .. } = move r
+    left.release()
+}
+
+/// The jobs under way. `end` waits for them all.
+pub linear struct Crew {
+    priv answers: std.sync.Channel<Answer>,
+    /// Never sent to. A channel closes for good when its last sink goes, and
+    /// the workers' go with them.
+    priv open: std.sync.Sink<Answer>,
+    priv threads: Vec<std.sys.Thread<()>>,
+    priv reins: Vec<Reins>,
+    priv last: u32,
+}
+
+pub fn Crew.new() -> Crew {
+    let answers = std.sync.Channel.unbounded<Answer>()
+    let open = answers.sink()
+    Crew { answers, open, threads: Vec.new(), reins: Vec.new(), last: 0 }
+}
+
+/// Everything a worker may need.
+pub bundle Working = { carrel_state.Disk, gtk.Toolkit }
+
+/// Read and prepare a document. `left` says that nobody waits for it now.
+priv fn read_in(path: [u8], root: Option<Vec<u8>>, home: Option<Vec<u8>>, land: Landing, mut pens: carrel_core.highlight.Highlighter, left: std.sync.Shared<std.sync.Atomic<bool>>) -> Read
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let real = root ?? folder_of(path, home)
+    let src = read(path)?
+    if nobody_waits(left) { fail nobody() }
+    let o = open(path, src, real, mut pens)
+    let at: u32 = match land {
+        .At { byte } => byte,
+        .Kept { place } => place.resolve(o.doc).raw,
+        .Saved { dir } => match dir {
+            .Some(d) => match carrel_state.state.load_position_in(d, path) { .Some(p) => p.resolve(o.doc).raw, .None => 0 },
+            .None => 0,
+        },
+    }
+    Read { opened: o, land: at }
+}
+
+fn nobody_waits(left: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { left.with({ l => l.load(.Relaxed) }) }
+priv fn nobody() -> carrel_state.Fault { carrel_state.fault(.Interrupted, "operation interrupted") }
+
+priv fn kept(what: str, r: Result<(), carrel_state.Fault>) -> Done {
+    match r { .Ok(_) => .Kept, .Err(e) => .Unkept { why: "could not $what: ${e.text}" } }
+}
+
+priv fn remember_root(dir: Option<Vec<u8>>, root: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let .Some(dir) = dir else { fail carrel_state.fault(.Other, "there is no config folder") }
+    carrel_state.config.save_root_in(dir, root)?
+    carrel_state.config.add_place_in(dir, root)?
+}
+
+priv fn do_job(move job: Job, mut pens: Option<carrel_core.highlight.Highlighter>, left: std.sync.Shared<std.sync.Atomic<bool>>) -> Done needs { carrel_state.Disk } {
+    match move job {
+        .Open { path, root, home, land, pens: lent } => {
+            let own = lent ?? carrel_core.highlight.Highlighter.new()
+            let result = if nobody_waits(left) { Result<Read, carrel_state.Fault>.Err(nobody()) } else { try read_in(path, root, home, land, mut own, left) }
+            pens = .Some(own)
+            .Opened { path, result }
+        }
+        .Viewed { dir, path } => kept("note the document as viewed", try carrel_state.state.note_viewed_in(dir, path)),
+        .Setting { dir, name, value } => kept("remember the $name", try carrel_state.config.save_gtk_in(dir, name, value)),
+        .Walk { root, dirs, known } => {
+            let from = std.sys.Clock.now()
+            let found = survey(root, dirs, mut known, left)
+            .Walked { found, known, took: (std.sys.Clock.now() - from) / 1_000_000 }
+        }
+        .Look { dirs } => {
+            let known: std.Map<Vec<u8>, Known> = Map.new()
+            .Looked { past: past(dirs, mut known) }
+        }
+        .Root { dir, root } => match try remember_root(dir, root) { .Ok(_) => .Kept, .Err(e) => .Forgotten { why: e.text } },
+        .Position { dir, what } => {
+            let failed: Option<str> = match dir {
+                .Some(d) => match try carrel_state.state.save_position_in(d, what.path, what.place, what.permille, what.words) {
+                    .Ok(_) => .None,
+                    .Err(e) => .Some(e.text),
+                },
+                .None => .Some("no state directory is available"),
+            }
+            .Placed { path: what.path.clone(), failed }
+        }
+    }
+}
+
+priv fn work(move o: Order) needs { Working } {
+    let Order { job, scope, request, serial, to, left } = move o
+    let pens: Option<carrel_core.highlight.Highlighter> = .None
+    let done = do_job(move job, mut pens, left)
+    left.release()
+    // The crew outlives its workers and never closes the channel.
+    let sent = to.send(Answer { scope, request, done, pens, serial }).is_ok()
+    assert sent
+    to.release()
+    gtk.wake()
+}
+
+pub fn Crew.begin(mut c: Crew, scope: gtk.Scope, request: u32, lane: Lane, move job: Job) needs { Working, std.sys.Threads } {
+    if lane != .Writing { c.call_off(scope, lane) }
+    c.last += 1
+    let left = std.sync.Shared.new(std.sync.Atomic.new(false))
+    let order = Order { job, scope, request, serial: c.last, to: c.open.share(), left: left.share() }
+    c.reins.push(Reins { scope, lane, serial: c.last, left: move left })
+    match std.sys.Thread.spawn(move order, { move o => work(move o) }) {
+        .Ok(t) => c.threads.push(move t),
+        .Err(e) => {
+            // No thread to be had: do it here, late rather than never.
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            work(move arg)
+        }
+    }
+}
+
+/// Tell what `scope` has under way in `lane` that nobody waits for it. Its
+/// answer still comes.
+pub fn Crew.call_off(c: Crew, scope: gtk.Scope, lane: Lane) {
+    for r in c.reins { if r.scope == scope && r.lane == lane { r.left.with({ l => l.store(true, .Relaxed) }) } }
+}
+
+/// The next answer, if there is one. Threads that have ended are let go.
+pub fn Crew.next(mut c: Crew) -> Option<Answer> {
+    let still: Vec<std.sys.Thread<()>> = Vec.new()
+    let all = std.mem.replace(mut c.threads, Vec.new())
+    for t in move all { if t.is_finished() { t.join() } else { still.push(move t) } }
+    let old = std.mem.replace(mut c.threads, move still)
+    for t in move old { t.join() }
+    let .Ok(a) = c.answers.try_recv() else { return .None }
+    let serial = a.serial
+    let mine: Vec<Reins> = Vec.new()
+    let reins = std.mem.replace(mut c.reins, Vec.new())
+    for r in move reins { if r.serial == serial { r.release() } else { mine.push(move r) } }
+    let none = std.mem.replace(mut c.reins, move mine)
+    for r in move none { r.release() }
+    .Some(a)
+}
+
+/// Call off all that is only looked for, and wait for what is being written.
+pub fn Crew.end(move c: Crew) {
+    let Crew { answers, open, threads, reins, .. } = move c
+    for r in reins { if r.lane != .Writing { r.left.with({ l => l.store(true, .Relaxed) }) } }
+    for t in move threads { t.join() }
+    for r in move reins { r.release() }
+    open.release()
+    answers.release()
+}

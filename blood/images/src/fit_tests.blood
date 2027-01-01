@@ -1,0 +1,29 @@
+namespace images
+
+priv fn c(width: u16, height: u16) -> Cells { Cells { width, height } }
+
+test "a picture is drawn anew when its place calls for another size" {
+    // Taken from ratatui-image's own tests of `Resize::Fit`.
+    let font = Font { width: 10, height: 10 }
+    for (w, h, drawn, area, want) in [
+        (100u32, 100u32, c(10, 10), c(10, 10), Option<Cells>.None),
+        (101, 101, c(10, 10), c(10, 10), .None),
+        (80, 100, c(8, 10), c(10, 10), .None),
+        (100, 100, c(99, 99), c(8, 10), .Some(c(8, 8))),
+        (100, 100, c(99, 99), c(10, 8), .Some(c(8, 8))),
+        (100, 50, c(99, 99), c(4, 4), .Some(c(4, 2))),
+        (50, 100, c(99, 99), c(4, 4), .Some(c(2, 4))),
+        (100, 100, c(8, 8), c(11, 11), .Some(c(10, 10))),
+        (100, 100, c(10, 10), c(11, 11), .None),
+    ] {
+        assert shape_of(plain_picture(w, h), font).wanted(font, drawn, area, false) == want
+    }
+}
+
+test "a cell's size comes from the window's, or is the usual one" {
+    assert font_of(80, 24, 800, 480) == Font { width: 10, height: 20 }
+    for z in [(0u16, 24u16, 800u16, 480u16), (80, 0, 800, 480), (80, 24, 0, 480), (80, 24, 800, 0)] {
+        assert font_of(z.0, z.1, z.2, z.3) == USUAL_FONT
+    }
+    assert font_of(80, 24, 40, 480) == Font { width: 1, height: 20 }
+}

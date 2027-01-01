@@ -1,0 +1,489 @@
+/// Which document is shown: opening one, going to and fro between them, the
+/// pages carrel writes itself, and the pipe.
+namespace carrel.app
+
+/// Why a document cannot be left while a note is being written. The note is held
+/// to THIS text and is nowhere else.
+priv const LEAVE_WITH_DRAFT: str = "a note is being written — save it (Enter) or cancel it (Esc) first"
+
+/// How many places Back remembers: a trail, and no leak.
+priv const HISTORY_MAX: u64 = 256
+
+/// The history's name for page `i` of `desks`. No file can have it.
+priv fn desk_entry(i: u64) -> Vec<u8> { std.bytes.of_str("\0desk/$i") }
+
+priv fn desk_index(path: [u8]) -> Option<u64> {
+    let head = std.bytes.of_str("\0desk/")
+    if path.len <= head.len() || path[..head.len()] != head[..] { return .None }
+    let n: u64 = 0
+    for i in head.len()..path.len {
+        if path[i] < '0' || path[i] > '9' || n > 0xFFFFFFFF { return .None }
+        n = n * 10 + (path[i] - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// Read `path`, and show it. What Back should do is for the caller to say, and a
+/// caller that goes to a place in it does so after this, which goes to where it
+/// was left.
+pub fn App.open_path(mut app: App, mut words: hyphen.Hyphenators, path: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    if app.notes.draft is .Some(_) {
+        app.note = .Some(LEAVE_WITH_DRAFT)
+        fail carrel_state.fault(.Other, LEAVE_WITH_DRAFT)
+    }
+    app.save_position()
+    // Before the read, so that a write during it is seen as a change.
+    let loaded = changed_at(path)
+    let read = read_document_counting(path)?
+    app.stash_pathless_state()
+    let ext = extension(path)
+    app.diff_ok = app.diff_forced ?? (ext == Option.Some("diff") || ext == Option.Some("patch"))
+    app.mtime = loaded
+    app.set_doc(adapt(read.text, app.diff_ok), std.text.from_utf8_lossy(carrel_state.path.file_name(path) ?? []))
+    app.file = .Some(path.to_vec())
+    app.note = if replaced_note(read.replaced) is .Some(note) { .Some(note.clone()) } else { non_markdown_note(path) }
+    app.results_root = .None
+    // The panes that were about the document we leave would go on being.
+    app.close_document_panes()
+    app.take_stock()
+    app.lay_out_new_document(mut words)
+    app.screen = .Reader
+    app.index_links()
+    app.restore_position(mut words)
+    carrel.notes.load(mut app)
+}
+
+/// When a file was last changed, if it can be asked.
+pub fn changed_at(path: [u8]) -> Option<carrel_state.scan.Time> needs { carrel_state.Disk } {
+    match try carrel_state.modified(path, true) {
+        .Ok(t) => .Some(carrel_state.scan.Time { secs: t.sec, nanos: t.nsec.to_u32() }),
+        .Err(_) => .None,
+    }
+}
+
+/// Put another document in place of the one shown, at its top.
+fn App.set_doc(mut app: App, move doc: carrel_core.Document, path: str) {
+    app.table_offsets.clear()
+    app.reload_hold = .None
+    app.doc = move doc
+    app.parses += 1
+    app.matches = .None
+    app.forward = .None
+    app.prompt = .None
+    app.view = carrel.view.ViewState.new()
+    app.path = path.clone()
+    app.on_desk = .None
+    app.forget_derived_state()
+}
+
+/// Forget what names bytes or blocks of a parse that is replaced. There is one
+/// list of it, because there were two, and they drifted: a code block that was
+/// no longer there was copied, and the program ended.
+///
+/// `matches` is not on it, which a reload searches for again, nor is
+/// `image_consent`: the reader said yes to a file, and not to this parse.
+fn App.forget_derived_state(mut app: App) {
+    app.pending_open = .None
+    app.selection = .None
+    app.sel_anchor = .None
+    app.selected_link = .None
+    app.code_focus = .None
+    app.click_fold = .None
+    app.info_links = .None
+    app.folded.clear()
+    app.folded_details.clear()
+    app.image_dims.clear()
+    app.image_errors.clear()
+    app.image_outside.clear()
+    app.lightbox = .None
+    app.diagram_art.clear()
+    app.diagram_refused.clear()
+    app.changed = []
+    app.change_base = .None
+    app.step_cursor = .None
+    app.menu = .None
+}
+
+/// Close what is about the document being left, for both ways out of one. The
+/// settings and the help sheet are not. Nor is a note being written: both ways
+/// refuse while there is one.
+fn App.close_document_panes(mut app: App) {
+    app.following = false
+    app.auto_read = false
+    app.info = false
+    app.info_scroll = 0
+    app.info_links = .None
+    app.forward = .None
+    app.backlinks = .None
+    app.mark_list = .None
+    app.outline = .None
+    app.peek = .None
+    app.lightbox = .None
+    app.menu = .None
+    app.prompt = .None
+    if app.notes.draft is .None { app.notes.pane = .None }
+}
+
+/// Write down where the reader is, how far that is, and what is folded. It says
+/// nothing when it fails; nor does it for a document that is no file.
+fn App.save_position(app: App) needs { carrel_state.Disk } {
+    let .Some(dir) = app.state_dir else { return }
+    let .Some(file) = app.file else { return }
+    let _ = try carrel_state.state.save_folds_in(dir, file, app.fold_keys())
+    // The top is where a document opens anyway.
+    let place: Option<carrel_state.place.Place> = if app.view.anchor > 0 { .Some(app.place_at(app.view.anchor)) } else { .None }
+    let words = std.num.min(app.words, 0xFFFFFFFF).to_u32()
+    let _ = try carrel_state.state.save_position_in(dir, file, place, app.permille(), words)
+}
+
+/// Go to where the open file was left, with its folds and its bookmarks. Every
+/// opener does this, and the loop for a file on the command line, once
+/// `state_dir` and `file` are set.
+pub fn App.restore_position(mut app: App, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {
+    app.load_marks()
+    let .Some(dir) = app.state_dir.clone() else { return }
+    let .Some(file) = app.file.clone() else { return }
+    // The folds first: the place was one of the document as it was left.
+    if app.apply_fold_keys(carrel_state.state.load_folds_in(dir, file)) { app.relayout(mut words) }
+    let .Some(saved) = carrel_state.state.load_position_in(dir, file) else { return }
+    let at = saved.resolve(app.doc).raw
+    if at == 0 { return }
+    app.view.set_anchor(at)
+    app.restore_view(mut words)
+    app.note = .Some("resumed where you left off · Home for the top")
+}
+
+/// Show the place `view.anchor` names.
+fn App.restore_view(mut app: App, mut words: hyphen.Hyphenators) {
+    let h = app.text_h()
+    app.view.restore(app.doc, app.layout, mut words, h)
+}
+
+// --- the pages carrel writes ---
+
+/// What was found by searching the files, as a document: a section for each file
+/// with a link for each match, so that folding, the outline and all the rest
+/// work on it.
+pub fn App.open_results(
+    mut app: App, mut words: hyphen.Hyphenators, root: [u8], query: str, hits: [carrel_state.grep.Hit], capped: bool,
+) needs { carrel_state.Disk } {
+    let src = carrel_state.grep.render_results(root, query, hits, capped)
+    app.open_desk(mut words, Desk { root: root.to_vec(), label: "search: $query", src: src })
+}
+
+/// The tags of a folder, as a document. When it is longer than the window it is
+/// folded, so that the list of tags is what shows, and a click unfolds one.
+pub fn App.open_tags(mut app: App, mut words: hyphen.Hyphenators, root: [u8], index: carrel_state.tags.Index) needs { carrel_state.Disk } {
+    app.open_desk(mut words, Desk { root: root.to_vec(), label: "tags", src: carrel_state.tags.render(root, index) })
+    if app.layout.total_rows() <= app.text_h().to_u32() { return }
+    app.folded.clear()
+    for n in app.doc.nodes { if n.kind is .Heading(l) && l == 2 { app.folded.insert(n.id) } }
+    app.relayout(mut words)
+}
+
+/// The built-in guide.
+pub fn App.open_welcome(mut app: App, mut words: hyphen.Hyphenators) needs { carrel_state.Disk } {
+    app.open_desk(mut words, Desk { root: std.bytes.of_str("."), label: "how carrel works", src: carrel.pages.WELCOME })
+}
+
+/// Show a page and keep it to come back to. One that is there already is not
+/// kept twice.
+fn App.open_desk(mut app: App, mut words: hyphen.Hyphenators, move desk: Desk) needs { carrel_state.Disk } {
+    for i in 0..app.desks.len() {
+        if app.desks[i].label == desk.label && app.desks[i].root == desk.root && app.desks[i].src == desk.src {
+            let _ = app.reopen_desk(mut words, i, .Legacy(0))
+            return
+        }
+    }
+    app.open_generated(mut words, desk.root, desk.label, desk.src)
+    app.desks.push(move desk)
+    app.on_desk = .Some(app.desks.len() - 1)
+}
+
+/// Come back to a page, as it was left.
+fn App.reopen_desk(mut app: App, mut words: hyphen.Hyphenators, i: u64, place: carrel_state.place.Place) -> bool
+    needs { carrel_state.Disk } {
+    app.stash_pathless_state()
+    if i >= app.desks.len() { return false }
+    let desk = app.desks[i].clone()
+    app.open_generated(mut words, desk.root, desk.label, desk.src)
+    app.on_desk = .Some(i)
+    // The same source is the same parse, so these still name the same things.
+    for id in desk.folded { app.folded.insert(id) }
+    for d in desk.folded_details { app.folded_details.insert(d) }
+    app.marks = desk.marks.clone()
+    app.notes.entries = desk.notes.clone()
+    app.relayout(mut words)
+    let at = place.resolve(app.doc).raw
+    app.land_on(mut words, at)
+    true
+}
+
+fn App.open_generated(mut app: App, mut words: hyphen.Hyphenators, root: [u8], label: str, src: str) needs { carrel_state.Disk } {
+    app.save_position()
+    app.stash_pathless_state()
+    app.following = false
+    app.auto_read = false
+    app.diff_ok = false
+    app.set_doc(adapt(src, false), label)
+    app.marks = []
+    app.mtime = .None
+    app.file = .None
+    app.notes = carrel.notes.Notes {}
+    app.results_root = .Some(root.to_vec())
+    app.backlinks = .None
+    app.mark_list = .None
+    app.take_stock()
+    app.lay_out_new_document(mut words)
+    app.screen = .Reader
+    app.index_links()
+    app.count_info_links()
+}
+
+/// The name of a page in the history.
+pub fn App.desk_label(app: App, path: [u8]) -> Option<str> {
+    let i = desk_index(path)?
+    if i < app.desks.len() { .Some(app.desks[i].label.clone()) } else { .None }
+}
+
+/// Keep what belongs to a page that is no file, for this session. A pipe may
+/// grow while away, so its own is kept by content.
+fn App.stash_pathless_state(mut app: App) {
+    if app.showing_pipe() {
+        app.piped_notes = app.notes.entries.clone()
+        app.piped_marks = app.mark_places()
+        app.piped_folds = app.fold_keys()
+        return
+    }
+    let .Some(i) = app.on_desk else { return }
+    if i >= app.desks.len() { return }
+    app.desks[i].notes = app.notes.entries.clone()
+    app.desks[i].marks = app.marks.clone()
+    app.desks[i].folded = app.folded.items()
+    app.desks[i].folded_details = app.folded_details.to_vec_cloned()
+}
+
+// --- tags ---
+
+/// The folder that is read: the file list's, which moves, else the one the loop
+/// set.
+pub fn App.root(app: App) -> Option<Vec<u8>> { if app.has_home { .Some(app.home.root.clone()) } else { app.library_root.clone() } }
+
+/// The folder a file opened directly is read within, for `library_root`: the
+/// working folder when the file lies in it, else the file's own. The command
+/// was typed standing there, so this is never wider than what the reader chose.
+/// Without it `carrel docs/guide.md` would refuse `![](../assets/x.png)`.
+pub fn direct_open_root(file: [u8], cwd: Option<[u8]>) -> Vec<u8> needs { carrel_state.Disk } {
+    if cwd is .Some(dir) {
+        // Both resolved, so that a link does not widen it.
+        let real = try carrel_state.canonicalize(dir)
+        let at = try carrel_state.canonicalize(file)
+        if real is .Ok(d) && at is .Ok(f) && carrel_state.path.starts_with(f, d) { return dir.to_vec() }
+    }
+    let own = carrel_state.path.parent(file) ?? []
+    // An empty parent leads nowhere, which would turn containment off.
+    if own.is_empty() { std.bytes.of_str(".") } else { own }
+}
+
+/// The document of `entries` written last, since `since`, other than the one
+/// being read, whose path is canonical; and how many more there were.
+///
+/// Not after `now`: a file dated in the future is newer than any moment it could
+/// be dismissed at, and would be announced again for as long as carrel runs.
+pub fn newest_sibling(
+    entries: [carrel_state.scan.Entry],
+    reading: [u8],
+    since: carrel_state.scan.Time,
+    now: carrel_state.scan.Time,
+) -> Option<Sibling> needs { carrel_state.Disk } {
+    let newest: Option<carrel_state.scan.Entry> = .None
+    let n: u32 = 0
+    for e in entries {
+        if !(e.mtime.cmp(since) is .Greater) || e.mtime.cmp(now) is .Greater { continue }
+        if (try carrel_state.canonicalize(e.path)) is .Ok(real) && real == reading { continue }
+        n += 1
+        let first = match newest {
+            .Some(b) => e.mtime.cmp(b.mtime) is .Greater || (e.mtime == b.mtime && carrel_state.path.cmp(e.path, b.path) is .Less),
+            .None => true,
+        }
+        if first { newest = .Some(e.clone()) }
+    }
+    match newest {
+        .Some(e) => .Some(Sibling { path: e.path.clone(), more: n - 1 }),
+        .None => .None,
+    }
+}
+
+/// Whether there is anything to read tags from, so whether to offer them.
+pub fn App.tags_readable(app: App) -> bool {
+    !(app.is_home() && app.home.entries.is_empty() && !app.home.scanning) && app.root() is .Some(_)
+}
+
+/// Unfold a tag's section on the tags page and go to it.
+fn App.focus_tag(mut app: App, mut words: hyphen.Hyphenators, index: carrel_state.tags.Index, tag: str) {
+    let wanted = carrel_state.tags.key(tag)
+    let groups = carrel_state.tags.groups(index)
+    let n: Option<u64> = .None
+    for i in 0..groups.len() { if n is .None && carrel_state.tags.key(groups[i].name) == wanted { n = .Some(i) } }
+    let .Some(nth) = n else {
+        // The document with the tag is ignored or is outside the folder.
+        app.note = .Some("no listed document is tagged $tag")
+        return
+    }
+    // The groups are the headings below the title, in order.
+    let seen: u64 = 0
+    let found: Option<carrel_core.Node> = .None
+    for node in app.doc.nodes {
+        if node.kind is .Heading(l) && l >= 2 {
+            if seen == nth {
+                found = .Some(node.clone())
+                break
+            }
+            seen += 1
+        }
+    }
+    let .Some(node) = found else { return }
+    if app.folded.remove(node.id) { app.relayout(mut words) }
+    let h = app.text_h()
+    app.reveal_byte(mut words, node.doc.start, h, .Top)
+}
+
+/// Ask for the folder's tags. The loop reads the files on a thread, puts what it
+/// found in `App.tags`, and answers with `HomeOpenTags`.
+fn App.request_tags(mut app: App, move focus: Option<str>) {
+    if !app.tags_readable() {
+        app.set_note(if app.root() is .Some(_) {
+            "no documents here to read tags from"
+        } else {
+            "there is no folder here to read tags from"
+        })
+        return
+    }
+    app.tags = .Wanted
+    app.tags_focus = move focus
+    app.set_note("reading tags…")
+}
+
+/// Whatever the reader does next takes a request back, or a page would open over
+/// what they went on to. A clock, and a pointer over a menu, are not the reader
+/// doing something.
+fn App.withdraw_tags(mut app: App, action: carrel.Action) {
+    if !(app.tags is .Wanted) { return }
+    match action {
+        .MenuHover(_) | .AutoTick | .DragScroll(_) => return,
+        .Do(i) => if i is .HomeTags | .TagOpen(_) | .HomeOpenTags { return },
+        _ => {},
+    }
+    app.tags = .Idle
+    app.tags_focus = .None
+    app.clear_notes()
+}
+
+/// Clear what either screen says.
+fn App.clear_notes(mut app: App) {
+    app.note = .None
+    if app.is_home() { app.home.note = .None }
+}
+
+/// The tags were read: open the page, or say why there is none.
+fn App.open_ready_tags(mut app: App, mut words: hyphen.Hyphenators) -> Outcome needs { carrel_state.Disk } {
+    let asked = std.mem.replace(mut app.tags, .Idle)
+    let .Ready { index } = asked else { return .Idle }
+    let focus = std.Option.take(mut app.tags_focus)
+    app.clear_notes()
+    let .Some(root) = app.root() else { return .Idle }
+    if index.tagged.is_empty() {
+        let n = if index.read == 1 { "1 document" } else { "${index.read} documents" }
+        app.set_note("no tags — none of the $n here has `tags:` in its frontmatter or a #tag in its text")
+        return .Redraw
+    }
+    let from = app.location()
+    app.open_tags(mut words, root, index)
+    if from is .Some(stop) { app.push_history(stop) }
+    if focus is .Some(tag) { app.focus_tag(mut words, index, tag) }
+    .Redraw
+}
+
+/// The tag written at a byte, in the text or on the frontmatter card.
+pub fn App.tag_at(app: App, byte: u32) -> Option<str> {
+    if app.doc.block_count() == 0 { return .None }
+    if app.doc.tag_at(byte) is .Some(tag) { return .Some(tag.to_owned()) }
+    let i = app.card_tags[..].partition_point({ t => t.at.end <= byte })
+    if i < app.card_tags.len() && byte >= app.card_tags[i].at.start { .Some(app.card_tags[i].name.clone()) } else { .None }
+}
+
+// --- the pipe ---
+
+/// The document on the screen is the pipe. A page carrel wrote is no file
+/// either, and what arrives while one shows belongs behind it.
+pub fn App.showing_pipe(app: App) -> bool {
+    app.file is .None && app.on_desk is .None && app.piped is .Some(_) && app.path.starts_with("(stdin")
+}
+
+pub fn App.is_live_pipe(app: App) -> bool { app.streaming && app.showing_pipe() }
+
+/// What a pipe is called: still arriving, cut, or whole.
+pub fn App.pipe_label(app: App) -> str {
+    if app.streaming { return "(stdin — streaming…)" }
+    match app.pipe_stop {
+        .Some(.ReadError(_)) => "(stdin — incomplete)",
+        .Some(stop) => "(stdin — first ${stop.amount()})",
+        .None => "(stdin)",
+    }
+}
+
+/// Say that the pipe was cut, once, when that can be seen.
+pub fn App.announce_pipe_stop(mut app: App) {
+    let .Some(stop) = app.pipe_stop else { return }
+    if !app.pipe_stop_unseen { return }
+    app.pipe_stop_unseen = false
+    app.set_note(match stop {
+        .ReadError(kind) => "reading stdin failed (${carrel.stream.kind_text(kind)}) — rerun the command for the rest",
+        _ => "stopped reading at ${stop.amount()} — the rest of the pipe was not read",
+    })
+}
+
+/// Whether the end of this document can still move.
+pub fn App.can_follow(app: App) -> bool { app.file is .Some(_) || app.is_live_pipe() }
+
+// --- to and fro ---
+
+/// Which document is on the screen, as the history names it.
+pub fn App.location_path(app: App) -> Option<Vec<u8>> {
+    if app.is_home() { return .None }
+    if app.file is .Some(file) { return .Some(file.clone()) }
+    if app.on_desk is .Some(i) { return .Some(desk_entry(i)) }
+    if app.showing_pipe() { .Some(std.bytes.of_str("(stdin)")) } else { .None }
+}
+
+/// Where the reader is, as an entry of the history.
+fn App.location(app: App) -> Option<Stop> {
+    let path = app.location_path()?
+    .Some(Stop { path: path, place: app.place_at(app.view.anchor) })
+}
+
+/// Remember where we came from, and forget the way forward that Back had left.
+fn App.push_history(mut app: App, stop: Stop) {
+    app.future = []
+    // Going to and fro between two places must not leave one for each time.
+    if !app.history.is_empty() && app.history[app.history.len() - 1] == stop { return }
+    if app.history.len() >= HISTORY_MAX { let _ = try app.history.remove(0) }
+    app.history.push(stop.clone())
+}
+
+/// Remember this place before a jump.
+fn App.push_here(mut app: App) { if app.location() is .Some(stop) { app.push_history(stop) } }
+
+/// Go to a place that was remembered. The document may be shorter than it was,
+/// and the place may be folded away.
+fn App.land_on(mut app: App, mut words: hyphen.Hyphenators, byte: u32) {
+    app.following = false
+    app.auto_read = false
+    let last = app.doc.text.len().saturating_sub(1)
+    let at = std.text.floor_char_boundary(app.doc.text, std.num.min(byte.to_u64(), last)).to_u32()
+    if app.unfold_to(at) { app.relayout(mut words) }
+    app.view.set_anchor(at)
+    // In the window as it is for the document landed on: a heading bar takes
+    // rows.
+    app.restore_view(mut words)
+}

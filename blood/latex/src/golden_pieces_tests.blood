@@ -1,0 +1,1216 @@
+// Made by blood/latex/tools/gen_golden.py in the tag rust-final.
+namespace latex
+
+priv const GOLDEN_PIECES: str = r##"\\color{Apricot}x	o"x"	x
+\\fcolorbox{red}{aquamarine}{x}	o"x"	x
+\\textcolor{Black}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{blue}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Bluegreen}{a b}c	-
+\\color{BrickRed}x	o"x"	x
+\\fcolorbox{red}{Brown}{x}	o"x"	x
+\\textcolor{BURNTORANGE}{a}b	-
+\\fcolorbox{CADETBLUE}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Carnationpink}{a b}c	-
+\\color{cornflowerblue}x	o"x"	x
+\\fcolorbox{red}{cyan}{x}	o"x"	x
+\\textcolor{DarkOrchid}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{Emerald}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{FORESTGREEN}{a b}c	[o"a b"o"c"]	a bc
+\\color{Goldenrod}x	o"x"	x
+\\fcolorbox{red}{gray}{x}	o"x"	x
+\\textcolor{GreenYellow}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{JungleGreen}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{lavender}{a b}c	[o"a b"o"c"]	a bc
+\\color{Limegreen}x	o"x"	x
+\\fcolorbox{red}{Mahogany}{x}	o"x"	x
+\\textcolor{MAROON}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{MidnightBlue}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{mulberry}{a b}c	-
+\\color{Navyblue}x	-
+\\fcolorbox{red}{Olivegreen}{x}	-
+\\textcolor{orangered}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{orchid}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Periwinkle}{a b}c	[o"a b"o"c"]	a bc
+\\color{PINEGREEN}x	-
+\\fcolorbox{red}{PLUM}{x}	o"x"	x
+\\textcolor{Purple}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{rawsienna}{red}x y	-
+\\colorbox{RED}{a b}c	[o"a b"o"c"]	a bc
+\\color{RedViolet}x	o"x"	x
+\\fcolorbox{red}{Rhodamine}{x}	o"x"	x
+\\textcolor{ROYALBLUE}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{ROYALPURPLE}{red}x y	-
+\\colorbox{Rubinered}{a b}c	-
+\\color{seagreen}x	o"x"	x
+\\fcolorbox{red}{sepia}{x}	-
+\\textcolor{Skyblue}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{Springgreen}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{tealblue}{a b}c	-
+\\color{THISTLE}x	o"x"	x
+\\fcolorbox{red}{Violet}{x}	o"x"	x
+\\textcolor{VIOLETRED}{a}b	-
+\\fcolorbox{WHITE}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Yellow}{a b}c	[o"a b"o"c"]	a bc
+\\color{YELLOWGREEN}x	o"x"	x
+\\fcolorbox{red}{YELLOWORANGE}{x}	-
+\\textcolor{antiquewhite}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{AQUA}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{beige}{a b}c	[o"a b"o"c"]	a bc
+\\color{Bisque}x	o"x"	x
+\\fcolorbox{red}{burlywood}{x}	o"x"	x
+\\textcolor{Chartreuse}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{coral}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Cornsilk}{a b}c	[o"a b"o"c"]	a bc
+\\color{DARKBLUE}x	o"x"	x
+\\fcolorbox{red}{Darkcyan}{x}	o"x"	x
+\\textcolor{DARKGRAY}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{Darkgreen}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{DARKKHAKI}{a b}c	[o"a b"o"c"]	a bc
+\\color{darkolivegreen}x	o"x"	x
+\\fcolorbox{red}{DARKORANGE}{x}	o"x"	x
+\\textcolor{darksalmon}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{DARKSEAGREEN}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{darkslategray}{a b}c	[o"a b"o"c"]	a bc
+\\color{Darkslategrey}x	o"x"	x
+\\fcolorbox{red}{darkviolet}{x}	o"x"	x
+\\textcolor{Deeppink}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{dimgray}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Dimgrey}{a b}c	[o"a b"o"c"]	a bc
+\\color{FIREBRICK}x	o"x"	x
+\\fcolorbox{red}{Floralwhite}{x}	o"x"	x
+\\textcolor{GHOSTWHITE}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{Gold}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{HONEYDEW}{a b}c	[o"a b"o"c"]	a bc
+\\color{indianred}x	o"x"	x
+\\fcolorbox{red}{INDIGO}{x}	o"x"	x
+\\textcolor{khaki}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{LAVENDERBLUSH}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{lemonchiffon}{a b}c	[o"a b"o"c"]	a bc
+\\color{Lightblue}x	o"x"	x
+\\fcolorbox{red}{lightcyan}{x}	o"x"	x
+\\textcolor{Lightgoldenrodyellow}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{lightgreen}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Lightgrey}{a b}c	[o"a b"o"c"]	a bc
+\\color{LIGHTSALMON}x	o"x"	x
+\\fcolorbox{red}{Lightseagreen}{x}	o"x"	x
+\\textcolor{LIGHTSLATEGRAY}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{Lightslategrey}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{LIGHTYELLOW}{a b}c	[o"a b"o"c"]	a bc
+\\color{linen}x	o"x"	x
+\\fcolorbox{red}{MEDIUMAQUAMARINE}{x}	o"x"	x
+\\textcolor{mediumorchid}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{MEDIUMPURPLE}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{mediumslateblue}{a b}c	[o"a b"o"c"]	a bc
+\\color{Mediumspringgreen}x	o"x"	x
+\\fcolorbox{red}{mediumvioletred}{x}	o"x"	x
+\\textcolor{Mintcream}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{moccasin}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Navajowhite}{a b}c	[o"a b"o"c"]	a bc
+\\color{OLDLACE}x	o"x"	x
+\\fcolorbox{red}{Olive}{x}	o"x"	x
+\\textcolor{PALEGOLDENROD}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{Palegreen}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{PALEVIOLETRED}{a b}c	[o"a b"o"c"]	a bc
+\\color{peachpuff}x	o"x"	x
+\\fcolorbox{red}{PERU}{x}	o"x"	x
+\\textcolor{powderblue}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{REBECCAPURPLE}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{saddlebrown}{a b}c	[o"a b"o"c"]	a bc
+\\color{Sandybrown}x	o"x"	x
+\\fcolorbox{red}{sienna}{x}	o"x"	x
+\\textcolor{Silver}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{slategray}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{Slategrey}{a b}c	[o"a b"o"c"]	a bc
+\\color{STEELBLUE}x	o"x"	x
+\\fcolorbox{red}{Teal}{x}	o"x"	x
+\\textcolor{WHEAT}{a}b	[o"a"o"b"]	ab
+\\fcolorbox{Whitesmoke}{red}x y	[o"x y"o"y"]	x yy
+\\colorbox{#-1+f+f}{a b}c	-
+\\color{#ééé}x	-
+\\fcolorbox{red}{BLACK}{x}	o"x"	x
+\\textcolor{ſnow}{a}b	-
+\\fcolorbox{#abcdé}{red}x y	-
+a\tb	[o"a"o"b"]	ab
+a\\kern1pt1b	[o"a"n"1"o"b"]	a1b
+a\\kern1ptCb	[o"a"o"C"o"b"]	aCb
+a\\kern1ptYb	[o"a"o"Y"o"b"]	aYb
+x^p	S(o"x"^o"p")	x^p
+\\mathrm¦ y	[o"¦"o"y"]	¦y
+\\mathrm¸ y	[o"¸"o"y"]	¸y
+\\mathrmÊ y	[o"Ê"o"y"]	Êy
+\\mathrmÜ y	[o"Ü"o"y"]	Üy
+\\mathrmî y	[o"î"o"y"]	îy
+\\mathrmĀ y	[o"Ā"o"y"]	Āy
+\\mathrmĒ y	[o"Ē"o"y"]	Ēy
+\\mathrmĤ y	[o"Ĥ"o"y"]	Ĥy
+\\mathrmĶ y	[o"Ķ"o"y"]	Ķy
+\\mathrmň y	[o"ň"o"y"]	ňy
+\\mathrmŚ y	[o"Ś"o"y"]	Śy
+\\mathrmŬ y	[o"Ŭ"o"y"]	Ŭy
+\\mathrmž y	[o"ž"o"y"]	žy
+\\mathrmƐ y	[o"Ɛ"o"y"]	Ɛy
+\\mathrmƢ y	[o"Ƣ"o"y"]	Ƣy
+\\mathrmƴ y	[o"ƴ"o"y"]	ƴy
+\\mathrmǆ y	[o"ǆ"o"y"]	ǆy
+\\mathrmǘ y	[o"ǘ"o"y"]	ǘy
+\\mathrmǪ y	[o"Ǫ"o"y"]	Ǫy
+\\mathrmǼ y	[o"Ǽ"o"y"]	Ǽy
+\\mathrmȎ y	[o"Ȏ"o"y"]	Ȏy
+\\mathrmȠ y	[o"Ƞ"o"y"]	Ƞy
+\\mathrmȲ y	[o"Ȳ"o"y"]	Ȳy
+\\mathrmɄ y	[o"Ʉ"o"y"]	Ʉy
+\\mathrmɖ y	[o"ɖ"o"y"]	ɖy
+\\mathrmɨ y	[o"ɨ"o"y"]	ɨy
+\\mathrmɺ y	[o"ɺ"o"y"]	ɺy
+\\mathrmʌ y	[o"ʌ"o"y"]	ʌy
+\\mathrmʞ y	[o"ʞ"o"y"]	ʞy
+\\mathrmʰ y	[o"ʰ"o"y"]	ʰy
+\\mathrm˂ y	[o"˂"o"y"]	˂y
+\\mathrm˔ y	[o"˔"o"y"]	˔y
+\\mathrm˦ y	[o"˦"o"y"]	˦y
+\\mathrm˸ y	[o"˸"o"y"]	˸y
+\\mathrm̊ y	[o"̊"o"y"]	̊y
+\\mathrm̜ y	[o"̜"o"y"]	̜y
+\\mathrm̮ y	[o"̮"o"y"]	̮y
+\\mathrm̀ y	[o"̀"o"y"]	̀y
+\\mathrm͒ y	[o"͒"o"y"]	͒y
+\\mathrmͤ y	[o"ͤ"o"y"]	ͤy
+\\mathrmͶ y	[o"Ͷ"o"y"]	Ͷy
+\\mathrmΈ y	[o"Έ"o"y"]	Έy
+\\mathrmΚ y	[o"Κ"o"y"]	Κy
+\\mathrmά y	[o"ά"o"y"]	άy
+\\mathrmξ y	[o"ξ"o"y"]	ξy
+\\mathrmϐ y	[o"ϐ"o"y"]	ϐy
+\\mathrmϢ y	[o"Ϣ"o"y"]	Ϣy
+\\mathrmϴ y	[o"ϴ"o"y"]	ϴy
+\\mathrmІ y	[o"І"o"y"]	Іy
+\\mathrmИ y	[o"И"o"y"]	Иy
+\\mathrmЪ y	[o"Ъ"o"y"]	Ъy
+\\mathrmм y	[o"м"o"y"]	мy
+\\mathrmю y	[o"ю"o"y"]	юy
+\\mathrmѠ y	[o"Ѡ"o"y"]	Ѡy
+\\mathrmѲ y	[o"Ѳ"o"y"]	Ѳy
+\\mathrm҄ y	[o"҄"o"y"]	҄y
+\\mathrmҖ y	[o"Җ"o"y"]	Җy
+\\mathrmҨ y	[o"Ҩ"o"y"]	Ҩy
+\\mathrmҺ y	[o"Һ"o"y"]	Һy
+\\mathrmӌ y	[o"ӌ"o"y"]	ӌy
+\\mathrmӞ y	[o"Ӟ"o"y"]	Ӟy
+\\mathrmӰ y	[o"Ӱ"o"y"]	Ӱy
+\\mathrmԂ y	[o"Ԃ"o"y"]	Ԃy
+\\mathrmԔ y	[o"Ԕ"o"y"]	Ԕy
+\\mathrmԦ y	[o"Ԧ"o"y"]	Ԧy
+\\mathrmԸ y	[o"Ը"o"y"]	Ըy
+\\mathrmՊ y	[o"Պ"o"y"]	Պy
+\\mathrm՜ y	[o"՜"o"y"]	՜y
+\\mathrmծ y	[o"ծ"o"y"]	ծy
+\\mathrmր y	[o"ր"o"y"]	րy
+\\mathrm֒ y	[o"֒"o"y"]	֒y
+\\mathrm֤ y	[o"֤"o"y"]	֤y
+\\mathrmֶ y	[o"ֶ"o"y"]	ֶy
+\\mathrm׈ y	[o"׈"o"y"]	׈y
+\\mathrmך y	[o"ך"o"y"]	ךy
+\\mathrm׬ y	[o"׬"o"y"]	׬y
+\\mathrm׾ y	[o"׾"o"y"]	׾y
+\\mathrmؐ y	[o"ؐ"o"y"]	ؐy
+\\mathrmآ y	[o"آ"o"y"]	آy
+\\mathrmش y	[o"ش"o"y"]	شy
+\\mathrmن y	[o"ن"o"y"]	نy
+\\mathrm٘ y	[o"٘"o"y"]	٘y
+\\mathrm٪ y	[o"٪"o"y"]	٪y
+\\mathrmټ y	[o"ټ"o"y"]	ټy
+\\mathrmڎ y	[o"ڎ"o"y"]	ڎy
+\\mathrmڠ y	[o"ڠ"o"y"]	ڠy
+\\mathrmڲ y	[o"ڲ"o"y"]	ڲy
+\\mathrmۄ y	[o"ۄ"o"y"]	ۄy
+\\mathrmۖ y	[o"ۖ"o"y"]	ۖy
+\\mathrmۨ y	[o"ۨ"o"y"]	ۨy
+\\mathrmۺ y	[o"ۺ"o"y"]	ۺy
+\\mathrm܌ y	[o"܌"o"y"]	܌y
+\\mathrmܞ y	[o"ܞ"o"y"]	ܞy
+\\mathrmܰ y	[o"ܰ"o"y"]	ܰy
+\\mathrm݂ y	[o"݂"o"y"]	݂y
+\\mathrmݔ y	[o"ݔ"o"y"]	ݔy
+\\mathrmݦ y	[o"ݦ"o"y"]	ݦy
+\\mathrmݸ y	[o"ݸ"o"y"]	ݸy
+\\mathrmފ y	[o"ފ"o"y"]	ފy
+\\mathrmޜ y	[o"ޜ"o"y"]	ޜy
+\\mathrmޮ y	[o"ޮ"o"y"]	ޮy
+\\mathrm߀ y	[o"߀"o"y"]	߀y
+\\mathrmߒ y	[o"ߒ"o"y"]	ߒy
+\\mathrmߤ y	[o"ߤ"o"y"]	ߤy
+\\mathrm߶ y	[o"߶"o"y"]	߶y
+\\mathrmࠈ y	[o"ࠈ"o"y"]	ࠈy
+\\mathrmࠚ y	[o"ࠚ"o"y"]	ࠚy
+\\mathrmࠬ y	[o"ࠬ"o"y"]	ࠬy
+\\mathrm࠾ y	[o"࠾"o"y"]	࠾y
+\\mathrmࡐ y	[o"ࡐ"o"y"]	ࡐy
+\\mathrmࡢ y	[o"ࡢ"o"y"]	ࡢy
+\\mathrmࡴ y	[o"ࡴ"o"y"]	ࡴy
+\\mathrmࢆ y	[o"ࢆ"o"y"]	ࢆy
+\\mathrm࢘ y	[o"࢘"o"y"]	࢘y
+\\mathrmࢪ y	[o"ࢪ"o"y"]	ࢪy
+\\mathrmࢼ y	[o"ࢼ"o"y"]	ࢼy
+\\mathrm࣎ y	[o"࣎"o"y"]	࣎y
+\\mathrm࣠ y	[o"࣠"o"y"]	࣠y
+\\mathrmࣲ y	[o"ࣲ"o"y"]	ࣲy
+\\mathrmऄ y	[o"ऄ"o"y"]	ऄy
+\\mathrmख y	[o"ख"o"y"]	खy
+\\mathrmन y	[o"न"o"y"]	नy
+\\mathrmऺ y	[o"ऺ"o"y"]	ऺy
+\\mathrmौ y	[o"ौ"o"y"]	ौy
+\\mathrmफ़ y	[o"फ़"o"y"]	फ़y
+\\mathrm॰ y	[o"॰"o"y"]	॰y
+\\mathrmং y	[o"ং"o"y"]	ংy
+\\mathrmঔ y	[o"ঔ"o"y"]	ঔy
+\\mathrmদ y	[o"দ"o"y"]	দy
+\\mathrmস y	[o"স"o"y"]	সy
+\\mathrm৊ y	[o"৊"o"y"]	৊y
+\\mathrmড় y	[o"ড়"o"y"]	ড়y
+\\mathrm৮ y	[o"৮"o"y"]	৮y
+\\mathrm਀ y	[o"਀"o"y"]	਀y
+\\mathrm਒ y	[o"਒"o"y"]	਒y
+\\mathrmਤ y	[o"ਤ"o"y"]	ਤy
+\\mathrmਸ਼ y	[o"ਸ਼"o"y"]	ਸ਼y
+\\mathrmੈ y	[o"ੈ"o"y"]	ੈy
+\\mathrmਗ਼ y	[o"ਗ਼"o"y"]	ਗ਼y
+\\mathrm੬ y	[o"੬"o"y"]	੬y
+\\mathrm੾ y	[o"੾"o"y"]	੾y
+\\mathrmઐ y	[o"ઐ"o"y"]	ઐy
+\\mathrmઢ y	[o"ઢ"o"y"]	ઢy
+\\mathrm઴ y	[o"઴"o"y"]	઴y
+\\mathrm૆ y	[o"૆"o"y"]	૆y
+\\mathrm૘ y	[o"૘"o"y"]	૘y
+\\mathrm૪ y	[o"૪"o"y"]	૪y
+\\mathrmૼ y	[o"ૼ"o"y"]	ૼy
+\\mathrm଎ y	[o"଎"o"y"]	଎y
+\\mathrmଠ y	[o"ଠ"o"y"]	ଠy
+\\mathrmଲ y	[o"ଲ"o"y"]	ଲy
+\\mathrmୄ y	[o"ୄ"o"y"]	ୄy
+\\mathrmୖ y	[o"ୖ"o"y"]	ୖy
+\\mathrm୨ y	[o"୨"o"y"]	୨y
+\\mathrm୺ y	[o"୺"o"y"]	୺y
+\\mathrm஌ y	[o"஌"o"y"]	஌y
+\\mathrmஞ y	[o"ஞ"o"y"]	ஞy
+\\mathrmர y	[o"ர"o"y"]	ரy
+\\mathrmூ y	[o"ூ"o"y"]	ூy
+\\mathrm௔ y	[o"௔"o"y"]	௔y
+\\mathrm௦ y	[o"௦"o"y"]	௦y
+\\mathrm௸ y	[o"௸"o"y"]	௸y
+\\mathrmఊ y	[o"ఊ"o"y"]	ఊy
+\\mathrmజ y	[o"జ"o"y"]	జy
+\\mathrmమ y	[o"మ"o"y"]	మy
+\\mathrmీ y	[o"ీ"o"y"]	ీy
+\\mathrm౒ y	[o"౒"o"y"]	౒y
+\\mathrm౤ y	[o"౤"o"y"]	౤y
+\\mathrm౶ y	[o"౶"o"y"]	౶y
+\\mathrmಈ y	[o"ಈ"o"y"]	ಈy
+\\mathrmಚ y	[o"ಚ"o"y"]	ಚy
+\\mathrmಬ y	[o"ಬ"o"y"]	ಬy
+\\mathrmಾ y	[o"ಾ"o"y"]	ಾy
+\\mathrm೐ y	[o"೐"o"y"]	೐y
+\\mathrmೢ y	[o"ೢ"o"y"]	ೢy
+\\mathrm೴ y	[o"೴"o"y"]	೴y
+\\mathrmആ y	[o"ആ"o"y"]	ആy
+\\mathrmഘ y	[o"ഘ"o"y"]	ഘy
+\\mathrmപ y	[o"പ"o"y"]	പy
+\\mathrm഼ y	[o"഼"o"y"]	഼y
+\\mathrmൎ y	[o"ൎ"o"y"]	ൎy
+\\mathrmൠ y	[o"ൠ"o"y"]	ൠy
+\\mathrm൲ y	[o"൲"o"y"]	൲y
+\\mathrm඄ y	[o"඄"o"y"]	඄y
+\\mathrmඖ y	[o"ඖ"o"y"]	ඖy
+\\mathrmඨ y	[o"ඨ"o"y"]	ඨy
+\\mathrmය y	[o"ය"o"y"]	යy
+\\mathrm෌ y	[o"෌"o"y"]	෌y
+\\mathrmෞ y	[o"ෞ"o"y"]	ෞy
+\\mathrm෰ y	[o"෰"o"y"]	෰y
+\\mathrmข y	[o"ข"o"y"]	ขy
+\\mathrmด y	[o"ด"o"y"]	ดy
+\\mathrmฦ y	[o"ฦ"o"y"]	ฦy
+\\mathrmุ y	[o"ุ"o"y"]	ุy
+\\mathrm๊ y	[o"๊"o"y"]	๊y
+\\mathrm๜ y	[o"๜"o"y"]	๜y
+\\mathrm๮ y	[o"๮"o"y"]	๮y
+\\mathrm຀ y	[o"຀"o"y"]	຀y
+\\mathrmຒ y	[o"ຒ"o"y"]	ຒy
+\\mathrm຤ y	[o"຤"o"y"]	຤y
+\\mathrmຶ y	[o"ຶ"o"y"]	ຶy
+\\mathrm່ y	[o"່"o"y"]	່y
+\\mathrm໚ y	[o"໚"o"y"]	໚y
+\\mathrm໬ y	[o"໬"o"y"]	໬y
+\\mathrm໾ y	[o"໾"o"y"]	໾y
+\\mathrm༐ y	[o"༐"o"y"]	༐y
+\\mathrm༢ y	[o"༢"o"y"]	༢y
+\\mathrm༴ y	[o"༴"o"y"]	༴y
+\\mathrmཆ y	[o"ཆ"o"y"]	ཆy
+\\mathrmམ y	[o"མ"o"y"]	མy
+\\mathrmཪ y	[o"ཪ"o"y"]	ཪy
+\\mathrmོ y	[o"ོ"o"y"]	ོy
+\\mathrmྎ y	[o"ྎ"o"y"]	ྎy
+\\mathrmྠ y	[o"ྠ"o"y"]	ྠy
+\\mathrmྲ y	[o"ྲ"o"y"]	ྲy
+\\mathrm࿄ y	[o"࿄"o"y"]	࿄y
+\\mathrm࿖ y	[o"࿖"o"y"]	࿖y
+\\mathrm࿨ y	[o"࿨"o"y"]	࿨y
+\\mathrm࿺ y	[o"࿺"o"y"]	࿺y
+\\mathrmဌ y	[o"ဌ"o"y"]	ဌy
+\\mathrmသ y	[o"သ"o"y"]	သy
+\\mathrmူ y	[o"ူ"o"y"]	ူy
+\\mathrm၂ y	[o"၂"o"y"]	၂y
+\\mathrmၔ y	[o"ၔ"o"y"]	ၔy
+\\mathrmၦ y	[o"ၦ"o"y"]	ၦy
+\\mathrmၸ y	[o"ၸ"o"y"]	ၸy
+\\mathrmႊ y	[o"ႊ"o"y"]	ႊy
+\\mathrmႜ y	[o"ႜ"o"y"]	ႜy
+\\mathrmႮ y	[o"Ⴎ"o"y"]	Ⴎy
+\\mathrmჀ y	[o"Ⴠ"o"y"]	Ⴠy
+\\mathrmგ y	[o"გ"o"y"]	გy
+\\mathrmფ y	[o"ფ"o"y"]	ფy
+\\mathrmჶ y	[o"ჶ"o"y"]	ჶy
+\\mathrmᄈ y	[o"ᄈ"o"y"]	ᄈy
+\\mathrmᄚ y	[o"ᄚ"o"y"]	ᄚy
+\\mathrmᄬ y	[o"ᄬ"o"y"]	ᄬy
+\\mathrmᄾ y	[o"ᄾ"o"y"]	ᄾy
+\\mathrmᅐ y	[o"ᅐ"o"y"]	ᅐy
+\\mathrmᅢ y	[o"ᅢ"o"y"]	ᅢy
+\\mathrmᅴ y	[o"ᅴ"o"y"]	ᅴy
+\\mathrmᆆ y	[o"ᆆ"o"y"]	ᆆy
+\\mathrmᆘ y	[o"ᆘ"o"y"]	ᆘy
+\\mathrmᆪ y	[o"ᆪ"o"y"]	ᆪy
+\\mathrmᆼ y	[o"ᆼ"o"y"]	ᆼy
+\\mathrmᇎ y	[o"ᇎ"o"y"]	ᇎy
+\\mathrmᇠ y	[o"ᇠ"o"y"]	ᇠy
+\\mathrmᇲ y	[o"ᇲ"o"y"]	ᇲy
+\\mathrmሄ y	[o"ሄ"o"y"]	ሄy
+\\mathrmሖ y	[o"ሖ"o"y"]	ሖy
+\\mathrmረ y	[o"ረ"o"y"]	ረy
+\\mathrmሺ y	[o"ሺ"o"y"]	ሺy
+\\mathrmቌ y	[o"ቌ"o"y"]	ቌy
+\\mathrm቞ y	[o"቞"o"y"]	቞y
+\\mathrmተ y	[o"ተ"o"y"]	ተy
+\\mathrmኂ y	[o"ኂ"o"y"]	ኂy
+\\mathrmኔ y	[o"ኔ"o"y"]	ኔy
+\\mathrmኦ y	[o"ኦ"o"y"]	ኦy
+\\mathrmኸ y	[o"ኸ"o"y"]	ኸy
+\\mathrmዊ y	[o"ዊ"o"y"]	ዊy
+\\mathrmዜ y	[o"ዜ"o"y"]	ዜy
+\\mathrmዮ y	[o"ዮ"o"y"]	ዮy
+\\mathrmጀ y	[o"ጀ"o"y"]	ጀy
+\\mathrmጒ y	[o"ጒ"o"y"]	ጒy
+\\mathrmጤ y	[o"ጤ"o"y"]	ጤy
+\\mathrmጶ y	[o"ጶ"o"y"]	ጶy
+\\mathrmፈ y	[o"ፈ"o"y"]	ፈy
+\\mathrmፚ y	[o"ፚ"o"y"]	ፚy
+\\mathrm፬ y	[o"፬"o"y"]	፬y
+\\mathrm፾ y	[o"፾"o"y"]	፾y
+\\mathrm᎐ y	[o"᎐"o"y"]	᎐y
+\\mathrmᎢ y	[o"Ꭲ"o"y"]	Ꭲy
+\\mathrmᎴ y	[o"Ꮄ"o"y"]	Ꮄy
+\\mathrmᏆ y	[o"Ꮖ"o"y"]	Ꮖy
+\\mathrmᏘ y	[o"Ꮨ"o"y"]	Ꮨy
+\\mathrmᏪ y	[o"Ꮺ"o"y"]	Ꮺy
+\\mathrmᏼ y	[o"ᏼ"o"y"]	ᏼy
+\\mathrmᐎ y	[o"ᐎ"o"y"]	ᐎy
+\\mathrmᐠ y	[o"ᐠ"o"y"]	ᐠy
+\\mathrmᐲ y	[o"ᐲ"o"y"]	ᐲy
+\\mathrmᑄ y	[o"ᑄ"o"y"]	ᑄy
+\\mathrmᑖ y	[o"ᑖ"o"y"]	ᑖy
+\\mathrmᑨ y	[o"ᑨ"o"y"]	ᑨy
+\\mathrmᑺ y	[o"ᑺ"o"y"]	ᑺy
+\\mathrmᒌ y	[o"ᒌ"o"y"]	ᒌy
+\\mathrmᒞ y	[o"ᒞ"o"y"]	ᒞy
+\\mathrmᒰ y	[o"ᒰ"o"y"]	ᒰy
+\\mathrmᓂ y	[o"ᓂ"o"y"]	ᓂy
+\\mathrmᓔ y	[o"ᓔ"o"y"]	ᓔy
+\\mathrmᓦ y	[o"ᓦ"o"y"]	ᓦy
+\\mathrmᓸ y	[o"ᓸ"o"y"]	ᓸy
+\\mathrmᔊ y	[o"ᔊ"o"y"]	ᔊy
+\\mathrmᔜ y	[o"ᔜ"o"y"]	ᔜy
+\\mathrmᔮ y	[o"ᔮ"o"y"]	ᔮy
+\\mathrmᕀ y	[o"ᕀ"o"y"]	ᕀy
+\\mathrmᕒ y	[o"ᕒ"o"y"]	ᕒy
+\\mathrmᕤ y	[o"ᕤ"o"y"]	ᕤy
+\\mathrmᕶ y	[o"ᕶ"o"y"]	ᕶy
+\\mathrmᖈ y	[o"ᖈ"o"y"]	ᖈy
+\\mathrmᖚ y	[o"ᖚ"o"y"]	ᖚy
+\\mathrmᖬ y	[o"ᖬ"o"y"]	ᖬy
+\\mathrmᖾ y	[o"ᖾ"o"y"]	ᖾy
+\\mathrmᗐ y	[o"ᗐ"o"y"]	ᗐy
+\\mathrmᗢ y	[o"ᗢ"o"y"]	ᗢy
+\\mathrmᗴ y	[o"ᗴ"o"y"]	ᗴy
+\\mathrmᘆ y	[o"ᘆ"o"y"]	ᘆy
+\\mathrmᘘ y	[o"ᘘ"o"y"]	ᘘy
+\\mathrmᘪ y	[o"ᘪ"o"y"]	ᘪy
+\\mathrmᘼ y	[o"ᘼ"o"y"]	ᘼy
+\\mathrmᙎ y	[o"ᙎ"o"y"]	ᙎy
+\\mathrmᙠ y	[o"ᙠ"o"y"]	ᙠy
+\\mathrmᙲ y	[o"ᙲ"o"y"]	ᙲy
+\\mathrmᚄ y	[o"ᚄ"o"y"]	ᚄy
+\\mathrmᚖ y	[o"ᚖ"o"y"]	ᚖy
+\\mathrmᚨ y	[o"ᚨ"o"y"]	ᚨy
+\\mathrmᚺ y	[o"ᚺ"o"y"]	ᚺy
+\\mathrmᛌ y	[o"ᛌ"o"y"]	ᛌy
+\\mathrmᛞ y	[o"ᛞ"o"y"]	ᛞy
+\\mathrmᛰ y	[o"ᛰ"o"y"]	ᛰy
+\\mathrmᜂ y	[o"ᜂ"o"y"]	ᜂy
+\\mathrm᜔ y	[o"᜔"o"y"]	᜔y
+\\mathrmᜦ y	[o"ᜦ"o"y"]	ᜦy
+\\mathrm᜸ y	[o"᜸"o"y"]	᜸y
+\\mathrmᝊ y	[o"ᝊ"o"y"]	ᝊy
+\\mathrm᝜ y	[o"᝜"o"y"]	᝜y
+\\mathrmᝮ y	[o"ᝮ"o"y"]	ᝮy
+\\mathrmក y	[o"ក"o"y"]	កy
+\\mathrmធ y	[o"ធ"o"y"]	ធy
+\\mathrmឤ y	[o"ឤ"o"y"]	ឤy
+\\mathrmា y	[o"ា"o"y"]	ាy
+\\mathrmៈ y	[o"ៈ"o"y"]	ៈy
+\\mathrm៚ y	[o"៚"o"y"]	៚y
+\\mathrm៬ y	[o"៬"o"y"]	៬y
+\\mathrm៾ y	[o"៾"o"y"]	៾y
+\\mathrm᠐ y	[o"᠐"o"y"]	᠐y
+\\mathrmᠢ y	[o"ᠢ"o"y"]	ᠢy
+\\mathrmᠴ y	[o"ᠴ"o"y"]	ᠴy
+\\mathrmᡆ y	[o"ᡆ"o"y"]	ᡆy
+\\mathrmᡘ y	[o"ᡘ"o"y"]	ᡘy
+\\mathrmᡪ y	[o"ᡪ"o"y"]	ᡪy
+\\mathrm᡼ y	[o"᡼"o"y"]	᡼y
+\\mathrmᢎ y	[o"ᢎ"o"y"]	ᢎy
+\\mathrmᢠ y	[o"ᢠ"o"y"]	ᢠy
+\\mathrmᢲ y	[o"ᢲ"o"y"]	ᢲy
+\\mathrmᣄ y	[o"ᣄ"o"y"]	ᣄy
+\\mathrmᣖ y	[o"ᣖ"o"y"]	ᣖy
+\\mathrmᣨ y	[o"ᣨ"o"y"]	ᣨy
+\\mathrm᣺ y	[o"᣺"o"y"]	᣺y
+\\mathrmᤌ y	[o"ᤌ"o"y"]	ᤌy
+\\mathrmᤞ y	[o"ᤞ"o"y"]	ᤞy
+\\mathrmᤰ y	[o"ᤰ"o"y"]	ᤰy
+\\mathrm᥂ y	[o"᥂"o"y"]	᥂y
+\\mathrmᥔ y	[o"ᥔ"o"y"]	ᥔy
+\\mathrmᥦ y	[o"ᥦ"o"y"]	ᥦy
+\\mathrm᥸ y	[o"᥸"o"y"]	᥸y
+\\mathrmᦊ y	[o"ᦊ"o"y"]	ᦊy
+\\mathrmᦜ y	[o"ᦜ"o"y"]	ᦜy
+\\mathrm᦮ y	[o"᦮"o"y"]	᦮y
+\\mathrmᧀ y	[o"ᧀ"o"y"]	ᧀy
+\\mathrm᧒ y	[o"᧒"o"y"]	᧒y
+\\mathrm᧤ y	[o"᧤"o"y"]	᧤y
+\\mathrm᧶ y	[o"᧶"o"y"]	᧶y
+\\mathrmᨈ y	[o"ᨈ"o"y"]	ᨈy
+\\mathrmᨚ y	[o"ᨚ"o"y"]	ᨚy
+\\mathrmᨬ y	[o"ᨬ"o"y"]	ᨬy
+\\mathrmᨾ y	[o"ᨾ"o"y"]	ᨾy
+\\mathrmᩐ y	[o"ᩐ"o"y"]	ᩐy
+\\mathrmᩢ y	[o"ᩢ"o"y"]	ᩢy
+\\mathrmᩴ y	[o"ᩴ"o"y"]	ᩴy
+\\mathrm᪆ y	[o"᪆"o"y"]	᪆y
+\\mathrm᪘ y	[o"᪘"o"y"]	᪘y
+\\mathrm᪪ y	[o"᪪"o"y"]	᪪y
+\\mathrm᪼ y	[o"᪼"o"y"]	᪼y
+\\mathrmᫎ y	[o"ᫎ"o"y"]	ᫎy
+\\mathrm᫠ y	[o"᫠"o"y"]	᫠y
+\\mathrm᫲ y	[o"᫲"o"y"]	᫲y
+\\mathrmᬄ y	[o"ᬄ"o"y"]	ᬄy
+\\mathrmᬖ y	[o"ᬖ"o"y"]	ᬖy
+\\mathrmᬨ y	[o"ᬨ"o"y"]	ᬨy
+\\mathrmᬺ y	[o"ᬺ"o"y"]	ᬺy
+\\mathrmᭌ y	[o"ᭌ"o"y"]	ᭌy
+\\mathrm᭞ y	[o"᭞"o"y"]	᭞y
+\\mathrm᭰ y	[o"᭰"o"y"]	᭰y
+\\mathrmᮂ y	[o"ᮂ"o"y"]	ᮂy
+\\mathrmᮔ y	[o"ᮔ"o"y"]	ᮔy
+\\mathrmᮦ y	[o"ᮦ"o"y"]	ᮦy
+\\mathrm᮸ y	[o"᮸"o"y"]	᮸y
+\\mathrmᯊ y	[o"ᯊ"o"y"]	ᯊy
+\\mathrmᯜ y	[o"ᯜ"o"y"]	ᯜy
+\\mathrmᯮ y	[o"ᯮ"o"y"]	ᯮy
+\\mathrmᰀ y	[o"ᰀ"o"y"]	ᰀy
+\\mathrmᰒ y	[o"ᰒ"o"y"]	ᰒy
+\\mathrmᰤ y	[o"ᰤ"o"y"]	ᰤy
+\\mathrmᰶ y	[o"ᰶ"o"y"]	ᰶy
+\\mathrm᱈ y	[o"᱈"o"y"]	᱈y
+\\mathrmᱚ y	[o"ᱚ"o"y"]	ᱚy
+\\mathrmᱬ y	[o"ᱬ"o"y"]	ᱬy
+\\mathrm᱾ y	[o"᱾"o"y"]	᱾y
+\\mathrmᲐ y	[o"Ა"o"y"]	Აy
+\\mathrmᲢ y	[o"Ტ"o"y"]	Ტy
+\\mathrmᲴ y	[o"Ჴ"o"y"]	Ჴy
+\\mathrm᳆ y	[o"᳆"o"y"]	᳆y
+\\mathrm᳘ y	[o"᳘"o"y"]	᳘y
+\\mathrmᳪ y	[o"ᳪ"o"y"]	ᳪy
+\\mathrm᳼ y	[o"᳼"o"y"]	᳼y
+\\mathrmᴎ y	[o"ᴎ"o"y"]	ᴎy
+\\mathrmᴠ y	[o"ᴠ"o"y"]	ᴠy
+\\mathrmᴲ y	[o"ᴲ"o"y"]	ᴲy
+\\mathrmᵄ y	[o"ᵄ"o"y"]	ᵄy
+\\mathrmᵖ y	[o"ᵖ"o"y"]	ᵖy
+\\mathrmᵨ y	[o"ᵨ"o"y"]	ᵨy
+\\mathrmᵺ y	[o"ᵺ"o"y"]	ᵺy
+\\mathrmᶌ y	[o"ᶌ"o"y"]	ᶌy
+\\mathrmᶞ y	[o"ᶞ"o"y"]	ᶞy
+\\mathrmᶰ y	[o"ᶰ"o"y"]	ᶰy
+\\mathrm᷂ y	[o"᷂"o"y"]	᷂y
+\\mathrmᷔ y	[o"ᷔ"o"y"]	ᷔy
+\\mathrmᷦ y	[o"ᷦ"o"y"]	ᷦy
+\\mathrm᷸ y	[o"᷸"o"y"]	᷸y
+\\mathrmḊ y	[o"Ḋ"o"y"]	Ḋy
+\\mathrmḜ y	[o"Ḝ"o"y"]	Ḝy
+\\mathrmḮ y	[o"Ḯ"o"y"]	Ḯy
+\\mathrmṀ y	[o"Ṁ"o"y"]	Ṁy
+\\mathrmṒ y	[o"Ṓ"o"y"]	Ṓy
+\\mathrmṤ y	[o"Ṥ"o"y"]	Ṥy
+\\mathrmṶ y	[o"Ṷ"o"y"]	Ṷy
+\\mathrmẈ y	[o"Ẉ"o"y"]	Ẉy
+\\mathrmẚ y	[o"ẚ"o"y"]	ẚy
+\\mathrmẬ y	[o"Ậ"o"y"]	Ậy
+\\mathrmẾ y	[o"Ế"o"y"]	Ếy
+\\mathrmỐ y	[o"Ố"o"y"]	Ốy
+\\mathrmỢ y	[o"Ợ"o"y"]	Ợy
+\\mathrmỴ y	[o"Ỵ"o"y"]	Ỵy
+\\mathrmἆ y	[o"ἆ"o"y"]	ἆy
+\\mathrmἘ y	[o"Ἐ"o"y"]	Ἐy
+\\mathrmἪ y	[o"Ἢ"o"y"]	Ἢy
+\\mathrmἼ y	[o"Ἴ"o"y"]	Ἴy
+\\mathrm὎ y	[o"὎"o"y"]	὎y
+\\mathrmὠ y	[o"ὠ"o"y"]	ὠy
+\\mathrmὲ y	[o"ὲ"o"y"]	ὲy
+\\mathrmᾄ y	[o"ᾄ"o"y"]	ᾄy
+\\mathrmᾖ y	[o"ᾖ"o"y"]	ᾖy
+\\mathrmᾨ y	[o"ᾨ"o"y"]	ᾨy
+\\mathrmᾺ y	[o"Ὰ"o"y"]	Ὰy
+\\mathrmῌ y	[o"ῌ"o"y"]	ῌy
+\\mathrm῞ y	[o"῞"o"y"]	῞y
+\\mathrm῰ y	[o"῰"o"y"]	῰y
+\\  a	[o" "o"a"]	a
+\\mathrm— y	[o"—"o"y"]	—y
+x^…	S(o"x"^o"…")	x^…
+x^‿	S(o"x"^o"‿")	x^‿
+x^⁑	S(o"x"^o"⁑")	x^⁑
+x^⁣	S(o"x"^o"⁣")	x^⁣
+x^⁹	S(o"x"^o"⁹")	x^⁹
+x^₋	S(o"x"^o"₋")	x^₋
+x^₝	S(o"x"^o"₝")	x^₝
+x^₯	S(o"x"^o"₯")	x^₯
+x^⃁	S(o"x"^o"⃁")	x^⃁
+x^⃓	S(o"x"^o"⃓")	x^⃓
+x^⃥	S(o"x"^o"⃥")	x^⃥
+x^⃷	S(o"x"^o"⃷")	x^⃷
+x^℉	S(o"x"^o"℉")	x^℉
+x^ℛ	S(o"x"^o"ℛ")	x^ℛ
+x^ℭ	S(o"x"^o"ℭ")	x^ℭ
+x^ℿ	S(o"x"^o"ℿ")	x^ℿ
+x^⅑	S(o"x"^o"⅑")	x^⅑
+x^Ⅳ	S(o"x"^o"Ⅳ")	x^Ⅳ
+x^ⅵ	S(o"x"^o"ⅵ")	x^ⅵ
+x^ↇ	S(o"x"^o"ↇ")	x^ↇ
+a\\kern1pt↘b	[o"a"r"↘"o"b"]	a ↘ b
+a\\kern1pt↪b	[o"a"r"↪"o"b"]	a ↪ b
+a\\kern1pt↼b	[o"a"r"↼"o"b"]	a ↼ b
+a\\kern1pt⇎b	[o"a"r"⇎"o"b"]	a ⇎ b
+a⇠b	[o"a"r"⇠"o"b"]	a ⇠ b
+a⇲b	[o"a"r"⇲"o"b"]	a ⇲ b
+a∄b	[o"a"o"∄"o"b"]	a∄b
+a∖b	[o"a"b"∖"o"b"]	a ∖ b
+a∨b	[o"a"b"∨"o"b"]	a ∨ b
+a∺b	[o"a"r"∺"o"b"]	a ∺ b
+a≌b	[o"a"r"≌"o"b"]	a ≌ b
+a≞b	[o"a"r"≞"o"b"]	a ≞ b
+a≰b	[o"a"r"≰"o"b"]	a ≰ b
+a⊂b	[o"a"r"⊂"o"b"]	a ⊂ b
+a⊔b	[o"a"b"⊔"o"b"]	a ⊔ b
+a⊦b	[o"a"r"⊦"o"b"]	a ⊦ b
+a⊸b	[o"a"r"⊸"o"b"]	a ⊸ b
+a⋊b	[o"a"b"⋊"o"b"]	a ⋊ b
+a⋜b	[o"a"r"⋜"o"b"]	a ⋜ b
+a⋮b	[o"a"r"⋮"o"b"]	a ⋮ b
+a⌀b	[o"a"o"⌀"o"b"]	a⌀b
+x^⌑	S(o"x"^o"⌑")	x^⌑
+x^⌣	S(o"x"^r"⌣")	x^⌣
+x^⌵	S(o"x"^o"⌵")	x^⌵
+x^⍇	S(o"x"^o"⍇")	x^⍇
+x^⍙	S(o"x"^o"⍙")	x^⍙
+x^⍫	S(o"x"^o"⍫")	x^⍫
+x^⍽	S(o"x"^o"⍽")	x^⍽
+x^⎏	S(o"x"^o"⎏")	x^⎏
+x^⎡	S(o"x"^o"⎡")	x^⎡
+{a⎲}⎲	[[o"a"o"⎲"]o"⎲"]	a⎲⎲
+{a⏄}⏄	[[o"a"o"⏄"]o"⏄"]	a⏄⏄
+{a⏖}⏖	[[o"a"o"⏖"]o"⏖"]	a⏖⏖
+{a⏨}⏨	[[o"a"o"⏨"]o"⏨"]	a⏨⏨
+{a⏺}⏺	[[o"a"o"⏺"]o"⏺"]	a⏺⏺
+{a␌}␌	[[o"a"o"␌"]o"␌"]	a␌␌
+{a␞}␞	[[o"a"o"␞"]o"␞"]	a␞␞
+{a␰}␰	[[o"a"o"␰"]o"␰"]	a␰␰
+{a⑂}⑂	[[o"a"o"⑂"]o"⑂"]	a⑂⑂
+{a⑔}⑔	[[o"a"o"⑔"]o"⑔"]	a⑔⑔
+{a⑦}⑦	[[o"a"o"⑦"]o"⑦"]	a⑦⑦
+{a⑸}⑸	[[o"a"o"⑸"]o"⑸"]	a⑸⑸
+{a⒊}⒊	[[o"a"o"⒊"]o"⒊"]	a⒊⒊
+{a⒜}⒜	[[o"a"o"⒜"]o"⒜"]	a⒜⒜
+{a⒮}⒮	[[o"a"o"⒮"]o"⒮"]	a⒮⒮
+{aⓀ}Ⓚ	[[o"a"o"Ⓚ"]o"Ⓚ"]	aⓀⓀ
+{aⓒ}ⓒ	[[o"a"o"ⓒ"]o"ⓒ"]	aⓒⓒ
+{aⓤ}ⓤ	[[o"a"o"ⓤ"]o"ⓤ"]	aⓤⓤ
+{a⓶}⓶	[[o"a"o"⓶"]o"⓶"]	a⓶⓶
+{a┈}┈	[[o"a"o"┈"]o"┈"]	a┈┈
+a┚b	[o"a"o"┚"o"b"]	a┚b
+a┬b	[o"a"o"┬"o"b"]	a┬b
+a┾b	[o"a"o"┾"o"b"]	a┾b
+a═b	[o"a"o"═"o"b"]	a═b
+a╢b	[o"a"o"╢"o"b"]	a╢b
+a╴b	[o"a"o"╴"o"b"]	a╴b
+a▆b	[o"a"o"▆"o"b"]	a▆b
+a▘b	[o"a"o"▘"o"b"]	a▘b
+a▪b	[o"a"o"▪"o"b"]	a▪b
+a▼b	[o"a"b"▼"o"b"]	a ▼ b
+a◎b	[o"a"o"◎"o"b"]	a◎b
+a◠b	[o"a"o"◠"o"b"]	a◠b
+a◲b	[o"a"o"◲"o"b"]	a◲b
+a☄b	[o"a"o"☄"o"b"]	a☄b
+a☖b	[o"a"o"☖"o"b"]	a☖b
+a☨b	[o"a"o"☨"o"b"]	a☨b
+a☺b	[o"a"o"☺"o"b"]	a☺b
+a♌b	[o"a"o"♌"o"b"]	a♌b
+a♞b	[o"a"o"♞"o"b"]	a♞b
+a♰b	[o"a"o"♰"o"b"]	a♰b
+a⚂b	[o"a"o"⚂"o"b"]	a⚂b
+a⚔b	[o"a"o"⚔"o"b"]	a⚔b
+a⚦b	[o"a"o"⚦"o"b"]	a⚦b
+a⚸b	[o"a"o"⚸"o"b"]	a⚸b
+a⛊b	[o"a"o"⛊"o"b"]	a⛊b
+a⛜b	[o"a"o"⛜"o"b"]	a⛜b
+a⛮b	[o"a"o"⛮"o"b"]	a⛮b
+a✀b	[o"a"o"✀"o"b"]	a✀b
+a✒b	[o"a"o"✒"o"b"]	a✒b
+a✤b	[o"a"o"✤"o"b"]	a✤b
+a✶b	[o"a"o"✶"o"b"]	a✶b
+a❈b	[o"a"o"❈"o"b"]	a❈b
+a❚b	[o"a"o"❚"o"b"]	a❚b
+a❬b	[o"a"o"❬"o"b"]	a❬b
+a❾b	[o"a"o"❾"o"b"]	a❾b
+a➐b	[o"a"o"➐"o"b"]	a➐b
+a➢b	[o"a"o"➢"o"b"]	a➢b
+a➴b	[o"a"o"➴"o"b"]	a➴b
+a⟆b	[o"a"r"⟆"o"b"]	a ⟆ b
+a⟘b	[o"a"o"⟘"o"b"]	a⟘b
+x^⟩	S(o"x"^f"⟩")	x^⟩
+\\mathrm⟺ y	[r"⟺"o"y"]	 ⟺ y
+\\mathrm⠌ y	[o"⠌"o"y"]	⠌y
+\\mathrm⠞ y	[o"⠞"o"y"]	⠞y
+\\mathrm⠰ y	[o"⠰"o"y"]	⠰y
+\\mathrm⡂ y	[o"⡂"o"y"]	⡂y
+\\mathrm⡔ y	[o"⡔"o"y"]	⡔y
+\\mathrm⡦ y	[o"⡦"o"y"]	⡦y
+\\mathrm⡸ y	[o"⡸"o"y"]	⡸y
+\\mathrm⢊ y	[o"⢊"o"y"]	⢊y
+\\mathrm⢜ y	[o"⢜"o"y"]	⢜y
+\\mathrm⢮ y	[o"⢮"o"y"]	⢮y
+\\mathrm⣀ y	[o"⣀"o"y"]	⣀y
+\\mathrm⣒ y	[o"⣒"o"y"]	⣒y
+\\mathrm⣤ y	[o"⣤"o"y"]	⣤y
+\\mathrm⣶ y	[o"⣶"o"y"]	⣶y
+\\mathrm⤈ y	[r"⤈"o"y"]	 ⤈ y
+\\mathrm⤚ y	[r"⤚"o"y"]	 ⤚ y
+\\mathrm⤬ y	[r"⤬"o"y"]	 ⤬ y
+\\mathrm⤾ y	[r"⤾"o"y"]	 ⤾ y
+\\mathrm⥐ y	[r"⥐"o"y"]	 ⥐ y
+\\mathrm⥢ y	[r"⥢"o"y"]	 ⥢ y
+\\mathrm⥴ y	[r"⥴"o"y"]	 ⥴ y
+a⦆b	[o"a"o"⦆"o"b"]	a⦆b
+x^⦗	S(o"x"^o"⦗")	x^⦗
+x^⦩	S(o"x"^o"⦩")	x^⦩
+x^⦻	S(o"x"^o"⦻")	x^⦻
+x^⧍	S(o"x"^o"⧍")	x^⧍
+x^⧟	S(o"x"^r"⧟")	x^⧟
+x^⧱	S(o"x"^o"⧱")	x^⧱
+x^⨃	S(o"x"^o"⨃")	x^⨃
+x^⨕	S(o"x"^o"⨕")	x^⨕
+x^⨧	S(o"x"^b"⨧")	x^⨧
+x^⨹	S(o"x"^b"⨹")	x^⨹
+x^⩋	S(o"x"^b"⩋")	x^⩋
+x^⩝	S(o"x"^o"⩝")	x^⩝
+x^⩯	S(o"x"^r"⩯")	x^⩯
+x^⪁	S(o"x"^r"⪁")	x^⪁
+x^⪓	S(o"x"^r"⪓")	x^⪓
+x^⪥	S(o"x"^r"⪥")	x^⪥
+x^⪷	S(o"x"^r"⪷")	x^⪷
+x^⫉	S(o"x"^r"⫉")	x^⫉
+x^⫛	S(o"x"^r"⫛")	x^⫛
+x^⫭	S(o"x"^r"⫭")	x^⫭
+x^⫿	S(o"x"^o"⫿")	x^⫿
+x^⬑	S(o"x"^r"⬑")	x^⬑
+x^⬣	S(o"x"^o"⬣")	x^⬣
+x^⬵	S(o"x"^r"⬵")	x^⬵
+x^⭇	S(o"x"^r"⭇")	x^⭇
+x^⭙	S(o"x"^o"⭙")	x^⭙
+x^⭫	S(o"x"^o"⭫")	x^⭫
+x^⭽	S(o"x"^o"⭽")	x^⭽
+x^⮏	S(o"x"^o"⮏")	x^⮏
+x^⮡	S(o"x"^o"⮡")	x^⮡
+x^⮳	S(o"x"^o"⮳")	x^⮳
+x^⯅	S(o"x"^o"⯅")	x^⯅
+x^⯗	S(o"x"^o"⯗")	x^⯗
+x^⯩	S(o"x"^o"⯩")	x^⯩
+x^⯻	S(o"x"^o"⯻")	x^⯻
+x^Ⰽ	S(o"x"^o"Ⰽ")	x^Ⰽ
+x^Ⱏ	S(o"x"^o"Ⱏ")	x^Ⱏ
+x^ⰱ	S(o"x"^o"ⰱ")	x^ⰱ
+x^ⱃ	S(o"x"^o"ⱃ")	x^ⱃ
+x^ⱕ	S(o"x"^o"ⱕ")	x^ⱕ
+x^Ⱨ	S(o"x"^o"Ⱨ")	x^Ⱨ
+x^ⱹ	S(o"x"^o"ⱹ")	x^ⱹ
+x^ⲋ	S(o"x"^o"ⲋ")	x^ⲋ
+x^ⲝ	S(o"x"^o"ⲝ")	x^ⲝ
+x^ⲯ	S(o"x"^o"ⲯ")	x^ⲯ
+x^ⳁ	S(o"x"^o"ⳁ")	x^ⳁ
+x^ⳓ	S(o"x"^o"ⳓ")	x^ⳓ
+x^⳥	S(o"x"^o"⳥")	x^⳥
+x^⳷	S(o"x"^o"⳷")	x^⳷
+x^ⴉ	S(o"x"^o"ⴉ")	x^ⴉ
+x^ⴛ	S(o"x"^o"ⴛ")	x^ⴛ
+x^ⴭ	S(o"x"^o"ⴭ")	x^ⴭ
+x^ⴿ	S(o"x"^o"ⴿ")	x^ⴿ
+x^ⵑ	S(o"x"^o"ⵑ")	x^ⵑ
+x^ⵣ	S(o"x"^o"ⵣ")	x^ⵣ
+x^⵵	S(o"x"^o"⵵")	x^⵵
+x^ⶇ	S(o"x"^o"ⶇ")	x^ⶇ
+x^⶙	S(o"x"^o"⶙")	x^⶙
+x^ⶫ	S(o"x"^o"ⶫ")	x^ⶫ
+x^ⶽ	S(o"x"^o"ⶽ")	x^ⶽ
+x^⷏	S(o"x"^o"⷏")	x^⷏
+x^ⷡ	S(o"x"^o"ⷡ")	x^ⷡ
+x^ⷳ	S(o"x"^o"ⷳ")	x^ⷳ
+x^⸅	S(o"x"^o"⸅")	x^⸅
+x^⸗	S(o"x"^o"⸗")	x^⸗
+x^⸩	S(o"x"^o"⸩")	x^⸩
+x^⸻	S(o"x"^o"⸻")	x^⸻
+x^⹍	S(o"x"^o"⹍")	x^⹍
+x^⹟	S(o"x"^o"⹟")	x^⹟
+x^⹱	S(o"x"^o"⹱")	x^⹱
+x^⺃	S(o"x"^o"⺃")	x^⺃
+x^⺕	S(o"x"^o"⺕")	x^⺕
+x^⺧	S(o"x"^o"⺧")	x^⺧
+x^⺹	S(o"x"^o"⺹")	x^⺹
+x^⻋	S(o"x"^o"⻋")	x^⻋
+x^⻝	S(o"x"^o"⻝")	x^⻝
+x^⻯	S(o"x"^o"⻯")	x^⻯
+x^⼁	S(o"x"^o"⼁")	x^⼁
+x^⼓	S(o"x"^o"⼓")	x^⼓
+x^⼥	S(o"x"^o"⼥")	x^⼥
+x^⼷	S(o"x"^o"⼷")	x^⼷
+x^⽉	S(o"x"^o"⽉")	x^⽉
+x^⽛	S(o"x"^o"⽛")	x^⽛
+x^⽭	S(o"x"^o"⽭")	x^⽭
+x^⽿	S(o"x"^o"⽿")	x^⽿
+x^⾑	S(o"x"^o"⾑")	x^⾑
+x^⾣	S(o"x"^o"⾣")	x^⾣
+x^⾵	S(o"x"^o"⾵")	x^⾵
+x^⿇	S(o"x"^o"⿇")	x^⿇
+x^⿙	S(o"x"^o"⿙")	x^⿙
+x^⿫	S(o"x"^o"⿫")	x^⿫
+x^⿽	S(o"x"^o"⿽")	x^⿽
+x^』	S(o"x"^o"』")	x^』
+x^〡	S(o"x"^o"〡")	x^〡
+x^〳	S(o"x"^o"〳")	x^〳
+x^ぅ	S(o"x"^o"ぅ")	x^ぅ
+x^し	S(o"x"^o"し")	x^し
+x^ど	S(o"x"^o"ど")	x^ど
+x^ほ	S(o"x"^o"ほ")	x^ほ
+x^ろ	S(o"x"^o"ろ")	x^ろ
+x^ゟ	S(o"x"^o"ゟ")	x^ゟ
+x^ケ	S(o"x"^o"ケ")	x^ケ
+x^ッ	S(o"x"^o"ッ")	x^ッ
+x^フ	S(o"x"^o"フ")	x^フ
+x^ョ	S(o"x"^o"ョ")	x^ョ
+x^ヹ	S(o"x"^o"ヹ")	x^ヹ
+x^淚	S(o"x"^o"淚")	x^淚
+x^溜	S(o"x"^o"溜")	x^溜
+x^爫	S(o"x"^o"爫")	x^爫
+x^難	S(o"x"^o"難")	x^難
+x^﭅	S(o"x"^o"﭅")	x^﭅
+x^﯃	S(o"x"^o"﯃")	x^﯃
+x^ﱁ	S(o"x"^o"ﱁ")	x^ﱁ
+x^ﲿ	S(o"x"^o"ﲿ")	x^ﲿ
+x^ﴽ	S(o"x"^o"ﴽ")	x^ﴽ
+x^ﶻ	S(o"x"^o"ﶻ")	x^ﶻ
+x^︹	S(o"x"^o"︹")	x^︹
+x^ﺷ	S(o"x"^o"ﺷ")	x^ﺷ
+x^Ｕ	S(o"x"^o"Ｕ")	x^Ｕ
+x^ﾳ	S(o"x"^o"ﾳ")	x^ﾳ
+x^𝐣	S(o"x"^o"𝐣")	x^𝐣
+x^𝑽	S(o"x"^o"𝑽")	x^𝑽
+x^𝓗	S(o"x"^o"𝓗")	x^𝓗
+x^𝔱	S(o"x"^o"𝔱")	x^𝔱
+x^𝖋	S(o"x"^o"𝖋")	x^𝖋
+x^𝗥	S(o"x"^o"𝗥")	x^𝗥
+x^𝘿	S(o"x"^o"𝘿")	x^𝘿
+x^𝚙	S(o"x"^o"𝚙")	x^𝚙
+x^𝛳	S(o"x"^o"𝛳")	x^𝛳
+x^𝝍	S(o"x"^o"𝝍")	x^𝝍
+x^𝞧	S(o"x"^o"𝞧")	x^𝞧
+x^😀	S(o"x"^o"😀")	x^😀
+\\middle)	f")"	)
+\\middle↓	f"↓"	↓
+a\\kern1emb	[o"a"o" "o"b"]	a b
+a\\hspace*{1ex}b	-
+\\genfrac(){1in}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{1mm}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkern1spb	-
+a\\hskip1EMb	-
+a\\kern1em b	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[1é]b\\end{matrix}	-
+a\\Space{1em}{1em plus 1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{1mu plus 1em}b	-
+a\\hspace{1em}x{}b	[o"a"o" "o"x"o""o"b"]	a xb
+a\\kern{0.9ex}b	[o"a"o"b"]	ab
+a\\hspace*{0.9pc}b	-
+\\genfrac(){0.9cm}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{0.9cc}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern0.9b	-
+a\\hskip0.9 emb	[o"a"o" "o"b"]	a b
+a\\kern0.9éb	-
+\\begin{matrix}a\\\\[0.9emx]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{0.9em plus}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{0.9em minus 1pt}b	-
+a\\hspace{0.89mu}b	[o"a"o"b"]	ab
+a\\kern{0.89pc}b	[o"a"o" "o"b"]	a b
+a\\hspace*{0.89bp}b	-
+\\genfrac(){0.89dd}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{0.89e}{1em}{1em}b	-
+a\\mkern0.89e mb	-
+a\\hskip0.89em  b	[o"a"o"b"]	ab
+a\\kern0.89emxb	[o"a"o"x"o"b"]	axb
+\\begin{matrix}a\\\\[0.89em plus 1em minus 2pt]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{0.89mu plus 1mu minus 2mu}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{0.9000001em}b	-
+a\\hspace{0.9000001pt}b	[o"a"o"b"]	ab
+a\\kern{0.9000001bp}b	[o"a"o"b"]	ab
+a\\hspace*{0.9000001mm}b	-
+\\genfrac(){0.9000001sp}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{0.9000001EM}{1em}{1em}b	-
+a\\mkern0.9000001em b	-
+a\\hskip0.9000001xxb	-
+a\\kern0.9000001em plus 1em minus 2ptb	[o"a"o" "o"p"o"l"o"u"o"s"n"1"o"e"o"m"o"m"o"i"o"n"o"u"o"s"n"2"o"p"o"t"o"b"]	a plus1emminus2ptb
+\\begin{matrix}a\\\\[0.9000001mu plus 1em]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{0.9000001em}x{}{1em}b	-
+a\\mskip{.9ex}b	-
+a\\hspace{.9in}b	[o"a"o" "o"b"]	a b
+a\\kern{.9mm}b	[o"a"o"b"]	ab
+a\\hspace*{.9cc}b	-
+\\genfrac(){.9}0ab	-
+a\\Space{.9 em}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern.9éb	-
+a\\hskip.9em plus 1emb	[o"a"o" "o"b"]	a b
+a\\kern.9mu plus 1emb	[o"a"o"p"o"l"o"u"o"s"n"1"o"e"o"m"o"b"]	aplus1emb
+\\begin{matrix}a\\\\[.9em minus 1pt]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{1.mu}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{1.pc}b	-
+a\\hspace{1.cm}b	[o"a"o" "o"b"]	a b
+a\\kern{1.cc}b	[o"a"o" "o"b"]	a b
+a\\hspace*{1.e}b	-
+\\genfrac(){1.e m}0ab	-
+a\\Space{1.em  }{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern1.emxb	-
+a\\hskip1.em plusb	-
+a\\kern1.em minus 1ptb	[o"a"o" "o"m"o"i"o"n"o"u"o"s"n"1"o"p"o"t"o"b"]	a minus1ptb
+\\begin{matrix}a\\\\[1,2em]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{1,2pt}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{1,2bp}b	-
+a\\hspace{1,2dd}b	[o"a"o"b"]	ab
+a\\kern{1,2e}b	-
+a\\hspace*{1,2EM}b	-
+\\genfrac(){1,2em }0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{1,2xx}{1em}{1em}b	-
+a\\mkern1,2em plus 1em minus 2ptb	-
+a\\hskip1,2mu plus 1mu minus 2mub	[o"a"o"b"]	ab
+a\\kern-1emb	[o"a"o"b"]	ab
+\\begin{matrix}a\\\\[-1ex]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{-1in}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{-1mm}b	-
+a\\hspace{-1sp}b	[o"a"o"b"]	ab
+a\\kern{-1EM}b	-
+a\\hspace*{-1 em}b	-
+\\genfrac(){-1é}0ab	-
+a\\Space{-1em plus 1em}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkern-1mu plus 1emb	[o"a"o"p"o"l"o"u"o"s"n"1"o"e"o"m"o"b"]	aplus1emb
+a\\hskip-1em}x{b	-
+a\\kern--1exb	[o"a"o"b"]	ab
+\\begin{matrix}a\\\\[--1pc]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{--1cm}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{--1cc}b	-
+a\\hspace{--1}b	-
+a\\kern{--1 em}b	[o"a"o" "o"b"]	a b
+a\\hspace*{--1em  }b	-
+\\genfrac(){--1emx}0ab	-
+a\\Space{--1em plus}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern--1em minus 1ptb	-
+a\\hskip+-+1mub	[o"a"o"b"]	ab
+a\\kern+-+1pcb	[o"a"o"b"]	ab
+\\begin{matrix}a\\\\[+-+1bp]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{+-+1dd}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{+-+1e}b	-
+a\\hspace{+-+1e m}b	-
+a\\kern{+-+1em  }b	[o"a"o"b"]	ab
+a\\hspace*{+-+1xx}b	-
+\\genfrac(){+-+1em plus 1em minus 2pt}0ab	-
+a\\Space{+-+1mu plus 1mu minus 2mu}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkernemb	-
+a\\hskipptb	-
+a\\kernbpb	-
+\\begin{matrix}a\\\\[mm]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{sp}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{EM}b	-
+a\\hspace{em }b	[o"a"o"b"]	ab
+a\\kern{xx}b	-
+a\\hspace*{em plus 1em}b	-
+\\genfrac(){mu plus 1em}0ab	-
+a\\Space{em}x{}{1em}{1em}b	-
+a\\mkern18exb	-
+a\\hskip18inb	[o"a"o" "o"b"]	a b
+a\\kern18mmb	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[18cc]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{18}{1em}b	-
+a\\mskip{18 em}b	-
+a\\hspace{18é}b	-
+a\\kern{18em plus 1em}b	-
+a\\hspace*{18em plus}b	-
+\\genfrac(){18em minus 1pt}0ab	-
+a\\Space{16.2mu}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern16.2pcb	-
+a\\hskip16.2cmb	[o"a"o" "o"b"]	a b
+a\\kern16.2ccb	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[16.2e]b\\end{matrix}	-
+a\\Space{1em}{16.2e m}{1em}b	-
+a\\mskip{16.2em  }b	-
+a\\hspace{16.2emx}b	[o"a"o" "o"b"]	a b
+a\\kern{16.2em plus}b	-
+a\\hspace*{16.2mu plus 1mu minus 2mu}b	-
+\\genfrac(){16.1em}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{16.1pt}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern16.1bpb	-
+a\\hskip16.1ddb	[o"a"o" "o"b"]	a b
+a\\kern16.1eb	-
+\\begin{matrix}a\\\\[16.1EM]b\\end{matrix}	-
+a\\Space{1em}{16.1em }{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{16.1xx}b	-
+a\\hspace{16.1em plus 1em minus 2pt}b	[o"a"o" "o"b"]	a b
+a\\kern{16.1mu plus 1mu minus 2mu}b	-
+a\\hspace*{16.1em}x{}b	-
+\\genfrac(){9ex}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{9in}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern9mmb	-
+a\\hskip9spb	[o"a"o"b"]	ab
+a\\kern9EMb	-
+\\begin{matrix}a\\\\[9 em]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{9é}{1em}b	-
+a\\mskip{9em plus 1em}b	-
+a\\hspace{9mu plus 1em}b	[o"a"o"b"]	ab
+a\\kern{9em}x{}b	[o"a"o" "o"x"o""o"b"]	a xb
+a\\hspace*{8.9mu}b	-
+\\genfrac(){8.9pc}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{8.9cm}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern8.9ccb	-
+a\\hskip8.9b	-
+a\\kern8.9 emb	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[8.9em  ]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{8.9emx}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{8.9em plus}b	-
+a\\hspace{8.9em minus 1pt}b	[o"a"o" "o"b"]	a b
+a\\kern{9.0mu}b	[o"a"o"b"]	ab
+a\\hspace*{9.0pt}b	-
+\\genfrac(){9.0bp}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{9.0dd}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern9.0eb	-
+a\\hskip9.0e mb	-
+a\\kern9.0em  b	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[9.0xx]b\\end{matrix}	-
+a\\Space{1em}{9.0em plus 1em minus 2pt}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{9.0mu plus 1mu minus 2mu}b	[o"a"o"b"]	ab
+a\\hspace{0.125em}b	[o"a"o"b"]	ab
+a\\kern{0.125pt}b	[o"a"o"b"]	ab
+a\\hspace*{0.125in}b	-
+\\genfrac(){0.125mm}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{0.125sp}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkern0.125EMb	-
+a\\hskip0.125em b	[o"a"o"b"]	ab
+a\\kern0.125xxb	-
+\\begin{matrix}a\\\\[0.125em plus 1em]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{0.125mu plus 1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{0.125em}x{}b	-
+a\\hspace{0.33ex}b	[o"a"o"b"]	ab
+a\\kern{0.33in}b	[o"a"o" "o"b"]	a b
+a\\hspace*{0.33cm}b	-
+\\genfrac(){0.33cc}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{0.33}{1em}{1em}b	-
+a\\mkern0.33 emb	-
+a\\hskip0.33éb	-
+a\\kern0.33em plus 1emb	[o"a"o"p"o"l"o"u"o"s"n"1"o"e"o"m"o"b"]	aplus1emb
+\\begin{matrix}a\\\\[0.33em plus]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{0.33em minus 1pt}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{3.3mu}b	[o"a"o"b"]	ab
+a\\hspace{3.3pc}b	[o"a"o" "o"b"]	a b
+a\\kern{3.3cm}b	[o"a"o" "o"b"]	a b
+a\\hspace*{3.3dd}b	-
+\\genfrac(){3.3e}0ab	-
+a\\Space{3.3e m}{1em}{1em}b	-
+a\\mkern3.3em  b	-
+a\\hskip3.3emxb	[o"a"o" "o"x"o"b"]	a xb
+a\\kern3.3em plusb	[o"a"o" "o"p"o"l"o"u"o"s"o"b"]	a plusb
+\\begin{matrix}a\\\\[3.3mu plus 1mu minus 2mu]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{2.6em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{2.6pt}b	-
+a\\hspace{2.6bp}b	[o"a"o"b"]	ab
+a\\kern{2.6dd}b	[o"a"o"b"]	ab
+a\\hspace*{2.6sp}b	-
+\\genfrac(){2.6EM}0ab	-
+a\\Space{2.6em }{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern2.6xxb	-
+a\\hskip2.6em plus 1em minus 2ptb	[o"a"o" "o"b"]	a b
+a\\kern2.6mu plus 1mu minus 2mub	[o"a"o"p"o"l"o"u"o"s"n"1"o"m"o"u"o"m"o"i"o"n"o"u"o"s"n"2"o"m"o"u"o"b"]	aplus1muminus2mub
+\\begin{matrix}a\\\\[2.6em}x{]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{0.75ex}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{0.75in}b	-
+a\\hspace{0.75mm}b	[o"a"o"b"]	ab
+a\\kern{0.75sp}b	[o"a"o"b"]	ab
+a\\hspace*{0.75}b	-
+\\genfrac(){0.75 em}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{0.75é}{1em}{1em}b	-
+a\\mkern0.75em plus 1emb	-
+a\\hskip0.75mu plus 1emb	[o"a"o"b"]	ab
+a\\kern0.75em}x{b	-
+\\begin{matrix}a\\\\[1e3mu]b\\end{matrix}	-
+a\\Space{1em}{1e3pc}{1em}b	-
+a\\mskip{1e3cm}b	-
+a\\hspace{1e3cc}b	-
+a\\kern{1e3}b	-
+a\\hspace*{1e3e m}b	-
+\\genfrac(){1e3em  }0ab	-
+a\\Space{1e3emx}{1em}{1em}b	-
+a\\mkern1e3em plusb	-
+a\\hskip1e3em minus 1ptb	-
+a\\kern999999999999999999999999999999999999999999mub	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[999999999999999999999999999999999999999999pt]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{999999999999999999999999999999999999999999bp}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{999999999999999999999999999999999999999999dd}b	-
+a\\hspace{999999999999999999999999999999999999999999e}b	-
+a\\kern{999999999999999999999999999999999999999999e m}b	-
+a\\hspace*{999999999999999999999999999999999999999999em }b	-
+\\genfrac(){999999999999999999999999999999999999999999xx}0ab	-
+a\\Space{999999999999999999999999999999999999999999em plus 1em minus 2pt}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern999999999999999999999999999999999999999999mu plus 1mu minus 2mub	[o"a"o" "o"p"o"l"o"u"o"s"n"1"o"m"o"u"o"m"o"i"o"n"o"u"o"s"n"2"o"m"o"u"o"b"]	a plus1muminus2mub
+a\\hskip0.999999999999999999999999999999999999999999999999999999999999emb	[o"a"o"b"]	ab
+a\\kern0.999999999999999999999999999999999999999999999999999999999999ptb	[o"a"o"b"]	ab
+\\begin{matrix}a\\\\[0.999999999999999999999999999999999999999999999999999999999999in]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{0.999999999999999999999999999999999999999999999999999999999999mm}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{0.999999999999999999999999999999999999999999999999999999999999sp}b	-
+a\\hspace{0.999999999999999999999999999999999999999999999999999999999999EM}b	-
+a\\kern{0.999999999999999999999999999999999999999999999999999999999999em }b	[o"a"o"b"]	ab
+a\\hspace*{0.999999999999999999999999999999999999999999999999999999999999é}b	-
+\\genfrac(){0.999999999999999999999999999999999999999999999999999999999999em plus 1em}0ab	-
+a\\Space{0.999999999999999999999999999999999999999999999999999999999999mu plus 1em}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkern0.999999999999999999999999999999999999999999999999999999999999em}x{b	-
+a\\hskip123456789012exb	[o"a"o" "o"b"]	a b
+a\\kern123456789012inb	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[123456789012cm]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{123456789012cc}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{123456789012}b	-
+a\\hspace{123456789012 em}b	[o"a"o" "o"b"]	a b
+a\\kern{123456789012é}b	-
+a\\hspace*{123456789012emx}b	-
+\\genfrac(){123456789012em plus}0ab	-
+a\\Space{123456789012em minus 1pt}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern1 exb	-
+a\\hskip1 inb	[o"a"o" "o"b"]	a b
+a\\kern1 mmb	[o"a"o"b"]	ab
+\\begin{matrix}a\\\\[1 cc]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{1 }{1em}b	-
+a\\mskip{1  em}b	-
+a\\hspace{1 é}b	-
+a\\kern{1 em plus 1em}b	-
+a\\hspace*{1 em plus}b	-
+\\genfrac(){1 em minus 1pt}0ab	-
+a\\Space{- 1mu}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkern- 1pcb	-
+a\\hskip- 1cmb	[o"a"o"b"]	ab
+a\\kern- 1ccb	[o"a"o"b"]	ab
+\\begin{matrix}a\\\\[- 1e]b\\end{matrix}	-
+a\\Space{1em}{- 1e m}{1em}b	-
+a\\mskip{- 1em  }b	-
+a\\hspace{- 1emx}b	[o"a"o"b"]	ab
+a\\kern{- 1em plus}b	-
+a\\hspace*{- 1mu plus 1mu minus 2mu}b	-
+\\genfrac(){00.90em}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{00.90pt}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkern00.90bpb	-
+a\\hskip00.90ddb	[o"a"o"b"]	ab
+a\\kern00.90eb	-
+\\begin{matrix}a\\\\[00.90EM]b\\end{matrix}	-
+a\\Space{1em}{00.90em }{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{00.90xx}b	-
+a\\hspace{00.90em plus 1em minus 2pt}b	[o"a"o" "o"b"]	a b
+a\\kern{00.90mu plus 1mu minus 2mu}b	-
+a\\hspace*{00.90em}x{}b	-
+\\genfrac(){1.8ex}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{1.8in}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern1.8mmb	-
+a\\hskip1.8spb	[o"a"o"b"]	ab
+a\\kern1.8EMb	-
+\\begin{matrix}a\\\\[1.8 em]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{1.8é}{1em}b	-
+a\\mskip{1.8em plus 1em}b	-
+a\\hspace{1.8mu plus 1em}b	[o"a"o"b"]	ab
+a\\kern{1.8em}x{}b	[o"a"o" "o"x"o""o"b"]	a xb
+a\\hspace*{17.99999mu}b	-
+\\genfrac(){17.99999pc}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{17.99999cm}{1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mkern17.99999ccb	-
+a\\hskip17.99999b	-
+a\\kern17.99999 emb	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[17.99999em  ]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{17.99999emx}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{17.99999em plus}b	-
+a\\hspace{17.99999em minus 1pt}b	[o"a"o" "o"b"]	a b
+a\\kern{0.899999976mu}b	[o"a"o"b"]	ab
+a\\hspace*{0.899999976pt}b	-
+\\genfrac(){0.899999976bp}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{0.899999976dd}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkern0.899999976eb	-
+a\\hskip0.899999976e mb	-
+a\\kern0.899999976em  b	[o"a"o" "o"b"]	a b
+\\begin{matrix}a\\\\[0.899999976xx]b\\end{matrix}	-
+a\\Space{1em}{0.899999976em plus 1em minus 2pt}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{0.899999976mu plus 1mu minus 2mu}b	[o"a"o"b"]	ab
+a\\hspace{0.90000004em}b	[o"a"o" "o"b"]	a b
+a\\kern{0.90000004pt}b	[o"a"o"b"]	ab
+a\\hspace*{0.90000004in}b	-
+\\genfrac(){0.90000004mm}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{0.90000004sp}{1em}{1em}b	[o"a"o"b"]	ab
+a\\mkern0.90000004EMb	-
+a\\hskip0.90000004em b	[o"a"o" "o"b"]	a b
+a\\kern0.90000004xxb	-
+\\begin{matrix}a\\\\[0.90000004em plus 1em]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{0.90000004mu plus 1em}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{0.90000004em}x{}b	-
+a\\hspace{3.2142857ex}b	[o"a"o" "o"b"]	a b
+a\\kern{3.2142857in}b	[o"a"o" "o"b"]	a b
+a\\hspace*{3.2142857cm}b	-
+\\genfrac(){3.2142857cc}0ab	M(F(o"a"/o"b")&;)	(a/b)
+a\\Space{3.2142857}{1em}{1em}b	-
+a\\mkern3.2142857 emb	-
+a\\hskip3.2142857éb	-
+a\\kern3.2142857em plus 1emb	[o"a"o" "o"p"o"l"o"u"o"s"n"1"o"e"o"m"o"b"]	a plus1emb
+\\begin{matrix}a\\\\[3.2142857em plus]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+a\\Space{1em}{3.2142857em minus 1pt}{1em}b	[o"a"o" "o"b"]	a b
+a\\mskip{0.32142857mu}b	[o"a"o"b"]	ab
+a\\hspace{0.32142857pc}b	[o"a"o"b"]	ab
+a\\kern{0.32142857cm}b	[o"a"o" "o"b"]	a b
+a\\hspace*{0.32142857dd}b	-
+\\genfrac(){0.32142857e}0ab	-
+a\\Space{0.32142857e m}{1em}{1em}b	-
+a\\mkern0.32142857em  b	-
+a\\hskip0.32142857emxb	[o"a"o"x"o"b"]	axb
+a\\kern0.32142857em plusb	[o"a"o"p"o"l"o"u"o"s"o"b"]	aplusb
+\\begin{matrix}a\\\\[0.32142857mu plus 1mu minus 2mu]b\\end{matrix}	M[o"a"&;o"b"&;)	[a; b]
+"##
+
+test "golden: colors, characters and dimensions" { assert check_golden(GOLDEN_PIECES) == 1210 }

@@ -1,0 +1,118 @@
+/// What a file calls itself, read from its head alone.
+namespace carrel_state.scan
+
+/// How much of a file is read for its title: a frontmatter block and a first
+/// heading live well inside it.
+priv const TITLE_BYTES: u64 = 2048
+
+/// The longest title kept, in characters.
+priv const TITLE_CHARS: u64 = 120
+
+/// The start of a file. `cut` says that the file goes on past `text`, whose
+/// last line may then be half a line.
+priv struct Head { text: str, front: Option<carrel_core.document.Frontmatter>, cut: bool }
+
+/// A file's opening frontmatter and the text it was found in, which its spans
+/// index.
+pub struct Front { pub text: str, pub found: carrel_core.document.Frontmatter }
+
+/// The document's own title: `title:` in its frontmatter, else its first `#`
+/// heading, else `None`.
+///
+/// Only the head is read, `TITLE_BYTES` of it unless frontmatter runs on, so a
+/// screenful of rows can ask. Whoever paints them keeps the answers by path and
+/// time.
+pub fn title_of(path: [u8]) -> Option<str> needs { carrel_state.Disk } {
+    let h = read_head(path, TITLE_BYTES, true)?
+    if h.front is .Some(f) {
+        let named = frontmatter_title(carrel_core.text.cut(h.text, f.body), f.format)
+        if named is .Some(_) { return named }
+    }
+    first_heading(h.text, h.cut)
+}
+
+/// The first `#` heading in `head` as the reader parses it: never a line of
+/// code, nor a heading in a quote or a list. After a `cut` the partial last line
+/// is left out.
+priv fn first_heading(head: str, cut: bool) -> Option<str> {
+    let end = head.len()
+    if cut && std.bytes.rfind_byte(head, '\n') is .Some(at) { end = at + 1 }
+    let doc = carrel_core.Document.parse(head[0..end].clone())
+    for i in 0..doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        let node = doc.node_for_block(b)
+        if node.kind != carrel_core.NodeKind.Heading(1) || node.quote_depth > 0 || node.indent > 0 { continue }
+        let title = carrel_state.record.trim(doc.block_text(b)).to_owned()
+        if !title.is_empty() { return .Some(first_chars(title, TITLE_CHARS)) }
+    }
+    .None
+}
+
+/// The first `n` characters of `s`.
+fn first_chars(s: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..n {
+        if at == s.len() { break }
+        at += std.text.decode_char(s, at).len
+    }
+    s[0..at].clone()
+}
+
+/// The `title` a frontmatter body gives, without its quotes; `None` for none or
+/// an empty one. Only a line the reader's card shows as that key counts.
+pub fn frontmatter_title(body: str, format: carrel_core.MetaFormat) -> Option<str> {
+    for line in carrel_state.record.text_lines(body) {
+        let .Some(m) = carrel_core.meta_split(line, format) else { continue }
+        if carrel_state.tags.unquote_key(line[0..m.key_end]) != "title" { continue }
+        let v = carrel_state.record.trim(line[m.value..line.len()])
+        let from: u64 = 0
+        let to = v.len()
+        while from < to && (v.byte(from) == '"' || v.byte(from) == '\'') { from += 1 }
+        while to > from && (v.byte(to - 1) == '"' || v.byte(to - 1) == '\'') { to -= 1 }
+        let title = carrel_state.record.trim(v[from..to]).to_owned()
+        if !title.is_empty() { return .Some(first_chars(title, TITLE_CHARS)) }
+    }
+    .None
+}
+
+/// The frontmatter that opens a regular file, `first` bytes of it read at
+/// first; `None` when it has none or cannot be read.
+pub fn read_front(path: [u8], first: u64) -> Option<Front> needs { carrel_state.Disk } {
+    let h = read_head(path, first, false)?
+    match h.front { .Some(f) => .Some(Front { text: h.text.clone(), found: f }), .None => .None }
+}
+
+/// The first `first` bytes of a regular file as text, and its frontmatter by
+/// the rule the reader parses with.
+///
+/// A fence that opens and does not close in them has the read go on to
+/// `FRONTMATTER_MAX`; one still open there is no frontmatter, because half a
+/// list of tags looks like a right answer. A file with no fence is known from
+/// its first bytes, and its text is made only if `unfenced` asks for it.
+///
+/// `cut` is learned by asking for a byte more than is kept, never from the
+/// text, whose length the decoding changes.
+priv fn read_head(path: [u8], first: u64, unfenced: bool) -> Option<Head> needs { carrel_state.Disk } {
+    let .Ok(file) = try carrel_state.store.open_regular(path) else { return .None }
+    defer file.close()
+    let .Ok(buf) = try carrel_state.read_past(file.fd, first) else { return .None }
+    let cut = buf.len() > first
+    let text = ""
+    let from: u64 = if std.bytes.starts_with(buf, "\u{FEFF}") { 3 } else { 0 }
+    let start: [u8] = buf.view_of()[from..std.num.max(std.num.min(buf.len(), first), from)]
+    let fenced = std.bytes.starts_with(start, "---") || std.bytes.starts_with(start, "+++")
+    if fenced || unfenced { text = std.text.from_utf8_lossy(buf.view_of()[0..std.num.min(buf.len(), first)]) }
+    if !fenced { return .Some(Head { text, front: .None, cut }) }
+    let front = carrel_core.document.frontmatter(text)
+    if front is .None && cut {
+        // What was read before a failure still counts.
+        if FRONTMATTER_MAX > buf.len() {
+            if (try carrel_state.read_past(file.fd, FRONTMATTER_MAX - buf.len())) is .Ok(more) { buf.push_bytes(more) }
+        }
+        cut = buf.len() > FRONTMATTER_MAX
+        if cut { buf.truncate(FRONTMATTER_MAX) }
+        text = std.text.from_utf8_lossy(buf)
+        front = carrel_core.document.frontmatter(text)
+    }
+    .Some(Head { text, front, cut })
+}

@@ -1,0 +1,92 @@
+/// Reading a document from the disk, and what is said when that goes wrong.
+namespace carrel.app
+
+priv const TOO_LARGE: u64 = 0xFFFFFFFF
+
+/// A document's bytes as text, and how many invalid sequences were replaced: a
+/// stray byte becomes U+FFFD, and only what looks binary is refused, as a pipe
+/// is read.
+///
+/// 4 GiB and more is refused, because every position is a `u32`: cut short,
+/// each one after it would be wrong.
+pub fn read_document_counting(path: [u8]) -> carrel_state.text.Decoded needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let r = match try carrel_state.store.open_regular(path) {
+        .Ok(r) => move r,
+        .Err(e) => {
+            if !(e.kind is .IsADirectory) { fail e }
+            fail carrel_state.fault(.IsADirectory, "this is a folder, not a document — `carrel FOLDER` lists the markdown in it")
+        },
+    }
+    defer r.close()
+    check_length(r.len)?
+    let bytes = carrel_state.read_past(r.fd, TOO_LARGE - 1)?
+    check_length(bytes.len())?
+    carrel_state.text.decode_document_bounded(bytes, TOO_LARGE - 1)?
+}
+
+pub fn read_document(path: [u8]) -> str needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let d = read_document_counting(path)?
+    d.text
+}
+
+priv fn check_length(len: u64) fails { carrel_state.Fault } {
+    if len >= TOO_LARGE {
+        fail carrel_state.fault(.Other, "file is $len bytes; carrel documents are limited to 4 GiB because positions are 32-bit byte offsets")
+    }
+}
+
+/// Why `path` would not open, as the line the program prints before it exits 1.
+pub fn explain_open_error(path: [u8], e: carrel_state.Fault) -> str {
+    "carrel: ${carrel.plain.shown(path)}: ${carrel_state.text.open_failure_reason(e)}"
+}
+
+/// The folder `path` is in, `.` for a bare name.
+pub fn folder_of(path: [u8]) -> Vec<u8> {
+    let up = carrel_state.path.parent(path) ?? []
+    if up.is_empty() { std.bytes.of_str(".") } else { up }
+}
+
+/// Parse `src`, made markdown first if it is a diff and may be one.
+///
+/// Every parse comes through here, and `diff_ok` is whoever opened it speaking:
+/// yes for a pipe and for `.diff` and `.patch`, never for a `.md`, so a document
+/// about diffs cannot be taken for one.
+pub fn adapt(src: str, diff_ok: bool) -> carrel_core.Document {
+    if diff_ok && carrel_core.diff.looks_like_diff(src) { return carrel_core.Document.parse(carrel_core.diff.to_markdown(src)) }
+    carrel_core.Document.parse(src)
+}
+
+/// Said of bytes that were not text, once and quietly: the document is still one
+/// to read.
+pub fn replaced_note(n: u64) -> Option<str> {
+    if n == 0 { return .None }
+    if n == 1 { return .Some("1 stray byte was not UTF-8 and shows as \u{FFFD}") }
+    .Some("$n stray bytes were not UTF-8 and show as \u{FFFD}")
+}
+
+/// Said when a file is not one the file list would show, so that nobody wonders
+/// why their plain text grew headings.
+priv fn non_markdown_note(path: [u8]) -> Option<str> {
+    let ext = carrel_state.cased.lower(extension(path)?)
+    if ext == "md" || ext == "markdown" || ext == "diff" || ext == "patch" { return .None }
+    .Some("reading this .$ext file as markdown")
+}
+
+/// The file list's note for a row that would not open: the path as the list
+/// shows it, and then the reason, which goes first when there is no room.
+pub fn cannot_open_note(root: [u8], path: [u8], e: carrel_state.Fault) -> str {
+    let shown = carrel_state.path.strip_prefix(path, root) ?? path.to_vec()
+    "cannot open ${carrel.plain.shown(shown)}${carrel.status.SEP}${carrel_state.text.open_failure_reason(e)}"
+}
+
+/// A file's extension, if it is text.
+priv fn extension(path: [u8]) -> Option<str> {
+    let name = carrel_state.path.file_name(path)?
+    let dot: Option<u64> = .None
+    for i in 1..name.len() { if name[i] == '.' { dot = .Some(i) } }
+    let ext = name[dot? + 1..]
+    match try std.text.from_utf8(ext.to_vec()) { .Ok(s) => .Some(s), .Err(_) => .None }
+}
+
+/// A path's last name, or all of it when it has none.
+fn name_or_path(path: [u8]) -> str { std.text.from_utf8_lossy(carrel_state.path.file_name(path) ?? path.to_vec()) }

@@ -1,0 +1,313 @@
+/// What a reload changed. The reader this is for has an agent rewriting the
+/// file they are looking at: "reloaded" says that something happened, and these
+/// are about saying what, and going there. From tests/changes.rs.
+namespace carrel.app
+
+priv const PLAN: str = "# Plan\n\nFirst paragraph.\n\nSecond paragraph.\n\n## Later\n\nThird paragraph.\n"
+
+priv fn plan_in(dir: [u8], cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = carrel.temp.at(dir, "PLAN.md")
+    carrel.temp.put(path, std.bytes.of_str(PLAN))?
+    let r = carrel.fixture.named("PLAN.md", PLAN, cols, rows)
+    r.app.file = .Some(path)
+    r.app.on_resize(mut r.words, cols, rows)
+    r
+}
+
+priv fn rewrite(mut r: carrel.fixture.Rig, dir: [u8], src: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.temp.put(carrel.temp.at(dir, "PLAN.md"), std.bytes.of_str(src))?
+    r.app.reload(mut r.words)?
+}
+
+priv fn changed_texts(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in app.changed { out.push(app.doc.block_text(b).to_owned()) }
+    out
+}
+
+priv fn told(app: App) -> str { match app.note { .Some(n) => n.clone(), .None => "" } }
+
+test "an appended paragraph is the one thing marked" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            rewrite(mut r, d, "$PLAN\nA fourth, new.\n")?
+            assert changed_texts(r.app) == ["A fourth, new."]
+            assert told(r.app) == "reloaded — 1 change · c goes to it"
+        }?
+    }
+}
+
+test "inserting at the top does not mark everything below it" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            // Every block after the new one has a new index and the same text.
+            rewrite(mut r, d, PLAN.replace("# Plan\n\n", "# Plan\n\nA new opening.\n\n"))?
+            assert changed_texts(r.app) == ["A new opening."]
+        }?
+    }
+}
+
+test "an edited paragraph is marked and its twin is not" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            // A repeated line: one copy before, and after it that copy, an
+            // edited one, and a second copy, which is an addition.
+            rewrite(mut r, d, "# Plan\n\nsame\n\nother\n")?
+            // Acknowledged: this is the base now.
+            let _ = r.go(.Dismiss)
+            rewrite(mut r, d, "# Plan\n\nsame\n\nother, edited\n\nsame\n")?
+            assert changed_texts(r.app) == ["other, edited", "same"]
+            // The second `same` is the new one.
+            assert r.app.changed[r.app.changed.len() - 1] == carrel_core.BlockIdx { raw: 3 }
+        }?
+    }
+}
+
+test "a reload that changes nothing you can see marks nothing" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            // The source is laid out anew; the text on screen is the same.
+            rewrite(mut r, d, PLAN.replace("\n\n", "\n\n\n"))?
+            assert r.app.changed.is_empty()
+            assert told(r.app) == "reloaded"
+        }?
+    }
+}
+
+test "a complete rewrite is not a mark on every block" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            rewrite(mut r, d, "# Other\n\nNothing in common.\n")?
+            assert changed_texts(r.app).is_empty()
+            assert told(r.app) == "reloaded"
+        }?
+    }
+}
+
+test "saves in a row add up until the reader puts them away" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            rewrite(mut r, d, "$PLAN\nOne.\n")?
+            rewrite(mut r, d, "$PLAN\nOne.\n\nTwo.\n")?
+            // The second save does not wipe what the first one marked.
+            assert changed_texts(r.app) == ["One.", "Two."]
+
+            let _ = r.go(.Dismiss)
+            assert r.app.changed.is_empty()
+            rewrite(mut r, d, "$PLAN\nOne.\n\nTwo.\n\nThree.\n")?
+            // The next save starts from here.
+            assert changed_texts(r.app) == ["Three."]
+        }?
+    }
+}
+
+test "opening another document forgets the marks" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            rewrite(mut r, d, "$PLAN\nOne.\n")?
+            assert !r.app.changed.is_empty()
+            let other = carrel.temp.at(d, "other.md")
+            carrel.temp.put(other, std.bytes.of_str("# Other\n"))?
+            r.app.open_path(mut r.words, other)?
+            // They were block indices of a document that is gone.
+            assert r.app.changed.is_empty()
+        }?
+    }
+}
+
+test "the key walks the changes and opens a collapsed section to reach one" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 8)?
+            let src = PLAN.clone()
+            for i in 0..30u64 { src.push("\nfiller $i\n") }
+            rewrite(mut r, d, src)?
+            r.app.changed.clear()
+            let _ = r.go(.Dismiss)
+            // Two edits, far apart; the second is inside `## Later`.
+            let edited = src.replace("First paragraph.", "First paragraph, edited.").replace("filler 25\n", "filler 25, edited\n")
+            rewrite(mut r, d, edited)?
+            assert r.app.changed.len() == 2
+            let _ = r.go(.FoldAll)
+
+            let _ = r.go(.ChangeStep(1))
+            assert r.app.doc.block_text(r.app.top_block()) == "First paragraph, edited."
+            assert told(r.app) == "change 1 of 2"
+            let _ = r.go(.ChangeStep(1))
+            assert told(r.app) == "change 2 of 2"
+            // The section opened for it.
+            assert r.app.layout.height(r.app.changed[1]) > 0
+            // And round again.
+            let _ = r.go(.ChangeStep(1))
+            assert told(r.app) == "change 1 of 2"
+            let _ = r.go(.ChangeStep(-1))
+            assert told(r.app) == "change 2 of 2"
+        }?
+    }
+}
+
+test "with nothing changed the key says so" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            let _ = r.go(.ChangeStep(1))
+            assert told(r.app).contains("nothing has changed")
+            assert r.app.view.scroll_row == 0
+        }?
+    }
+}
+
+test "a changed block is barred in the margin and counted on the status row" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 80, 24)?
+            rewrite(mut r, d, PLAN.replace("Second paragraph.", "Second, rewritten."))?
+            assert changed_texts(r.app) == ["Second, rewritten."]
+
+            let s = carrel.frames.shot(mut r)
+            let barred = [l.clone() for l in s.lines() if l.contains("▎")]
+            assert barred.len() == 1
+            // In the margin, left of the text and never on it.
+            assert std.text.trim_start(barred[0]).starts_with("▎Second, rewritten.")
+            let chip = s.zones(.Do(.ChangeStep(1)))
+            assert chip.len() == 1 && s.label(chip[0]) == "1 changed"
+        }?
+    }
+}
+
+// --- another document was written ---
+
+priv fn at_second(secs: i64) -> carrel_state.scan.Time { carrel_state.scan.Time { secs: secs, nanos: 0 } }
+
+priv fn written(dir: [u8], name: str, secs: i64) -> carrel_state.scan.Entry needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = carrel.temp.at(dir, std.bytes.of_str(name))
+    carrel.temp.put(path, std.bytes.of_str("x\n"))?
+    carrel_state.scan.Entry { path: path, mtime: at_second(secs) }
+}
+
+test "the newest other document is the one offered" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let since = at_second(100)
+            let entries = [
+                written(d, "old.md", 50)?,
+                // The one being read.
+                written(d, "PLAN.md", 300)?,
+                written(d, "notes.md", 200)?,
+                written(d, "CHANGELOG.md", 250)?,
+            ]
+            let reading = carrel_state.canonicalize(carrel.temp.at(d, "PLAN.md"))?
+            let now = at_second(1000)
+            // The newest that is not this document, and a count of the rest.
+            assert newest_sibling(entries, reading, since, now) == .Some(Sibling { path: carrel.temp.at(d, "CHANGELOG.md"), more: 1 })
+            assert newest_sibling(entries, reading, at_second(400), now) is .None
+            assert newest_sibling([], reading, since, now) is .None
+        }?
+    }
+}
+
+/// A file dated tomorrow is newer than every moment it could be dismissed at:
+/// it was announced as just changed again after every `Esc`.
+test "a document dated in the future is not news" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let entries = [written(d, "PLAN.md", 50)?, written(d, "tomorrow.md", 90000)?, written(d, "fresh.md", 150)?]
+            let reading = carrel_state.canonicalize(carrel.temp.at(d, "PLAN.md"))?
+            assert newest_sibling(entries, reading, at_second(100), at_second(200)) == .Some(Sibling { path: carrel.temp.at(d, "fresh.md"), more: 0 })
+        }?
+    }
+}
+
+test "the chip opens the document and back returns" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 100, 24)?
+            let other = carrel.temp.at(d, "CHANGELOG.md")
+            carrel.temp.put(other, std.bytes.of_str("# Changes\n\nthe other document\n"))?
+            r.app.sibling = .Some(Sibling { path: other.clone(), more: 2 })
+            let s = carrel.frames.shot(mut r)
+            let chip = s.zones(.Do(.SiblingOpen))
+            assert chip.len() == 1 && s.label(chip[0]) == "● CHANGELOG.md changed (+2)"
+
+            let _ = r.go(.SiblingOpen)
+            assert r.app.file == .Some(other)
+            // Acted on, so it is put away.
+            assert r.app.sibling is .None
+            let _ = r.go(.Back)
+            assert r.app.file == .Some(carrel.temp.at(d, "PLAN.md"))
+        }?
+    }
+}
+
+test "esc puts the news away without acting on it" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = plan_in(d, 100, 24)?
+            r.app.sibling = .Some(Sibling { path: carrel.temp.at(d, "x.md"), more: 0 })
+            let _ = r.go(.Dismiss)
+            assert r.app.sibling is .None
+            assert r.app.file == .Some(carrel.temp.at(d, "PLAN.md"))
+            // With nothing offered the action is inert.
+            assert r.go(.SiblingOpen) is .Idle
+        }?
+    }
+}
+
+test "a live rewrite keeps the paragraph being read and the search cancel destination" {
+    provide { carrel_state.RealDisk } {
+        let paragraphs: Vec<str> = []
+        for i in 0..80u64 { paragraphs.push("Paragraph $i: a unique place to keep while reading.") }
+        let original = std.text.join(paragraphs, "\n\n")
+        let target = paragraphs[40]
+        let replacements = ["A newly inserted introduction.\n\n$original", std.text.join(paragraphs.slice(20, 80), "\n\n")]
+        for searching in [false, true] {
+            for replacement in replacements {
+                let r = carrel.fixture.named("live.md", original, 50, 8)
+                let at = r.byte_of(target)
+                let h = r.app.text_h()
+                r.app.view.reveal(r.app.doc, r.app.layout, mut r.words, at, h, .Top)
+                assert r.app.view.anchor == at
+                if searching {
+                    let _ = r.go(.SearchOpen(.Forward))
+                    let _ = paste_input(mut r.app, mut r.words, "unique")
+                }
+                r.app.reload_from(mut r.words, replacement)
+                if searching { let _ = r.go(.SearchKey(.Cancel)) }
+                let moved = r.byte_of(target)
+                assert r.app.view.anchor == moved
+                // A resize keeps the place it was carried to.
+                r.app.on_resize(mut r.words, 25, 12)
+                assert r.app.view.anchor == moved
+            }
+        }
+    }
+}
+
+test "a stream reparse keeps named folds and bookmarks without reusing node ids" {
+    provide { carrel_state.RealDisk } {
+        let original = "# History\n\nEarlier notes.\n\n<details><summary>More</summary>\n\nInside details.\n\n</details>\n\n## Later\n\nStill reading."
+        let r = carrel.fixture.named("(stdin)", original, 50, 10)
+        let _ = r.go(.MarkToggle)
+        let _ = r.go(.FoldAll)
+        let before = r.app.fold_keys()
+        before.sort()
+        assert before.len() == 3
+        r.app.reload_from(mut r.words, "# New introduction\n\nAdded above.\n\n$original\n\n## Just arrived\n\nNew text.")
+        // New sections stay open, and the folds keep their names.
+        let after = r.app.fold_keys()
+        after.sort()
+        assert after == before
+        // The bookmark follows its heading.
+        assert r.app.marks == [r.byte_of("History")]
+        r.app.reload_from(mut r.words, "")
+        assert r.app.marks.is_empty()
+        assert r.app.fold_keys().is_empty()
+    }
+}

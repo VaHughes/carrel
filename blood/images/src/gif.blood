@@ -1,0 +1,206 @@
+/// Reading GIF files.
+///
+/// A port of the `gif` crate 0.14.2 as the `image` crate 0.25.10 uses it (both
+/// MIT OR Apache-2.0; see `notices/images.txt`): the first frame, laid on a
+/// transparent canvas of the file's size.
+///
+/// A frame that covers no pixel, or lies partly off the canvas, is shown as
+/// far as it goes. What a damaged file is refused for depends on how its data
+/// is cut into goes, so the pieces are the crate's.
+namespace images
+
+/// The most that a color profile or a description may come to.
+priv const MOST_NOTES: u64 = 50000000
+
+@derive(Copy)
+priv struct Gif {
+    pos: u64,
+    /// The color shown as nothing, from the block before a frame.
+    clear: Option<u8>,
+}
+
+priv fn gif_wrong(why: str) -> Refused { bad("Gif", why) }
+priv fn gif_ended() -> Refused { gif_wrong("Unexpected End of File") }
+
+/// The byte that comes next, which stays.
+priv fn Gif.peek(g: Gif, f: [u8]) -> u8 fails { Refused } {
+    if g.pos >= f.len() { fail gif_ended() }
+    f[g.pos]
+}
+
+priv fn Gif.take(mut g: Gif, f: [u8], n: u64) -> [u8] from { f } fails { Refused } {
+    if f.len() - g.pos < n {
+        g.pos = f.len()
+        fail gif_ended()
+    }
+    g.pos += n
+    f[g.pos - n..g.pos]
+}
+
+priv fn u16_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) }
+
+/// Notes an application left, of which only the size is of interest.
+@derive(Copy)
+priv enum Note { Fresh, Description(u64), Profile(u64), Other }
+
+/// An extension block, past its first byte. `head` is whether the picture's
+/// header is still being read, where notes are kept.
+priv fn Gif.extension(mut g: Gif, f: [u8], mut note: Note, head: bool) fails { Refused } {
+    let kind = g.take(f, 1)?[0]
+    match kind {
+        1 | 0xf9 | 0xfe | 0xff => {},
+        _ => fail gif_wrong("unknown extension block encountered"),
+    }
+    let size = g.take(f, 1)?[0].to_u64()
+    loop {
+        // A block may end before it began, with a first part of no bytes.
+        let _ = g.peek(f)?
+        let from = g.pos
+        let _ = g.take(f, size)?
+        let next = if size == 0 { 0u8 } else { g.take(f, 1)?[0] }
+        let b = f[from..from + size]
+        if next == 0 && kind == 0xf9 {
+            if b.len() != 4 { fail gif_wrong("control extension has wrong length") }
+            g.clear = if b[0] & 1 != 0 { .Some(b[3]) } else { .None }
+        }
+        if head && kind == 0xff { note.add(b, next == 0)? }
+        if next == 0 { return }
+        size = next.to_u64()
+    }
+}
+
+priv fn Note.add(mut n: Note, b: [u8], last: bool) fails { Refused } {
+    let more = match n {
+        .Fresh => {
+            let name = std.text.from_utf8_lossy(b)
+            if name == "XMP DataXMP" { Note.Description(0) } else if name == "ICCRGBG1012" { Note.Profile(0) } else { Note.Other }
+        },
+        .Description(had) => {
+            if had + b.len() + 1 > MOST_NOTES { fail gif_wrong("Memory limit reached") }
+            Note.Description(had + b.len() + 1)
+        },
+        .Profile(had) => {
+            if had + b.len() > MOST_NOTES { fail gif_wrong("Memory limit reached") }
+            Note.Profile(had + b.len())
+        },
+        .Other => Note.Other,
+    }
+    n = if last { Note.Fresh } else { more }
+}
+
+/// The next block that is no extension: its first byte, which is read.
+priv fn Gif.block(mut g: Gif, f: [u8], head: bool, left: () -> bool) -> u8 fails { Refused } {
+    let note = Note.Fresh
+    let first = true
+    loop {
+        if left() { fail Refused.Left }
+        let kind = g.take(f, 1)?[0]
+        // Nothing is looked at before there is something behind it, but for the
+        // mark of the end when a block came before it.
+        if first || kind != 0x3b { let _ = g.peek(f)? }
+        first = false
+        if kind != 0x21 { return kind }
+        g.extension(f, mut note, head)?
+        let _ = g.peek(f)?
+    }
+}
+
+fn decode_gif(f: [u8], left: () -> bool) -> Picture fails { Refused } {
+    let g = Gif { pos: 6, clear: .None }
+    let screen = g.take(f, 7)?.to_vec()
+    let (width, height) = (u16_at(screen.view_of(), 0), u16_at(screen.view_of(), 2))
+    let palette: Option<Vec<u8>> = .None
+    if screen[4] & 0x80 != 0 { palette = .Some(g.take(f, 3u64 << ((screen[4] & 7) + 1))?.to_vec()) }
+    let kind = g.block(f, true, left)?
+
+    let total = width.to_u64() * height.to_u64() * 4
+    if total > MAX_DECODE_BYTES { fail no_room() }
+    if width > MAX_IMAGE_AXIS_PX || height > MAX_IMAGE_AXIS_PX { fail too_big() }
+    if kind == 0x3b { fail .Because("The end of the image has been reached") }
+    if kind != 0x2c { fail gif_wrong("unknown block type encountered") }
+
+    let d = g.take(f, 9)?.to_vec()
+    let (x, y, w, h) = (u16_at(d.view_of(), 0), u16_at(d.view_of(), 2), u16_at(d.view_of(), 4), u16_at(d.view_of(), 6))
+    let interlaced = d[8] & 0x40 != 0
+    if d[8] & 0x80 != 0 { palette = .Some(g.take(f, 3u64 << ((d[8] & 7) + 1))?.to_vec()) }
+    let min = g.take(f, 1)?[0].to_u64()
+    let _ = g.peek(f)?
+    if min < 1 || min > 11 { fail gif_wrong("invalid minimal code size") }
+    let part = g.take(f, 1)?[0].to_u64()
+    let Some(colors) = palette else { fail gif_wrong("no color table available for current frame") }
+
+    let whole = x == 0 && w == width && y + h <= height
+    let size = w.to_u64() * h.to_u64()
+    if !whole && size * 4 > MAX_DECODE_BYTES - total { fail no_room() }
+
+    let r = Rows { z: Lzw.new(min), part, pixels: Vec.filled(size, 0u8) }
+    if interlaced {
+        for (from, step) in [(0u64, 8u64), (4, 8), (2, 4), (1, 2)][..] {
+            let row = from
+            while row < h.to_u64() {
+                r.fill(mut g, f, row * w.to_u64(), (row + 1) * w.to_u64(), left)?
+                row += step
+            }
+        }
+    } else { r.fill(mut g, f, 0, size, left)? }
+
+    let out = Picture.blank(.Rgba8, width, height)
+    // A color past the palette's end is left as nothing.
+    let table = Vec.filled(1024, 0u8)
+    for i in 0..colors.len() / 3 {
+        for c in 0..3 { table[i * 4 + c] = colors[i * 3 + c] }
+        table[i * 4 + 3] = 255
+    }
+    if g.clear is .Some(c) { table[c.to_u64() * 4 + 3] = 0 }
+    if x >= width { return out }
+    let across = std.num.min(w, width - x).to_u64()
+    for row in 0..h {
+        if y + row >= height { break }
+        let to = ((y + row).to_u64() * width.to_u64() + x.to_u64()) * 4
+        let from = row.to_u64() * w.to_u64()
+        for i in 0..across {
+            let c = r.pixels[from + i].to_u64() * 4
+            for k in 0..4 { out.data[to + i * 4 + k] = table[c + k] }
+        }
+    }
+    out
+}
+
+/// A frame's pixels as they come out. `part` is what is left of the piece of
+/// data the file is in.
+priv struct Rows { z: Lzw, part: u64, pixels: Vec<u8> }
+
+/// Fill the pixels between two places.
+priv fn Rows.fill(mut r: Rows, mut g: Gif, f: [u8], start: u64, to: u64, left: () -> bool) fails { Refused } {
+    let at = start
+    if at == to { fail gif_wrong("odd-sized buffer") }
+    while at < to {
+        if left() { fail Refused.Left }
+        let next = g.peek(f)?
+        if r.part == 0 {
+            if next != 0 {
+                r.part = next.to_u64()
+                g.pos += 1
+                continue
+            }
+            // What it still holds back, now that no more data comes.
+            let got = r.z.advance(f[..0], mut r.pixels, at, to)
+            if got.status == .Broken { fail gif_wrong("invalid code in LZW stream") }
+            if got.written == 0 && got.status != .Going { fail gif_wrong("image truncated") }
+            at += got.written
+            continue
+        }
+        let n = std.num.min(std.num.min(r.part, f.len() - g.pos), FILE_PIECE - g.pos % FILE_PIECE)
+        let read = n
+        if !r.z.has_ended() {
+            let got = r.z.advance(f[g.pos..g.pos + n], mut r.pixels, at, to)
+            if got.status == .Broken { fail gif_wrong("invalid code in LZW stream") }
+            // With nothing read, the crate passes over the rest of the piece,
+            // though there may be pixels in it.
+            if got.status != .Stuck { read = got.read }
+            at += got.written
+        }
+        g.pos += read
+        r.part -= read
+    }
+}

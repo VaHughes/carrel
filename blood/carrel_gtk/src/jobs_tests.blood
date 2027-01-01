@@ -1,0 +1,22 @@
+namespace carrel_gtk
+
+/// The next answer, waited for.
+fn answer_of(mut crew: Crew) -> Option<Answer> needs { std.sys.Clock } {
+    let late = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < late { if crew.next() is .Some(a) { return .Some(a) } }
+    .None
+}
+
+test "a crew goes on answering after its first workers have ended" {
+    provide { gtk.Linked, carrel_state.RealDisk, std.sys.Threads.Live } {
+        let crew = Crew.new()
+        let got: Vec<u32> = []
+        for i in 1..=3u32 {
+            crew.begin(gtk.Scope.none(), i, .Document, .Open { path: std.bytes.of_str("/nowhere/at/all.md"), root: .Some([]), home: .None, land: .At { byte: 0 }, pens: .None })
+            // Until it is answered, and so until its worker's sink has gone.
+            if answer_of(mut crew) is .Some(a) { got.push(a.request) }
+        }
+        crew.end()
+        assert got == [1, 2, 3]
+    }
+}

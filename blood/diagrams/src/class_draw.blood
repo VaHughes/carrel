@@ -1,0 +1,276 @@
+/// A class diagram's boxes and lines: merman-ascii's `class/render.rs`.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+namespace diagram_art.class
+
+pub fn draw(s: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let d = read_script(s)?
+    if !(d.config.flag("class.hierarchicalNamespaces") ?? true) { flatten(mut d) }
+    weigh(d).check()?
+    if diagram_art.relation_work(d.classes.len(), d.relations.len()) > diagram_art.MAX_RELATION_WORK { fail .TooLarge }
+
+    let stands = facades(d)
+    let links: Vec<diagram_art.relations.Link> = []
+    for r in d.relations { links.push(link_of(r, stands)?) }
+    let spaced = false
+    for i in 0..d.spaces.len() { if !d.spaces[i].plain && holds(d, d.spaces[i].id) { spaced = true } }
+    if spaced { return diagram_art.relations.finished(in_spaces(d, stands, links)?) }
+
+    let boxes: Vec<diagram_art.relations.Box> = []
+    for c in d.classes { if !stands.contains(c.id) { boxes.push(class_box(c)) } }
+    for i in 0..d.interfaces.len() { boxes.push(interface_box(d, i)) }
+    for i in 0..d.remarks.len() { boxes.push(remark_box(d, i)) }
+    if boxes.is_empty() { return "" }
+    for i in 0..d.remarks.len() { if remark_link(d, i, stands, boxes) is .Some(l) { links.push(l.clone()) } }
+    diagram_art.relations.finished(diagram_art.relations.drawn(boxes, links)?)
+}
+
+/// Without namespaces inside one another: each class goes to the nearest one
+/// that was written out.
+priv fn flatten(mut d: Db) {
+    for i in 0..d.classes.len() { d.classes[i].parent = written(d, d.classes[i].parent.clone()) }
+    for i in 0..d.remarks.len() { d.remarks[i].parent = written(d, d.remarks[i].parent.clone()) }
+    let kept: Vec<Space> = []
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for s in d.spaces {
+        if s.plain { continue }
+        index.insert(s.id.clone(), kept.len())
+        kept.push(Space { id: s.id.clone(), label: s.id.clone(), parent: .None, plain: false })
+    }
+    d.spaces = move kept
+    d.space_index = move index
+}
+
+priv fn written(d: Db, from: Option<str>) -> Option<str> {
+    let at = from.clone()
+    while at is .Some(id) {
+        let .Some(i) = d.space_index.get_cloned(id) else { return .None }
+        if !d.spaces[i].plain { return .Some(id.clone()) }
+        at = d.spaces[i].parent.clone()
+    }
+    .None
+}
+
+priv fn long(s: Option<str>) -> u64 { if s is .Some(t) { t.len() } else { 0 } }
+
+priv fn weigh(d: Db) -> diagram_art.Weight {
+    let text: u64 = 0
+    let aimed: u64 = 0
+    for c in d.classes {
+        text += c.id.len() + c.label.len() + c.text.len() + c.generic.len() + c.css.len() + c.weight
+        for m in c.members { text += m.shown.len() + m.weight }
+        for m in c.methods { text += m.shown.len() + m.weight }
+        for a in c.annotations { text += a.len() }
+    }
+    for r in d.relations {
+        text += r.a.len() + r.b.len() + r.title.len() + 5
+        text += if r.first is .Some(t) { t.len() } else { 4 }
+        text += if r.second is .Some(t) { t.len() } else { 4 }
+    }
+    for n in d.remarks {
+        text += n.text.len() + long(n.target) + 8
+        if n.target is .Some(_) { aimed += 1 }
+    }
+    for i in d.interfaces { text += i.label.len() + i.of.len() + 13 }
+    let depth: u64 = 0
+    let depths: Vec<u64> = []
+    for s in d.spaces {
+        text += s.id.len() + s.label.len() + long(s.parent)
+        // One that holds another came before it.
+        let above: u64 = 0
+        if s.parent is .Some(p) && d.space_index.get_cloned(p) is .Some(i) && i < depths.len() { above = depths[i] }
+        depths.push(above + 1)
+        depth = std.num.max(depth, above + 1)
+    }
+    diagram_art.Weight {
+        items: d.classes.len() + d.remarks.len() + d.interfaces.len() + d.spaces.len() + d.relations.len() + aimed,
+        text: text, depth: depth,
+    }
+}
+
+/// Is there anything to draw in this namespace?
+priv fn holds(d: Db, id: str) -> bool {
+    for c in d.classes { if c.parent is .Some(p) && p == id { return true } }
+    for n in d.remarks { if n.parent is .Some(p) && p == id { return true } }
+    for s in d.spaces { if !s.plain && s.parent is .Some(p) && p == id { return true } }
+    false
+}
+
+/// `space.Name`, where that is only another way to write a class in the
+/// namespace, and the class it stands for.
+priv fn facades(d: Db) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for c in d.classes {
+        let parent = c.parent.clone() ?? ""
+        if !diagram_art.is_blank(parent) || !c.annotations.is_empty() || !c.members.is_empty() || !c.methods.is_empty() { continue }
+        let at = c.id.len()
+        while at > 0 {
+            at -= 1
+            if c.id.byte(at) != '.' { continue }
+            let space = c.id[0..at].clone()
+            let rest = c.id[at + 1..c.id.len()].clone()
+            if !d.space_index.contains(space) { continue }
+            let .Some(i) = d.index.get_cloned(rest) else { continue }
+            if d.classes[i].parent is .Some(p) && p == space {
+                out.insert(c.id.clone(), move rest)
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn stood_for(stands: std.BTreeMap<str, str>, id: str) -> str { stands.get_cloned(id) ?? id.clone() }
+
+priv fn read(s: str) -> str { diagram_art.unescaped(s, false) }
+
+priv fn class_box(c: Class) -> diagram_art.relations.Box {
+    let head: Vec<str> = []
+    for a in c.annotations { head.push("<<${a}>>") }
+    head.push(read(c.text))
+    let sections: Vec<Vec<str>> = [move head]
+    for part in [c.members.clone(), c.methods.clone()] {
+        let lines: Vec<str> = []
+        for m in part { if !m.shown.is_empty() { lines.push(m.shown.clone()) } }
+        if !lines.is_empty() { sections.push(move lines) }
+    }
+    diagram_art.relations.Box.of_sections(c.id, sections)
+}
+
+priv fn interface_box(d: Db, i: u64) -> diagram_art.relations.Box {
+    diagram_art.relations.Box.of_sections("interface${i}", [["<<interface>>", read(d.interfaces[i].label)]])
+}
+
+priv fn remark_box(d: Db, i: u64) -> diagram_art.relations.Box {
+    let lines: Vec<str> = ["note"]
+    for l in diagram_art.relations.label_of(d.remarks[i].text) { lines.push(l.clone()) }
+    diagram_art.relations.Box.of_sections("note${i}", [lines])
+}
+
+priv fn mark_at(e: End, top: bool) -> str {
+    match e {
+        .None => ""
+        .Extension => if top { "△" } else { "▽" }
+        .Dependency => if top { "▲" } else { "▼" }
+        .Aggregation => "◇"
+        .Composition => "◆"
+        .Lollipop => "○"
+    }
+}
+
+priv fn sign(e: End, top: bool) -> str {
+    match e {
+        .None => ""
+        .Extension => if top { "<|" } else { "|>" }
+        .Dependency => if top { "<" } else { ">" }
+        .Aggregation => "o"
+        .Composition => "*"
+        .Lollipop => "()"
+    }
+}
+
+/// How many there are at this end; `none` is nothing.
+priv fn at_end(t: Option<str>) -> Vec<str> {
+    let .Some(raw) = t else { return [] }
+    if std.text.eq_ignore_ascii_case(diagram_art.trimmed(raw), "none") { return [] }
+    diagram_art.relations.label_of(raw)
+}
+
+priv fn link_of(r: Relation, stands: std.BTreeMap<str, str>) -> diagram_art.relations.Link fails { diagram_art.Refused } {
+    let (left, right) = r.ends
+    if left != .None && right != .None { fail .NotDrawable }
+    let top = stood_for(stands, r.a)
+    let bottom = stood_for(stands, r.b)
+    let above = at_end(r.first)
+    let below = at_end(r.second)
+    // What another extends stands over it, however the relation is written.
+    if right == .Extension {
+        std.mem.swap(mut top, mut bottom)
+        std.mem.swap(mut above, mut below)
+        std.mem.swap(mut left, mut right)
+    }
+    let line = if r.dotted { ".." } else { "--" }
+    let text = "${sign(left, true)}${line}${sign(right, false)}"
+    if !above.is_empty() { text = "\"${diagram_art.joined(above, "/")}\" ${text}" }
+    if !below.is_empty() { text = "${text} \"${diagram_art.joined(below, "/")}\"" }
+    diagram_art.relations.Link {
+        top_name: top.clone(), bottom_name: bottom.clone(), sign: move text,
+        top: move top, bottom: move bottom,
+        label: diagram_art.relations.label_of(r.title), top_label: move above, bottom_label: move below,
+        top_mark: mark_at(left, true), bottom_mark: mark_at(right, false), dotted: r.dotted,
+    }
+}
+
+/// The line from a note to what it is about, if that is one of the boxes.
+priv fn remark_link(d: Db, i: u64, stands: std.BTreeMap<str, str>, boxes: Vec<diagram_art.relations.Box>) -> Option<diagram_art.relations.Link> {
+    let .Some(raw) = d.remarks[i].target.clone() else { return .None }
+    let target = stood_for(stands, raw)
+    for b in boxes {
+        if b.id != target { continue }
+        return .Some(diagram_art.relations.Link {
+            top: "note${i}", bottom: target.clone(), top_name: "note${i}", bottom_name: target.clone(), sign: "..", dotted: true,
+        })
+    }
+    .None
+}
+
+/// The namespace a class is in, by the name a relation has for it.
+priv fn home(d: Db, stands: std.BTreeMap<str, str>, id: str) -> Option<str> {
+    let .Some(i) = d.index.get_cloned(stood_for(stands, id)) else { return .None }
+    let .Some(p) = d.classes[i].parent.clone() else { return .None }
+    let .Some(s) = d.space_index.get_cloned(p) else { return .None }
+    if d.spaces[s].plain { .None } else { .Some(p) }
+}
+
+/// Boxes around each namespace, one under the other, with the relations
+/// inside one drawn there and the others listed at the end.
+priv fn in_spaces(d: Db, stands: std.BTreeMap<str, str>, links: Vec<diagram_art.relations.Link>) -> Vec<diagram_art.Row> fails { diagram_art.Refused } {
+    let homes: Vec<Option<str>> = []
+    for r in d.relations {
+        let a = home(d, stands, r.a)
+        homes.push(if a is .Some(_) && a == home(d, stands, r.b) { a.clone() } else { .None })
+    }
+    let done: std.BTreeSet<str> = std.BTreeSet.new()
+    let boxes: Vec<diagram_art.relations.Box> = []
+    for s in d.spaces { if !s.plain && s.parent is .None { boxes.push(space_box(d, s, stands, links, homes, mut done)?) } }
+    for s in d.spaces { if !s.plain && !done.contains(s.id) { boxes.push(space_box(d, s, stands, links, homes, mut done)?) } }
+    for c in d.classes { if !stands.contains(c.id) && !done.contains(c.parent.clone() ?? "") { boxes.push(class_box(c)) } }
+    for i in 0..d.interfaces.len() { boxes.push(interface_box(d, i)) }
+    for i in 0..d.remarks.len() { if !done.contains(d.remarks[i].parent.clone() ?? "") { boxes.push(remark_box(d, i)) } }
+
+    let others: Vec<diagram_art.relations.Link> = []
+    for i in 0..links.len() { if homes[i] is .None { others.push(links[i].clone()) } }
+    for n in d.remarks {
+        let .Some(raw) = n.target.clone() else { continue }
+        let target = stood_for(stands, raw)
+        if !d.index.contains(target) { continue }
+        let near = home(d, stands, raw)
+        if near is .Some(_) && near == n.parent { continue }
+        others.push(diagram_art.relations.Link { top: "", bottom: "", top_name: "note", bottom_name: move target, sign: ".." })
+    }
+    diagram_art.relations.listed(boxes, others)
+}
+
+priv fn space_box(
+    d: Db, s: Space, stands: std.BTreeMap<str, str>, links: Vec<diagram_art.relations.Link>, homes: Vec<Option<str>>, mut done: std.BTreeSet<str>,
+) -> diagram_art.relations.Box fails { diagram_art.Refused } {
+    done.insert(s.id.clone())
+    let inner: Vec<diagram_art.relations.Box> = []
+    for c in d.spaces { if !c.plain && c.parent is .Some(p) && p == s.id { inner.push(space_box(d, c, stands, links, homes, mut done)?) } }
+    let own: Vec<diagram_art.relations.Box> = []
+    for c in d.classes { if c.parent is .Some(p) && p == s.id && !stands.contains(c.id) { own.push(class_box(c)) } }
+    for i in 0..d.remarks.len() { if d.remarks[i].parent is .Some(p) && p == s.id { own.push(remark_box(d, i)) } }
+    let held: Vec<diagram_art.relations.Link> = []
+    for i in 0..links.len() { if homes[i] is .Some(h) && h == s.id { held.push(links[i].clone()) } }
+    for i in 0..d.remarks.len() {
+        if !(d.remarks[i].parent is .Some(p) && p == s.id) { continue }
+        if remark_link(d, i, stands, own) is .Some(l) { held.push(l.clone()) }
+    }
+    if held.is_empty() {
+        for b in own { inner.push(b.clone()) }
+    } else {
+        inner.push(diagram_art.relations.Box.of_rows("${s.id}::relations", diagram_art.relations.drawn(own, held)?))
+    }
+    let title = read(if diagram_art.is_blank(s.label) { s.id } else { s.label })
+    diagram_art.relations.Box.around(s.id, title, inner)
+}

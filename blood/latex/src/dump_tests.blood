@@ -1,0 +1,117 @@
+// The answers of the Rust and of this package, in one form to compare.
+//
+// An atom is a letter for its class and its text in quotes. `[..]` is a row,
+// `F(num/den)` a fraction, `R(radicand/index)` a root, `S(base_sub^sup)` a
+// script, `L(..)` one with limits, and `M` a matrix: its delimiter, then `&`
+// after each cell and `;` after each row. A tab and the one-row text follow.
+namespace latex
+
+priv fn esc(s: str, mut out: std.bytes.Bytes) {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '"' {
+            out.push_str("\\q")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else {
+            out.push_byte(b)
+        }
+    }
+}
+
+priv fn dump(e: MathExpr, mut out: std.bytes.Bytes) {
+    match e {
+        .Sym { text, class } => {
+            out.push_str(match class { .Ordinary => "o\"", .Number => "n\"", .BinaryOp => "b\"", .Relation => "r\"", .LargeOp => "l\"", .Punct => "p\"", .Fence => "f\"" })
+            esc(text, mut out)
+            out.push_str("\"")
+        }
+        .Row(parts) => {
+            out.push_str("[")
+            for p in parts { dump(p, mut out) }
+            out.push_str("]")
+        }
+        .Frac { num, den } => {
+            out.push_str("F(")
+            dump(num, mut out)
+            out.push_str("/")
+            dump(den, mut out)
+            out.push_str(")")
+        }
+        .Sqrt { radicand, index } => {
+            out.push_str("R(")
+            dump(radicand, mut out)
+            if index is .Some(i) {
+                out.push_str("/")
+                dump(i, mut out)
+            }
+            out.push_str(")")
+        }
+        .Script { base, sub, sup, limits } => {
+            out.push_str(if limits { "L(" } else { "S(" })
+            dump(base, mut out)
+            if sub is .Some(x) {
+                out.push_str("_")
+                dump(x, mut out)
+            }
+            if sup is .Some(x) {
+                out.push_str("^")
+                dump(x, mut out)
+            }
+            out.push_str(")")
+        }
+        .Matrix { rows, delim } => {
+            out.push_str(match delim { .None => "M.", .Paren => "M(", .Bracket => "M[", .Brace => "M{" })
+            for r in rows {
+                for c in r {
+                    dump(c, mut out)
+                    out.push_str("&")
+                }
+                out.push_str(";")
+            }
+            out.push_str(")")
+        }
+    }
+}
+
+/// FNV-1a.
+@overflow(wrap) priv fn hash(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()) * 0x100000001b3 }
+    h
+}
+/// What `s` comes to, on one line: `-` if it does not parse.
+priv fn answer(s: str) -> str {
+    let .Some(e) = parse(s) else { return "-" }
+    let line = std.bytes.Bytes.new()
+    dump(e, mut line)
+    line.push_str("\t")
+    esc(inline_text(e), mut line)
+    line.into_str_lossy()
+}
+
+priv fn unescape(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while true {
+        let i = s.find_byte_in(from, s.len(), '\\')
+        out.push(s[from..i])
+        if i + 1 >= s.len() { return out }
+        out.push(match s.byte(i + 1) { 'n' => "\n", 't' => "\t", 'q' => "\"", _ => "\\" })
+        from = i + 2
+    }
+    out
+}
+
+/// Check each line, a formula and its answer, and count them.
+priv fn check_golden(cases: str) -> u64 {
+    let count: u64 = 0
+    for line in std.text.lines(cases) {
+        let tab = line.find_byte_in(0, line.len(), '\t')
+        assert answer(unescape(line[..tab])) == line[tab + 1..]
+        count += 1
+    }
+    count
+}

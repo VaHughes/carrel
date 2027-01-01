@@ -1,0 +1,135 @@
+/// The runner that says what is printed without a screen, and what an operand
+/// and a pipe are read as, for tools/app-oracle to compare: see its src/text.rs.
+namespace carrel.oracle
+
+pub bundle TextNeeds = { carrel_state.Disk, std.sys.Env }
+
+/// Some of `s`, up to `most` bytes, between two characters.
+priv fn some(s: str, most: u64, mut dice: Dice) -> str {
+    let from = s.floor_char_boundary(dice.roll(s.len() + 1))
+    let to = s.floor_char_boundary(std.num.min(s.len(), from + dice.roll(most + 1)))
+    s[from..to].clone()
+}
+
+/// `s` with a few bytes spoiled.
+priv fn spoiled(s: str, mut dice: Dice) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    if !b.is_empty() {
+        for _ in 0..dice.roll(4) {
+            let i = dice.roll(b.len())
+            b[i] = dice.roll(256).to_u8()
+        }
+    }
+    b
+}
+
+/// Hands out its bytes in pieces of the size given, then fails or ends.
+priv struct Pieces { data: Vec<u8>, at: u64, size: u64, fails: bool }
+
+priv fn Pieces.next(mut p: Pieces) -> Result<Vec<u8>, carrel_state.Fault> {
+    if p.at == p.data.len() && p.fails { return .Err(carrel_state.fault(.TimedOut, "")) }
+    let from = p.at
+    p.at = std.num.min(from + p.size, p.data.len())
+    .Ok(p.data.view_of()[from..p.at].to_vec())
+}
+
+priv fn say_stop(mut o: str, s: carrel.stream.Stop) {
+    let kind = match s { .Bytes(n) => "b$n", .Lines(n) => "l$n", .ReadError(_) => "e" }
+    o.push(" stop $kind ${s.amount()}")
+}
+
+priv fn say_start(mut o: str, arg: str) needs { carrel_state.Disk } {
+    let t = carrel.cli.split_target(arg)
+    quoted(mut o, std.text.from_utf8_lossy(t.path))
+    match t.start {
+        .Some(.Line(n)) => o.push("l$n"),
+        .Some(.Fragment(f)) => {
+            o.push("#")
+            quoted(mut o, f)
+        },
+        .None => (),
+    }
+}
+
+priv const FLAGS: [str; 6] = ["--plain", "--render", "--tasks", "--tutorial", "--no-mouse", "--no-diff"]
+
+priv fn say_names(mut o: str, src: str, mut dice: Dice) needs { TextNeeds } {
+    let text = some(src, 60, mut dice)
+    quoted(mut o, carrel.plain.clean_text(text))
+    quoted(mut o, carrel.plain.shown_name(text))
+    quoted(mut o, carrel.command.quoted(text))
+    let name = spoiled(text, mut dice)
+    quoted(mut o, carrel.plain.shown(name))
+    quoted(mut o, carrel.ansi.osc8_file_uri(carrel_state.path.join("/x", name)))
+    let a = some(src, 9, mut dice)
+    let b = some(src, 9, mut dice)
+    o.push(" ${carrel.cli.distance(a, b)}")
+    let flag = FLAGS[dice.roll(6)]
+    let head = flag[..dice.roll(flag.len())].clone()
+    let mid = some(a, 2, mut dice)
+    let typed = "$head$mid${flag[dice.roll(flag.len())..]}"
+    quoted(mut o, carrel.cli.suggest_flag(typed, FLAGS) ?? "")
+    let arg = match dice.roll(5) {
+        0 => "/etc/passwd:${dice.roll(90)}",
+        1 => "/etc/passwd#$a",
+        2 => "/etc/passwd:${dice.roll(90)}:$b",
+        3 => "/etc/passwd#L${dice.roll(90)}$b",
+        _ => a.clone(),
+    }
+    if !arg.contains("\0") { say_start(mut o, arg) }
+    let pasted = match dice.roll(4) {
+        0 => "'/etc/passwd'",
+        1 => "  /etc/pass\\wd$b",
+        2 => "file:///etc/passwd$a",
+        _ => "$a/etc/passwd$b",
+    }
+    if !pasted.contains("\0") { quoted(mut o, carrel.cli.pasted_path(pasted, "/etc", "/home/me") ?? "") }
+    o.push("\n")
+}
+
+priv fn say_pipe(mut o: str, src: str, mut dice: Dice) {
+    let data = spoiled(some(src, 400, mut dice), mut dice)
+    let bytes = 1 + dice.roll(300)
+    let limits = carrel.stream.Limits { bytes: bytes, lines: 1 + dice.roll(12) }
+    let size = 1 + dice.roll(if dice.s % 2 == 0 { 6 } else { 200 })
+    let p = Pieces { data: data, at: 0, size: size, fails: dice.roll(3) == 0 }
+    carrel.stream.pump({ => p.next() }, limits) { move c =>
+        match c {
+            .Text(t) => quoted(mut o, t),
+            .Stopped(s) => say_stop(mut o, s),
+        }
+        true
+    }
+    p.at = 0
+    match try carrel.stream.read_capped({ => p.next() }, limits) {
+        .Ok(c) => {
+            o.push(" ${c.bytes.len()}")
+            quoted(mut o, std.text.from_utf8_lossy(c.bytes))
+            if c.stop is .Some(s) { say_stop(mut o, s) }
+        },
+        .Err(_) => o.push(" failed"),
+    }
+    o.push("\n")
+}
+
+pub fn text(src: str, mut words: hyphen.Hyphenators) -> str needs { TextNeeds } {
+    let o = ""
+    let doc = carrel_core.Document.parse(src)
+    let dice = Dice { s: src.len() * 0x9e3779b9 + 99 }
+    let file = std.bytes.of_str("/nowhere/at/all.md")
+    for _ in 0..3 {
+        let width = if dice.roll(2) == 0 { dice.small(50) } else { dice.small(200) }
+        quoted(mut o, carrel.plain.render(doc, width))
+        quoted(mut o, carrel.ansi.render_for(doc, mut words, width, true, .Some(file.clone())))
+        o.push("\n")
+    }
+    quoted(mut o, carrel.plain.task_report(doc))
+    for i in 0..std.num.min(doc.links.len(), 20) {
+        quoted(mut o, carrel.ansi.osc8_target(doc.links[i].dest))
+        quoted(mut o, carrel.ansi.osc8_local(file, doc.links[i].dest))
+    }
+    o.push("\n")
+    for _ in 0..12 { say_names(mut o, src, mut dice) }
+    for _ in 0..6 { say_pipe(mut o, src, mut dice) }
+    o
+}

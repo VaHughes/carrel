@@ -1,0 +1,377 @@
+/// Every pane, painted at many sizes: which cells it has, what its frame names,
+/// and that it keeps off the rows below it. From the tests of `render.rs`.
+namespace carrel.frames
+
+/// The panes that are a card: a rectangle with a border inside the frame. The
+/// viewer and the notes have all of it, the menu has a rule of its own, and the
+/// search prompt is the status row.
+priv fn is_card(p: carrel.app.Pane) -> bool {
+    match p {
+        .Lightbox | .Notes | .Menu | .Search => false,
+        _ => true,
+    }
+}
+
+/// The card's rectangle, read off the paint and not the targets, so that a pane
+/// which registered more than it drew does not pass by saying how large it is.
+/// Its top right is its `×` and its bottom left its `└`. The folder chooser has
+/// no `└`.
+fn card_of(app: carrel.app.App, s: Shot) -> Option<carrel.Zone> {
+    if app.pane() == .Some(.Picker) { return .Some(app.home.picker_view(app.cols, app.pane_rows()).0) }
+    let close: Option<carrel.Zone> = .None
+    for t in s.painted.targets.as_slice() {
+        if close is .None && t.zone.w == 3 && t.zone.h == 1 && t.z == carrel.render.Z_OVERLAY && s.buf.symbol(t.zone.x + 1, t.zone.y) == "×" {
+            close = .Some(t.zone)
+        }
+    }
+    let c = close?
+    let right = c.x + 3
+    for y in c.y + 1..app.rows {
+        for x in 0u16..right {
+            if s.buf.symbol(x, y) == "└" { return .Some(carrel.Zone.new(x, c.y, right - x, y - c.y + 1)) }
+        }
+    }
+    .None
+}
+
+/// The zones of an action at one height.
+fn painted_with(s: Shot, z: u8, a: carrel.Action) -> Vec<carrel.Zone> {
+    let out: Vec<carrel.Zone> = []
+    for t in s.painted.targets.as_slice() { if t.z == z && t.action == a { out.push(t.zone) } }
+    out
+}
+
+fn hints_of(mut r: carrel.fixture.Rig) -> Vec<carrel.keymap.Hint> { carrel.footer.of(r.app, mut r.words).hints }
+
+/// Every cell of a pane is the pane's, and every other cell closes it, but for
+/// the chrome that stays live beside it: `≡`, the lamp and the pane's own hints.
+test "with a pane up every cell is the pane's or closes it" {
+    provide { carrel.temp.OnDisk } {
+        let walked: u64 = 0
+        carrel.temp.in_temp { dir =>
+            // Their own size, a short one, and one where some have no room.
+            for (cols, rows) in [(60u16, 20u16), (34u16, 9u16), (20u16, 6u16)] {
+                let faces = carrel.footer.every_pane_face(dir)?
+                for f in mut faces {
+                    // Any click outside a menu closes it.
+                    if f.pane == .Menu { continue }
+                    f.rig.resize(cols, rows)
+                    let s = shot(mut f.rig)
+                    let face = "${f.name} at ${cols}x$rows"
+                    let footer = carrel.app.show_hints(rows, f.rig.app.hints)
+                    let status_y = rows - 1 - (if footer { 1u16 } else { 0 })
+                    let whole = f.rig.app.blocked_pane() is .Some(_) || f.pane == .Lightbox || f.pane == .Notes
+                    let own: Option<carrel.Zone> = if whole { Option.Some(carrel.Zone.new(0, 0, cols, rows)) } else if f.pane == .Search { .None } else { card_of(f.rig.app, s) }
+                    if own is .None && f.pane != .Search { assert face == "has a card" }
+                    let chips: Vec<carrel.Action> = []
+                    for h in hints_of(mut f.rig) { if h.click is .Some(a) { chips.push(a) } }
+                    for y in 0u16..rows {
+                        for x in 0u16..cols {
+                            let hit = s.click(x, y)
+                            let inside = own is .Some(z) && z.contains(x, y)
+                            let ok = if inside {
+                                hit is .Some(a) && a != .PaneClose
+                            } else if f.pane == .Search && y == status_y && hit == .Some(.Absorb) {
+                                true
+                            } else {
+                                match hit {
+                                    .Some(.PaneClose) | .Some(.MenuOpen { .. }) => true,
+                                    .Some(.HintsToggle) => y >= status_y,
+                                    .Some(a) => y == rows - 1 && footer && chips.contains(a),
+                                    .None => false,
+                                }
+                            }
+                            if !ok { assert "$face: $x,$y" == "answers $hit" }
+                            if hit == .Some(.PaneClose) { assert s.painted.targets.hoverable(x, y) is .None }
+                            walked += 1
+                        }
+                    }
+                    let anchor = f.rig.app.view.anchor
+                    let out = f.rig.act(.PaneClose)
+                    let draft = f.pane == .Notes && f.rig.app.notes.draft is .Some(_)
+                    assert out != .Quit
+                    // The prompt goes back to where the search began.
+                    if f.pane != .Search { assert f.rig.app.view.anchor == anchor }
+                    // A note being written is not thrown away.
+                    assert "$face ${f.rig.app.pane() is .Some(_)}" == "$face $draft"
+                }
+            }
+        }?
+        assert walked > 10_000
+    }
+}
+
+test "the menu button leaves the menu alone on the screen" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { dir =>
+            let faces = carrel.footer.every_pane_face(dir)?
+            for f in mut faces {
+                let draft = f.rig.app.notes.draft is .Some(_)
+                let _ = f.rig.act(.MenuOpen { at: (f.rig.app.cols - 1, f.rig.app.rows - 1), byte: .None })
+                let want: carrel.app.Pane = if draft { .Notes } else { .Menu }
+                assert "${f.name} ${f.rig.app.pane()}" == "${f.name} ${Option.Some(want)}"
+                if draft { continue }
+                // Nothing is left under it, to come up when it goes.
+                f.rig.app.menu = .None
+                assert "${f.name} ${f.rig.app.pane()}" == "${f.name} Option.None"
+            }
+        }?
+    }
+}
+
+/// The status row and the hints have `≡` and the lamp, which stay live. Where a
+/// pane has no room above them, the card that says so has the frame.
+test "no pane covers the status row or the hints at any size" {
+    provide { carrel.temp.OnDisk } {
+        let above: u64 = 0
+        carrel.temp.in_temp { dir =>
+            for cols in [12u16, 20, 34, 40, 59, 60, 80, 100, 200] {
+                for rows in [3u16, 4, 5, 6, 7, 8, 9, 12, 14, 15, 16, 17, 18, 20, 24, 40] {
+                    for hints in [true, false] {
+                        let faces = carrel.footer.every_pane_face(dir)?
+                        for f in mut faces {
+                            if !is_card(f.pane) { continue }
+                            f.rig.app.hints = hints
+                            f.rig.resize(cols, rows)
+                            let face = "${f.name} at ${cols}x$rows hints $hints"
+                            let s = shot(mut f.rig)
+                            if f.rig.app.blocked_pane() is .Some(b) {
+                                let top = s.span(0, 0, cols)
+                                if !top.starts_with(b.name) && !b.name.starts_with(std.text.trim_end(top)) { assert face == "names itself: $top" }
+                                continue
+                            }
+                            let footer = carrel.app.show_hints(rows, hints)
+                            let status_y = rows - 1 - (if footer { 1u16 } else { 0 })
+                            if f.rig.app.pane_rows() == rows {
+                                // It takes these rows too, and only in a short window.
+                                if status_y >= 6 { assert face == "above the chrome" }
+                                continue
+                            }
+                            if s.buf.symbol(cols - 1, status_y) != "≡" { assert face == "has its menu button" }
+                            let answers = s.click(cols - 1, status_y)
+                            if !(answers is .Some(.MenuOpen { .. })) { assert face == "opens the menu: $answers" }
+                            if footer && s.click(0, rows - 1) != .Some(.HintsToggle) { assert face == "has its lamp" }
+                            for t in s.painted.targets.as_slice() {
+                                if t.action == .Absorb && t.z >= carrel.render.Z_OVERLAY && t.zone.y + t.zone.h > status_y { assert face == "keeps off row $status_y" }
+                            }
+                            above += 1
+                        }
+                    }
+                }
+            }
+        }?
+        assert above > 1000
+    }
+}
+
+/// What `menu.reach` says of the cursors of the lists.
+test "the lists have buttons for their cursors and the outline has none" {
+    provide { carrel.temp.OnDisk } {
+        let checked: u64 = 0
+        carrel.temp.in_temp { dir =>
+            let faces = carrel.footer.every_pane_face(dir)?
+            for f in mut faces {
+                let want: Vec<carrel.Action> = match f.pane {
+                    .Marks => [.Do(.MarkListMove(1)), .Do(.MarkListMove(-1)), .Do(.MarkListJump)],
+                    .Backlinks => [.Do(.BacklinksMove(1)), .Do(.BacklinksMove(-1)), .Do(.BacklinksOpen)],
+                    .Forward => [.Do(.ForwardMove(1)), .Do(.ForwardMove(-1)), .Do(.ForwardOpen)],
+                    .Outline => [],
+                    _ => continue,
+                }
+                f.rig.resize(80, 24)
+                let s = shot(mut f.rig)
+                for a in want { if s.zones(a).is_empty() { assert f.name == "has a button for $a" } }
+                if f.pane == .Outline { for t in s.painted.targets.as_slice() { assert !(t.action is .Do(.OutlineMove(_))) } }
+                checked += 1
+            }
+        }?
+        assert checked >= 4
+    }
+}
+
+/// A row's words: cells between spaces, rules, dots, slashes and corners.
+priv fn row_words(s: Shot, y: u16, from: u16, to: u16) -> Vec<(u16, str)> {
+    let out: Vec<(u16, str)> = []
+    let word = ""
+    let at = from
+    for x in from..to + 1 {
+        let c = if x < to { s.buf.symbol(x, y).clone() } else { "" }
+        if c.is_empty() || " ─·/[]└┌".contains(c) {
+            if !word.is_empty() { out.push((at, std.mem.replace(mut word, ""))) }
+        } else {
+            if word.is_empty() { at = x }
+            word.push(c)
+        }
+    }
+    out
+}
+
+/// A border that says `esc close` is a button there, and it does what the key
+/// does: what the pane's own hints say, which the tests press through the
+/// dispatcher.
+test "every key that a pane's frame names is a button for it" {
+    provide { carrel.temp.OnDisk } {
+        let checked: u64 = 0
+        carrel.temp.in_temp { dir =>
+            for (cols, rows) in [(60u16, 20u16), (80u16, 24u16), (100u16, 40u16), (40u16, 12u16), (34u16, 9u16)] {
+                let faces = carrel.footer.every_pane_face(dir)?
+                for f in mut faces {
+                    if f.pane == .Menu || f.pane == .Search || f.pane == .Lightbox { continue }
+                    f.rig.resize(cols, rows)
+                    if f.rig.app.blocked_pane() is .Some(_) { continue }
+                    let s = shot(mut f.rig)
+                    let want: Map<str, carrel.Action> = Map.new()
+                    for h in hints_of(mut f.rig) {
+                        let .Some(a) = h.click else { continue }
+                        if h.key == "↑/↓" {
+                            if carrel.keymap.upward(a) is .Some(up) { want.insert("↑", up) }
+                            want.insert("↓", a)
+                        } else {
+                            want.insert(h.key.clone(), a)
+                        }
+                        if h.key == "enter" { want.insert("⏎", a) }
+                    }
+                    let area = if f.pane == .Notes {
+                        // What is written has a foot that names this one.
+                        want.insert("Ctrl-J", .Do(.NoteInput(.Newline)))
+                        if cols >= 30 && rows >= 8 { carrel.Zone.new(2, 1, cols - 4, rows - 2) } else { carrel.Zone.new(0, 0, cols, rows) }
+                    } else {
+                        card_of(f.rig.app, s) ?? carrel.Zone.new(0, 0, 0, 1)
+                    }
+                    assert area.w > 0
+                    for y in [area.y, area.y + area.h - 1] {
+                        for (x, word) in row_words(s, y, area.x, area.x + area.w) {
+                            // Older spellings too: one that came back would have no button.
+                            let old = " ↵ I Esc Enter esc enter ↑ ↓ Ctrl-J ".contains(" $word ")
+                            let does = want.get_cloned(word)
+                            if does is .None && !old { continue }
+                            let said = "${f.name} at ${cols}x$rows: $word at $x,$y"
+                            assert "$said ${s.click(x, y)}" == "$said $does" && does is .Some(_)
+                            checked += 1
+                        }
+                    }
+                }
+            }
+        }?
+        assert checked > 50
+    }
+}
+
+priv fn backlinks_pane(n: u64, capped: bool, folder: str) -> carrel.fixture.Rig {
+    let r = carrel.fixture.reader("# T\n", 80, 16)
+    let rows: Vec<carrel_state.links.Backlink> = []
+    for i in 0..n {
+        rows.push(carrel_state.links.Backlink {
+            path: std.bytes.of_str("/lib/${folder}chapter-${chapter(i)}.md"),
+            line: "a long line of context around [the target](../../docs/guide/target.md) and the target again, well past the width of the pane",
+        })
+    }
+    r.app.backlinks = .Some(carrel.app.Backlinks { rows: rows, done: true, root: .Some(std.bytes.of_str("/lib")), capped: capped })
+    r
+}
+priv fn chapter(i: u64) -> str { "${i / 100}${i / 10 % 10}${i % 10}" }
+
+test "every backlink names its file" {
+    provide { carrel_state.RealDisk } {
+        let r = backlinks_pane(40, false, "docs/guide/")
+        let listed: Vec<str> = []
+        for l in shot(mut r).lines() { if l.contains("chapter-") { listed.push(l.clone()) } }
+        assert listed.len() >= 6
+        for i in 0..listed.len() { assert listed[i].contains("docs/guide/chapter-${chapter(i)}.md") }
+        // And as much of its line as there is room for.
+        assert listed[3].contains("· a long line of context")
+        // A long path loses its front.
+        let deep = backlinks_pane(40, false, std.text.repeat("deep/", 30))
+        assert shot(mut deep).text().contains("chapter-003.md")
+    }
+}
+
+test "a search for backlinks that stopped says it shows the first" {
+    provide { carrel_state.RealDisk } {
+        let some = backlinks_pane(200, true, "")
+        assert shot(mut some).text().contains("first 200 found")
+        let all = backlinks_pane(200, false, "")
+        let text = shot(mut all).text()
+        assert text.contains("200 found") && !text.contains("first 200")
+    }
+}
+
+/// Or a terminal draws the other half of the character over the border.
+test "the edge of a menu or a pane is never inside a wide character" {
+    provide { carrel_state.RealDisk } {
+        let src = std.text.repeat("文", 400)
+        let shots: Vec<Shot> = []
+        for x in 3u16..14 {
+            let r = carrel.fixture.reader(src, 40, 16)
+            let _ = r.act(.MenuOpen { at: (x, 3), byte: .Some(0) })
+            let s = shot(mut r)
+            assert painted_with(s, carrel.render.Z_MENU, .Absorb).len() == 1
+            shots.push(s)
+        }
+        for info in [true, false] {
+            for n in 0u16..40 {
+                let r = carrel.fixture.reader(src, if n < 20 { 40 + n } else { 80 + n }, 20)
+                let _ = r.go(if info { .InfoToggle } else { .HelpToggle })
+                shots.push(shot(mut r))
+            }
+        }
+        let cut: u64 = 0
+        for s in shots {
+            for t in s.painted.targets.as_slice() {
+                if t.z < carrel.render.Z_OVERLAY || t.action != .Absorb || t.zone.x == 0 { continue }
+                for y in t.zone.y..t.zone.y + t.zone.h {
+                    let left = s.buf.symbol(t.zone.x - 1, y)
+                    assert left != "文"
+                    if left == " " { cut += 1 }
+                }
+            }
+        }
+        // Some edge did fall beside the text.
+        assert cut > 0
+    }
+}
+
+test "the outline in the margin says where it cuts" {
+    provide { carrel_state.RealDisk } {
+        let src = "# Carrel\n\nbody\n\n## Reading what an agent just wrote\n\nbody\n\n### Diffs, and the pager that git starts for you\n\nbody\n"
+        let labels: Vec<str> = ["Carrel", "Reading what an agent just wrote", "Diffs, and the pager that git starts for you"]
+        let seen: u64 = 0
+        for cols in [140u16, 160, 200] {
+            let r = carrel.fixture.reader(src, cols, 20)
+            r.app.outline_margin = true
+            r.app.on_resize(mut r.words, cols, 20)
+            let g = r.app.gutter_w()
+            assert g > 0
+            let s = shot(mut r)
+            for y in 0u16..20 {
+                let row = std.text.trim(s.span(y, carrel.app.PAD_LEFT + 1, carrel.app.PAD_LEFT + g - 1))
+                if !row.starts_with("C") && !row.starts_with("R") && !row.starts_with("D") { continue }
+                seen += 1
+                assert labels.contains(row) || row.ends_with("…")
+            }
+        }
+        assert seen >= 6
+    }
+}
+
+test "a pane that filters keeps its title where it is" {
+    provide { carrel_state.RealDisk } {
+        let src = ""
+        for i in 0..30u64 { src.push("# Heading $i\n\nbody\n\n") }
+        src.push("# Install\n\nbody\n")
+        for (cols, rows) in [(100u16, 40u16), (80u16, 24u16), (60u16, 20u16)] {
+            for outline in [true, false] {
+                let r = carrel.fixture.reader(src, cols, rows)
+                let _ = r.go(if outline { .OutlineToggle } else { .HelpToggle })
+                let s = shot(mut r)
+                let before = card_of(r.app, s) ?? carrel.Zone.new(0, 0, 0, 0)
+                assert before.w > 0
+                for c in "inst".chars() {
+                    let _ = r.act(if outline { .Do(.OutlineKey(.Char(c))) } else { .HelpKey(.Char(c)) })
+                    let now = shot(mut r)
+                    assert (card_of(r.app, now) ?? carrel.Zone.new(0, 99, 0, 0)).y == before.y
+                }
+            }
+        }
+    }
+}

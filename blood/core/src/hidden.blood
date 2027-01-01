@@ -1,0 +1,87 @@
+/// Characters that are drawn as nothing and can carry text nobody sees: the
+/// tag characters U+E0000-E007F and the interlinear annotation controls
+/// U+FFF9-FFFB. The parser leaves them out of `Document.text`, and text that
+/// leaves carrel any other way goes through `strip`. The three subdivision
+/// flags built of tag characters are one visible glyph each and are kept.
+///
+/// Not here, on purpose: bidi controls, joiners, variation selectors, and the
+/// soft hyphen, which layout owns.
+namespace carrel_core.hidden
+
+/// WAVING BLACK FLAG, the base of every emoji tag sequence in use.
+const FLAG: u32 = 0x1F3F4
+/// CANCEL TAG, which ends a tag sequence.
+const CANCEL: u32 = 0xE007F
+const TAG_BASE: u32 = 0xE0000
+
+/// Is `c` a tag character?
+pub fn is_tag(c: u32) -> bool { c >= TAG_BASE && c <= CANCEL }
+
+/// Is `c` one of the characters this module removes, outside a flag?
+pub fn is_hidden(c: u32) -> bool { is_tag(c) || (c >= 0xFFF9 && c <= 0xFFFB) }
+
+/// Does `text` at `from` spell `code` in tag letters, then a cancel?
+priv fn spells(text: str, from: u64, code: str) -> bool {
+    let at = from
+    for i in 0..code.len() {
+        if at >= text.len() { return false }
+        let d = std.text.decode_char(text, at)
+        if d.c != TAG_BASE + code.byte(i).to_u32() { return false }
+        at += d.len
+    }
+    at < text.len() && std.text.decode_char(text, at).c == CANCEL
+}
+
+/// Bytes at `from`, right after a flag, that are the tag half of a real
+/// subdivision flag; zero when it is not one. The list is the test, not the
+/// shape: any other code is drawn as a bare flag with its letters unseen.
+priv fn flag_tail(text: str, from: u64) -> u64 {
+    // Five letters and a cancel, four bytes each.
+    if spells(text, from, "gbeng") || spells(text, from, "gbsct") || spells(text, from, "gbwls") {
+        return 24
+    }
+    0
+}
+
+/// Could `text` hold a hidden character? `false` is certain; `true` means look.
+pub fn may_hold(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 0xEF || b == 0xF3 { return true }
+    }
+    false
+}
+
+/// The stretches of `text` that are shown, as byte ranges in order.
+pub fn shown(text: str) -> Vec<carrel_core.Span> {
+    let runs: Vec<carrel_core.Span> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let next = at + d.len
+        if d.c == FLAG {
+            at = next + flag_tail(text, next)
+        } else {
+            if is_hidden(d.c) {
+                if start < at {
+                    runs.push(carrel_core.Span { start: start.to_u32(), end: at.to_u32() })
+                }
+                start = next
+            }
+            at = next
+        }
+    }
+    if start < text.len() {
+        runs.push(carrel_core.Span { start: start.to_u32(), end: text.len().to_u32() })
+    }
+    runs
+}
+
+/// `text` without its hidden characters.
+pub fn strip(text: str) -> str {
+    if !may_hold(text) { return text.clone() }
+    let out = ""
+    for r in shown(text) { out.push(text[r.start.to_u64()..r.end.to_u64()]) }
+    out
+}

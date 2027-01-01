@@ -1,0 +1,540 @@
+/// The command line: what the arguments ask for, and everything that is done
+/// without the full-screen reader. Its output is a script's input, so the words
+/// on standard error and the exit codes are part of what it promises.
+namespace carrel.command
+
+/// What every path here may ask of the system: only the full screen asks for more
+/// than files, the environment and the standard streams.
+pub bundle Needs = { carrel.main_loop.Needs }
+
+/// The options that hold for the whole run.
+@derive(Copy)
+pub struct Options {
+    /// `--diff` and `--no-diff`: is it a diff, whatever it is called?
+    pub diff: Option<bool> = .None,
+    /// `--no-mouse`. It wins over the settings: they are for every run.
+    pub no_mouse: bool = false,
+}
+
+priv const KNOWN_FLAGS: [str; 12] = [
+    "-h", "--help", "--tutorial", "-V", "--version", "--plain", "--render", "--tasks", "--diff", "--no-diff", "--no-mouse", "--latest",
+]
+
+priv const OK: u8 = 0
+priv const FAILED: u8 = 1
+
+/// A line on standard error. That it could not be written has nobody to be told.
+priv fn say(line: str) needs { std.sys.Stdio } { say_bare("$line\n") }
+priv fn say_bare(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes_no_sigpipe(text) ?? () }
+
+priv fn refuse(why: str) -> u8 needs { std.sys.Stdio } {
+    say("carrel: $why")
+    FAILED
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    say_bare(carrel.pages.USAGE)
+    FAILED
+}
+
+/// Print `text`. A reader downstream that stopped listening is `head` doing its
+/// work, and no failure.
+priv fn emit(text: str) -> u8 needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out_no_sigpipe(text) {
+        .Ok(_) => OK,
+        .Err(e) => {
+            let code = errno(e.kind)
+            // A standard output that was closed swallows everything.
+            if e.kind is .BrokenPipe || code == 9 { return OK }
+            refuse(carrel_state.os_fault(code).text)
+        },
+    }
+}
+
+priv fn errno(kind: std.sys.IoKind) -> i32 {
+    match kind {
+        .NotFound => 2,
+        .Denied => 13,
+        .NotPermitted => 1,
+        .Exists => 17,
+        .NotDir => 20,
+        .IsDir => 21,
+        .Invalid => 22,
+        .NotEmpty => if std.os.linux() { 39 } else { 66 },
+        .TimedOut => if std.os.linux() { 110 } else { 60 },
+        .BrokenPipe => 32,
+        .WouldBlock => std.os.EAGAIN,
+        .UnexpectedEof => 5,
+        .Other { code } => code,
+    }
+}
+
+priv fn env(name: str) -> Vec<u8> needs { std.sys.Env } {
+    match std.sys.Env.var_bytes(name) { .Some(b) => b.view_of().to_vec(), .None => [] }
+}
+
+priv fn stdin_is_a_terminal() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) }
+priv fn stdout_is_a_terminal() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(1) }
+
+/// Can the full screen be drawn on?
+priv fn interactive_output() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    stdout_is_a_terminal() && !std.bytes.eq(env("TERM"), "dumb")
+}
+
+/// Any value of `NO_COLOR` but the empty one means monochrome.
+priv fn styled() -> bool needs { std.sys.Env } { env("NO_COLOR").is_empty() }
+
+priv fn is(a: [u8], s: str) -> bool { std.bytes.eq(a, std.bytes.of_str(s)) }
+priv fn is_known(a: [u8]) -> bool {
+    for flag in KNOWN_FLAGS {
+        if is(a, flag) { return true }
+    }
+    false
+}
+
+/// Run the program on `args`, its own name left off, and return its exit code.
+///
+/// The arguments are bytes, because a file's name is.
+pub fn run(args: [Vec<u8>]) -> u8 needs { Needs } {
+    // `--` ends the options. It is looked for before anything is made of the
+    // arguments, because nothing after it is an option, nor a pager's flag.
+    let end = args.len
+    for i in 0..args.len {
+        if is(args[i], "--") {
+            end = i
+            break
+        }
+    }
+    let names: Vec<Vec<u8>> = if end < args.len { args[end + 1..].to_vec() } else { [] }
+    let options = Options {}
+    let left: Vec<Vec<u8>> = []
+    let piped = !stdin_is_a_terminal()
+    for i in 0..end {
+        let a = args[i]
+        if is(a, "--diff") {
+            options.diff = .Some(true)
+        } else if is(a, "--no-diff") {
+            options.diff = .Some(false)
+        } else if is(a, "--no-mouse") {
+            options.no_mouse = true
+        } else if !(piped && is_pager_flag(a)) {
+            left.push(a.clone())
+        }
+    }
+    if flag_complaint(left) is .Some(why) {
+        // The reason last, or forty lines of usage scroll it off the screen.
+        say_bare(carrel.pages.USAGE)
+        return refuse(why)
+    }
+    // A bare trailing `--` protects nothing and changes nothing.
+    if names.is_empty() { dispatch(options, left) } else { after_options(options, left, names) }
+}
+
+/// A flag meant for `less`, from a tool that takes carrel for it: one dash and
+/// anything after, like `-R` or `-x4`. Every letter is an option of `less`, so
+/// none can be told from a typo, and a pager that refuses one shows nothing of
+/// what was piped to it. Carrel's own two short options are not taken for one.
+priv fn is_pager_flag(a: [u8]) -> bool {
+    a.len > 1 && a[0] == '-' && a[1] != '-' && !is(a, "-h") && !is(a, "-V") && !is_negative_number(a)
+}
+
+/// `-5` is a width typed wrong, and must reach what refuses it by name.
+priv fn is_negative_number(a: [u8]) -> bool {
+    if a.len < 2 || a[0] != '-' { return false }
+    for c in a[1..] {
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// Why `args` cannot be read, if they cannot. Without this a typo is taken for a
+/// file or, after one, for a pattern, and answered with what looks like output.
+priv fn flag_complaint(args: [Vec<u8>]) -> Option<str> {
+    for a in args {
+        if a.len() < 2 || a[0] != '-' || is_known(a) || is_negative_number(a) { continue }
+        // Escaped as a file's name is: what was typed may hold an ESC.
+        let typed = carrel.plain.shown(a)
+        if std.bytes.is_valid_utf8(a) && carrel.cli.suggest_flag(std.text.from_utf8_lossy(a), KNOWN_FLAGS) is .Some(near) {
+            return .Some("unknown option $typed — did you mean $near?")
+        }
+        return .Some("unknown option $typed")
+    }
+    for i in 1..std.num.max(args.len, 1) {
+        if is_known(args[i]) { return .Some("${std.text.from_utf8_lossy(args[i])} is an option, and options come first") }
+    }
+    .None
+}
+
+/// `--plain PLAN.md:42` prints PLAN.md: the place is for a reader, and refusing
+/// a name an agent printed because of it helps nobody.
+priv fn file_of(arg: [u8]) -> Vec<u8> needs { carrel_state.Disk } { carrel.cli.split_target(arg).path }
+
+priv fn dispatch(options: Options, args: [Vec<u8>]) -> u8 needs { Needs } {
+    if args.len == 0 { return if stdin_is_a_terminal() { open_home(options, .None) } else { open_stdin(options) } }
+    let a = args[0]
+    if args.len == 1 {
+        if is(a, "-h") || is(a, "--help") { return emit(carrel.pages.USAGE) }
+        if is(a, "--tutorial") { return tutorial(options) }
+        if is(a, "-V") || is(a, "--version") { return emit("carrel ${carrel.pages.VERSION}\n") }
+        if is(a, "-") { return open_stdin(options) }
+        if carrel_state.is_dir(a) { return open_home(options, .Some(a.clone())) }
+        if is(a, "--latest") { return open_latest(options, .None) }
+        return open(options, a, .None)
+    }
+    let b = args[1]
+    let piped = is(b, "-")
+    if is(a, "--plain") && args.len < 4 {
+        let .Some(width) = width_of(args[2..]) else { return FAILED }
+        return if piped { print_plain_stdin(options, width) } else { print_plain(options, file_of(b), width) }
+    }
+    if is(a, "--render") && args.len < 4 {
+        let .Some(width) = width_of(args[2..]) else { return FAILED }
+        return print_ansi(if piped { .None } else { .Some(file_of(b)) }, width)
+    }
+    if args.len > 2 { return usage() }
+    if is(a, "--tasks") { return print_tasks(file_of(b)) }
+    if is(a, "--latest") { return open_latest(options, .Some(b.clone())) }
+    let .Some(pattern) = pattern_of(b) else { return FAILED }
+    if is(a, "-") { search_stdin(pattern) } else { open(options, a, .Some(pattern)) }
+}
+
+/// `carrel [OPTION] -- NAMES`: one option at most, and then names that are names
+/// whatever they look like. `carrel --plain -- -` prints the file called `-`.
+priv fn after_options(options: Options, args: [Vec<u8>], names: [Vec<u8>]) -> u8 needs { Needs } {
+    if args.len > 1 || names.len > 2 { return usage() }
+    let first = names[0]
+    if args.len == 0 {
+        if names.len == 1 { return if carrel_state.is_dir(first) { open_home(options, .Some(first.clone())) } else { open(options, first, .None) } }
+        let .Some(pattern) = pattern_of(names[1]) else { return FAILED }
+        return open(options, first, .Some(pattern))
+    }
+    let a = args[0]
+    if is(a, "--plain") || is(a, "--render") {
+        let .Some(width) = width_of(names[1..]) else { return FAILED }
+        return if is(a, "--plain") { print_plain(options, file_of(first), width) } else { print_ansi(.Some(file_of(first)), width) }
+    }
+    if names.len == 1 && is(a, "--tasks") { return print_tasks(file_of(first)) }
+    if names.len == 1 && is(a, "--latest") { return open_latest(options, .Some(first.clone())) }
+    usage()
+}
+
+/// The width in `args`, 80 when there is none; `None` once a wrong one has been
+/// refused. A typo is not rendered at 80 as if nothing were the matter.
+priv fn width_of(args: [Vec<u8>]) -> Option<u16> needs { std.sys.Stdio } {
+    if args.len == 0 { return .Some(80) }
+    let w = args[0]
+    if std.bytes.is_valid_utf8(w) && carrel_state.record.parse_unsigned(std.text.from_utf8_lossy(w), std.u16.MAX.to_u64()) is .Some(n) {
+        return .Some(n.to_u16())
+    }
+    let _ = refuse("\"${carrel.plain.shown(w)}\" is not a width — expected a column count like 72")
+    .None
+}
+
+/// A pattern, or `None` once it has been refused: one that is no text can match
+/// nothing.
+priv fn pattern_of(a: [u8]) -> Option<str> needs { std.sys.Stdio } {
+    if std.bytes.is_valid_utf8(a) { return .Some(std.text.from_utf8_lossy(a)) }
+    let _ = refuse("${carrel.plain.shown(a)} is not a pattern carrel can search for — it is not UTF-8")
+    .None
+}
+
+/// May this path be looked at for a diff? A `.md` never is.
+priv fn diff_ok_for(options: Options, path: [u8]) -> bool { options.diff ?? carrel.start.is_diff_name(path) }
+
+/// Fill the screen, and leave with the reader.
+priv fn show(options: Options, what: carrel.start.Opening, move pipe: carrel.pipe.Pipe) -> u8 needs { Needs } {
+    let how = carrel.main_loop.Options { mouse: !options.no_mouse, diff: options.diff }
+    match try carrel.main_loop.run(what, how, move pipe) {
+        .Ok(status) => status,
+        .Err(e) => refuse(carrel_state.os_fault(errno(e.kind)).text),
+    }
+}
+
+/// Say why `path` would not open.
+priv fn cannot_open(path: [u8], e: carrel_state.Fault) -> u8 needs { std.sys.Stdio } {
+    say(carrel.app.explain_open_error(path, e))
+    FAILED
+}
+
+priv fn print_plain(options: Options, path: [u8], width: u16) -> u8 needs { Needs } {
+    match try carrel.app.read_document(path) {
+        .Ok(src) => emit(carrel.plain.render(carrel.app.adapt(src, diff_ok_for(options, path)), width)),
+        .Err(e) => cannot_open(path, e),
+    }
+}
+
+/// `--render`, of a file or of standard input.
+priv fn print_ansi(path: Option<Vec<u8>>, width: u16) -> u8 needs { Needs } {
+    let read = if path is .Some(p) {
+        match try carrel.app.read_document(p) { .Ok(src) => Input { src: src, stop: .None }, .Err(e) => { return cannot_open(p, e) } }
+    } else {
+        match try read_stdin() { .Ok(input) => input, .Err(e) => { return refuse(e.text) } }
+    }
+    let doc = carrel_core.Document.parse(read.src)
+    let shown = stdout_is_a_terminal()
+    if shown && !interactive_output() { return emit_input(carrel.plain.render(doc, width), read.stop) }
+    // The address of a local link is the reader's own folders. On a terminal it
+    // is there to click; in a file it would be mailed, so there it is not named.
+    let words = hyphen.Hyphenators.new()
+    emit_input(carrel.ansi.render_for(doc, mut words, width, styled(), if shown { path } else { .None }), read.stop)
+}
+
+priv fn print_tasks(path: [u8]) -> u8 needs { Needs } {
+    let src = match try carrel.app.read_document(path) { .Ok(src) => src, .Err(e) => { return cannot_open(path, e) } }
+    let report = carrel.plain.task_report(carrel_core.Document.parse(src))
+    if report.is_empty() { return refuse("no task lists in ${carrel.plain.shown(path)}") }
+    emit(report)
+}
+
+/// What standard input held, and why it was not read to its end, if it was not.
+priv struct Input { src: str, stop: Option<carrel.stream.Stop> }
+
+/// Standard input to its end or to `carrel.stream.LIMITS`, for what prints and
+/// exits. It is decoded as a file is: a stray byte becomes U+FFFD, and what
+/// looks binary is refused, which costs nothing as nothing is printed yet.
+priv fn read_stdin() -> Input needs { std.sys.Stdio } fails { carrel_state.Fault } {
+    let c = match try carrel.stream.read_capped({ => next_of_stdin() }, carrel.stream.LIMITS) {
+        .Ok(c) => c,
+        .Err(e) => fail carrel_state.fault(e.kind, "could not read stdin (${carrel.stream.kind_text(e.kind)})"),
+    }
+    let d = carrel_state.text.decode_document(c.bytes)?
+    Input { src: d.text, stop: c.stop }
+}
+
+priv fn next_of_stdin() -> Result<Vec<u8>, carrel_state.Fault> needs { std.sys.Stdio } {
+    let into = std.bytes.Bytes.new()
+    match try std.sys.Stdio.read_in_max(mut into, carrel.stream.CHUNK) {
+        .Ok(_) => .Ok(into.into_vec()),
+        .Err(e) => {
+            // One that was closed is an empty one.
+            let code = errno(e.kind)
+            if code == 9 { .Ok(Vec.new()) } else { .Err(carrel_state.os_fault(code)) }
+        },
+    }
+}
+
+/// Print what was made of standard input, then say on standard error if it was
+/// cut, so that the document is exactly what was read. A limit reached is no
+/// failure, as for `head`; a producer that failed is.
+priv fn emit_input(text: str, stop: Option<carrel.stream.Stop>) -> u8 needs { std.sys.Stdio } {
+    let code = emit(text)
+    let .Some(s) = stop else { return code }
+    if s is .ReadError(kind) {
+        return refuse("reading stdin failed (${carrel.stream.kind_text(kind)}); rerun the command to read the complete document")
+    }
+    say("carrel: stopped reading at ${s.amount()} — the rest of stdin was not read")
+    code
+}
+
+priv fn print_plain_stdin(options: Options, width: u16) -> u8 needs { std.sys.Stdio } {
+    match try read_stdin() {
+        .Ok(input) => emit_input(carrel.plain.render(carrel.app.adapt(input.src, options.diff ?? true), width), input.stop),
+        .Err(e) => refuse(e.text),
+    }
+}
+
+/// `F_DUPFD_CLOEXEC`, which `std.os` does not name.
+priv const DUP_LINUX: i32 = 1030
+priv const DUP_MACOS: i32 = 67
+
+priv fn no_pipe() -> u8 needs { std.sys.Stdio } { refuse("stdin is a terminal; pipe a document in or pass a file") }
+
+/// `carrel -` and a bare pipe.
+priv fn open_stdin(options: Options) -> u8 needs { Needs } {
+    if stdin_is_a_terminal() { return no_pipe() }
+    // With a pipe at both ends the document is what is wanted.
+    if !interactive_output() { return print_plain_stdin(options, 80) }
+    // Keys come from the terminal itself, as standard input is the document.
+    // With none to open there is nothing to read them from.
+    match try carrel_state.open("/dev/tty", std.os.O_RDWR, 0) {
+        .Ok(tty) => {
+            carrel_state.close(move tty)
+            // A copy of it, for the thread that reads closes what it was given,
+            // and the next file opened would then be the standard input.
+            let from = std.os.Libc.fcntl(0, if std.os.linux() { DUP_LINUX } else { DUP_MACOS }, 3) catch {
+                std.os.Errno { code } => { return refuse(carrel_state.os_fault(code).text) },
+            }
+            term.hold_signals()
+            match try carrel.stream.spawn(std.os.from_raw(from)) {
+                .Ok(piped) => show(options, .Pipe, carrel.pipe.Pipe.new(move piped)),
+                .Err(e) => refuse(e.text),
+            }
+        },
+        .Err(_) => {
+            // Read as the reader would have read it, which refuses nothing.
+            let input = all_of_stdin()
+            emit_input(carrel.plain.render(carrel.app.adapt(input.src, options.diff ?? true), 80), input.stop)
+        },
+    }
+}
+
+/// Everything standard input would have sent the reader.
+priv fn all_of_stdin() -> Input needs { std.sys.Stdio } {
+    let src = ""
+    let stop: Option<carrel.stream.Stop> = .None
+    carrel.stream.pump({ => next_of_stdin() }, carrel.stream.LIMITS) { move c =>
+        match move c {
+            .Text(t) => src.push(t),
+            .Stopped(s) => { stop = .Some(s) },
+        }
+        true
+    }
+    Input { src: src, stop: stop }
+}
+
+/// `carrel - PATTERN`. Finding nothing is a failure, as it is for grep.
+priv fn search_stdin(pattern: str) -> u8 needs { std.sys.Stdio } {
+    if stdin_is_a_terminal() { return no_pipe() }
+    match try read_stdin() {
+        .Ok(input) => {
+            let r = report("(stdin)", input.src, pattern)
+            let code = emit_input(r.text, input.stop)
+            if r.found { code } else { FAILED }
+        },
+        .Err(e) => refuse(e.text),
+    }
+}
+
+/// The built-in document, or its text where there is no terminal to read it on.
+priv fn tutorial(options: Options) -> u8 needs { Needs } {
+    if interactive_output() && stdin_is_a_terminal() { return show(options, .Welcome, carrel.pipe.Pipe.none()) }
+    emit(carrel.plain.render(carrel_core.Document.parse(carrel.pages.WELCOME), 80))
+}
+
+/// The working directory.
+priv fn here() -> Vec<u8> needs { carrel_state.Disk } { (try carrel_state.canonicalize(".")).ok() ?? std.bytes.of_str(".") }
+
+/// The folder the file list is rooted at: the one given, else the saved one,
+/// else this one; and a word about a saved one that is gone. The saved one must
+/// win over this one, or choosing it would stop applying at the first `cd`;
+/// `carrel .` is the way round it.
+priv fn home_root(explicit: Option<Vec<u8>>) -> (Vec<u8>, Option<str>) needs { carrel_state.Disk, std.sys.Env } {
+    // Absolute, because the path row walks up it.
+    if explicit is .Some(p) { return (carrel_state.path.join(here(), p), .None) }
+    let .Some(saved) = carrel_state.config.load_all().root else { return (here(), .None) }
+    if carrel_state.is_dir(saved) { (saved, .None) } else { (here(), .Some("saved directory is gone: ${carrel.plain.shown(saved)}")) }
+}
+
+/// The file list, or its rows where there is no terminal.
+priv fn open_home(options: Options, explicit: Option<Vec<u8>>) -> u8 needs { Needs } {
+    let (root, note) = home_root(explicit)
+    if stdin_is_a_terminal() && interactive_output() { return show(options, .List { root, note }, carrel.pipe.Pipe.none()) }
+    let entries = carrel_state.scan.walk_blocking(root).entries
+    let out = "${entries.len()} markdown file(s) under ${carrel.plain.shown(root)}\n"
+    for i in 0..std.num.min(entries.len(), 50) { out.push("  ${carrel.plain.shown(entries[i].path)}\n") }
+    emit(out)
+}
+
+/// `--latest`: the newest document here, or under `explicit`; never under the
+/// folder saved for the file list. It is what was just written where the reader
+/// stands.
+priv fn open_latest(options: Options, explicit: Option<Vec<u8>>) -> u8 needs { Needs } {
+    let root = here()
+    if explicit is .Some(dir) {
+        if !carrel_state.is_dir(dir) { return refuse("${carrel.plain.shown(dir)} is not a folder") }
+        root = carrel_state.path.join(root, dir)
+    }
+    let .Some(newest) = carrel.cli.latest(carrel_state.scan.walk_blocking(root).entries) else {
+        return refuse("no markdown documents under ${carrel.plain.shown(root)}")
+    }
+    open_at(options, carrel.cli.Target { path: newest, start: .None }, .None)
+}
+
+priv fn open(options: Options, arg: [u8], pattern: Option<str>) -> u8 needs { Needs } {
+    open_at(options, carrel.cli.split_target(arg), pattern)
+}
+
+priv fn open_at(options: Options, target: carrel.cli.Target, pattern: Option<str>) -> u8 needs { Needs } {
+    let path = target.path
+    // Before the read, so that a write during it is seen as a change.
+    let loaded = carrel.app.changed_at(path)
+    let read = match try carrel.app.read_document_counting(path) {
+        .Ok(read) => read,
+        .Err(e) => {
+            let missing = e.kind is .NotFound
+            let code = cannot_open(path, e)
+            // Said and never acted on: opening another file than the one named
+            // would be deciding what was meant.
+            if missing && carrel.cli.suggest_file(path) is .Some(near) { say("carrel: did you mean ${carrel.plain.shown(near)}?") }
+            return code
+        },
+    }
+    if pattern is .Some(p) {
+        let r = report(carrel.plain.shown(path), read.text, p)
+        let code = emit(r.text)
+        return if r.found { code } else { FAILED }
+    }
+    if !stdin_is_a_terminal() || !interactive_output() {
+        return emit(carrel.plain.render(carrel.app.adapt(read.text, diff_ok_for(options, path)), 80))
+    }
+    let file = carrel.start.File { path: path.clone(), text: read.text, at: target.start.clone(), loaded, replaced: read.replaced }
+    show(options, .File { file }, carrel.pipe.Pipe.none())
+}
+
+priv struct Report { text: str, found: bool }
+
+priv const REPORT_WIDTH: u16 = 80
+
+/// `carrel FILE PATTERN`: the document's size, and the first ten matches with
+/// the cells they take. `name` is as it is shown.
+priv fn report(name: str, src: str, pattern: str) -> Report {
+    let doc = carrel_core.Document.parse(src)
+    let total: u32 = 0
+    for i in 0..doc.block_count() {
+        total += carrel_core.layout.wrap(doc, carrel_core.BlockIdx { raw: i.to_u32() }, REPORT_WIDTH, { g => carrel_core.layout.cluster_width(g) }, { _ => () })
+    }
+    let out = "$name\n  ${src.len()} bytes source\n  ${doc.text.len()} bytes display text\n  ${doc.block_count()} blocks\n  $total rows at width $REPORT_WIDTH\n"
+    if pattern.is_empty() { return Report { text: out, found: true } }
+    let matches = doc.search(pattern, true)
+    out.push("\n  ${matches.len()} match(es) for ${quoted(pattern)}\n")
+    for n in 0..std.num.min(matches.len(), 10) {
+        if row_of(doc, matches.ranges[n]) is .Some(row) {
+            let text = doc.text[row.doc.start.to_u64()..row.doc.end.to_u64()]
+            // The cells are the row's as the reader has it, before anything is
+            // filtered from it.
+            let cols = carrel_core.layout.cols_for_doc_range(text, row.doc.start, row.indent, matches.ranges[n])
+            out.push("    ${n + 1}. cols ${cols.start}..${cols.end}  │ ${carrel.trim(carrel.plain.clean_text(text))}\n")
+        }
+    }
+    if matches.len() > 10 { out.push("    … and ${matches.len() - 10} more\n") }
+    Report { text: out, found: matches.len() > 0 }
+}
+
+/// The first row that `hit` touches in the block it starts in.
+priv fn row_of(doc: carrel_core.Document, hit: carrel_core.Span) -> Option<carrel_core.layout.Row> {
+    let found: Option<carrel_core.layout.Row> = .None
+    let b = doc.block_at_doc(carrel_core.DocByte { raw: hit.start })
+    let _ = carrel_core.layout.wrap(doc, b, REPORT_WIDTH, { g => carrel_core.layout.cluster_width(g) }, { row =>
+        if found is .None && hit.start < row.doc.end && hit.end > row.doc.start { found = .Some(row) }
+    })
+    found
+}
+
+/// `s` in quotes, as Rust's `{:?}` writes a string.
+fn quoted(s: str) -> str {
+    let out = "\""
+    for c: u32 in s.chars() {
+        let known = match c { '\0' => "\\0", '\t' => "\\t", '\n' => "\\n", '\r' => "\\r", '"' => "\\\"", '\\' => "\\\\", _ => "" }
+        if !known.is_empty() {
+            out.push(known)
+        } else if is_escaped(c) {
+            out.push("\\u{")
+            std.text.push_hex_u64(mut out, c.to_u64(), 0)
+            out.push("}")
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn is_escaped(c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = FROM.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if TO[mid] < c { lo = mid + 1 } else { hi = mid }
+    }
+    lo < FROM.len && FROM[lo] <= c
+}

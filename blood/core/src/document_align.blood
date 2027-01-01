@@ -1,0 +1,278 @@
+/// What is aligned at parse: a table's columns, and the values of a
+/// frontmatter card. The padding is in the text, as spaces, so that layout,
+/// search and the pointer agree on it. Every width here is the content's own;
+/// none is a screen's.
+namespace carrel_core.document
+
+/// A push made inside a table, replayed once the columns are known. Pushes
+/// and not strings, so that styles, links and provenance come through.
+@derive(Copy)
+priv struct PushCall {
+    /// What was pushed, in `TableRec.text`.
+    text: carrel_core.Span,
+    src: carrel_core.Span,
+    kind: carrel_core.ProvKind,
+    style: carrel_core.Style,
+    link: Option<carrel_core.LinkId>,
+}
+
+/// A table being buffered. Flat: a list to each cell and a string to each push
+/// took a gigabyte and a half for 2,000 columns of 2,000.
+priv struct TableRec {
+    calls: Vec<PushCall> = [],
+    text: str = "",
+    /// Where each cell's pushes end in `calls`.
+    cells: Vec<u32> = [],
+    /// Where each row's cells end in `cells`.
+    rows: Vec<u32> = [],
+    /// The column in the current cell, against which its tabs expand.
+    cell_col: u16 = 0,
+}
+
+priv fn record_push(
+    mut t: TableRec,
+    s: str,
+    src: carrel_core.Span,
+    kind: carrel_core.ProvKind,
+    style: carrel_core.Style,
+    link: Option<carrel_core.LinkId>,
+) {
+    let start = t.text.len()
+    if kind is .Synthetic {
+        advance_col(s, mut t.cell_col)
+        t.text.push(s)
+    } else {
+        push_expanded(mut t.text, s, mut t.cell_col)
+    }
+    let prov = if kind is .Verbatim && t.text.len() - start != s.len() { carrel_core.ProvKind.Substituted } else { kind }
+    t.calls.push(PushCall { text: range(start, t.text.len()), src: src, kind: prov, style: style, link: link })
+}
+
+/// The `i`th of the ranges that end at `ends`, each starting where the one
+/// before it ended.
+priv fn nth(ends: Vec<u32>, i: u64) -> carrel_core.Span {
+    carrel_core.Span { start: if i == 0 { 0 } else { ends[i - 1] }, end: ends[i] }
+}
+
+/// The width of a cell's pushes, each measured by itself.
+priv fn cell_width(t: TableRec, cell: u64) -> u16 {
+    let w: u16 = 0
+    let calls = nth(t.cells, cell)
+    for i in calls.start.to_u64()..calls.end.to_u64() {
+        w = plus16(w, carrel_core.layout.display_width(carrel_core.text.cut(t.text, t.calls[i].text)))
+    }
+    w
+}
+
+/// Replays the buffered table with its columns aligned. A row becomes one
+/// line, which wraps like any other when it is too wide.
+priv fn flush_table(mut b: Builder, source: str, src_end: u32) {
+    if !b.in_table { return }
+    b.in_table = false
+    let t = std.mem.replace(mut b.table, TableRec {})
+    let widths: Vec<u16> = Vec.with_capacity(t.cells.len())
+    for i in 0..t.cells.len() { widths.push(cell_width(t, i)) }
+    let cols: Vec<u16> = []
+    for r in 0..t.rows.len() {
+        let row = nth(t.rows, r)
+        for i in row.start.to_u64()..row.end.to_u64() {
+            let c = i - row.start.to_u64()
+            if c == cols.len() { cols.push(widths[i]) } else { cols[c] = std.num.max(cols[c], widths[i]) }
+        }
+    }
+    let nowhere = carrel_core.Span { start: src_end, end: src_end }
+    let starts: Vec<u32> = Vec.with_capacity(t.rows.len() * cols.len())
+    for r in 0..t.rows.len() {
+        let row = nth(t.rows, r)
+        for i in row.start.to_u64()..row.end.to_u64() {
+            starts.push(b.text.len().to_u32())
+            replay_cell(mut b, source, t, i)
+            // Three cells between columns, for a separator drawn in the middle.
+            if i + 1 < row.end.to_u64() {
+                let pad = (cols[i - row.start.to_u64()] - widths[i]).to_u64() + 3
+                push(mut b, source, " ".repeat(pad), nowhere, .Synthetic)
+            }
+        }
+        // Missing cells are at the row's end, which keeps the table square.
+        for _ in (row.end - row.start).to_u64()..cols.len() { starts.push(b.text.len().to_u32()) }
+        push(mut b, source, "\n", nowhere, .Synthetic)
+    }
+    if b.is_open { b.open.kind = .Table { cols: cols, cell_starts: starts } }
+}
+
+priv fn replay_cell(mut b: Builder, source: str, t: TableRec, cell: u64) {
+    let style = b.style
+    let link = b.link
+    let calls = nth(t.cells, cell)
+    for i in calls.start.to_u64()..calls.end.to_u64() {
+        let c = t.calls[i]
+        b.style = c.style
+        b.link = c.link
+        push(mut b, source, carrel_core.text.cut(t.text, c.text), c.src, c.kind)
+    }
+    b.style = style
+    b.link = link
+}
+
+/// The most cells a card's key counts for. A longer one keeps one blank after
+/// its own separator and does not push every value across.
+const META_KEY_CAP: u16 = 16
+
+/// A text event of a frontmatter body.
+priv struct MetaPiece { text: str, src: carrel_core.Span }
+
+/// Where a run of the body came from: its end there, and the source of its
+/// first byte when it is the source's own bytes.
+@derive(Copy)
+priv struct MetaRun { end: u64, piece: u64, from: Option<u32> }
+
+/// The column every value of a card starts in: the widest key and separator,
+/// and a blank. A line that does not split (a list item, a nested map, a
+/// comment) has no say. Tabs are measured expanded, as the text will hold them.
+priv fn meta_value_col(body: str, format: carrel_core.MetaFormat) -> u16 {
+    let col: u16 = 0
+    let at: u64 = 0
+    while at < body.len() {
+        let nl = std.text.find_byte_in(body, at, body.len(), '\n')
+        // A `\r` before the break is not part of the line; one that ends the
+        // body is.
+        let end = if nl < body.len() && nl > at && body.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        let line: view str = body[at..end]
+        if carrel_core.meta_split(line, format) is .Some(m) {
+            let key = expanded_width(line[..m.key_end])
+            let sep = less16(expanded_width(line[..m.sep_end]), key)
+            col = std.num.max(col, plus16(plus16(std.num.min(key, META_KEY_CAP), sep), 1))
+        }
+        at = nl + 1
+    }
+    col
+}
+
+/// The source of `body[from..to]` when it is one run of the source's bytes.
+/// An empty range is just after the byte before it, or else at the byte at it.
+priv fn exact_src(runs: Vec<MetaRun>, from: u64, to: u64) -> Option<carrel_core.Span> {
+    if from == to {
+        let at: Option<u32> = .None
+        if from > 0 {
+            if source_of(runs, from - 1) is .Some(s) { at = .Some(s + 1) }
+        }
+        if at is .None { at = source_of(runs, from) }
+        return if at is .Some(s) { .Some(carrel_core.Span { start: s, end: s }) } else { .None }
+    }
+    let .Some(first) = source_of(runs, from) else { return .None }
+    for i in from + 1..to {
+        if source_of(runs, i) != .Some(first + (i - from).to_u32()) { return .None }
+    }
+    .Some(carrel_core.Span { start: first, end: first + (to - from).to_u32() })
+}
+
+/// Which run of the body holds byte `i`, or their count.
+priv fn run_of(runs: Vec<MetaRun>, i: u64) -> u64 { runs[..].partition_point({ r => r.end <= i }) }
+priv fn run_start(runs: Vec<MetaRun>, r: u64) -> u64 { if r == 0 { 0 } else { runs[r - 1].end } }
+
+priv fn source_of(runs: Vec<MetaRun>, i: u64) -> Option<u32> {
+    let r = run_of(runs, i)
+    if r == runs.len() { return .None }
+    let .Some(from) = runs[r].from else { return .None }
+    .Some(from + (i - run_start(runs, r)).to_u32())
+}
+
+/// Replays a buffered frontmatter body with its values aligned, and gives the
+/// column they start in.
+///
+/// Line by line: a line is aligned when the blanks being replaced are the
+/// source's own, so that the padding has an exact source. A CRLF file, whose
+/// `\r`s the parser drops, is the case this is for.
+priv fn flush_metadata(mut b: Builder, source: str, pieces: Vec<MetaPiece>, format: carrel_core.MetaFormat) -> u16 {
+    let body = ""
+    let runs: Vec<MetaRun> = []
+    for i in 0..pieces.len() {
+        let p = pieces[i]
+        if p.text.len() == 0 { continue }
+        body.push(p.text)
+        runs.push(MetaRun { end: body.len(), piece: i, from: if is_source(source, p.src, p.text) { .Some(p.src.start) } else { .None } })
+    }
+    let col = meta_value_col(body, format)
+    let at: u64 = 0
+    while at < body.len() {
+        let end = std.num.min(std.text.find_byte_in(body, at, body.len(), '\n') + 1, body.len())
+        push_meta_line(mut b, source, MetaBody { text: body[at..end], at: at, runs: runs, pieces: pieces }, format, col)
+        at = end
+    }
+    col
+}
+
+/// One line of a body, at `at` in it, and where the body came from.
+@derive(Copy)
+priv struct MetaBody { text: view str, at: u64, runs: view Vec<MetaRun>, pieces: view Vec<MetaPiece> }
+
+priv fn push_meta_line(mut b: Builder, source: str, line: MetaBody, format: carrel_core.MetaFormat, col: u16) {
+    let all = line.text.len()
+    let split = carrel_core.meta_split(line.text, format)
+    if split is .Some(m) {
+        let from = exact_src(line.runs, line.at + m.sep_end, line.at + m.value)
+        if from is .Some(src) && !carrel_core.text.is_blank(line.text[m.value..]) {
+            let pad = std.num.max(less16(col, expanded_width(line.text[..m.sep_end])), 1).to_u64()
+            push_meta_run(mut b, source, line, 0, m.sep_end)
+            // Verbatim when the author's blanks are already these.
+            push(mut b, source, " ".repeat(pad), src, .Verbatim)
+            push_meta_run(mut b, source, line, m.value, all)
+            return
+        }
+    }
+    push_meta_run(mut b, source, line, 0, all)
+}
+
+/// Pushes part of a line, split where its provenance changes.
+priv fn push_meta_run(mut b: Builder, source: str, line: MetaBody, from: u64, to: u64) {
+    let at = from
+    while at < to {
+        let r = run_of(line.runs, line.at + at)
+        // Runs that go on in the source from the one before them are one.
+        let end = std.num.min(line.runs[r].end - line.at, to)
+        let src = source_of(line.runs, line.at + at)
+        while end < to {
+            if src is .Some(s) {
+                if source_of(line.runs, line.at + end) != .Some(s + (end - at).to_u32()) { break }
+            } else { break }
+            end = std.num.min(line.runs[run_of(line.runs, line.at + end)].end - line.at, to)
+        }
+        if src is .Some(s) {
+            push_meta_verbatim(mut b, source, line.text[at..end], s)
+        } else {
+            push(mut b, source, line.text[at..end], line.pieces[line.runs[r].piece].src, .Substituted)
+        }
+        at = end
+    }
+}
+
+/// Pushes the source's own bytes from `start`. A card's body is YAML or TOML
+/// and shown RAW: no scripts (`~` is a home path), no entities. A bare URL is
+/// still a link, which changes no byte.
+priv fn push_meta_verbatim(mut b: Builder, source: str, t: str, start: u32) {
+    let at: u32 = 0
+    for u in extended_autolinks(t) {
+        push_meta_plain(mut b, source, carrel_core.text.cut(t, carrel_core.Span { start: at, end: u.at.start }), start + at)
+        let link = b.link
+        let style = b.style
+        b.link = .Some(add_link(mut b, u.url.clone(), false))
+        b.style = style.with(carrel_core.Style.LINK)
+        push_meta_plain(mut b, source, carrel_core.text.cut(t, u.at), start + u.at.start)
+        b.link = link
+        b.style = style
+        at = u.at.end
+    }
+    push_meta_plain(mut b, source, t[at.to_u64()..], start + at)
+}
+
+/// Each tab is a run of its own, so that its blanks lead back to exactly that
+/// tab and a copy can give it back.
+priv fn push_meta_plain(mut b: Builder, source: str, t: str, start: u32) {
+    let at: u64 = 0
+    while at < t.len() {
+        let tab = std.text.find_byte_in(t, at, t.len(), '\t')
+        let end = if tab == at { at + 1 } else { tab }
+        push(mut b, source, t[at..end], carrel_core.Span { start: start + at.to_u32(), end: start + end.to_u32() }, .Verbatim)
+        at = end
+    }
+}

@@ -1,0 +1,584 @@
+namespace carrel_state.grep
+
+priv fn write(d: [u8], name: str, body: str) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = carrel_state.path.join(d, name)
+    carrel_state.put(path, body)?
+    path
+}
+
+priv fn entry(path: [u8]) -> carrel_state.scan.Entry { carrel_state.scan.Entry { path: path.to_vec(), mtime: carrel_state.scan.EPOCH } }
+
+/// What a search found, and how it said that it ended.
+priv struct Heard { hits: Vec<Hit>, done: bool, capped: bool }
+
+priv fn hear(move j: carrel_state.Job<Msg>, stamp: u64) -> Heard {
+    let h = Heard { hits: [], done: false, capped: false }
+    while j.next() is .Some(m) {
+        assert !h.done
+        match move m {
+            .Found { hit, generation } => {
+                assert generation == stamp
+                h.hits.push(hit)
+            },
+            .Done { capped, generation } => {
+                assert generation == stamp
+                h.done = true
+                h.capped = capped
+            },
+        }
+    }
+    j.end()
+    h
+}
+
+/// All that a search of `paths` for `needle` says.
+priv fn found(paths: Vec<Vec<u8>>, needle: str) -> Heard needs { carrel_state.Disk, std.sys.Threads } fails { carrel_state.Fault } {
+    let all: Vec<carrel_state.scan.Entry> = []
+    for p in paths { all.push(entry(p)) }
+    let views = Views.new()
+    defer views.release()
+    let h = hear(spawn(all, needle, 7, views)?, 7)
+    assert h.done
+    h
+}
+
+/// `grep_file` for `needle`, with views of its own.
+priv fn one(needle: str, path: [u8]) -> Option<Hit> needs { carrel_state.Disk } {
+    let .Some(q) = Query.new(needle, Views.new()) else { return .None }
+    defer q.release()
+    grep_file(q, path)
+}
+
+priv fn count(needle: str, path: [u8]) -> u64 needs { carrel_state.Disk } {
+    match one(needle, path) { .Some(h) => h.count, .None => 0 }
+}
+
+priv fn in_reader(src: str, needle: str) -> u64 { carrel_core.Document.parse(src).search(needle, true).ranges.len() }
+
+/// The reader finds `needle` in `src`, and the file list says so, with the same
+/// count.
+priv fn agrees(d: [u8], src: str, needle: str) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = write(d, "a.md", src)?
+    assert in_reader(src, needle) > 0
+    assert count(needle, path) == in_reader(src, needle)
+}
+
+/// The context row quotes the line that `line_of` numbered, by the same
+/// endings, a lone `\r` included.
+test "the context row is the numbered line whatever the line endings" {
+    assert source_line("alpha\r\rbeta\r\rthe needle here\r", 5) == "the needle here"
+    assert source_line("a\r\nb\r\nc", 3) == "c"
+    assert source_line("a\nb", 2) == "b"
+    assert source_line("a\nb", 9) == ""
+    assert source_line("\u{a0}a\tb\u{7}c \u{85}${"é".repeat(200)}\n", 1) == "abc ${"é".repeat(116)}"
+}
+
+test "finds counts and first lines across files" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let a = write(d, "a.md", "intro\nthe needle here\nand a needle again\n")?
+            let b = write(d, "b.md", "nothing relevant\n")?
+            let c = write(d, "c.md", "needle at the top\n")?
+            let h = found([a.clone(), b, c.clone()], "needle")?
+            assert h.hits.len() == 2 && !h.capped
+            assert h.hits[0].path == a && h.hits[0].count == 2 && h.hits[0].first_line == "the needle here"
+            assert h.hits[1].path == c
+        }?
+    }
+}
+
+test "smart case matches like the reader" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let a = write(d, "a.md", "Needle NEEDLE needle\n")?
+            assert count("needle", a) == 3
+            assert count("Needle", a) == 1
+        }?
+    }
+}
+
+/// The file holds what the author typed, `don't`; the reader searches what is
+/// shown, `don’t`. Either spelling finds the same.
+test "the grep count is what the reader finds through smart punctuation" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let src = "don't say \"hi\" -- wait...\n\nit's 10--20 --- done\n\n```\ndon't \"hi\" x--y\n```\n"
+            for needle in ["don't", "don’t", "\"hi\"", "“hi”", "wait...", "wait…", "10--20", "10–20", "it's", "--- done", "— done"] {
+                agrees(d, src, needle)?
+            }
+        }?
+    }
+}
+
+/// `---` is `—`, which holds no `--`, but in code it stays as it is, and the
+/// source does not tell the two apart.
+test "a hyphen run counts what the reader shows" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let a = write(d, "a.md", "Wait... what -- really --- yes.\n\nCode: `... --` and `---` stay.\n")?
+            assert count("--", a) == 3
+            assert count("-", a) == 5
+        }?
+    }
+}
+
+test "a match the reader cannot show is no hit" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d => assert one("zebra", write(d, "a.md", "[docs](https://zebra.example/)\n")?) is .None }?
+    }
+}
+
+test "a soft hyphenated word is found whole" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            assert count("supercalifragilistic", write(d, "a.md", "super\u{AD}cali\u{AD}fragi\u{AD}listic\n")?) == 1
+        }?
+    }
+}
+
+test "a named entity is found as what it shows" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "pages 10&ndash;20\n", "10–20")?
+            agrees(d, "R&amp;D budget\n", "R&D")?
+            agrees(d, "&copy; 2026\n", "© 2026")?
+        }?
+    }
+}
+
+test "a numeric entity is found as what it shows" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "wait&#8212;what\n", "wait—what")?
+            agrees(d, "&#x41;BC\n", "ABC")?
+            agrees(d, "&#97;b\n", "ab")?
+        }?
+    }
+}
+
+test "an entity that shows two letters is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "&fjlig;ord\n", "fjord")?
+        }?
+    }
+}
+
+test "a phrase across emphasis is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "**foo** bar\n", "foo bar")?
+            agrees(d, "fo*o* *b*ar ~~baz~~ __qux__\n", "foo bar baz qux")?
+        }?
+    }
+}
+
+test "a phrase across a code span is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "`foo` bar\n", "foo bar")?
+        }?
+    }
+}
+
+test "a phrase across a link is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "[foo](x.md) bar\n", "foo bar")?
+            agrees(d, "[foo](<a b.md> \"title\") bar\n", "foo bar")?
+            agrees(d, "![foo](pic.png) bar\n", "foo bar")?
+            agrees(d, "<https://ex.example/p> next\n", "ex.example/p next")?
+        }?
+    }
+}
+
+test "a phrase across a reference link is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "[foo][r] bar\n\n[r]: http://x.example\n", "foo bar")?
+        }?
+    }
+}
+
+test "a phrase across a reference definition is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "foo\n\n[r]: http://x.example \"t\"\n\nbar\n", "foo bar")?
+        }?
+    }
+}
+
+test "a phrase across a wikilink alias is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "[[target|foo]] bar\n", "foo bar")?
+        }?
+    }
+}
+
+test "a phrase across inline html is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "foo<br>bar\n", "foo bar")?
+            agrees(d, "<span class=\"x\">foo</span> bar\n", "foo bar")?
+            agrees(d, "foo<!-- a > b -->bar\n", "foobar")?
+            agrees(d, "see <img alt=\"foo\" src=x.png> bar\n", "see foo bar")?
+        }?
+    }
+}
+
+test "a phrase across a hidden html body is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "foo\n\n<script>var x;</script>\n\nbar\n", "foo bar")?
+        }?
+    }
+}
+
+test "a backslash escape is found as what it shows" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "a\\*b\n", "a*b")?
+            agrees(d, "a-\\-b\n", "a--b")?
+        }?
+    }
+}
+
+test "a phrase across list markers is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "- foo\n- bar\n", "foo bar")?
+            agrees(d, "1. foo\n2. bar\n", "foo bar")?
+            agrees(d, "bar\n\n- [x] foo\n", "bar foo")?
+        }?
+    }
+}
+
+test "a phrase across block markers is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "> foo\n> bar\n", "foo bar")?
+            agrees(d, "foo\n## bar\n", "foo bar")?
+            agrees(d, "para\n\n```rust\nfn main() {}\n```\n", "para fn main")?
+            agrees(d, "> [!NOTE]\n> foo\n", "Note foo")?
+        }?
+    }
+}
+
+test "a phrase across table cells is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "| foo | bar |\n|---|---|\n| baz | qux |\n", "foo bar")?
+            agrees(d, "| foo | bar |\n|---|---|\n| baz | qux |\n", "bar baz")?
+        }?
+    }
+}
+
+/// GFM drops a row's cells past the header's column count, letters
+/// and all.
+test "a phrase across dropped table cells is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "| a | b |\n|---|---|\n| e | f | gone |\n| h | i |\n", "f h")?
+        }?
+    }
+}
+
+/// An HTML block ends when the quote around it does, comment open or
+/// not: the comment hid the rest of that block, and no more.
+test "a phrase after a comment its quote cut short is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            // The `>` inside matters: it ends a plain tag, not a comment.
+            agrees(d, "> x\n> <!-- a > b\n\nfoo\n", "x foo")?
+        }?
+    }
+}
+
+test "a phrase across a footnote definition is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "foo[^1]\n\n[^1]: bar\n", "foo[^1] bar")?
+        }?
+    }
+}
+
+test "an attached script is found as what it shows" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "x^2^ and H~2~O\n", "x2 and H2O")?
+        }?
+    }
+}
+
+test "inline math is found as it renders" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let src = "the $$x^2$$ term, $$\\alpha$$, and $$\\frac{a+b}{c}$$ $$y$$.\n"
+            agrees(d, src, "x²")?
+            agrees(d, src, "the x²")?
+            agrees(d, src, "x² term")?
+            agrees(d, src, "α, and (a + b)/c")?
+            agrees(d, src, "c y")?
+        }?
+    }
+}
+
+/// A kept view answers only for the file as it was.
+/// Each of these the Rust search passes over, though its reader finds the text.
+test "files the Rust search misses are found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            agrees(d, "> pointers to <abbr\n> title=\"Dynamically Sized\">DSTs</abbr>\n", "to DSTs")?
+            agrees(d, "> a <img alt=\"b\"\n>   src=x.png> c\n", "b c")?
+            agrees(d, "- [a](b)\n\n[c]: u\n\nof:\n\n- Apache\n", ": \u{FFF9}Apache")?
+            agrees(d, "*     code>\n\n\r lost words\n* next\n", "code>\n\nnext")?
+            agrees(d, "see [[^a]|b]] c\n", "see b")?
+            agrees(d, "a<script>b<!-- x <i>y</script>c -->d\n", "bc")?
+            agrees(d, "[a]\n\n[c[[a|]]d]: e\n\n# foo\n", "a] foo")?
+            agrees(d, "| a | b |\r|---|---|\r| c | d | gone\r| e | f |\r", "d e")?
+        }?
+    }
+}
+
+test "a kept math view is dropped when the file changes" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let .Some(q) = Query.new("x²", Views.new()) else { assert false; return }
+            defer q.release()
+            let a = write(d, "a.md", "the $$x$$ and $$y$$ terms\n")?
+            assert grep_file(q, a) is .None
+            let _ = write(d, "a.md", "the $$x^2$$ and $$y$$ terms, longer\n")?
+            let .Some(h) = grep_file(q, a) else { assert false; return }
+            assert h.count == 1
+        }?
+    }
+}
+
+priv fn view(at: i64, move text: Option<str>) -> View { View { stamp: Stamp { modified: at, len: 0 }, text } }
+priv fn is_kept(v: Views, path: str) -> bool { v.kept.with_mutex({ mut k => k.files.contains(std.bytes.of_str(path)) }) }
+priv fn put_view(v: Views, path: str, w: View) { v.kept.with_mutex({ mut k => k.insert(std.bytes.of_str(path), w) }) }
+priv fn kept_bytes(v: Views) -> u64 { v.kept.with_mutex({ mut k => k.bytes }) }
+
+/// What is kept is of the files the search was given and no others.
+test "a kept math view goes with its file" {
+    let v = Views.new()
+    defer v.release()
+    put_view(v, "/a.md", view(0, .Some("ab")))
+    put_view(v, "/b.md", view(0, .Some("cde")))
+    assert kept_bytes(v) == 5
+    v.keep_only([entry(std.bytes.of_str("/a.md"))])
+    assert is_kept(v, "/a.md") && !is_kept(v, "/b.md") && kept_bytes(v) == 2
+    v.keep_only([])
+    assert !is_kept(v, "/a.md") && kept_bytes(v) == 0
+}
+
+test "math cache bounds retained bytes across versions and files" {
+    let v = Views.new()
+    defer v.release()
+    let megabyte = "x".repeat(VIEW_MAX)
+    for i in 0..64 {
+        put_view(v, "$i", view(0, .Some(megabyte.clone())))
+        assert kept_bytes(v) <= VIEWS_BUDGET
+    }
+    assert is_kept(v, "63") && !is_kept(v, "31") && kept_bytes(v) == VIEWS_BUDGET
+    put_view(v, "63", view(1, .Some("short")))
+    assert kept_bytes(v) == VIEWS_BUDGET - VIEW_MAX + 5
+    assert v.kept.with_mutex({ mut k => k.files.get_cloned(std.bytes.of_str("63")) }) == Option.Some(view(1, .Some("short")))
+    put_view(v, "63", view(2, .Some("x".repeat(VIEW_MAX + 1))))
+    assert !is_kept(v, "63")
+    v.keep_only([])
+    assert kept_bytes(v) == 0
+    for i in 0..VIEWS_MAX { put_view(v, "$i", view(0, .None)) }
+    assert is_kept(v, "0")
+    put_view(v, "more", view(0, .None))
+    assert is_kept(v, "more") && !is_kept(v, "0")
+}
+
+/// A search that runs to its end leaves only what it was given.
+test "a finished search prunes the kept views" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let v = Views.new()
+            defer v.release()
+            put_view(v, "/gone.md", view(0, .None))
+            let here = write(d, "here.md", "$$x^2$$\n")?
+            assert hear(spawn([entry(here)].to_vec(), "needle", 0, v)?, 0).done
+            assert !is_kept(v, "/gone.md") && is_kept(v, std.text.from_utf8_lossy(here))
+        }?
+    }
+}
+
+/// Workers finish in any order; the list fills in its own.
+test "hits arrive in entry order whichever worker finds them" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let paths: Vec<Vec<u8>> = []
+            for i in 0..64 { paths.push(write(d, "$i.md", "needle\n${"padding words\n".repeat(i * 37 % 500)}")?) }
+            let got: Vec<Vec<u8>> = []
+            for h in found(paths, "needle")?.hits { got.push(h.path.clone()) }
+            assert got == paths
+        }?
+    }
+}
+
+test "the hit list stops at its cap and says so" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let paths: Vec<Vec<u8>> = []
+            for i in 0..MAX_HITS + 7 { paths.push(write(d, "$i.md", "needle\n")?) }
+            let h = found(paths, "needle")?
+            assert h.hits.len() == MAX_HITS && h.capped
+            assert render_results(d, "needle", h.hits, true).contains("stopped at the first 500 matching files")
+            assert !render_results(d, "needle", h.hits, false).contains("stopped at")
+            // Exactly the cap, with every file read, is a finished search.
+            paths.truncate(MAX_HITS)
+            let h = found(paths, "needle")?
+            assert h.hits.len() == MAX_HITS && !h.capped
+        }?
+    }
+}
+
+/// The file list's count is the reader's, for documents made of what the reader
+/// shows otherwise than it is written. No exemption: a file that the reader
+/// matches is a hit.
+test "the grep count is the reader count" {
+    let parts = ["-", "--", "---", "----", "-----", "x", " ", "a-b", "...", "....", "'", "\"", "don't", "`--`", "`---`",
+        "`... --`", "\n\n", "\n\n```\nx---y -- z\n```\n\n", "\n- item\n", "&ndash;", "super\u{AD}cali", "\u{AD}", "&amp;",
+        "&#8212;", "&#x2d;", "**", "_", "~~", "`", "\\-", "\\*", "[x](u.md)", "[[t|x]]", "<b>", "</b>", "<!-- c -->", "<br>",
+        "\n> ", "\n1. ", "| x | - |\n|---|---|\n", "$$x^2$$", "x^2^", "a"]
+    let needles = ["-", "--", "---", "–", "—", "...", "…", "'", "\"", "x-", "x--", "-x", "don't", "a-b", "percal",
+        "supercali", "&", "x²", "x x", "x-x", "ax", "x2", "-a", "x — x", "*x"]
+    let state: u64 = 0x2545F4914F6CDD1D
+    let hits: u64 = 0
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            for _ in 0..1024 {
+                let src = ""
+                for _ in 0..roll(mut state, 24) { src.push(parts[roll(mut state, parts.len)]) }
+                let needle = needles[roll(mut state, needles.len)]
+                let want = in_reader(src, needle)
+                assert count(needle, write(d, "a.md", src)?) == want
+                if want > 0 { hits += 1 }
+            }
+        }?
+    }
+    assert hits > 200
+}
+
+@overflow(wrap)
+priv fn roll(mut state: u64, n: u64) -> u64 {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    (state >> 8) % n
+}
+
+test "unreadable and empty needles finish cleanly" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        assert found([std.bytes.of_str("/nonexistent/x.md")], "x")?.hits.is_empty()
+        assert found([], "   ")?.hits.is_empty()
+    }
+}
+
+test "what is not a document to open is passed over" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let pad = "x".repeat(MAX_BYTES - 7)
+            assert count("needle", write(d, "a.md", "needle\n$pad")?) == 1
+            assert one("needle", write(d, "a.md", "needle\n${pad}x")?) is .None
+            carrel_state.make_fifo(carrel_state.path.join(d, "pipe.md"))?
+            assert one("needle", carrel_state.path.join(d, "pipe.md")) is .None
+            assert one("needle", d) is .None
+            let odd = carrel_state.path.join(d, "odd.md")
+            carrel_state.put(odd, [0xFF, 0xFE, 0, 'n', 'e', 'e', 'd', 'l', 'e'])?
+            assert one("needle", odd) is .None
+            // A stray Latin-1 byte does not keep the reader from opening it.
+            carrel_state.put(odd, ['c', 'a', 'f', 0xE9, ' ', 'n', 'e', 'e', 'd', 'l', 'e'])?
+            assert count("needle", odd) == 1
+        }?
+    }
+}
+
+test "hits carry line numbers capped per file" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let body = "nothing here\n"
+            for i in 0..20 { body.push("line $i with a needle in it\n") }
+            let .Some(h) = one("needle", write(d, "a.md", body)?) else { assert false; return }
+            assert h.count == 20 && h.matches.len() == MATCH_LINES
+            assert h.matches[0] == HitLine { lineno: 2, line: "line 0 with a needle in it" }
+            assert h.first_line == h.matches[0].line
+        }?
+    }
+}
+
+test "the results document links every match to its line" {
+    let hits = [
+        Hit {
+            path: std.bytes.of_str("/vault/notes/arch.md"),
+            count: 3,
+            first_line: "a needle",
+            matches: [HitLine { lineno: 12, line: "a needle" }, HitLine { lineno: 45, line: "another `tricky` [one]" }],
+        },
+        Hit { path: std.bytes.of_str("/vault/so lo#1.md"), count: 1, first_line: "needle", matches: [HitLine { lineno: 1, line: "needle" }] },
+    ]
+    let page = render_results(std.bytes.of_str("/vault"), "needle", hits, false)
+    let want = [
+        "# 2 files match \"needle\"\n\n_4 matches in 2 files. Every line below is a link._\n",
+        "## notes/arch.md — 3 matches",
+        "- [12](<notes/arch.md#L12>): `a needle`",
+        // Markdown in a match cannot break out of its code span.
+        "- [45](<notes/arch.md#L45>): `another ’tricky’ [one]`",
+        "- […1 more in notes/arch.md](<notes/arch.md>)\n",
+        "## so lo#1.md — 1 match",
+        "- [1](<so lo%231.md#L1>): `needle`\n\n",
+    ]
+    assert page == std.text.join(want.to_vec(), "\n")
+    assert carrel_core.Document.parse(page).links.len() == 4
+}
+
+/// With the flag set before the start, not one file is delivered.
+test "a search that was left reads no further file" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let all: Vec<carrel_state.scan.Entry> = []
+            for i in 0..50 { all.push(entry(write(d, "f$i.md", "needle\n")?)) }
+            for gone in [false, true] {
+                let .Some(q) = Query.new("needle", Views.new()) else { assert false; return }
+                let left = std.sync.Shared.new_atomic(gone)
+                let delivered: u64 = 0
+                let ended = grep_all(q, all, left, 2, { move _hit =>
+                    delivered += 1
+                    true
+                })
+                assert delivered == (if gone { 0 } else { 50 })
+                assert ended == (if gone { carrel_state.Ended.Gone } else { carrel_state.Ended.Finished })
+                left.release_atomic()
+                q.release()
+            }
+        }?
+    }
+}
+
+/// What a keystroke does to the search before it.
+test "a search that is left ends without a word of how it went" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            let all: Vec<carrel_state.scan.Entry> = []
+            for i in 0..300 { all.push(entry(write(d, "f$i.md", "needle\n${"word ".repeat(20000)}")?)) }
+            let v = Views.new()
+            defer v.release()
+            let j = spawn(all, "needle", 42, v)?
+            assert j.next() is .Some(.Found { generation: 42, .. })
+            j.leave()
+            let more: u64 = 0
+            while j.next() is .Some(m) {
+                assert !(m is .Done { .. })
+                more += 1
+            }
+            assert more < 290 && j.next() is .None
+            j.end()
+        }?
+    }
+}

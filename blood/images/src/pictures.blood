@@ -1,0 +1,272 @@
+/// The pictures of the open document: a worker that decodes them, and what has
+/// come of it, as one value that the event loop owns and asks.
+///
+/// Blood joins every thread, so work that is no longer wanted cannot be dropped
+/// as the Rust drops its receiver. It is told to stop and kept, and is joined
+/// once it has ended. It does so soon: the decoders ask after each row or few
+/// thousand pixels whether they are still wanted, and so do reading a file and
+/// making a picture smaller.
+///
+/// Decoding is done there, and making a picture no wider than a terminal can
+/// show. Fitting it to its place is done when it is painted, for the place
+/// changes as the reader scrolls.
+namespace images
+
+/// Bytes of pixels kept for a document, each block's counted, since each holds
+/// its own.
+///
+/// The limits of `decode` are for one picture, and a document has many: a file
+/// of 265 KB may come to 256 MB, and twenty blocks may name it. So each file is
+/// decoded once, made smaller, and paid for out of one budget. A block that
+/// finds none left keeps its alt text.
+pub const MAX_DOCUMENT_IMAGE_BYTES: u64 = 268435456
+/// No picture is made narrower than this when it is decoded, however narrow the
+/// terminal: its window may grow later.
+pub const MIN_WIDTH_CEILING_PX: u32 = 2560
+
+/// What the worker may spend.
+@derive(Copy, Eq, Show)
+pub struct DecodeCaps { pub max_width_px: u32, pub budget_bytes: u64 }
+
+/// For a terminal whose text is so many pixels wide. Nothing wider can be
+/// painted, so nothing wider is kept.
+pub fn DecodeCaps.for_terminal(text_px: u32) -> DecodeCaps {
+    DecodeCaps { max_width_px: std.num.max(text_px, MIN_WIDTH_CEILING_PX), budget_bytes: MAX_DOCUMENT_IMAGE_BYTES }
+}
+
+/// What has become of a request.
+@derive(Eq, Show)
+pub enum News {
+    /// The picture is there and can be painted. Its size is for the layout.
+    Arrived { block: carrel_core.BlockIdx, width: u32, height: u32 },
+    /// It never will be. For a note, put `path` in front, made safe to print.
+    Failed { block: carrel_core.BlockIdx, path: Vec<u8>, why: str },
+}
+
+enum Message {
+    Decoded(carrel_core.BlockIdx, Picture),
+    Failed { block: carrel_core.BlockIdx, path: Vec<u8>, why: str },
+}
+
+/// Everything there is of a document's pictures. `end` lets go of it.
+pub linear struct Pictures {
+    priv picker: Picker,
+    priv slots: std.Map<u32, Slot>,
+    /// The workers that have not been joined. The last may be the one whose
+    /// answers are awaited; the others have been told to stop.
+    jobs: std.Vec<carrel_state.Job<Message>>,
+    busy: bool,
+    /// Bytes of pixels that have arrived, for what comes later in the same
+    /// document.
+    spent: u64,
+    /// The next picture's number to a terminal that keeps them.
+    priv id: u32,
+    /// Requests no thread could be had for.
+    priv unasked: std.Vec<News>,
+}
+
+/// `id` is where to start numbering the pictures: anything that another program
+/// in the same terminal is unlikely to have used.
+pub fn Pictures.new(picker: Picker, id: u32) -> Pictures {
+    Pictures { picker, slots: std.Map.new(), jobs: Vec.new(), busy: false, spent: 0, id, unasked: [] }
+}
+
+pub fn Pictures.picker(p: Pictures) -> Picker { p.picker }
+
+/// Whether answers are still awaited.
+pub fn Pictures.is_busy(p: Pictures) -> bool { p.busy }
+
+/// Whether the block's picture is there.
+pub fn Pictures.has(p: Pictures, block: carrel_core.BlockIdx) -> bool { p.slots.contains(block.raw) }
+
+/// Forget every picture and tell the worker to stop. This never waits.
+pub fn Pictures.clear(mut p: Pictures) {
+    if p.busy { p.jobs[p.jobs.len() - 1].leave() }
+    p.busy = false
+    p.slots.clear()
+    p.unasked.clear()
+    p.spent = 0
+}
+
+/// Start on another document, or on the same one judged anew.
+pub fn Pictures.restart(mut p: Pictures, move requests: Vec<Request>, caps: DecodeCaps) needs { carrel_state.Disk, std.sys.Threads } {
+    p.clear()
+    p.start(move requests, caps)
+}
+
+/// Decode a few more of the same document, and keep what is there. They get
+/// what is left of its budget, which is not known while a worker runs, so wait
+/// until none `is_busy`.
+pub fn Pictures.add(mut p: Pictures, move requests: Vec<Request>, caps: DecodeCaps)
+    needs { carrel_state.Disk, std.sys.Threads } requires !p.is_busy() {
+    p.start(move requests, DecodeCaps { budget_bytes: caps.budget_bytes.saturating_sub(p.spent), ..caps })
+}
+
+priv fn Pictures.start(mut p: Pictures, move requests: Vec<Request>, caps: DecodeCaps)
+    needs { carrel_state.Disk, std.sys.Threads } {
+    if requests.is_empty() { return }
+    let again = requests.clone()
+    match try carrel_state.start_job((move requests, caps), { move post => work(move post) }) {
+        .Ok(job) => {
+            p.jobs.push(move job)
+            p.busy = true
+        },
+        .Err(e) => for r in again {
+            p.unasked.push(News.Failed { block: r.block, path: r.path.clone(), why: e.text.clone() })
+        },
+    }
+}
+
+/// What has come since the last time, without waiting. Workers that have ended
+/// are let go.
+pub fn Pictures.poll(mut p: Pictures) -> Vec<News> {
+    let out = std.mem.take(mut p.unasked)
+    if p.busy {
+        let job = p.jobs.len() - 1
+        // Asked first: what it sent before it ended is all there then.
+        let over = p.jobs[job].is_over()
+        while p.jobs[job].poll() is .Some(m) { out.push(p.taken(move m)) }
+        if over { p.busy = false }
+    }
+    p.sweep()
+    out
+}
+
+fn Pictures.taken(mut p: Pictures, move m: Message) -> News {
+    match move m {
+        .Decoded(block, picture) => {
+            let (width, height) = (picture.width, picture.height)
+            p.spent += picture.data.len()
+            p.put(block, move picture, p.picker)
+            News.Arrived { block, width, height }
+        },
+        .Failed { block, path, why } => News.Failed { block, path, why },
+    }
+}
+
+/// Count `bytes` against what this document may have.
+pub fn Pictures.spend(mut p: Pictures, bytes: u64) { p.spent += bytes }
+
+/// Have a block's picture without a worker: for whoever has the picture.
+pub fn Pictures.put(mut p: Pictures, block: carrel_core.BlockIdx, move picture: Picture, picker: Picker) {
+    p.slots.insert(block.raw, Slot.new(move picture, picker, p.id))
+    p.id = p.id.wrapping_add(1)
+}
+
+/// Join those that have ended, but not one with answers to come.
+priv fn Pictures.sweep(mut p: Pictures) {
+    let all = std.mem.replace(mut p.jobs, Vec.new())
+    let (last, i) = (all.len(), 0u64)
+    for job in move all {
+        i += 1
+        if job.is_over() && !(p.busy && i == last) { job.end() } else { p.jobs.push(move job) }
+    }
+}
+
+/// Paint a block's picture as large as it goes in `area`, from its top left
+/// corner. False if it is not there.
+///
+/// It is drawn anew when `area` calls for another size than it had: a picture
+/// that is partly scrolled away is fitted into what is left of its place.
+pub fn Pictures.paint(mut p: Pictures, block: carrel_core.BlockIdx, area: term.Rect, mut buf: term.Buffer) -> bool {
+    p.slots.modify(block.raw, { mut s => s.paint(area, mut buf) })
+}
+
+/// Has every worker ended, so that `end` would not wait?
+pub fn Pictures.is_over(p: Pictures) -> bool {
+    for job in p.jobs { if !job.is_over() { return false } }
+    true
+}
+
+/// Let go of everything, waiting for the workers to stop.
+pub fn Pictures.end(move p: Pictures) {
+    let Pictures { jobs, .. } = move p
+    for job in jobs { job.leave() }
+    for job in move jobs { job.end() }
+}
+
+priv fn work(move post: carrel_state.Post<(Vec<Request>, DecodeCaps), Message>) needs { carrel_state.Disk } {
+    decode_all(
+        post.ask.0, post.ask.1, { path => try decode_file(path, { => post.is_left() }) }, { => post.is_left() },
+        { move m => post.send(move m) }
+    )
+    post.release()
+}
+
+/// A picture decoded, or why not, and how many requests still want it.
+priv struct Result { path: Vec<u8>, picture: std.Result<Picture, str>, wanted: u64 }
+
+/// What the worker does. Each file is decoded once, whatever the number of
+/// blocks that name it. `send` says whether anybody listens.
+fn decode_all(
+    requests: Vec<Request>, caps: DecodeCaps, decode: ([u8]) -> std.Result<Picture, Refused>, left: () -> bool,
+    send: (move Message) -> bool
+) {
+    let results: Vec<Result> = []
+    let spent: u64 = 0
+    for r in requests {
+        let at: u64 = 0
+        while at < results.len() && !carrel_state.path.eq(results[at].path, r.path) { at += 1 }
+        if at == results.len() {
+            let wanted: u64 = 0
+            for o in requests { if carrel_state.path.eq(o.path, r.path) { wanted += 1 } }
+            let picture: std.Result<Picture, str> = match try fitted_picture(r.path, caps, decode, left) {
+                .Ok(p) => .Ok(p),
+                .Err(.Because(why)) => .Err(why),
+                .Err(.Left) => return,
+            }
+            results.push(Result { path: r.path.clone(), picture, wanted })
+        }
+        results[at].wanted -= 1
+        let m = match results[at].picture {
+            .Err(why) => Message.Failed { block: r.block, path: r.path.clone(), why: why.clone() },
+            .Ok(p) => {
+                let bytes = p.data.len()
+                if spent + bytes > caps.budget_bytes {
+                    let why = "past the ${caps.budget_bytes}-byte image budget for one document"
+                    Message.Failed { block: r.block, path: r.path.clone(), why }
+                } else {
+                    spent += bytes
+                    Message.Decoded(r.block, p.clone())
+                }
+            },
+        }
+        if results[at].wanted == 0 { results[at].picture = .Err("") }
+        if !send(move m) { return }
+    }
+}
+
+priv fn fitted_picture(
+    path: [u8], caps: DecodeCaps, decode: ([u8]) -> std.Result<Picture, Refused>, left: () -> bool
+) -> Picture fails { Refused } {
+    match decode(path) {
+        .Err(e) => fail e,
+        .Ok(p) => fit_width(p, caps.max_width_px, left)? ?? p,
+    }
+}
+
+/// Decode a file that was judged to be inside. Its path is canonical, and is
+/// refused if a link has been put into it since.
+fn decode_file(path: [u8], left: () -> bool) -> Picture needs { carrel_state.Disk } fails { Refused } {
+    let file = read_file(path, left)?
+    decode(file, left)?
+}
+
+priv fn read_file(path: [u8], left: () -> bool) -> Vec<u8> needs { carrel_state.Disk } fails { Refused } {
+    let from = carrel_state.links.open_canonical_image(path) catch {
+        carrel_state.Fault { text, .. } => fail Refused.Because(text),
+    }
+    defer from.close()
+    if from.len > MAX_IMAGE_FILE_BYTES { fail Refused.Because("${from.len} bytes is past the $MAX_IMAGE_FILE_BYTES-byte cap") }
+    let out = Vec.with_capacity<u8>(from.len)
+    // One that grows meanwhile is cut off there.
+    while out.len() < MAX_IMAGE_FILE_BYTES {
+        if left() { fail Refused.Left }
+        let want = std.num.min(MAX_IMAGE_FILE_BYTES - out.len(), 1 << 20)
+        let got = out.read_from_fd_upto(from.fd, want) catch {
+            std.os.Errno { code } => fail Refused.Because(carrel_state.os_fault(code).text),
+        }
+        if got == 0 { break }
+    }
+    out
+}

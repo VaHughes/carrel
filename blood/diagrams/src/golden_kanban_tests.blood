@@ -1,0 +1,350 @@
+// Made by blood/diagrams/tools/oracle/golden.py in the tag rust-final.
+namespace diagram_art
+
+priv const GOLDEN_KANBAN: str = r##"%%%%
+kanban
+  done[Done]
+    id1[x]
+    ))👨‍👩‍👧 fam c ﬁ nb a: b éx has((
+  docs((`tick`))
+  one<br/>two
+  id1[x]@{ }
+%%%%
+Done
+  - x
+  - 👨‍👩‍👧 fam c ﬁ nb a: b éx has
+`tick`
+one<br/>two
+x
+%%%%
+kanban
+    has 漢字を書く 👨‍👩‍👧 fam a long description here that goes on and on x\ny 
+      done[Done]
+      docs{{}}
+      ))"a ] b"((@{icon: x, assigned: true, ticket: [a, "b c"] }
+      a[A]
+      a[A]
+      @{ ticket: 1 }
+      docs[Docs]
+      ["x %% y"]
+
+%%%%
+has 漢字を書く 👨‍👩‍👧 fam a long description here that goes on and on x\ny
+  - Done
+  - 
+  - a ] b [ticket=["a","b c"], assigned=true, icon=x]
+  - A
+  - A
+  - Docs
+  - x %% y
+%%%%
+kanban
+["x %% y"] @{
+   assigned: knsv }
+:::cls
+  %% c
+  ((two)) %% c
+  id1[x]
+%%%%
+x %% y
+  - two
+  - x
+%%%%
+kanban
+      done[Done]
+      éx
+    (a long description here that goes on and on <script>x</script>ok 漢字を書く 👨‍👩‍👧 fam one<br/>two 漢字を書く)
+%%%%
+Done
+éx
+  - a long description here that goes on and on ok 漢字を書く 👨‍👩‍👧 fam one<br/>two
+    漢字を書く
+%%%%
+kanban
+    50% a long description here that goes on and on one<br/>two it's "q" a &lt; b@{ assigned: "two
+   lines", ticket: 漢, priority: "Very High" }
+  ::icon(a)
+
+%%%%
+50% a long description here that goes on and on one<br/>two it's "q" a &lt; b
+%%%%
+kanban section
+%%%%
+section
+%%%%
+kanban
+    a)){x}((
+    ()
+
+%%%%
+{x}
+%%%%
+kanban
+  todo[Todo]
+    a((has a;b))
+    id1[x]
+    👨‍👩‍👧 fam
+    done[Done]
+
+%%%%
+Todo
+  - has a;b
+  - x
+  - 👨‍👩‍👧 fam
+  - Done
+%%%%
+kanban
+      漢字を書く
+
+%%%%
+漢字を書く
+%%%%
+kanban a
+  done[Done]
+  todo[Todo]
+    a((has))
+    docs[Docs]
+  todo[Todo]
+  docs[Docs]
+  ))a long description here that goes on and on one<br/>two a long description here that goes on and on <script>x</script>ok has éx((
+    漢((`tick`))
+  done[Done]
+
+%%%%
+a
+  - Done
+  - Todo
+  - has
+  - Docs
+  - Todo
+  - Docs
+  - a long description here that goes on and on one<br/>two a long description
+    here that goes on and on ok has éx
+  - `tick`
+  - Done
+%%%%
+kanban
+    root[The root]
+    :::m-4 p-8
+    ::icon(bomb)
+
+%%%%
+The root
+%%%%
+kanban
+        root@{ ticket: MC-1234 }
+
+%%%%
+root
+%%%%
+kanban
+    a long description here that goes on and on
+    done[Done]
+    todo[Todo]
+    one<br/>two
+    [has]
+  id1[x]
+
+%%%%
+a long description here that goes on and on
+Done
+Todo
+one<br/>two
+has
+  - x
+%%%%
+kanban  %% c
+      a long description here that goes on and on@{shape: rect, priority: "Very High" }
+      todo[Todo]
+      docs[Docs]
+
+%%%%
+a long description here that goes on and on
+Todo
+Docs
+%%%%
+kanban
+root
+      theId(child1)
+%%%%
+root
+  - child1
+%%%%
+kanban
+    (root)
+%%%%
+root
+%%%%
+kanban
+    todo[Todo]
+    {{éx éx éx}}
+
+%%%%
+Todo
+éx éx éx
+%%%%
+kanban
+    a long description here that goes on and on a long description here that goes on and on a long description here that goes on and on
+      漢("`md **b**`")
+
+%%%%
+a long description here that goes on and on a long description here that goes on and on a long description here that goes on and on
+  - md **b**
+%%%%
+kanban
+root
+ A
+ 
+
+ B
+%%%%
+root
+  - A
+  - B
+%%%%
+kanban
+      漢字を書く
+      a[A]
+      todo[Todo]
+      docs(a long description here that goes on and on)
+      docs[Docs]
+      [漢字を書く]
+
+%%%%
+漢字を書く
+A
+Todo
+a long description here that goes on and on
+Docs
+漢字を書く
+%%%%
+kanban
+    (())
+  docs[Docs]
+has
+docs[Docs]
+todo[Todo]
+
+%%%%
+-
+%%%%
+kanban
+    éx
+    todo[Todo]
+  todo[Todo]
+    docs[Docs]@{label: "" }
+    todo[Todo]
+%%%%
+-
+%%%%
+kanban
+      a b(("a ] b"))@{ shape: a_b, shape: rect }
+    )`tick`(
+    a[A]
+      id1[x]
+    ("a ] b")
+
+%%%%
+-
+%%%%
+kanban
+  id1[x]
+    id1[x] @{
+   priority: "Very High" }
+    漢["`md **b**`"]
+  (("`md **b**`")) %% c
+    ("`md **b**`")
+    done[Done]@{ }
+    ("has") x@{ticket: 漢, ticket: 1.50}
+
+%%%%
+-
+%%%%
+kanban
+      #35;1 @{
+   ticket: 12, foo: bar }
+      a[A]@{label: "", priority: 'High' }
+    todo[Todo]
+      docs[Docs]
+    a[A]
+      ::icon()
+    todo[Todo]
+    #35;1 漢字を書く has
+
+%%%%
+-
+%%%%
+kanban
+    éx
+    done[Done]
+  漢字を書く
+    todo[Todo]
+    漢(one<br/>two)
+    👨‍👩‍👧 fam
+  a[A]
+    a[A]
+
+%%%%
+-
+%%%%
+kanban
+       id1[x]
+  done[Done]
+[has a long description here that goes on and on éx]
+  has
+  docs[Docs]
+  docs[Docs]
+
+%%%%
+-
+%%%%
+kanban
+    ::icon()
+  id1["a ] b"]
+  done[Done] @{
+   ticket: null, priority: "Very High", ticket: }
+
+%%%%
+-
+%%%%
+kanban
+    漢((漢字を書く))
+  done[Done]
+    docs((one<br/>two))
+%%%%
+-
+%%%%
+kanban
+  root[Open
+
+%%%%
+-
+%%%%
+kanban
+    a b))x %% y((
+      a[A]
+    x (("open))
+  %% c
+    todo(-x %% y-)
+    )`tick`( @{
+   assigned: knsv }
+    todo[Todo]
+  a[A]
+    a b("open)
+    漢-)(-
+  %% c
+    todo[Todo] @{
+    }
+    ::icon()
+%%%%
+-
+%%%%
+kanbanx
+  docs){x} a long description here that goes on and on xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx a long description here that goes on and on éx <script>x</script>ok(  
+  a[A]
+
+%%%%
+-
+"##
+
+test "kanban: the art is the Rust renderer's" { assert_golden(GOLDEN_KANBAN) }

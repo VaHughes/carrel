@@ -1,0 +1,576 @@
+// Made by blood/diagrams/tools/oracle/golden.py in the tag rust-final.
+namespace diagram_art
+
+priv const GOLDEN_MARKUP: str = r##"%%%%
+graph TD
+ a["</math><desc>"]
+
+%%%%
+┌───────────────┐
+│               │
+│ </math><desc> │
+│               │
+└───────────────┘
+%%%%
+gantt
+ title <annotation-xml><SVG class='x' />two words<![CDATA[q]]><![CDATA[q]]><![CDATA[q]]>漢
+ a: 2024-01-01, 1d
+
+%%%%
+<SVG class='x' />two words<![CDATA[q]]><![CDATA[q]]><![CDATA[q]]>漢
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+graph TD
+ a["<title/class='&lt;z' title = 'javascript:alert(1)'><foreignObject/encoding='﻿m'/>&amp;<svg/data-x='data:x' aria-label='a b' ><a id='﻿m' href/></desc>"]
+
+%%%%
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│ <title/class='<z' title = 'javascript:alert(1)'><foreignObject/encoding='﻿m'/>&<svg/data-x='data:x' aria-label='a b' ><a id='﻿m' href/></desc>
+│                                                                                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+%%%%
+gantt
+ title <![cdata[x]]><br/style="_blank">
+ a: 2024-01-01, 1d
+
+%%%%
+<br/style='_blank'>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title </b><<xmp>
+ a: 2024-01-01, 1d
+
+%%%%
+</b>&lt;
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+timeline
+ <xmp><SVG/color='漢' ﻿title='http;//a.b' color="http;//a.b"/xlink;href=漢><![CDATA[a>b<i><noframes/style><mi ﻿title=red/><table src="red"></>
+
+%%%%
+  - <xmp><SVG/color='漢' ﻿title='http;//a.b'
+    color='http;//a.b'/xlink;href=漢><![CDATA[a>b<i><noframes/style><mi
+    ﻿title=red/><table src='red'></>
+%%%%
+gantt
+ title </input>two words<![cdata[x]]>
+ a: 2024-01-01, 1d
+
+%%%%
+</input>two words
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+graph TD
+ a["<i size='漢' x<='red'></svg><![CDATA[q]]>"]
+
+%%%%
+┌─────────────────────┐
+│                     │
+│ <i size='漢'></svg> │
+│                     │
+└─────────────────────┘
+%%%%
+gantt
+ title </><frameset/title = '' color='&#x20;q' =x=&lt;z id = 'a b' ></frameset><style class = '&#x20;q' xlink:href = 'a b' src="x" data-temp-href-target = 'javascript:alert(1)'></noscript><br class='&lt;z'><custom-x aria-label title>
+ a: 2024-01-01, 1d
+
+%%%%
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+timeline
+ <img/aria-label="a b" /><script></span></div><noframes/rel = 'data;x' ><table/>
+
+%%%%
+  - <img/aria-label='a b' /><script></span></div><noframes/rel = 'data;x'
+    ><table/>
+%%%%
+gantt
+ title <span data-temp-href-target='&#x20;q'></a></svg><textarea xlink:href='text/html' href='x' />
+ a: 2024-01-01, 1d
+
+%%%%
+<span data-temp-href-target='&ﬂ°x20¶ßq'></a></svg><textarea xlink:href='text/html' href='x' />
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <![CDATA[q]]></math>
+ a: 2024-01-01, 1d
+
+%%%%
+</math>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title </frameset></em><!--c--></SVG>
+ a: 2024-01-01, 1d
+
+%%%%
+</frameset></em></SVG>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+timeline
+ <![CDATA[q]]></textarea></><![CDATA[a>b<i>
+
+%%%%
+  - <![CDATA[q]]></textarea></><![CDATA[a>b<i>
+%%%%
+timeline
+ %x<![cdata[x]]>
+
+%%%%
+  - %x<![cdata[x]]>
+%%%%
+gantt
+ title </annotation-xml></font><input><![CDATA[a>b<i><![cdata[x]]><![CDATA[a>b<i><a target='javascript:alert(1)' xlink:href = '&#x20;q' style='text/html' data-temp-href-target="&lt;z">><plaintext >
+ a: 2024-01-01, 1d
+
+%%%%
+</annotation-xml></font><input>b<i>b<i><a xlink:href = '&ﬂ°x20¶ßq' style='text/html' target="javascript:alert(1)">>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <xtwo words<p />
+ a: 2024-01-01, 1d
+
+%%%%
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title </iframe>>
+ a: 2024-01-01, 1d
+
+%%%%
+</iframe>>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+timeline
+ 漢</iframe><Style =x='a b'></desc><![CDATA[q]]><title/><!--c-->
+
+%%%%
+  - 漢</iframe><Style =x='a b'></desc><![CDATA[q]]><title/><!--c-->
+%%%%
+timeline
+ <!--c--></i></font>x<a target><div/target='&#x20;q'/value = 'x'/=x='x'/encoding=" y "/>
+
+%%%%
+  - <!--c--></i></font>x<a target><div/target='&ﬂ°x20¶ßq'/value =
+    'x'/=x='x'/encoding=' y '/>
+%%%%
+gantt
+ title </><svg id='a b'>&amp;<noscript href=_blank><div data-temp-href-target='x'/data-temp-href-target href = "&quot;k"/style=text/html></title>x
+ a: 2024-01-01, 1d
+
+%%%%
+</><svg id='a b'>&amp;<div data-temp-href-target='x' data-temp-href-target href="&quot;k" style=text/html></title>x
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title </title>
+ a: 2024-01-01, 1d
+
+%%%%
+</title>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <table onclick='x' /><a /><select><desc /></a><desc><font></>>
+ a: 2024-01-01, 1d
+
+%%%%
+<table/><a /><select><desc /></a><desc><font></>>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title </SVG><<![cdata[x]]>
+ a: 2024-01-01, 1d
+
+%%%%
+</SVG>&lt;
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+graph TD
+ a["<xmp/id='http://a.b'/href=''/><annotation-xml value=' y ' ><![cdata[x]]><![cdata[x]]><plaintext xlink:href='javascript:alert(1)' ><math size='red'></style><div/id='javascript:alert(1)' TITLE=' y '/>"]
+
+%%%%
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│ <math size='red'></style><div/id='javascript:alert(1)' TITLE=' y '/> │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘
+%%%%
+gantt
+ title <![cdata[x]]><noframes><p data-x = 'a b'></textarea><SVG/src = "&#x20;q" size='&lt;z' >%<SVG color='data:x'/value/encoding=javascript:alert(1) href='&quot;k' ></textarea><select =x = 'a b'>
+ a: 2024-01-01, 1d
+
+%%%%
+<p data-x = 'a b'></textarea><SVG src = "&ﬂ°x20¶ßq" size="<z">%<SVG value href="&quot;k"></textarea><select =x = 'a b'>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <svg/TITLE=text/html /></></input>></>
+ a: 2024-01-01, 1d
+
+%%%%
+<svg/TITLE=text/html /></></input>></>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <![cdata[x]]></mi>
+ a: 2024-01-01, 1d
+
+%%%%
+</mi>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <<select onclick = '&quot;k' ><<!--c-->x</><![CDATA[q]]></>
+ a: 2024-01-01, 1d
+
+%%%%
+&lt;<select>&lt;x</></>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+graph TD
+ a["<![CDATA[a>b<i></><mo size='&lt;z' xlink:href='text/html' encoding='' data-x = '漢' ></a>"]
+
+%%%%
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                                                                             │
+│ b<i></><mo size='<z' xlink:href='text/html' encoding='' data-x = '漢' ></a> │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+%%%%
+timeline
+ &amp;<![CDATA[q]]><![cdata[x]]><foreignObject x</src='﻿m' >
+
+%%%%
+  - &amp;<![CDATA[q]]><![cdata[x]]><foreignObject x</src='﻿m' >
+%%%%
+gantt
+ title <a ﻿title = 'red' ><custom-x/target xlink:href='a b' href='a b'/TITLE = "javascript:alert(1)">
+ a: 2024-01-01, 1d
+
+%%%%
+<a ﻿title = 'red' >
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+timeline
+ two words%><textarea target = "_blank"></a><p><script data-temp-href-target = '' TITLE='﻿m'><plaintext><script/onclick = 'text/html' onclick='http;//a.b' />
+
+%%%%
+  - two words%><textarea target = "_blank"></a><p><script data-temp-href-target
+    = '' TITLE='﻿m'><plaintext><script/onclick = 'text/html' onclick='http;//a.b'
+    />
+%%%%
+gantt
+ title </table><svg href='x'/TITLE = 'http://a.b'/style = ' y '/target = '&quot;k'></annotation-xml><b>
+ a: 2024-01-01, 1d
+
+%%%%
+</table><svg href='x' TITLE = 'http://a.b' style="y"></annotation-xml><b>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+graph TD
+ a["</Style></foreignObject>two words<mo/TITLE=&quot;k>&amp;漢two words</i>"]
+
+%%%%
+┌────────────────────────────────────────────────────────────────┐
+│                                                                │
+│ </Style></foreignObject>two words<mo/TITLE="k>&漢two words</i> │
+│                                                                │
+└────────────────────────────────────────────────────────────────┘
+%%%%
+gantt
+ title <iframe style>>%</annotation-xml>><![CDATA[q]]><SVG href>
+ a: 2024-01-01, 1d
+
+%%%%
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title </noscript><i src = ''></template><Style/value value=&quot;k ></></div>
+ a: 2024-01-01, 1d
+
+%%%%
+</noscript><i src = ''></template>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <math /><a ﻿title="javascript:alert(1)" >漢</title><![CDATA[a>b<i>
+ a: 2024-01-01, 1d
+
+%%%%
+<math /><a ﻿title='javascript:alert(1)' >漢</title><![CDATA[a>b<i>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+graph TD
+ a["<mi data-temp-href-target='' data-x='red' aria-label size='javascript:alert(1)'><plaintext/=x = 'red' x< = ''>"]
+
+%%%%
+┌───────────────────────────────────────────────────────┐
+│                                                       │
+│ <mi data-temp-href-target='' data-x='red' aria-label> │
+│                                                       │
+└───────────────────────────────────────────────────────┘
+%%%%
+gantt
+ title </mi><iframe/x<='red' value=_blank src = 'text/html'/encoding=&quot;k></>xtwo words</custom-x>two words>
+ a: 2024-01-01, 1d
+
+%%%%
+</mi>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+timeline
+ x<desc xlink;href="" onclick/data-x=x/=x ></style>x
+
+%%%%
+  - x<desc xlink;href='' onclick/data-x=x/=x ></style>x
+%%%%
+gantt
+ title </Style><
+ a: 2024-01-01, 1d
+
+%%%%
+</Style>&lt;
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title </><textarea/src = "" ><a /></mo>漢
+ a: 2024-01-01, 1d
+
+%%%%
+</><textarea/src = "" ><a /></mo>漢
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <plaintext onclick='漢'/TITLE>&amp;><table aria-label = 'javascript:alert(1)' ﻿title='&quot;k'/><![cdata[x]]></frameset></td>
+ a: 2024-01-01, 1d
+
+%%%%
+&amp;><table aria-label = 'javascript:alert(1)' ﻿title='&quot;k' title="&quot;k" /></frameset></td>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+timeline
+ <div data-x="&#x20;q"/rel><Style TITLE = ' y '/style />
+
+%%%%
+  - <div data-x='&ﬂ°x20¶ßq'/rel><Style TITLE = ' y '/style />
+%%%%
+timeline
+ <textarea href = 'x' >two words%<img TITLE='x' class='﻿m' />漢
+
+%%%%
+  - <textarea href = 'x' >two words%<img TITLE='x' class='﻿m' />漢
+%%%%
+timeline
+ <![CDATA[a>b<i><![CDATA[a>b<i><![CDATA[a>b<i>
+
+%%%%
+  - <![CDATA[a>b<i><![CDATA[a>b<i><![CDATA[a>b<i>
+%%%%
+graph TD
+ a["</custom-x></Style><p><![CDATA[q]]>%<xmp size = ''/TITLE><img aria-label='a b'><mo src = 'red'>"]
+
+%%%%
+┌───────────────────────────────────────────────────────────────┐
+│                                                               │
+│ </custom-x></Style><p>%<img aria-label='a b'><mo src = 'red'> │
+│                                                               │
+└───────────────────────────────────────────────────────────────┘
+%%%%
+timeline
+ </p><
+
+%%%%
+  - </p><
+%%%%
+timeline
+ </desc><font x< = 'javascript;alert(1)'/href='_blank'/xlink;href/target='&quot;k'/>
+
+%%%%
+  - </desc><font x< =
+    'javascript;alert(1)'/href='_blank'/xlink;href/target='&quot;k'/>
+%%%%
+graph TD
+ a["<font/﻿title='&quot;k'><desc/id = 'a b'/href='a b' x< =x='' /><br /></><td TITLE = '&quot;k'>"]
+
+%%%%
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│ <font/﻿title='"k'><desc id = 'a b' href='a b' />│
+│                                                 │
+│               </><td TITLE = '"k'>              │
+│                                                 │
+└─────────────────────────────────────────────────┘
+%%%%
+graph TD
+ a["<![cdata[x]]></title><![cdata[x]]>"]
+
+%%%%
+┌──────────┐
+│          │
+│ </title> │
+│          │
+└──────────┘
+%%%%
+gantt
+ title >>&amp;<two wordsx</frameset><![CDATA[a>b<i></table>
+ a: 2024-01-01, 1d
+
+%%%%
+>>&amp;b<i></table>
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title <iframe aria-label class='﻿m' ><td value title value=data:x id='data:x'></a><p TITLE ></>&amp;</mo><![cdata[x]]><title/>
+ a: 2024-01-01, 1d
+
+%%%%
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title ></noframes>&amp;><br >
+ a: 2024-01-01, 1d
+
+%%%%
+></noframes>&amp;><br >
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+gantt
+ title </font>&amp;
+ a: 2024-01-01, 1d
+
+%%%%
+</font>&amp;
+section: 
+  - a [2024-01-01 -> 2024-01-02]
+%%%%
+graph TD
+ a["<![cdata[x]]><div/data-temp-href-target value='javascript:alert(1)'/id = '&#x20;q' id = 'red'>><desc/color=' y ' TITLE='text/html'><em data-x='_blank' x<='﻿m'><br/id = '&quot;k' /><![CDATA[a>b<i>"]
+
+%%%%
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                                              │
+│ <div/data-temp-href-target value='javascript:alert(1)'/id = '&&x20;q' id = 'red'>><desc color="y" TITLE='text/html'><em data-x='_blank'><br/id = '"k' />b<i> │
+│                                                                                                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+%%%%
+timeline
+ <style/title style = '&#x20;q' rel="text/html" xlink;href = "http;//a.b" /><![CDATA[a>b<i><textarea/xlink;href="red" =x='javascript;alert(1)' >
+
+%%%%
+  - <style/title style = '&ﬂ°x20¶ßq' rel='text/html' xlink;href = "http;//a.b"
+    /><![CDATA[a>b<i><textarea/xlink;href='red' =x='javascript;alert(1)' >
+%%%%
+timeline
+ <desc size size=""><style target='a b' >
+
+%%%%
+  - <desc size size=''><style target='a b' >
+%%%%
+graph TD
+ a["<SVG rel='javascript:alert(1)'>"]
+
+%%%%
+┌───────┐
+│       │
+│ <SVG> │
+│       │
+└───────┘
+%%%%
+timeline
+ %%<span />>
+
+%%%%
+-
+%%%%
+timeline
+ %%</annotation-xml>
+
+%%%%
+-
+%%%%
+timeline
+ %%&amp;%
+
+%%%%
+-
+%%%%
+timeline
+ %%
+
+%%%%
+-
+%%%%
+timeline
+ %%two words<mo/=x >
+
+%%%%
+-
+%%%%
+timeline
+ %%<![CDATA[q]]></mo><div /></font><iframe >
+
+%%%%
+-
+%%%%
+timeline
+ %%x<![cdata[x]]>x</td>
+
+%%%%
+-
+%%%%
+timeline
+ %%<img class />
+
+%%%%
+-
+%%%%
+timeline
+ %%<noframes ><!--c--><td/title = '&quot;k'></script><br onclick = "x" rel = '&quot;k' ></><br>
+
+%%%%
+-
+%%%%
+timeline
+ %%<![CDATA[a>b<i>
+
+%%%%
+-
+"##
+
+test "markup: the art is the Rust renderer's" { assert_golden(GOLDEN_MARKUP) }

@@ -1,0 +1,160 @@
+/// Going between a footnote's mark and its text. From the tests of `app.rs`.
+namespace carrel.app
+
+/// Definitions in the middle, with room after them: a jump puts its target on
+/// the top row, which the end of the document would not allow.
+priv fn b_foot_src() -> str {
+    let s = ""
+    for i in 0..60u64 { s.push("filler paragraph number $i\n\n") }
+    s.push("intro[^1] more[^2]\n\ntail\n\n[^1]: first note\n\n[^2]: second note\n\n")
+    for i in 0..60u64 { s.push("afterward paragraph number $i\n\n") }
+    s
+}
+
+priv fn b_as_file(src: str, cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let r = carrel.fixture.named("f.md", src, cols, rows)
+    r.app.file = .Some(std.bytes.of_str("f.md"))
+    r
+}
+
+test "percent jumps from a reference to its definition" {
+    provide { carrel_state.RealDisk } {
+        let r = b_as_file(b_foot_src(), 40, 40)
+        // Stand on the first reference itself.
+        let first = r.app.doc.footnote_refs()[0].at
+        let h = r.app.text_h()
+        r.app.reveal_byte(mut r.words, first, h, .Middle)
+        let _ = r.go(.FootnoteJump)
+        assert r.app.view.anchor == r.app.doc.footnote_defs()[0].at
+        // The jump can be taken back.
+        assert r.app.history.len() == 1
+        let top = r.app.doc.node_for_block(r.app.top_block())
+        let label = if top.prefix is .Some(p) { p.text.clone() } else { "no label" }
+        assert label == "[^1]: "
+    }
+}
+
+test "percent round trips and ctrl o returns" {
+    provide { carrel_state.RealDisk } {
+        let r = b_as_file(b_foot_src(), 40, 40)
+        let def = r.app.doc.footnote_defs()[0].at
+        // From the top it goes around to the first pair.
+        let _ = r.go(.FootnoteJump)
+        assert r.app.view.anchor == def
+        // Inside the definition: back.
+        let _ = r.go(.FootnoteJump)
+        assert r.app.view.anchor <= r.app.doc.footnote_refs()[0].at
+        // Back undoes each leg exactly.
+        let _ = r.go(.Back)
+        assert r.app.view.anchor == def
+        let _ = r.go(.Back)
+        assert r.app.view.anchor == 0
+    }
+}
+
+priv fn b_filler(mut s: str, tag: str, n: u64) { for i in 0..n { s.push("$tag filler paragraph $i\n\n") } }
+
+/// Three references, a fourth that repeats the first, and their definitions
+/// under a heading of their own, with room after them.
+priv fn b_three_refs_src() -> str {
+    let s = "alpha[^a] opens.\n\n"
+    b_filler(mut s, "early", 20)
+    s.push("beta[^b] in the middle.\n\n")
+    b_filler(mut s, "between", 3)
+    s.push("gamma[^c] further on, and alpha again[^a].\n\n")
+    b_filler(mut s, "late", 40)
+    s.push("# Notes\n\n[^a]: note a\n\n[^b]: note b\n\n[^c]: note c\n\n")
+    b_filler(mut s, "after", 60)
+    s
+}
+
+priv const B_ROW: str = "Go to the footnote text"
+
+/// Pick that row of the context menu for the reference at `byte`, as a click
+/// does: open the menu, pick from it.
+priv fn b_pick_footnote_row(mut r: carrel.fixture.Rig, byte: u32) needs { carrel_state.Disk } {
+    let _ = r.act(.MenuOpen { at: (5, 5), byte: .Some(byte) })
+    let row: Option<u64> = .None
+    if r.app.menu is .Some(m) { for i in 0..m.items.len() { if m.items[i].label == B_ROW { row = .Some(i) } } }
+    assert row is .Some(_)
+    let _ = r.act(.MenuPick((row ?? 0).to_u32()))
+}
+
+/// The menu goes to the footnote that was clicked, not the one that governs
+/// the top of the view.
+test "the context menu jumps to the clicked footnote" {
+    provide { carrel_state.RealDisk } {
+        let r = b_as_file(b_three_refs_src(), 60, 20)
+        let refs = r.app.doc.footnote_refs()
+        assert refs[1].name == "b" && refs[2].name == "c"
+        let b = refs[1].at
+        let c = refs[2].at
+        // A filler paragraph between `[^b]` and `[^c]` is the top of the view.
+        let between = r.byte_of("between filler paragraph 1")
+        let h = r.app.text_h()
+        r.app.reveal_byte(mut r.words, between, h, .Top)
+        let start = r.app.view.anchor
+        assert b < start && start < c
+        b_pick_footnote_row(mut r, c + 1)
+        let def: Option<u32> = .None
+        for d in r.app.doc.footnote_defs() { if d.name == "c" { def = .Some(d.at) } }
+        assert Option.Some(r.app.view.anchor) == def
+        // Back returns to where the reader was, exactly.
+        let _ = r.go(.Back)
+        assert r.app.view.anchor == start
+    }
+}
+
+/// Two references to one footnote both lead to it, and a definition in a
+/// folded section is unfolded on the way, never left unreachable.
+test "the context menu jump shares definitions and opens folds" {
+    provide { carrel_state.RealDisk } {
+        let r = b_as_file(b_three_refs_src(), 60, 20)
+        let def = r.app.doc.footnote_defs()[0].at
+        let refs = r.app.doc.footnote_refs()
+        assert refs[3].name == "a"
+        let again = refs[3].at
+        // Fold the section the definitions are in.
+        let _ = r.go(.FoldAt(r.byte_of("Notes")))
+        assert !r.app.folded.is_empty()
+        let h = r.app.text_h()
+        r.app.reveal_byte(mut r.words, again, h, .Middle)
+        b_pick_footnote_row(mut r, again)
+        assert r.app.view.anchor == def
+        assert r.app.folded.is_empty()
+    }
+}
+
+/// A mark with no definition is not a button, so the menu does not offer to go
+/// to text that does not exist.
+test "a footnote with no text offers no jump" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", "a dangling[^x] mark\n\n", 60, 20)
+        let _ = r.act(.MenuOpen { at: (5, 5), byte: .Some(r.byte_of("[^x]") + 1) })
+        assert r.app.menu is .Some(_)
+        if r.app.menu is .Some(m) { for i in m.items { assert i.label != B_ROW } }
+    }
+}
+
+test "percent on a document without footnotes says so" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", "plain prose only\n", 40, 10)
+        assert r.go(.FootnoteJump) == .Redraw
+        assert (r.app.note ?? "").contains("no footnotes")
+    }
+}
+
+/// A `[^x]` in a code span is not a footnote, for everything that asks: the
+/// information card counts none, `%` says there are none, and the context menu
+/// over the span has no footnote row.
+test "a footnote mark in backticks is code to every consumer" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("f.md", "write `[^x]` for a footnote\n", 60, 12)
+        let count = ""
+        for row in r.app.info_rows() { if row.label == "footnotes" { count = row.value.clone() } }
+        assert count == "0 refs · 0 notes"
+        for i in carrel.menu.context(r.app, r.byte_of("[^x]") + 1) { assert i.label != B_ROW }
+        let _ = r.go(.FootnoteJump)
+        assert r.app.note == Option.Some("no footnotes in this document")
+    }
+}

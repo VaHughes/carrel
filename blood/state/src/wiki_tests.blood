@@ -1,0 +1,202 @@
+namespace carrel_state.wiki
+
+priv fn at(dir: [u8], name: [u8]) -> Vec<u8> { carrel_state.path.join(dir, name) }
+priv fn entry(path: [u8]) -> carrel_state.scan.Entry {
+    carrel_state.scan.Entry { path: path.to_vec(), mtime: carrel_state.scan.EPOCH }
+}
+priv fn text(p: [u8]) -> str { std.text.from_utf8_lossy(p) }
+
+test "a target that leaves the folder is refused before the disk is asked" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let vault = at(d, "vault")
+            let outside = at(d, "outside")
+            carrel_state.make_dirs(at(vault, "sub"))?
+            carrel_state.make_dirs(outside)?
+            // Really there, so a look would find it.
+            carrel_state.put(at(outside, "secret.md"), "x")?
+            carrel_state.put(at(vault, "inside.md"), "x")?
+            carrel_state.put(at(vault, "sub/deep.md"), "x")?
+            let absolute = text(at(outside, "secret"))
+
+            let pass = Resolver.new(vault, .None)
+            for target in [
+                "../outside/secret", "sub/../../outside/secret", "../vault/../outside/secret", "/etc/hostname",
+                absolute.clone(), "../..",
+            ] {
+                assert pass.resolve(target, []) is .None
+            }
+            assert pass.asked.is_empty() && pass.listings() == 0
+
+            // Inside, in any spelling, it is looked for, and only inside.
+            assert pass.resolve("inside", []) == Option.Some(at(vault, "inside.md"))
+            assert pass.resolve("sub/deep", []) == Option.Some(at(vault, "sub/deep.md"))
+            assert pass.resolve("sub/../inside", []) == Option.Some(at(vault, "sub/../inside.md"))
+            assert pass.resolve("../vault/inside", []) == Option.Some(at(vault, "../vault/inside.md"))
+            assert pass.resolve("gone", []) is .None
+            assert !pass.asked.is_empty()
+            for p in pass.asked { assert carrel_state.path.starts_with(fold_lexically(p), vault) }
+
+            // In a library rooted above, the neighbor folder is inside it;
+            // what leaves the library is still not looked at.
+            let wide = Resolver.new(vault, .Some(d.clone()))
+            assert wide.resolve("../outside/secret", []) == Option.Some(at(vault, "../outside/secret.md"))
+            let looked = wide.asked.len()
+            for target in ["../../x", "/etc/hostname", absolute] { assert wide.resolve(target, []) is .None }
+            assert wide.asked.len() == looked
+        }?
+    }
+}
+
+/// The rule as it was first written: a listing and a scan for every target.
+priv fn resolve_listing_every_time(target: str, here: [u8], index: [carrel_state.scan.Entry]) -> Option<Vec<u8>>
+    needs { carrel_state.Disk } {
+    let want = "$target.md"
+    let exact = at(here, want)
+    if carrel_state.is_file(exact) { return .Some(exact) }
+    let lower = carrel_state.cased.lower(want)
+    let listed: Vec<carrel_state.Listed> = []
+    if (try carrel_state.list_dir(here, mut listed)).is_err() { return .None }
+    let best: Option<Vec<u8>> = .None
+    for e in listed {
+        if !std.bytes.is_valid_utf8(e.name) || carrel_state.cased.lower(text(e.name)) != lower { continue }
+        let p = at(here, e.name)
+        if !carrel_state.is_file(p) { continue }
+        let first = match best { .Some(b) => carrel_state.path.cmp(p, b) is .Less, .None => true }
+        if first { best = .Some(p) }
+    }
+    if best is .Some(_) { return best }
+    let depth: u64 = 0
+    for e in index {
+        let name = carrel_state.path.file_name(e.path) ?? Vec.new()
+        if carrel_state.cased.lower(text(name)) != lower { continue }
+        let n = carrel_state.path.parts(e.path).len()
+        let first = match best {
+            .Some(b) => n < depth || (n == depth && carrel_state.path.cmp(e.path, b) is .Less),
+            .None => true,
+        }
+        if first {
+            best = .Some(e.path.clone())
+            depth = n
+        }
+    }
+    best
+}
+
+/// Case collisions, names that differ only after folding, one with a `#`, and
+/// the bare `.md`.
+priv fn names() -> Vec<str> {
+    [
+        "note.md", "Note.md", "NOTE.md", "other.md", "Other.MD", "Émile.md", "émile.md", "ÉMILE.md", "straße.md",
+        "İstanbul.md", "日本語.md", "a#b.md", ".md", "plain.txt",
+    ].to_vec()
+}
+priv fn targets() -> Vec<str> {
+    [
+        "note", "Note", "nOTE", "other", "OTHER", "Émile", "émile", "éMILE", "STRASSE", "straße", "istanbul", "İstanbul",
+        "日本語", "a#b", "", "gone", "sub/note", "sub/Deep", "Sub/deep", "deep", "../note", "folder", "dangling",
+        "plain.txt",
+    ].to_vec()
+}
+priv fn under() -> Vec<str> {
+    ["", "a", "b", "a/b", "z/y/x"].to_vec()
+}
+
+/// Some of `NAMES`, a few of them folders, a folder with notes of its own, a
+/// link to nothing and a name that is not UTF-8.
+priv fn fill(dir: [u8], mut t: std.Tape) needs { carrel_state.TestNeeds } fails { carrel_state.Fault, std.os.Errno } {
+    for name in names() {
+        if t.pick(10) == 0 {
+            carrel_state.make_dirs(at(dir, name))?
+        } else if t.pick(2) == 0 {
+            carrel_state.put(at(dir, name), "x")?
+        }
+    }
+    carrel_state.make_dirs(at(dir, "sub"))?
+    carrel_state.put(at(dir, "sub/note.md"), "x")?
+    carrel_state.put(at(dir, "sub/deep.md"), "x")?
+    carrel_state.make_dirs(at(dir, "folder.md"))?
+    carrel_state.link("nowhere.md", at(dir, "Dangling.md"))?
+    // macOS refuses such a name.
+    if !std.os.linux() { return }
+    let raw = carrel_state.bytes("caf")
+    raw.push(0xe9)
+    raw.push_bytes(".md")
+    carrel_state.put(at(dir, raw), "x")?
+}
+
+priv fn same_answers(dir: [u8], mut t: std.Tape) -> bool
+    needs { carrel_state.TestNeeds } fails { carrel_state.Fault, std.os.Errno } {
+    carrel_state.make_dirs(dir)?
+    fill(dir, mut t)?
+    let index: Vec<carrel_state.scan.Entry> = []
+    let names = names()
+    let targets = targets()
+    let under = under()
+    for _ in 0..t.pick(12) {
+        let folder = at(at(dir, "elsewhere"), under[t.pick(under.len())])
+        index.push(entry(at(folder, names[t.pick(names.len())])))
+    }
+    let pass = Resolver.new(dir, .None)
+    for _ in 0..1 + t.pick(39) {
+        let target = targets[t.pick(targets.len())]
+        if pass.resolve(target, index) != resolve_listing_every_time(target, dir, index) { return false }
+    }
+    pass.listings() <= 1
+}
+
+@timeout(ms: 60000)
+test "a pass that lists the folder once resolves as one that lists it for each link" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let n: u64 = 0
+            verify.property(seed: 41, trials: 200) { mut t =>
+                n += 1
+                same_answers(at(d, "$n"), mut t) ?? false
+            }
+        }?
+    }
+}
+
+@timeout(ms: 30000)
+test "two thousand links list the folder once" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            for i in 0..50 { carrel_state.put(at(d, "note$i.md"), "x")? }
+            let pass = Resolver.new(d, .None)
+            let found: u64 = 0
+            for i in 0..2000 {
+                // Wrong case, and missing: the two that cannot stop at a stat.
+                if pass.resolve("Note${i % 100}", []) is .Some(_) { found += 1 }
+                assert pass.resolve("gone$i", []) is .None
+            }
+            assert found == 1000 && pass.listings() == 1
+        }?
+    }
+}
+
+test "siblings resolve exactly first and then by case" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(at(d, "Reflow Layer.md"), "x")?
+            let pass = Resolver.new(d, .None)
+            assert pass.resolve("Reflow Layer", []) == Option.Some(at(d, "Reflow Layer.md"))
+            // An exact sibling never needs the listing.
+            assert pass.listings() == 0
+            assert resolve("reflow layer", d, []) == Option.Some(at(d, "Reflow Layer.md"))
+            assert resolve("No Such Note", d, []) is .None
+        }?
+    }
+}
+
+test "the index resolves what the folder cannot, nearest and first" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            // The paths need not exist: the scan found them.
+            let far = at(d, "notes/deep/Reflow Layer.md")
+            assert resolve("Reflow Layer", d, [entry(far)]) == Option.Some(far)
+            let index = [entry(at(d, "a/b/Note.md")), entry(at(d, "b/Note.md")), entry(at(d, "a/Note.md"))].to_vec()
+            assert resolve("Note", d, index) == Option.Some(at(d, "a/Note.md"))
+        }?
+    }
+}

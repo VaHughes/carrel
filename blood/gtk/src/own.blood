@@ -1,0 +1,98 @@
+/// The C functions no GIR describes, and the addresses of our own handlers.
+/// `generate layouts` has Clang confirm the declarations here.
+namespace gtk
+
+/// What a function here may need: only calls, no capability.
+pub bundle Toolkit = { C, Own }
+
+/// What a program provides for it. Its package needs `ffi: Ffi {}`, and
+/// `allow_ffi` with the handlers in `allow_callbacks` on this dependency.
+pub layer Linked = { C, Own }
+
+pub shareable extern service Own {
+    fn length(at: u64) -> u64 = "strlen"
+    fn bytes_at(@ptr mut to: [u8], from_: u64, n: u64) -> u64 = "memcpy"
+    fn word_to(to: u64, from_: Word, n: u64) -> u64 = "memcpy"
+    fn error_at(mut to: RawError, from_: u64, n: u64) -> u64 = "memcpy"
+    fn words_at(@ptr mut to: [u32], from_: u64, n: u64) -> u64 = "memcpy"
+    fn kind(name: std.ffi.CStr) -> Obj = "g_variant_type_checked_"
+    fn numbers(kind: Obj, @ptr of: [u32], n: u64, size: u64) -> Obj = "g_variant_new_fixed_array"
+    fn numbers_of(all: Obj, mut n: u64, size: u64) -> u64 = "g_variant_get_fixed_array"
+    fn is_kind(all: Obj, kind: Obj) -> i32 = "g_variant_is_of_type"
+    fn say(format: std.ffi.CStr, ...words: std.ffi.CStr) = "g_printerr"
+    fn tell_view(page: Obj, message: Obj, cancellable: Option<Obj>, callback: u64, data: u64) = "webkit_web_page_send_message_to_view"
+    fn function(context: Obj, name: Option<std.ffi.CStr>, f: u64, data: u64, gone: u64, result: u64, n: u32, kinds: u64) -> Obj = "jsc_value_new_functionv"
+    fn add_font(config: u64, file: std.ffi.CStr) -> i32 = "FcConfigAppFontAddFile"
+
+    fn alert_new(format: std.ffi.CStr, ...words: std.ffi.CStr) -> Obj = "gtk_alert_dialog_new"
+
+    fn cairo_arc(cr: Obj, x: f64, y: f64, radius: f64, from_: f64, to: f64) = "cairo_arc"
+    fn cairo_close_path(cr: Obj) = "cairo_close_path"
+    fn cairo_curve_to(cr: Obj, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) = "cairo_curve_to"
+    fn cairo_fill_preserve(cr: Obj) = "cairo_fill_preserve"
+    fn cairo_line_to(cr: Obj, x: f64, y: f64) = "cairo_line_to"
+    fn cairo_move_to(cr: Obj, x: f64, y: f64) = "cairo_move_to"
+    fn cairo_new_path(cr: Obj) = "cairo_new_path"
+    fn cairo_rectangle(cr: Obj, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle"
+    fn cairo_restore(cr: Obj) = "cairo_restore"
+    fn cairo_rotate(cr: Obj, angle: f64) = "cairo_rotate"
+    fn cairo_save(cr: Obj) = "cairo_save"
+    fn cairo_scale(cr: Obj, x: f64, y: f64) = "cairo_scale"
+    fn cairo_set_line_cap(cr: Obj, cap: i32) = "cairo_set_line_cap"
+    fn cairo_set_line_join(cr: Obj, join: i32) = "cairo_set_line_join"
+    fn cairo_set_line_width(cr: Obj, width: f64) = "cairo_set_line_width"
+    fn cairo_set_source_rgba(cr: Obj, red: f64, green: f64, blue: f64, alpha: f64) = "cairo_set_source_rgba"
+    fn cairo_stroke_preserve(cr: Obj) = "cairo_stroke_preserve"
+    fn cairo_show_layout(cr: Obj, layout: Obj) = "pango_cairo_show_layout"
+    fn cairo_translate(cr: Obj, x: f64, y: f64) = "cairo_translate"
+
+    @c_symbol("blood_gtk_unhook") fn unhook() -> std.ffi.CFn<fn(u64, Obj) -> ()>
+    @c_symbol("blood_gtk_unhook_1") fn unhook_1() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_gone") fn gone() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_fired") fn fired() -> std.ffi.CFn<fn(Obj, u64) -> ()>
+    @c_symbol("blood_gtk_fired_3") fn fired_3() -> std.ffi.CFn<fn(Obj, Option<Obj>, u64) -> ()>
+    @c_symbol("blood_gtk_row") fn row() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_picked") fn picked() -> std.ffi.CFn<fn(Obj, u32, u64) -> ()>
+    @c_symbol("blood_gtk_unhook_none") fn unhook_none() -> std.ffi.CFn<fn(u64, Obj) -> ()>
+    @c_symbol("blood_gtk_unlist") fn unlist() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_unface") fn unface() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_row_new") fn row_new() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_row_bind") fn row_bind() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_row_free") fn row_free() -> std.ffi.CFn<fn(Obj, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_wish") fn wish() -> std.ffi.CFn<fn(Obj, Option<Obj>, u64) -> ()>
+    @c_symbol("blood_gtk_press") fn press() -> std.ffi.CFn<fn(Obj, i32, f64, f64, u64) -> ()>
+    @c_symbol("blood_gtk_close") fn close() -> std.ffi.CFn<fn(Obj, u64) -> i32>
+    @c_symbol("blood_gtk_key") fn key() -> std.ffi.CFn<fn(Obj, u32, u32, u32, u64) -> i32>
+    @c_symbol("blood_gtk_drop") fn drop() -> std.ffi.CFn<fn(Obj, Value, f64, f64, u64) -> i32>
+    @c_symbol("blood_gtk_drag") fn drag() -> std.ffi.CFn<fn(Obj, f64, f64, u64) -> ()>
+    @c_symbol("blood_gtk_time") fn time() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("blood_gtk_tick") fn tick() -> std.ffi.CFn<fn(Obj, Obj, u64) -> i32>
+    @c_symbol("blood_gtk_changed") fn changed() -> std.ffi.CFn<fn(Obj, Obj, Option<Obj>, i32, u64) -> ()>
+    @c_symbol("blood_gtk_opened") fn opened() -> std.ffi.CFn<fn(Option<Obj>, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_folder") fn folder() -> std.ffi.CFn<fn(Option<Obj>, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_pressed") fn pressed() -> std.ffi.CFn<fn(Option<Obj>, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_pasted") fn pasted() -> std.ffi.CFn<fn(Option<Obj>, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_policy") fn policy() -> std.ffi.CFn<fn(Obj, Obj, i32, u64) -> i32>
+    @c_symbol("blood_gtk_ungate") fn ungate() -> std.ffi.CFn<fn(u64, Obj) -> ()>
+    @c_symbol("blood_gtk_loaded") fn loaded() -> std.ffi.CFn<fn(Obj, i32, u64) -> ()>
+    @c_symbol("blood_gtk_said") fn said() -> std.ffi.CFn<fn(Obj, Obj, u64) -> i32>
+    @c_symbol("blood_gtk_keep_data") fn keep_data() -> std.ffi.CFn<fn(u64, Obj) -> ()>
+    @c_symbol("blood_gtk_menu") fn menu() -> std.ffi.CFn<fn(Obj, Obj, Obj, u64) -> i32>
+    @c_symbol("blood_gtk_hover") fn hover() -> std.ffi.CFn<fn(Obj, Obj, u32, u64) -> ()>
+    @c_symbol("blood_gtk_answer") fn answer() -> std.ffi.CFn<fn(Option<Obj>, Obj, u64) -> ()>
+    @c_symbol("blood_gtk_draw") fn draw() -> std.ffi.CFn<fn(Obj, Obj, i32, i32, u64) -> ()>
+    @c_symbol("blood_gtk_forget") fn forget() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_undraw") fn undraw() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_unstage") fn unstage() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_unlay") fn unlay() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_gtk_stage_class") fn stage_class() -> std.ffi.CFn<fn(Obj, u64) -> ()>
+    @c_symbol("blood_gtk_stage_init") fn stage_init() -> std.ffi.CFn<fn(Obj, Obj) -> ()>
+    @c_symbol("blood_gtk_snapshot") fn snapshot() -> std.ffi.CFn<fn(Obj, Obj) -> ()>
+    @c_symbol("blood_gtk_request_mode") fn request_mode() -> std.ffi.CFn<fn(Obj) -> i32>
+    @c_symbol("blood_gtk_measure") fn measure() -> std.ffi.CFn<fn(Obj, i32, i32, mut i32, mut i32, mut i32, mut i32) -> ()>
+    @c_symbol("blood_gtk_allocate") fn allocate() -> std.ffi.CFn<fn(Obj, i32, i32, i32) -> ()>
+}
+
+/// One word of memory, to be copied.
+@repr(C) @derive(Copy)
+pub struct Word { priv raw: u64 }

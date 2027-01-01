@@ -1,0 +1,13 @@
+/// Made by blood/carrel/tools/app-oracle/golden.py in the tag rust-final.
+/// Do not edit.
+namespace carrel.oracle
+
+/// Every key and every pair of keys through every map, the help and hint tables,
+/// the filter and the scrollbar: see oracle_keys_tests.blood.
+test "what the keys do matches the Rust" {
+    let o = ""
+    let seen = Seen { list: [] }
+    keys_numbered(mut o, mut seen)
+    assert seen.list.len() == 920
+    assert std.text.fmt_hex_u64(hash(o), 16) == "5899489ea6be1e8a"
+}

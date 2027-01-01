@@ -1,0 +1,12 @@
+Package {
+    name: "carrel_core"
+    caps: []
+    test_caps: [.Clock]
+    deps: [
+        Dep { name: "cmark" }
+        Dep { name: "latex" }
+        Dep { name: "hyphen" }
+        Dep { name: "regex", source: .Blood, caps: [] }
+        Dep { name: "grammar_engine", source: .Workspace, caps: [] }
+    ]
+}

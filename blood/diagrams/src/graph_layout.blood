@@ -1,0 +1,207 @@
+/// Where a graph's boxes go: merman-ascii's `graph/layout.rs` and
+/// `graph/layout/grid.rs`. Copyright (c) 2026 merman contributors, MIT OR
+/// Apache-2.0; see diagrams/LICENSE-merman.
+///
+///  Every box takes three columns and three rows of a grid whose lines have sizes
+/// of their own, with one free line between boxes for the edges.
+namespace diagram_art.graph
+
+/// Cells between two boxes.
+const PADDING: i64 = 5
+
+@derive(Copy, Eq)
+pub struct Spot { pub x: i64, pub y: i64 }
+
+/// A node, or a group standing in for one at the end of an edge.
+@derive(Copy)
+pub struct Box {
+    pub id: u32,
+    pub shape: Shape,
+    pub grid: Spot,
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+pub fn Box.right(b: Box) -> i64 { b.x + b.w - 1 }
+pub fn Box.bottom(b: Box) -> i64 { b.y + b.h - 1 }
+pub fn Box.mid_x(b: Box) -> i64 { b.x + b.w / 2 }
+pub fn Box.mid_y(b: Box) -> i64 { b.y + b.h / 2 }
+
+/// The sizes of the grid's lines in one direction.
+pub struct Axis { priv size: Vec<i64> = [], priv before: Vec<i64> = [] }
+
+priv fn Axis.grow(mut a: Axis, i: i64, size: i64) {
+    while a.size.len().to_i64() <= i { a.size.push(0) }
+    if a.size[i.to_u64()] < size { a.size[i.to_u64()] = size }
+}
+
+/// Adds the sizes up, once they are all known.
+priv fn Axis.settle(mut a: Axis) {
+    let sum: i64 = 0
+    a.before = Vec.with_capacity(a.size.len() + 1)
+    for s in a.size {
+        a.before.push(sum)
+        sum += s
+    }
+    a.before.push(sum)
+}
+
+/// The cell at the middle of line `i`.
+pub fn Axis.at(a: Axis, i: i64) -> i64 {
+    let k = i.to_u64()
+    if k >= a.size.len() { a.before[a.size.len()] } else { a.before[k] + a.size[k] / 2 }
+}
+
+priv fn Axis.span(a: Axis, i: i64) -> i64 {
+    let n = a.size.len()
+    a.before[std.num.min(i.to_u64() + 3, n)] - a.before[std.num.min(i.to_u64(), n)]
+}
+
+pub struct Layout {
+    pub boxes: Vec<Box>,
+    pub labels: Vec<Label>,
+    pub frames: Vec<Frame>,
+    priv columns: Axis,
+    priv rows: Axis,
+    priv dx: i64,
+    priv dy: i64,
+}
+
+pub fn Layout.cell(l: Layout, s: Spot) -> Spot { Spot { x: l.dx + l.columns.at(s.x), y: l.dy + l.rows.at(s.y) } }
+
+pub fn layout(g: Graph, t: Topology) -> Layout fails { diagram_art.Refused } {
+    let across = g.dir.across()
+    let spots = place(g, t)?
+    let labels: Vec<Label> = []
+    let columns = Axis {}
+    let rows = Axis {}
+    let into = arrivals(g)
+    for i in 0..g.nodes.len() {
+        let s = spots[i]
+        let label = Label.new(g.nodes[i].label)
+        let size = box_size(g.nodes[i].shape, label)
+        labels.push(move label)
+        columns.grow(s.x, 1)
+        columns.grow(s.x + 1, std.num.max(size.0 - 2, 0))
+        columns.grow(s.x + 2, 1)
+        if s.x > 0 { columns.grow(s.x - 1, PADDING) }
+        rows.grow(s.y, 1)
+        rows.grow(s.y + 1, std.num.max(size.1 - 2, 0))
+        rows.grow(s.y + 2, 1)
+        if s.y > 0 { rows.grow(s.y - 1, padding_above(g, t, into, spots, i)) }
+    }
+    for e in g.edges {
+        let a = t.node_of[e.from.to_u64()]
+        let b = t.node_of[e.to.to_u64()]
+        if a == NONE || b == NONE { continue }
+        let from = spots[a.to_u64()]
+        let to = spots[b.to_u64()]
+        let words: i64 = match e.label {
+            .Some(l) => diagram_art.cells(l) + 2
+            .None => 0
+        }
+        if across {
+            if to.x > from.x { columns.grow(to.x - 1, std.num.max(PADDING + (e.length - 1) * 2, words)) }
+        } else if to.y > from.y && from.x == to.x && e.label.is_some() {
+            columns.grow(from.x + 1, words)
+        }
+    }
+    columns.settle()
+    rows.settle()
+
+    let boxes: Vec<Box> = []
+    for i in 0..g.nodes.len() {
+        let s = spots[i]
+        boxes.push(Box { id: g.nodes[i].id, shape: g.nodes[i].shape, grid: s, x: columns.at(s.x), y: rows.at(s.y), w: columns.span(s.x), h: rows.span(s.y) })
+    }
+    let shift = frame_shift(g, t, boxes)
+    for i in 0..boxes.len() {
+        boxes[i].x += shift.x
+        boxes[i].y += shift.y
+    }
+    let dx: i64 = 0
+    let dy: i64 = 0
+    if !boxes.is_empty() {
+        dx = std.num.max(boxes[0].x - columns.at(boxes[0].grid.x), 0)
+        dy = std.num.max(boxes[0].y - rows.at(boxes[0].grid.y), 0)
+    }
+    let frames = frames_of(g, boxes)
+    Layout { boxes: move boxes, labels: move labels, frames: move frames, columns: move columns, rows: move rows, dx: dx, dy: dy }
+}
+
+/// By name number, the names of the nodes with an edge to it.
+pub fn arrivals(g: Graph) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = Vec.filled(g.id_count(), [])
+    for e in g.edges { out[e.to.to_u64()].push(e.from) }
+    out
+}
+
+/// Boxes placed so far: which spots are taken, and where the next box of
+/// each level goes.
+pub struct Placing { priv taken: Set<u64> = Set.new(), priv next: Map<i64, i64> = Map.new() }
+
+/// Takes the first free spot of a level. Spots are four grid lines apart, so
+/// two boxes meet only if they are given the same one.
+pub fn Placing.take(mut p: Placing, level: i64, across: bool) -> Spot {
+    let along = p.next.get_cloned(level) ?? 0
+    let s = Spot { x: 0, y: 0 }
+    while true {
+        s = if across { Spot { x: level, y: along } } else { Spot { x: along, y: level } }
+        if p.taken.insert(s.x.to_u64() << 32 | s.y.to_u64()) { break }
+        along += 4
+    }
+    p.next.insert(level, along + 4)
+    s
+}
+
+/// A spot for every node, a child one level on from the first node seen to
+/// point at it.
+priv fn place(g: Graph, t: Topology) -> Vec<Spot> fails { diagram_art.Refused } {
+    let across = g.dir.across()
+    let n = g.nodes.len()
+    let children: Vec<Vec<u32>> = Vec.filled(g.id_count(), [])
+    let pointed: Vec<bool> = Vec.filled(g.id_count(), false)
+    for e in g.edges {
+        pointed[e.to.to_u64()] = true
+        let to = t.node_of[e.to.to_u64()]
+        if to != NONE { children[e.from.to_u64()].push(to) }
+    }
+    let roots: Vec<u32> = []
+    if !g.roots_by_edges && n > 0 { roots.push(0) }
+    for i in 0..n {
+        if !pointed[g.nodes[i].id.to_u64()] && (g.roots_by_edges || i != 0) { roots.push(i.to_u32()) }
+    }
+    if roots.is_empty() && n > 0 { roots.push(0) }
+
+    let spots: Vec<Option<Spot>> = Vec.filled(n, .None)
+    let p = Placing {}
+    // Left to right, a root inside a group starts one level on when there are
+    // roots outside every group too.
+    let outside = false
+    let inside = false
+    for r in roots {
+        let id = g.nodes[r.to_u64()].id.to_u64()
+        if t.home[id] == NONE { outside = true } else if !children[id].is_empty() { inside = true }
+    }
+    let apart = across && outside && inside
+    for grouped in [false, true] {
+        for r in roots {
+            let late = apart && t.home[g.nodes[r.to_u64()].id.to_u64()] != NONE
+            if late == grouped { spots[r.to_u64()] = .Some(p.take(if late { 4 } else { 0 }, across)) }
+        }
+    }
+    for i in 0..n {
+        if spots[i].is_none() { spots[i] = .Some(p.take(0, across)) }
+        let at = spots[i] ?? Spot { x: 0, y: 0 }
+        let level = (if across { at.x } else { at.y }) + 4
+        for c in children[g.nodes[i].id.to_u64()] {
+            if spots[c.to_u64()].is_none() { spots[c.to_u64()] = .Some(p.take(level, across)) }
+        }
+    }
+    let out: Vec<Spot> = []
+    for s in spots { out.push(s ?? Spot { x: 0, y: 0 }) }
+    adjust_groups(g, t, mut out)?
+    out
+}

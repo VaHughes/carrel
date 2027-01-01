@@ -1,0 +1,273 @@
+/// Raw HTML and autolinks.
+namespace cmark
+
+/// Tags that start an HTML block wherever they start a line.
+const BLOCK_TAGS: [str; 62] = [
+    "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center",
+    "col", "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset",
+    "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5",
+    "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu",
+    "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param", "search", "section",
+    "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
+]
+
+/// Does one of `BLOCK_TAGS`, or its closing tag, follow a `<`?
+priv fn starts_block_tag(b: [u8]) -> bool {
+    let from: u64 = if at(b, 0, '/') { 1 } else { 0 }
+    let tail = b[from..]
+    let n = count_alnum(tail)
+    let known = for tag in BLOCK_TAGS {
+        if tag.len() == n && starts_ignoring_case(tail, tag) { break true }
+    } else { false }
+    if !known { return false }
+    if n == tail.len() { return true }
+    let c = tail[n]
+    c == ' ' || c == '\t' || is_eol(c) || c == '>' || c == '/' && at(tail, n + 1, '>')
+}
+
+/// What ends the HTML block that the text after a `<` starts, for the kinds
+/// that end with a text of their own.
+priv fn html_end(b: [u8]) -> Option<str> {
+    if starts_verbatim(b, "pre") { return .Some("</pre>") }
+    if starts_verbatim(b, "style") { return .Some("</style>") }
+    if starts_verbatim(b, "script") { return .Some("</script>") }
+    if starts_verbatim(b, "textarea") { return .Some("</textarea>") }
+    if starts_with(b, "!--") { return .Some("-->") }
+    if starts_with(b, "?") { return .Some("?>") }
+    if starts_with(b, "![CDATA[") { return .Some("]]>") }
+    if at(b, 0, '!') && 1 < b.len() && is_alpha(b[1]) { return .Some(">") }
+    .None
+}
+priv fn starts_verbatim(b: [u8], tag: [u8]) -> bool {
+    starts_ignoring_case(b, tag) && (b.len() == tag.len() || is_ascii_whitespace(b[tag.len()]) || b[tag.len()] == '>')
+}
+
+/// A tag alone on its line. `b` starts with the `<`.
+priv fn is_html_line(b: [u8]) -> bool {
+    let .Some(tag) = scan_html_tag(b, { _ => .None }) else { return false }
+    scan_blank_line(b[tag.bytes..]).is_some()
+}
+
+/// Where the text between container prefixes is collected: everything up to
+/// `from` has been copied or skipped.
+priv struct Joined { text: std.bytes.Bytes, from: u64 }
+
+/// A line end was read and `at` is the next line. Skips its prefix.
+fn Joined.next_line(mut j: Joined, b: [u8], next: u64, prefix: u64) -> u64 {
+    if prefix > 0 {
+        j.text.push_bytes(b[j.from..next])
+        j.from = next + prefix
+    }
+    next + prefix
+}
+
+/// A tag. `text` is empty unless prefixes were skipped to read it.
+priv struct HtmlTag { bytes: u64, text: str }
+
+/// An opening or closing tag. `b` starts with the `<`. `prefix` is given the
+/// offset of a line in `b` and says how many bytes of container prefix it
+/// has, or `.None` if a tag may not go past a line.
+priv fn scan_html_tag(b: [u8], prefix: u64 -> Option<u64>) -> Option<HtmlTag> {
+    let j = Joined { text: std.bytes.Bytes.new(), from: 0 }
+    let closing = at(b, 1, '/')
+    let i: u64 = if closing { 2 } else { 1 }
+    if i >= b.len() || !is_alpha(b[i]) { return .None }
+    while i < b.len() && (is_alnum(b[i]) || b[i] == '-') { i += 1 }
+
+    if !closing {
+        while true {
+            let before = i
+            while true {
+                i += count_space(b[i..])
+                if i >= b.len() { return .None }
+                let .Some(eol) = scan_eol(b[i..]) else { break }
+                let .Some(skip) = prefix(i + eol) else { return .None }
+                i = j.next_line(b, i + eol, skip)
+            }
+            if b[i] == '/' || b[i] == '>' { break }
+            // White space has to come before an attribute.
+            if before == i { return .None }
+            let .Some(end) = scan_attribute(b, i, prefix, mut j) else { return .None }
+            i = end
+        }
+    }
+    i += count_space(b[i..])
+    if !closing && at(b, i, '/') { i += 1 }
+    if !at(b, i, '>') { return .None }
+    i += 1
+    if j.text.is_empty() { return .Some(HtmlTag { bytes: i, text: "" }) }
+    j.text.push_bytes(b[j.from..i])
+    // Cut only at line ends and prefixes, so it is still text.
+    .Some(HtmlTag { bytes: i, text: j.text.to_str() ?? "" })
+}
+
+/// Returns the offset after the attribute at `from`.
+priv fn scan_attribute(b: [u8], from: u64, prefix: u64 -> Option<u64>, mut j: Joined) -> Option<u64> {
+    let i = from
+    if i >= b.len() || !is_alpha(b[i]) && b[i] != '_' && b[i] != ':' { return .None }
+    i += 1
+    while i < b.len() && (is_alnum(b[i]) || b[i] == '_' || b[i] == '.' || b[i] == ':' || b[i] == '-') { i += 1 }
+    let name_end = i
+    // Look past white space first, copying nothing: without a `=` it belongs
+    // to the next attribute.
+    while i < b.len() && is_ascii_whitespace(b[i]) {
+        if scan_eol(b[i..]) is .Some(eol) {
+            let .Some(skip) = prefix(i + eol) else { return .None }
+            i += eol + skip
+        } else {
+            i += 1
+        }
+    }
+    if !at(b, i, '=') { return .Some(name_end) }
+    let .Some(equals) = skip_space(b, name_end, prefix, mut j) else { return .None }
+    let .Some(value) = skip_space(b, equals + 1, prefix, mut j) else { return .None }
+    scan_attribute_value(b, value, prefix, mut j)
+}
+
+/// White space and line ends, prefixes skipped.
+priv fn skip_space(b: [u8], from: u64, prefix: u64 -> Option<u64>, mut j: Joined) -> Option<u64> {
+    let i = from
+    while i < b.len() && is_ascii_whitespace(b[i]) {
+        if scan_eol(b[i..]) is .Some(eol) {
+            let .Some(skip) = prefix(i + eol) else { return .None }
+            i = j.next_line(b, i + eol, skip)
+        } else {
+            i += 1
+        }
+    }
+    .Some(i)
+}
+
+priv fn scan_attribute_value(b: [u8], from: u64, prefix: u64 -> Option<u64>, mut j: Joined) -> Option<u64> {
+    let i = from
+    if i >= b.len() { return .None }
+    let quote = b[i]
+    if quote == '"' || quote == '\'' {
+        i += 1
+        while i < b.len() {
+            if b[i] == quote { return .Some(i + 1) }
+            if is_eol(b[i]) {
+                let eol = scan_eol(b[i..]) ?? 1
+                let .Some(skip) = prefix(i + eol) else { return .None }
+                i = j.next_line(b, i + eol, skip)
+            } else {
+                i += 1
+            }
+        }
+        return .None
+    }
+    while i < b.len() && !ends_bare_value(b[i]) { i += 1 }
+    if i == from { .None } else { .Some(i) }
+}
+priv fn ends_bare_value(c: u8) -> bool {
+    c == '\'' || c == '"' || c == ' ' || c == '=' || c == '>' || c == '<' || c == '`' || is_eol(c)
+}
+
+/// Offsets before which a search for the end of one kind of inline HTML is
+/// known to fail, so that it is not made again.
+@derive(Copy)
+priv struct HtmlGuard { cdata: u64 = 0, processing: u64 = 0, declaration: u64 = 0, comment: u64 = 0 }
+
+/// The first `c` at or after `from`, else the end.
+priv fn seek(b: [u8], from: u64, c: u8) -> u64 { std.bytes.find_byte(b, from, b.len(), c) }
+
+/// A comment, a declaration or CDATA whose `<!` ends at `from`. Returns the
+/// offset after it.
+priv fn scan_html_comment(b: [u8], from: u64, mut guard: HtmlGuard) -> Option<u64> {
+    if from >= b.len() { return .None }
+    let c = b[from]
+    let ix = from + 1
+    if c == '-' && ix > guard.comment {
+        if !at(b, ix, '-') { return .None }
+        // From the first hyphen, so that `<!-->` is one.
+        ix -= 1
+        while true {
+            let hyphen = seek(b, ix, '-')
+            if hyphen == b.len() { return .None }
+            ix = hyphen + 1
+            guard.comment = ix
+            if at(b, ix, '-') && at(b, ix + 1, '>') { return .Some(ix + 2) }
+        }
+    }
+    if c == '[' && starts_with(b[ix..], "CDATA[") && ix > guard.cdata {
+        ix = seek(b, ix + 6, ']')
+        let brackets = count(b[ix..], ']')
+        ix += brackets
+        if brackets == 0 || !at(b, ix, '>') {
+            guard.cdata = ix
+            return .None
+        }
+        return .Some(ix + 1)
+    }
+    if is_alpha(c) && ix > guard.declaration {
+        ix = seek(b, ix, '>')
+        if ix == b.len() {
+            guard.declaration = ix
+            return .None
+        }
+        return .Some(ix + 1)
+    }
+    .None
+}
+
+/// A processing instruction whose `<?` ends at `from`.
+priv fn scan_html_processing(b: [u8], from: u64, mut guard: HtmlGuard) -> Option<u64> {
+    if from <= guard.processing { return .None }
+    let ix = from
+    while true {
+        let mark = seek(b, ix, '?')
+        if mark == b.len() { break }
+        ix = mark + 1
+        if at(b, ix, '>') { return .Some(ix + 1) }
+    }
+    guard.processing = ix
+    .None
+}
+
+/// `scheme:...>` at `from`: the offset after it, the link before the `>`.
+priv fn scan_uri(all: [u8], from: u64) -> Option<u64> {
+    let b = all[from..]
+    if b.len() == 0 || !is_alpha(b[0]) { return .None }
+    let i: u64 = 1
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if c == ':' { break }
+        if !is_alnum(c) && c != '.' && c != '-' && c != '+' { return .None }
+    }
+    // A scheme has 2 to 32 characters.
+    if i < 3 || i > 33 { return .None }
+    while i < b.len() {
+        if b[i] == '>' { return .Some(from + i + 1) }
+        if b[i] <= ' ' || b[i] == '<' { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// `name@host>` at `from`, as `scan_uri`.
+priv fn scan_email(all: [u8], from: u64) -> Option<u64> {
+    let b = all[from..]
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if c == '@' && i > 1 { break }
+        if !is_alnum(c) && !is_email_mark(c) { return .None }
+    }
+    while true {
+        let label = i
+        while i < b.len() && (is_alnum(b[i]) || b[i] == '-') {
+            if b[i] == '-' && i == label { return .None }
+            i += 1
+        }
+        if i == label || i - label > 63 || b[i - 1] == '-' { return .None }
+        if !at(b, i, '.') { break }
+        i += 1
+    }
+    if at(b, i, '>') { .Some(from + i + 1) } else { .None }
+}
+priv fn is_email_mark(c: u8) -> bool {
+    c == '.' || c == '!' || c >= '#' && c <= '\'' || c == '*' || c == '+' || c == '/' || c == '='
+        || c == '?' || c >= '^' && c <= '`' || c >= '{' && c <= '~' || c == '-'
+}

@@ -1,0 +1,22 @@
+/// What the tests in `carrel_core` ask of the document's own parts.
+namespace carrel_core.document
+
+fn column_after(s: str) -> u16 {
+    let col: u16 = 0
+    advance_col(s, mut col)
+    col
+}
+fn push_size() -> u64 { std.mem.size_of<PushCall>() }
+
+/// A document is kept for as long as it is read, and what its lists grew by is
+/// as much again as they hold.
+test "a document keeps no more room than it needs" {
+    let items = std.text.repeat("- **a** _b_ [c](d) `e` **f** _g_ **h** _i_ **j**\n", 700)
+    let src = "# One\n\n$items\n${std.text.repeat("x\n\n", 700)}"
+    let doc = build(src)
+    assert doc.nodes.cap() <= doc.nodes.len() + doc.nodes.len() / 8
+    assert doc.prov.cap() <= doc.prov.len() + doc.prov.len() / 8
+    assert doc.layout_order.cap() <= doc.layout_order.len() + doc.layout_order.len() / 8
+    assert doc.links.cap() <= doc.links.len() + doc.links.len() / 8
+    for n in doc.nodes { assert n.inlines.cap() <= n.inlines.len() + n.inlines.len() / 8 }
+}

@@ -1,0 +1,164 @@
+/// Many files read on a few threads, with the answers in the files' own order.
+///
+/// Every worker is joined before `in_order` returns, so what makes a search end
+/// promptly is that each looks at `left` and at the crew's own `stop` before
+/// each file. After either is set, each finishes at most the file it is in, and
+/// the files here are bounded: 4 MiB for the content search, 1 MiB for the tags.
+namespace carrel_state
+
+/// How far past the oldest file still being read the workers may run. One that
+/// will not finish, on a stalled mount, would otherwise let the rest read the
+/// whole folder into a buffer that waits for it.
+const AHEAD: u64 = 256
+
+/// One worker's share, `ask` being its own copy of what is asked.
+linear struct Worker<A, T> {
+    ask: A,
+    entries: std.sync.Shared<Vec<carrel_state.scan.Entry>>,
+    /// Which file to read next, handed out by the thread that collects.
+    todo: std.sync.Receiver<u64>,
+    /// Set when no more is wanted: by the collector, and by whoever asked.
+    stop: std.sync.Shared<std.sync.Atomic<bool>>,
+    left: std.sync.Shared<std.sync.Atomic<bool>>,
+    answers: std.sync.Sink<(u64, Option<T>)>,
+}
+
+/// How a search stopped.
+@derive(Copy, Eq, Show)
+enum Ended {
+    /// Every file was read.
+    Finished,
+    /// The most it may find was found, with files left.
+    Capped,
+    /// It was left, or nobody listens.
+    Gone,
+}
+
+fn is_set(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ f => f.load(.Relaxed) }) }
+
+/// The least of `most` and the number of processors.
+fn crew_size(most: u64) -> u64 needs { Disk } { std.num.clamp(std.os.cpu_count(), 1, most) }
+
+/// A worker's life: take a file, answer, until told to stop or there are none.
+/// Gives `ask` back, for the caller to let go of.
+fn serve<A: ?Discard + std.Portable, T: std.Portable>(
+    move w: Worker<A, T>,
+    read: (A, carrel_state.scan.Entry) -> Option<T> from {},
+) -> A {
+    let Worker { ask, entries, todo, stop, left, answers } = move w
+    while (try todo.recv()) is .Ok(i) {
+        if is_set(left) || is_set(stop) {
+            // An answer all the same: the collector may be waiting for one, and
+            // the other workers for a file, and then nobody would ever look at
+            // the flag again.
+            let _ = answers.send((i, Option.None))
+            break
+        }
+        let found: Option<T> = .None
+        entries.with({ all => found = read(ask, all[i]) })
+        if answers.send((i, found)).is_err() { break }
+    }
+    answers.release()
+    left.release_atomic()
+    stop.release_atomic()
+    todo.release()
+    entries.release()
+    ask
+}
+
+/// Read every file of `entries` as `work` does, on at most `most` threads, and
+/// hand what is found to `deliver` in the order of `entries`, up to `cap` of it.
+/// Also how many files were read, in order, when it stopped.
+///
+/// `ask` makes one worker's copy of what is asked, and `work` is what its thread
+/// runs: `serve` with the function that reads a file, then letting `ask` go.
+/// When no thread starts, it runs here.
+fn in_order<A: ?Discard + std.Portable, T: std.Portable>(
+    entries: Vec<carrel_state.scan.Entry>,
+    left: std.sync.Shared<std.sync.Atomic<bool>>,
+    most: u64,
+    cap: u64,
+    ask: () -> A,
+    work: (move Worker<A, T>) -> (),
+    deliver: (move T) -> bool,
+) -> (Ended, u64) needs { Disk, std.sys.Threads } {
+    let total = entries.len()
+    let all = std.sync.Shared.new(entries.clone())
+    let stop = std.sync.Shared.new_atomic(false)
+    let todo = std.sync.Channel.unbounded<u64>()
+    let answers = std.sync.Channel.unbounded<(u64, Option<T>)>()
+    let crew: Vec<std.sys.Thread<()>> = []
+    let fed: u64 = 0
+    // As many threads as start will do.
+    let refused = false
+    while crew.len() < crew_size(most) && !refused {
+        let w = Worker {
+            ask: ask(),
+            entries: all.share(),
+            todo: todo.with_receiver({ r => r.share() }),
+            stop: stop.share(),
+            left: left.share(),
+            answers: answers.sink(),
+        }
+        match std.sys.Thread.spawn(move w, work) {
+            .Ok(t) => crew.push(move t),
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                refused = true
+                // Alone, it reads everything here. Beside others it is given
+                // nothing, and only lets its copy of `ask` go.
+                let own = std.sync.Channel.unbounded<u64>()
+                if crew.is_empty() {
+                    for i in 0..total { let _ = own.send(i) }
+                    fed = total
+                }
+                own.close()
+                let Worker { ask: asked, entries: e, todo: t, stop: s, left: l, answers: a } = move arg
+                t.release()
+                let mine = own.with_receiver({ r => r.share() })
+                work(Worker { ask: move asked, entries: move e, todo: move mine, stop: move s, left: move l, answers: move a })
+                own.release()
+            },
+        }
+    }
+    let waiting: Map<u64, Option<T>> = Map.new()
+    let done: u64 = 0
+    let count: u64 = 0
+    let ended = Ended.Finished
+    while done < total && !(ended is .Gone) {
+        if count == cap {
+            ended = .Capped
+            break
+        }
+        while fed < std.num.min(done + AHEAD, total) {
+            let _ = todo.send(fed)
+            fed += 1
+        }
+        // Workers that are left still answer the file they had.
+        let .Ok(answer) = try answers.recv() else {
+            ended = .Gone
+            break
+        }
+        if is_set(left) {
+            ended = .Gone
+            break
+        }
+        waiting.insert(answer.0, answer.1)
+        // An answer waits until every file before it has one.
+        while count < cap && !(ended is .Gone) {
+            let .Some(found) = waiting.remove(done) else { break }
+            done += 1
+            if found is .Some(t) {
+                if deliver(move t) { count += 1 } else { ended = .Gone }
+            }
+        }
+    }
+    stop.with({ f => f.store(true, .Relaxed) })
+    todo.close()
+    crew.drain_with({ move t => t.join() })
+    answers.release()
+    todo.release()
+    stop.release_atomic()
+    all.release()
+    (ended, done)
+}

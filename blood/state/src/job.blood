@@ -1,0 +1,90 @@
+/// Work done on a thread of its own, answering by messages.
+///
+/// Blood joins every thread, so a job that is no longer wanted cannot be
+/// dropped as the Rust drops its receiver. It is let go in two steps: `leave`
+/// sets a flag and returns at once, and the worker, which looks at the flag
+/// before each file, ends within the file it is in. `end` then joins it. A
+/// caller on the paint path calls `leave`, keeps the job, and calls `end` once
+/// `is_over` says that it would not wait.
+namespace carrel_state
+
+/// A running job. It is let go with `end`.
+pub linear struct Job<M> {
+    priv found: std.sync.Channel<M>,
+    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
+    priv worker: std.sys.Thread<()>,
+}
+
+/// The worker's end of a job, and what it was asked.
+pub linear struct Post<A, M> {
+    pub ask: A,
+    found: std.sync.Sink<M>,
+    left: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+pub fn Post.release<A: std.Portable, M: std.Portable>(move p: Post<A, M>) { let _ = p.take() }
+
+/// Let go of all but what was asked, which is given back.
+fn Post.take<A: ?Discard + std.Portable, M: std.Portable>(move p: Post<A, M>) -> A {
+    let Post { ask, found, left } = move p
+    found.release()
+    left.release()
+    ask
+}
+
+/// Send `m`; whether anyone still listens.
+pub fn Post.send<A: ?Discard, M: std.Portable>(p: Post<A, M>, move m: M) -> bool {
+    !p.is_left() && p.found.send(move m).is_ok()
+}
+
+/// Has the job been let go?
+pub fn Post.is_left<A: ?Discard, M>(p: Post<A, M>) -> bool { p.left.with({ l => l.load(.Relaxed) }) }
+
+/// Start `run` on a thread. It must release what it is handed.
+pub fn start_job<A: std.Portable, M: std.Portable>(move ask: A, run: (move Post<A, M>) -> ()) -> Job<M>
+    needs { std.sys.Threads } fails { Fault } {
+    start_job_with(move ask, run, { move _ask => () })?
+}
+
+/// `start_job` for an `ask` that must be let go of, which `drop_ask` does if no
+/// thread starts.
+fn start_job_with<A: ?Discard + std.Portable, M: std.Portable>(
+    move ask: A,
+    run: (move Post<A, M>) -> (),
+    drop_ask: (move A) -> (),
+) -> Job<M> needs { std.sys.Threads } fails { Fault } {
+    let found = std.sync.Channel.unbounded<M>()
+    let left = std.sync.Shared.new(std.sync.Atomic.new(false))
+    let post = Post { ask: move ask, found: found.sink(), left: left.share() }
+    match std.sys.Thread.spawn(move post, run) {
+        .Ok(worker) => Job { found: move found, left: move left, worker: move worker },
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            drop_ask(arg.take())
+            left.release()
+            found.release()
+            fail fault(.Other, "could not start a thread: $error")
+        },
+    }
+}
+
+/// The next message if there is one yet.
+pub fn Job.poll<M: std.Portable>(j: Job<M>) -> Option<M> {
+    match j.found.try_recv() { .Ok(m) => .Some(m), .Err(_) => .None }
+}
+/// The next message, waited for; `None` once the job is over.
+pub fn Job.next<M: std.Portable>(j: Job<M>) -> Option<M> {
+    match try j.found.recv() { .Ok(m) => .Some(m), .Err(_) => .None }
+}
+/// Tell the job to stop, and do not wait for it.
+pub fn Job.leave<M>(j: Job<M>) { j.left.with({ l => l.store(true, .Relaxed) }) }
+/// Has the worker ended, so that `end` would not wait?
+pub fn Job.is_over<M>(j: Job<M>) -> bool { j.worker.is_finished() }
+/// Let the job go and wait for its worker.
+pub fn Job.end<M: std.Portable>(move j: Job<M>) {
+    j.leave()
+    let Job { found, left, worker } = move j
+    worker.join()
+    left.release()
+    found.release()
+}

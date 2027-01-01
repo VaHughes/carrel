@@ -1,0 +1,85 @@
+/// Sixel, as icy_sixel 0.5.1 writes it (MIT OR Apache-2.0) and ratatui-image
+/// 11.0.6 wraps it (MIT; see `notices/images.txt`).
+namespace images
+
+/// Six rows at a time: for each color found in them, a character to a column
+/// whose bits say which of the six have it. A pixel less than half there is
+/// left out, so what is behind it stays.
+fn sixel(rgba: [u8], width: u64, height: u64) -> std.bytes.Bytes {
+    let n = width * height
+    let rgb: Vec<u8> = Vec.with_capacity(n * 3)
+    for i in 0..n {
+        for c in 0..3 { rgb.push(rgba[i * 4 + c]) }
+    }
+    let q = quantize(rgb, width)
+    let colors = q.palette.len()
+    let o = std.bytes.Bytes.with_capacity(n / 2 + 4096)
+    o.push_str("\u{1B}P9;1;0q\"1;1;$width;$height")
+    for i in 0..colors {
+        let (r, g, b) = q.palette[i]
+        o.push_str("#$i;2;${percent(r)};${percent(g)};${percent(b)}")
+    }
+    let bits: Vec<u8> = Vec.filled(colors * width, 0)
+    let used: Vec<bool> = Vec.filled(colors, false)
+    let top: u64 = 0
+    while top < height {
+        for c in 0..colors {
+            if !used[c] { continue }
+            used[c] = false
+            for x in c * width..(c + 1) * width { bits[x] = 0 }
+        }
+        for y in top..std.num.min(top + 6, height) {
+            let bit = 1u8 << (y - top).to_u8()
+            for x in 0..width {
+                let i = y * width + x
+                if rgba[i * 4 + 3] < 128 { continue }
+                let c = q.at[i].to_u64()
+                bits[c * width + x] = bits[c * width + x] | bit
+                used[c] = true
+            }
+        }
+        for c in 0..colors {
+            if !used[c] { continue }
+            o.push_byte('#')
+            o.push_u64(c)
+            push_runs(mut o, bits[c * width..(c + 1) * width])
+            o.push_byte('$')
+        }
+        o.push_byte('-')
+        top += 6
+    }
+    o.push_str("\u{1B}\\")
+    o
+}
+
+priv fn percent(v: u8) -> u32 { v.to_u32() * 100 / 255 }
+
+priv fn push_runs(mut o: std.bytes.Bytes, row: [u8]) {
+    let x: u64 = 0
+    while x < row.len {
+        let v = row[x]
+        let to = x + 1
+        while to < row.len && row[to] == v { to += 1 }
+        if to - x > 3 {
+            o.push_byte('!')
+            o.push_u64(to - x)
+            o.push_byte(63 + v)
+        } else {
+            for _ in x..to { o.push_byte(63 + v) }
+        }
+        x = to
+    }
+}
+
+fn sixel_sequence(p: Picture, size: Cells, tmux: bool) -> str {
+    let s = sixel(p.to_rgba8(), p.width.to_u64(), p.height.to_u64())
+    let (start, escape, end) = wrapping(tmux)
+    let o = std.bytes.Bytes.with_capacity(s.len() + 64 + size.height.to_u64() * 16)
+    o.push_str(start)
+    clear_area(mut o, escape, size.width, size.height)
+    // Its first escape is doubled for tmux. Its last is not, as in the Rust.
+    o.push_str(escape)
+    o.push_bytes(s.view_of()[1..])
+    o.push_str(end)
+    std.text.from_utf8_lossy(o.view_of())
+}

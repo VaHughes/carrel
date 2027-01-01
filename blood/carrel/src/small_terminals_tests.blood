@@ -1,0 +1,365 @@
+/// Small panes stay readable, and what is selected in one stays in sight. From
+/// tests/small_terminals.rs.
+namespace carrel.app
+
+priv fn long_named(cols: u16, rows: u16) -> carrel.fixture.Rig {
+    carrel.fixture.named("a-very-long-document-name.md", "# Heading\n\nalpha beta gamma delta epsilon\n", cols, rows)
+}
+
+test "short reader spends space on text and restores preferences" {
+    let r = long_named(40, 6)
+    assert r.app.text_h() >= 4
+    assert r.app.text_w() >= 37
+    assert r.app.hints && r.app.breadcrumb
+    assert !r.app.band()
+    provide { carrel_state.RealDisk } { assert fit(mut r).text().contains("Heading") }
+    r.app.on_resize(mut r.words, 80, 24)
+    assert r.app.band()
+    assert r.app.hints && r.app.breadcrumb
+    assert r.app.text_y() == 2
+}
+
+/// The frame, with every place to click inside the window.
+priv fn fit(mut r: carrel.fixture.Rig) -> carrel.frames.Shot needs { carrel_state.Disk } {
+    let s = carrel.frames.shot(mut r)
+    for t in s.painted.targets.as_slice() { assert t.zone.x + t.zone.w <= r.app.cols && t.zone.y + t.zone.h <= r.app.rows }
+    s
+}
+
+/// The panes that open over a document, by the intent that opens each.
+priv const OPENERS: [carrel_state.intent.Intent; 6] = [
+    .HelpToggle, .SettingsToggle, .OutlineToggle, .MarkListToggle, .ForwardToggle, .InfoToggle,
+]
+
+test "resizing every pane to tiny dimensions is safe" {
+    provide { carrel_state.RealDisk } {
+        let sizes: [(u16, u16); 13] = [
+            (0, 0), (1, 0), (80, 0), (0, 24), (1, 1), (2, 2), (4, 3), (10, 4), (12, 3), (20, 5), (40, 8), (59, 11), (60, 12),
+        ]
+        for size in sizes {
+            let r = long_named(80, 24)
+            r.app.on_resize(mut r.words, size.0, size.1)
+            assert fit(mut r).buf.area.width == size.0
+            for open in OPENERS {
+                let r = long_named(80, 24)
+                let _ = r.go(open)
+                r.app.on_resize(mut r.words, size.0, size.1)
+                assert r.app.view.scroll_row <= r.app.layout.max_scroll(r.app.text_h())
+                assert fit(mut r).buf.area.width == size.0
+            }
+            let home = carrel.fixture.at_home("/tmp", [], 80, 24)
+            home.app.on_resize(mut home.words, size.0, size.1)
+            assert fit(mut home).buf.area.width == size.0
+            let _ = home.go(.PickerOpen)
+            assert fit(mut home).buf.area.width == size.0
+            assert home.app.home.mode is .Picker
+        }
+    }
+}
+
+test "info scroll reaches the last field without moving the document" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(24, 6)
+        let anchor = r.app.view.anchor
+        let _ = r.go(.InfoToggle)
+        let rows = r.app.info_rows()
+        assert !rows.is_empty() && !rows[rows.len() - 1].value.is_empty()
+        for _ in 0..100u64 { let _ = r.go(.Scroll(.Line, 1)) }
+        assert r.app.info_scroll > 0
+        assert fit(mut r).text().contains(rows[rows.len() - 1].value)
+        assert r.app.view.anchor == anchor
+    }
+}
+
+test "compact home keeps files visible and resume clicks honest" {
+    let r = carrel.fixture.at_home("/docs", [carrel_state.scan.Entry { path: std.bytes.of_str("/docs/visible.md"), mtime: carrel_state.scan.EPOCH }], 24, 5)
+    r.app.home.resume = [carrel.home.Resume { path: std.bytes.of_str("/docs/recent.md"), percent: 50, minutes_left: .Some(3) }]
+    let y = carrel.home.list_geometry(24, 5, r.app.hints, 1).0
+    assert r.app.home.row_at(y, 24, 5, r.app.hints) == .Some(0)
+    assert r.app.home.resume_row_at(y, 24, 5) is .None
+    provide { carrel_state.RealDisk } {
+        assert fit(mut r).line(y).contains("visible.md")
+        r.app.on_resize(mut r.words, 80, 24)
+        assert fit(mut r).text().contains("recent.md")
+    }
+}
+
+test "compact paint and pointer agree across resize breakpoints" {
+    provide { carrel_state.RealDisk } {
+        let src = "# 日本語 heading\n\nalpha beta 👩‍💻 gamma delta epsilon needle.\n\n> a quote with words\n\n- nested list words\n\n```rust\n    let long_identifier = 12345;\n```\n\n| heading | value |\n|---|---|\n| alpha | needle |\n\nlast paragraph\n"
+        let r = carrel.fixture.named("unicode.md", src, 80, 24)
+        let _ = r.go(.SearchOpen(.Forward))
+        for c in "needle".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+        let _ = r.go(.SearchKey(.Accept))
+        let _ = r.go(.Scroll(.Line, 1))
+        let anchor = r.app.view.anchor
+        assert r.app.matches is .Some(m) && m.len() == 2
+        let before = r.app.matches.clone()
+        let sizes: [(u16, u16); 7] = [(40, 6), (20, 5), (19, 8), (12, 3), (59, 11), (60, 12), (80, 24)]
+        for size in sizes {
+            r.app.on_resize(mut r.words, size.0, size.1)
+            assert r.app.view.anchor == anchor
+            assert r.app.matches is .Some(now) && before is .Some(was) && now.ranges == was.ranges
+            let s = fit(mut r)
+            let rows = [y for y in r.app.text_y()..r.app.text_y() + r.app.text_h()]
+            assert carrel.frames.clicks_agree(mut r, s, rows) > 0
+        }
+    }
+}
+
+test "every compact close button actually closes its pane" {
+    provide { carrel_state.RealDisk } {
+        let sizes: [(u16, u16); 3] = [(24, 6), (10, 3), (1, 1)]
+        for open in OPENERS {
+            for size in sizes {
+                let r = long_named(size.0, size.1)
+                r.app.marks.push(0)
+                let _ = r.go(open)
+                assert r.app.pane() is .Some(_)
+                // The help sheet's button is Esc; the others' is their own key.
+                let close: carrel_state.intent.Intent = if open is .HelpToggle { .Dismiss } else { open }
+                assert !fit(mut r).zones(.Do(close)).is_empty()
+                let _ = r.go(close)
+                assert r.app.help is .None && r.app.settings is .None && r.app.outline is .None
+                assert r.app.mark_list is .None && r.app.forward is .None && !r.app.info
+            }
+        }
+    }
+}
+
+test "shrinking a pane blocks hidden choices and note edits" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(80, 24)
+        let _ = r.go(.SettingsToggle)
+        r.app.settings = .Some(2)
+        let before = settings_rows(r.app)
+        r.app.on_resize(mut r.words, 8, 2)
+        let _ = r.act(.SettingsAdjust(1))
+        assert settings_rows(r.app) == before
+        let _ = r.go(.SettingsToggle)
+        assert r.app.settings is .None
+
+        r.app.on_resize(mut r.words, 80, 24)
+        let _ = r.act(.MenuOpen { at: (0, 0), byte: .None })
+        let theme: Option<u64> = .None
+        if r.app.menu is .Some(m) {
+            for i in 0..m.items.len() { if m.items[i].action == .Some(.ThemeCycle) { theme = .Some(i) } }
+        }
+        assert theme is .Some(_)
+        if std.Option.take(mut r.app.menu) is .Some(m) { r.app.menu = .Some(carrel.menu.Menu { selected: theme, ..move m }) }
+        r.app.on_resize(mut r.words, 8, 2)
+        let _ = r.act(.MenuChoose)
+        assert !r.app.theme_cycle && r.app.menu is .Some(_)
+        let _ = r.act(.MenuClose)
+
+        r.app.on_resize(mut r.words, 80, 24)
+        let _ = r.go(.NoteEdit)
+        let _ = r.go(.NoteInput(.Char(std.text.Char('a'))))
+        assert r.app.notes.draft is .Some(d) && d.text == "a"
+        r.app.on_resize(mut r.words, 8, 2)
+        let _ = r.go(.NoteInput(.Char(std.text.Char('b'))))
+        carrel.notes.paste(mut r.app, "hidden paste")
+        let _ = r.go(.NoteInput(.Save))
+        assert r.app.notes.draft is .Some(d) && d.text == "a"
+        assert r.app.notes.entries.is_empty()
+    }
+}
+
+test "tail elision preserves graphemes and stays within its columns" {
+    let text = "a-long-prefix-日本語-e\u{301}👩‍💻"
+    for width in 0u16..40 {
+        let shown = carrel.layout.tail_text(text, width)
+        assert carrel_core.layout.display_width(shown) <= width
+        if (try shown.strip_prefix("…")) is .Ok(tail) {
+            assert text.ends_with(tail)
+            assert !tail.starts_with("\u{301}") && !tail.starts_with("\u{200d}")
+        }
+    }
+    assert carrel.layout.tail_text("prefix-e\u{301}", 2) == "…e\u{301}"
+    assert carrel.layout.tail_text("prefix-👩‍💻", 3) == "…👩‍💻"
+}
+
+test "a window of one row says what needs room beside its close button" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(80, 1)
+        let _ = r.go(.HelpToggle)
+        let s = fit(mut r)
+        assert s.line(0).contains("help needs room") && s.line(0).ends_with("[close]")
+        assert !s.zones(.Do(.Dismiss)).is_empty()
+    }
+}
+
+test "a narrow help sheet still says what the keys do" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(24, 8)
+        r.app.help = .Some(Help { filter: "quit" })
+        assert fit(mut r).text().contains("close file")
+    }
+}
+
+test "what is selected in a short settings pane can be seen and clicked" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(32, 8)
+        let _ = r.go(.SettingsToggle)
+        let last = settings_rows(r.app).len() - 1
+        r.app.settings = .Some(last)
+        assert !fit(mut r).zones(.SettingsPickAt(last.to_u32())).is_empty()
+    }
+}
+
+test "a short menu scrolls to what is selected" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(32, 8)
+        let _ = r.act(.MenuOpen { at: (31, 7), byte: .None })
+        let last: u64 = 0
+        if std.Option.take(mut r.app.menu) is .Some(m) {
+            for i in 0..m.items.len() { if m.items[i].pickable() { last = i } }
+            r.app.menu = .Some(carrel.menu.Menu { selected: .Some(last), ..move m })
+        }
+        assert last > 6
+        assert !fit(mut r).zones(.MenuPick(last.to_u32())).is_empty()
+    }
+}
+
+test "a narrow reader keeps its menu button" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(24, 8)
+        let s = fit(mut r)
+        let y = s.status_row() ?? 0
+        assert s.buf.symbol(23, y) == "≡" && s.click(23, y) is .Some(.MenuOpen { .. })
+    }
+}
+
+test "pointing into a menu does not move the row under the pointer" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(32, 8)
+        let _ = r.act(.MenuOpen { at: (31, 7), byte: .None })
+        for _ in 0..30 { let _ = r.act(.MenuMove(1)) }
+        let s = fit(mut r)
+        let first: Option<(carrel.Zone, u32)> = .None
+        for t in s.painted.targets.as_slice() { if first is .None && t.action is .MenuPick(i) { first = .Some((t.zone, i)) } }
+        let (z, i) = first ?? (carrel.Zone.new(0, 0, 0, 0), 0)
+        assert z.w > 0
+        let _ = r.act(.MenuHover(i))
+        assert fit(mut r).click(z.x, z.y) == .Some(.MenuPick(i))
+    }
+}
+
+test "tiny chrome stays inside the window without hints" {
+    provide { carrel_state.RealDisk } {
+        for cols in 2u16..20 {
+            for rows in 3u16..12 {
+                let r = long_named(cols, rows)
+                r.app.hints = false
+                r.app.on_resize(mut r.words, cols, rows)
+                assert fit(mut r).buf.area.height == rows
+                let home = carrel.fixture.at_home("/docs", [], cols, rows)
+                home.app.hints = false
+                assert fit(mut home).buf.area.height == rows
+            }
+        }
+    }
+}
+
+priv fn unspaced(s: str) -> str { s.replace(" ", "") }
+
+test "short settings have the whole label and value" {
+    provide { carrel_state.RealDisk } {
+        for (cols, rows) in [(24u16, 6u16), (12u16, 6u16), (32u16, 8u16)] {
+            let r = long_named(cols, rows)
+            r.app.max_width = 0
+            let _ = r.go(.SettingsToggle)
+            let all = settings_rows(r.app)
+            assert all.len() > 5
+            for i in 0..all.len() {
+                r.app.settings = .Some(i)
+                let s = fit(mut r)
+                let z = s.zones(.SettingsPickAt(i.to_u32()))[0]
+                let shown = ""
+                for y in z.y..z.y + z.h { shown.push(s.span(y, z.x, z.x + z.w)) }
+                assert unspaced(shown).contains(unspaced(all[i].label))
+                assert unspaced(shown).contains(unspaced(all[i].value))
+            }
+        }
+    }
+}
+
+test "a long search keeps its end and what it found in sight" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(24, 6)
+        let _ = r.go(.SearchOpen(.Forward))
+        for c in "a-long-query-with-日本語-END".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+        let said = fit(mut r).line(5)
+        assert said.contains("END") && said.contains("no matches")
+
+        let n = carrel.fixture.named("a-very-long-filename-hiding-the-count.md", "a a", 24, 6)
+        let _ = n.go(.SearchOpen(.Forward))
+        let _ = n.go(.SearchKey(.Char(std.text.Char('a'))))
+        let _ = n.go(.SearchKey(.Accept))
+        assert fit(mut n).line(5).contains("1/2")
+    }
+}
+
+test "a selected heading and link show the end that tells them apart" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("###### shared heading prefix repeated repeated unique-ending\n\n[link](https://example.com/shared/shared/unique-destination)", 24, 8)
+        let _ = r.go(.OutlineToggle)
+        assert unspaced(fit(mut r).text()).replace("\n", "").contains("unique-ending")
+        let _ = r.go(.OutlineToggle)
+        let _ = r.go(.ForwardToggle)
+        assert unspaced(fit(mut r).text()).replace("\n", "").contains("unique-destination")
+    }
+}
+
+test "the file list's search and filter keep their end and count" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.at_home("/empty", [], 24, 6)
+        r.app.home.filter = "shared-prefix-long-query-END"
+        r.app.home.query = "shared-prefix-long-query-END"
+        r.app.home.grep_done = true
+        for filter in [true, false] {
+            r.app.home.mode = if filter { .Filter } else { .Search }
+            let said = fit(mut r).line(5)
+            assert said.contains("END") && said.contains("0")
+        }
+    }
+}
+
+/// The rule of the row of hints: whole ones give way, and the one that says how
+/// to close last.
+test "a pane's narrow border drops whole hints and the way out last" {
+    provide { carrel_state.RealDisk } {
+        let checked: u64 = 0
+        for open in OPENERS {
+            for (cols, rows) in [(30u16, 6u16), (24u16, 8u16), (36u16, 10u16), (18u16, 6u16), (80u16, 24u16)] {
+                let r = long_named(cols, rows)
+                r.app.marks.push(0)
+                let _ = r.go(open)
+                let s = fit(mut r)
+                // One too small for a card has no border.
+                let .Some(y) = s.row_of("└ ") else { continue }
+                let border = s.line(y)
+                checked += 1
+                let hints = carrel.footer.of(r.app, mut r.words).hints
+                let any = false
+                for h in hints {
+                    let whole = border.contains("${h.key} ${h.label}")
+                    if whole { any = true }
+                    let named = border.contains("${h.key} ") || std.text.trim_end(border.replace("─", " ")).ends_with(h.key) || (h.key == "↑/↓" && border.contains("↑"))
+                    assert !named || whole
+                }
+                if !hints.is_empty() && hints[hints.len() - 1].key == "esc" { assert !any || border.contains("esc ${hints[hints.len() - 1].label}") }
+            }
+        }
+        assert checked > 10
+    }
+}
+
+test "the help sheet at 30 by 6 still says how to close it" {
+    provide { carrel_state.RealDisk } {
+        let r = long_named(30, 6)
+        let _ = r.go(.HelpToggle)
+        let s = fit(mut r)
+        assert s.line(s.row_of("└ ") ?? 0).contains("esc close")
+    }
+}

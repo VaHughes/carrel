@@ -1,0 +1,80 @@
+/// Text helpers of the diff reader; the general ones are `carrel_core.text`'s.
+/// `std.text.lines` drops a last bare CR, and Rust's does not.
+namespace carrel_core.diff
+
+/// A byte range of whatever text is being read. Not a document position:
+/// these are offsets into source text on its way to being markdown.
+@derive(Copy, Eq, Show)
+pub struct Run { pub start: u64, pub end: u64 }
+
+/// One line, without its ending, and where the next begins.
+@derive(Copy)
+priv struct Line { start: u64, end: u64, next: u64 }
+
+/// The line starting at `at`, ended by `\n` or `\r\n`. A CR that ends the
+/// text with no newline after it is part of the line.
+priv fn line_at(s: str, at: u64) -> Line {
+    let .Some(nl) = std.text.find_sub_in(s, at, s.len(), "\n") else {
+        return Line { start: at, end: s.len(), next: s.len() }
+    }
+    let end = if nl > at && s.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+    Line { start: at, end: end, next: nl + 1 }
+}
+
+priv fn trimmed_start(s: str) -> view str { s[carrel_core.text.skip_space(s, 0)..] }
+priv fn trimmed_end(s: str) -> view str { s[..carrel_core.text.space_tail(s, 0)] }
+
+/// Where the first whitespace of `s` from `at` is, or its end.
+priv fn space_from(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if carrel_core.text.is_space(d.c) { break }
+        i += d.len
+    }
+    i
+}
+priv fn has_space(s: str) -> bool { space_from(s, 0) < s.len() }
+
+/// The first word of `s`; empty when it has none.
+priv fn first_word(s: str) -> view str {
+    let from = carrel_core.text.skip_space(s, 0)
+    s[from..space_from(s, from)]
+}
+
+priv fn find_at(s: str, needle: str) -> Option<u64> { std.text.find_sub_in(s, 0, s.len(), needle) }
+priv fn find_last(s: str, needle: str) -> Option<u64> { (try s.rfind(needle)).ok() }
+
+/// How many bytes `s` opens with that are ASCII digits.
+priv fn digits_of(s: str) -> u64 {
+    let n: u64 = 0
+    while n < s.len() && std.text.is_ascii_digit(s.byte(n)) { n += 1 }
+    n
+}
+priv fn all_digits(s: str) -> bool { s.len() > 0 && digits_of(s) == s.len() }
+
+priv fn all_hex(s: str) -> bool {
+    for i in 0..s.len() {
+        if !std.text.is_ascii_hexdigit(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// Only ASCII letters, digits and hyphens, and spaces when `spaces`.
+priv fn is_name(s: str, spaces: bool) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && !(spaces && c == ' ') { return false }
+    }
+    true
+}
+
+/// Does `s` open with any of `starts`?
+priv fn starts_with_any(s: str, starts: [str]) -> bool {
+    for p in starts {
+        if s.starts_with(p) { return true }
+    }
+    false
+}
+
+priv fn drop_to_zero(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }

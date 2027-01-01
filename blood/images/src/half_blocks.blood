@@ -1,0 +1,50 @@
+/// Two pixels to a cell, one over the other: what every terminal with color can
+/// show. Ported from ratatui-image 11.0.6 (MIT; see `notices/images.txt`).
+namespace images
+
+@derive(Copy)
+struct Block { fg: term.Color, bg: term.Color, symbol: BlockSymbol }
+
+@derive(Copy)
+enum BlockSymbol { Upper, Lower, Space }
+
+/// The color and not the alpha: a transparent pixel shows what lies behind it.
+fn half_blocks(p: Picture, size: Cells) -> Vec<Block> {
+    let w = size.width.to_u64()
+    let small = triangle(p, size.width.to_u32(), size.height.wrapping_mul(2).to_u32())
+    let px = small.to_rgb8()
+    let out: Vec<Block> = Vec.with_capacity(w * size.height.to_u64())
+    for y in 0..small.height.to_u64() / 2 {
+        for x in 0..w {
+            let a = (y * 2 * w + x) * 3
+            let b = a + w * 3
+            out.push(block_of((px[a], px[a + 1], px[a + 2]), (px[b], px[b + 1], px[b + 2])))
+        }
+    }
+    out
+}
+
+/// The brighter half is the drawn one, which a font may leave a gap beside.
+priv fn block_of(up: (u8, u8, u8), low: (u8, u8, u8)) -> Block {
+    let a = term.rgb(up.0, up.1, up.2)
+    let b = term.rgb(low.0, low.1, low.2)
+    if up == low { return Block { fg: a, bg: b, symbol: .Space } }
+    if brightness(low) > brightness(up) { return Block { fg: b, bg: a, symbol: .Lower } }
+    Block { fg: a, bg: b, symbol: .Upper }
+}
+
+priv fn brightness(c: (u8, u8, u8)) -> u32 { 2126 * c.0.to_u32() + 7152 * c.1.to_u32() + 722 * c.2.to_u32() }
+
+fn paint_blocks(blocks: Vec<Block>, size: Cells, area: term.Rect, mut buf: term.Buffer) {
+    for i in 0..blocks.len() {
+        // The Rust counts in 16 bits: cells past 65,535 land at the top again.
+        let n = i.to_u16()
+        let x = n % size.width
+        let y = n / size.width
+        if x >= area.width || y >= area.height { continue }
+        let b = blocks[i]
+        let (cx, cy) = (area.x + x, area.y + y)
+        buf.set_symbol(cx, cy, match b.symbol { .Upper => "▀", .Lower => "▄", .Space => " " })
+        buf.set_cell_style(cx, cy, term.Style { fg: .Some(b.fg), bg: .Some(b.bg) })
+    }
+}

@@ -1,0 +1,108 @@
+/// The box over a footnote's mark. From the tests of `render.rs`.
+namespace carrel.frames
+
+priv fn long_note(lines: u64) -> str {
+    let out: Vec<str> = []
+    for i in 0..lines { out.push("note line $i") }
+    std.text.join(out, "\n\n    ")
+}
+
+/// It keeps to the page, above the hints, on one side of its mark, and is drawn
+/// wherever that leaves it room to say anything.
+test "a footnote's box never covers its mark or the hints" {
+    provide { carrel_state.RealDisk } {
+        let filler = std.text.repeat("Filler.\n\n", 30)
+        let drawn: u64 = 0
+        for body in ["a short note", long_note(40)] {
+            let src = "# Head\n\nBody[^n] text.\n\n$filler[^n]: $body\n"
+            for rows in 12u16..21 {
+                let base = carrel.fixture.reader(src, 60, rows)
+                let top = base.app.text_y()
+                let floor = top + base.app.text_h()
+                assert floor <= rows - 2
+                for y in top..floor {
+                    let r = carrel.fixture.reader(src, 60, rows)
+                    let byte = r.byte_of("[^n]")
+                    let _ = r.act(.FootnotePeek { at: (4, y), byte: byte })
+                    let boxes = painted_with(shot(mut r), carrel.render.Z_MENU, .Absorb)
+                    let room = std.num.max(floor - y - 1, y - top)
+                    let said = "$rows rows, mark on $y"
+                    if boxes.is_empty() {
+                        if room >= 4 { assert said == "has a box" }
+                        continue
+                    }
+                    let z = boxes[0]
+                    if z.y + z.h > floor || (y >= z.y && y < z.y + z.h) { assert said == "is clear of $z" }
+                    // What it says it shows is what it has room for, and the keys agree.
+                    let .Some(p) = r.app.peek else { continue }
+                    let v = p.view(r.app, mut r.words, r.app.cols, r.app.peek_room())
+                    assert z.h.to_u64() - 3 == v.lines.len()
+                    assert (r.app.peek_scrolls(mut r.words) is .Some(_)) == (v.above + v.below > 0)
+                    drawn += 1
+                }
+            }
+        }
+        assert drawn > 100
+    }
+}
+
+/// Words that divide, and a token that is cut, at every width.
+test "a footnote's box is painted at any size" {
+    provide { carrel_state.RealDisk } {
+        let src = "---\nlang: en\n---\n\nBody[^n] with #tag here.\n\n[^n]: incomprehensibilities ${std.text.repeat("0123456789abcdef", 8)}\n\n    - one\n    - two\n\n    > quote\n\n    ```\n    ${std.text.repeat("code ", 20)}\n    ```\n"
+        for (c, r) in [
+            (1u16, 1u16), (2u16, 1u16), (1u16, 2u16), (2u16, 2u16), (3u16, 3u16), (4u16, 3u16), (5u16, 4u16), (8u16, 4u16), (9u16, 4u16),
+            (10u16, 3u16), (12u16, 5u16), (20u16, 4u16), (30u16, 6u16), (5u16, 10u16), (1u16, 30u16), (80u16, 2u16), (80u16, 24u16),
+        ] {
+            for at in [(0u16, 0u16), (c - 1, r - 1), (c / 2, r / 2)] {
+                let rig = carrel.fixture.reader(src, c, r)
+                let byte = rig.byte_of("[^n]")
+                let _ = rig.act(.FootnotePeek { at: at, byte: byte })
+                assert shot(mut rig).buf.area.width == c
+                for by in [3i32, -5] {
+                    let _ = rig.act(.PeekScroll(by))
+                    assert shot(mut rig).buf.area.width == c
+                }
+                rig.app.on_resize(mut rig.words, c, r)
+                assert shot(mut rig).buf.area.width == c
+            }
+        }
+    }
+}
+
+priv fn peeking(lines: u64, cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.reader("Body[^n] text.\n\n[^n]: ${long_note(lines)}\n", cols, rows)
+    let byte = r.byte_of("[^n]")
+    let _ = r.act(.FootnotePeek { at: (4, 0), byte: byte })
+    r
+}
+
+/// One that fits has neither arrow: its keys are the page's.
+test "a long footnote's box has arrows to click and a short one has none" {
+    provide { carrel_state.RealDisk } {
+        for (cols, rows, counted) in [(60u16, 20u16, true), (80u16, 24u16, true), (30u16, 8u16, true), (26u16, 8u16, false)] {
+            let r = peeking(40, cols, rows)
+            assert r.app.peek_scrolls(mut r.words) is .Some(_)
+            let s = shot(mut r)
+            let z = painted_with(s, carrel.render.Z_MENU, .Absorb)[0]
+            let y = z.y + z.h - 2
+            for (glyph, by) in [("↑", -1i32), ("↓", 1i32)] {
+                // The hints name the box too, with a chip of their own.
+                let own = painted_with(s, carrel.render.Z_MENU, .PeekScroll(by))
+                assert own.len() == 1 && own[0].y == y && s.buf.symbol(own[0].x, y) == glyph
+            }
+            let foot = s.span(y, z.x, z.x + z.w)
+            // Whole, or not at all.
+            if counted { assert foot.contains("more") } else { assert !foot.contains("mor") && !foot.contains(" 7") }
+        }
+        let r = peeking(1, 60, 20)
+        assert r.app.peek_scrolls(mut r.words) is .None
+        let s = shot(mut r)
+        let z = painted_with(s, carrel.render.Z_MENU, .Absorb)[0]
+        for y in z.y..z.y + z.h {
+            let row = s.span(y, z.x, z.x + z.w)
+            assert !row.contains("↑") && !row.contains("↓")
+        }
+        assert painted_with(s, carrel.render.Z_MENU, .PeekScroll(1)).is_empty()
+    }
+}

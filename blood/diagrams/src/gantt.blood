@@ -1,0 +1,460 @@
+/// Gantt charts, as a list of tasks and their days: merman-core's `gantt/` and
+/// merman-ascii's `gantt.rs`. Copyright (c) 2026 merman contributors, MIT OR
+/// Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.gantt
+
+/// How many days all tasks together may be moved across, past the days that
+/// are not worked on. Rust has no such limit and can take hours.
+const MAX_DAYS: u64 = 5000000
+
+/// How long there may be no day to work on.
+const MAX_IDLE: u64 = 366
+
+priv struct Task {
+    name: str,
+    section: str,
+    id: str,
+    /// The task before it, which it follows when it has no start.
+    before: Option<str>,
+    start_text: Option<str>,
+    end_text: str,
+    data: u64,
+    active: bool = false,
+    done: bool = false,
+    critical: bool = false,
+    milestone: bool = false,
+    vertical: bool = false,
+    classes: u64 = 0,
+    start: Option<i64> = .None,
+    end: Option<i64> = .None,
+    /// Where it ends in the drawing, when the days off move it.
+    drawn_end: Option<i64> = .None,
+}
+
+priv struct Chart {
+    title: str = "",
+    acc_title: str = "",
+    acc_descr: str = "",
+    date_format: str = "",
+    axis_format: str = "",
+    includes: std.BTreeSet<str> = std.BTreeSet.new(),
+    excludes: std.BTreeSet<str> = std.BTreeSet.new(),
+    inclusive: bool = false,
+    friday: bool = false,
+    section: str = "",
+    tasks: Vec<Task> = [],
+    by_id: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    unnamed: u64 = 0,
+    links: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    days: u64 = 0,
+    weight: diagram_art.Weight = diagram_art.Weight {},
+}
+
+/// What follows `word` and a white space, when there is something.
+priv fn arg(line: view str, word: str) -> Option<str> {
+    let .Some(v) = diagram_art.after_word(line, word) else { return .None }
+    if v.is_empty() { .None } else { .Some(move v) }
+}
+
+/// The same up to a `#` or `;`.
+priv fn arg_before_mark(line: view str, word: str) -> Option<str> {
+    let .Some(v) = diagram_art.after_word(line, word) else { return .None }
+    let cut = diagram_art.before_mark(v)
+    if cut.is_empty() { .None } else { .Some(cut.to_owned()) }
+}
+
+/// Adds the words of `text`, which commas may part too.
+priv fn merge(mut set: std.BTreeSet<str>, mut w: diagram_art.Weight, text: str) {
+    for part in diagram_art.split_byte(std.text.lower(text), ',') {
+        for word in diagram_art.words_of(part) {
+            let len = word.len()
+            if set.insert(word.clone()) {
+                w.items += 1
+                w.text += len
+            }
+        }
+    }
+}
+
+priv fn find(c: Chart, id: view str) -> Option<u64> {
+    if id == "__proto__" { return .None }
+    c.by_id.get_cloned(id)
+}
+
+/// Is the word at `at` this one, with a white space after it?
+priv fn word_at(s: view str, at: u64, word: str) -> bool {
+    let rest: view str = s[at..s.len()]
+    diagram_art.opens(rest, word) && rest.len() > word.len() && std.text.is_whitespace(std.text.decode_char(rest, word.len()).c)
+}
+
+priv fn past_space(s: view str, at: u64) -> u64 { s.len() - diagram_art.trim_front(s[at..s.len()]).len() }
+
+/// Past the `"` that closes the one at `at`.
+priv fn past_quote(s: view str, at: u64) -> u64 fails { diagram_art.Refused } {
+    if !s.matches_at(at, "\"") { fail .NotDrawable }
+    let .Some(end) = s.find_sub_in(at + 1, s.len(), "\"") else { fail .NotDrawable }
+    end + 1
+}
+
+/// Past `name` or `name(arguments)`.
+priv fn past_call(s: view str, at: u64) -> u64 fails { diagram_art.Refused } {
+    let i = at
+    while i < s.len() {
+        let b = s.byte(i)
+        let begins = b == '_' || b == '$' || std.text.is_ascii_alpha(b)
+        if !begins && (i == at || !(std.text.is_ascii_digit(b) || b == '.')) { break }
+        i += 1
+    }
+    if i == at { fail .NotDrawable }
+    if !s.matches_at(i, "(") { return i }
+    let .Some(end) = s.find_sub_in(i + 1, s.len(), ")") else { fail .NotDrawable }
+    end + 1
+}
+
+/// `click ids href "url"` or `click ids call name()`. Nothing of it is drawn.
+priv fn click(mut c: Chart, line: view str) fails { diagram_art.Refused } {
+    let from = past_space(line, 5)
+    let at = from
+    while at < line.len() {
+        let d = std.text.decode_char(line, at)
+        if std.text.is_whitespace(d.c) { break }
+        at += d.len
+    }
+    if at == from { fail .NotDrawable }
+    let ids = diagram_art.split_byte(line[from..at], ',')
+    let url: Option<u64> = .None
+    let call = false
+    at = past_space(line, at)
+    while at < line.len() {
+        if word_at(line, at, "href") {
+            if !(url is .None) { fail .NotDrawable }
+            let quote = past_space(line, at + 4)
+            at = past_quote(line, quote)?
+            url = .Some(at - quote - 2)
+        } else if word_at(line, at, "call") {
+            if call { fail .NotDrawable }
+            at = past_call(line, past_space(line, at + 4))?
+            call = true
+        } else if line.byte(at) == '"' {
+            at = past_quote(line, at)?
+        } else if !call {
+            at = past_call(line, at)?
+            call = true
+        } else {
+            fail .NotDrawable
+        }
+        at = past_space(line, at)
+    }
+    if url is .None && !call { fail .NotDrawable }
+    let each: u64 = if url is .None || !call { 1 } else { 2 }
+    for raw in ids {
+        let id = diagram_art.trimmed(raw)
+        let .Some(n) = find(c, id) else { continue }
+        c.tasks[n].classes += each
+        if url is .Some(len) { c.links.insert(id.to_owned(), id.len() + len) }
+    }
+}
+
+priv fn task(mut c: Chart, name: view str, data: view str) {
+    let fields: Vec<str> = []
+    for f in diagram_art.split_byte(data, ',') { fields.push(diagram_art.trimmed(f).to_owned()) }
+    let t = Task { name: name.to_owned(), section: c.section.clone(), id: "", before: .None, start_text: .None, end_text: "", data: data.len() + 1 }
+    let first: u64 = 0
+    while first < fields.len() {
+        match fields[first] {
+            "active" => t.active = true
+            "done" => t.done = true
+            "crit" => t.critical = true
+            "milestone" => t.milestone = true
+            "vert" => t.vertical = true
+            _ => break
+        }
+        first += 1
+    }
+    let left = fields.len() - first
+    if left == 3 {
+        t.id = fields[first].clone()
+    } else {
+        c.unnamed += 1
+        t.id = "task${c.unnamed}"
+    }
+    if left == 2 || left == 3 { t.start_text = .Some(fields[fields.len() - 2].clone()) }
+    if left >= 1 && left <= 3 { t.end_text = fields[fields.len() - 1].clone() }
+    if !c.tasks.is_empty() { t.before = .Some(c.tasks[c.tasks.len() - 1].id.clone()) }
+    c.by_id.insert(t.id.clone(), c.tasks.len())
+    c.tasks.push(move t)
+}
+
+/// A statement. `at` is where the next line starts.
+priv fn statement(mut c: Chart, s: view str, from: u64, to: u64, mut at: u64) fails { diagram_art.Refused } {
+    let line = s[from..to]
+    let t = diagram_art.trimmed(line)
+    if arg_before_mark(line, "dateFormat") is .Some(v) {
+        c.date_format = v.clone()
+    } else if diagram_art.opens(t, "inclusiveEndDates") {
+        c.inclusive = true
+    } else if diagram_art.opens(t, "topAxis") {
+        return
+    } else if arg_before_mark(line, "axisFormat") is .Some(v) {
+        c.axis_format = v.clone()
+    } else if arg_before_mark(line, "tickInterval") is .Some(_) {
+        return
+    } else if arg_before_mark(line, "includes") is .Some(v) {
+        merge(mut c.includes, mut c.weight, v)
+    } else if arg_before_mark(line, "excludes") is .Some(v) {
+        merge(mut c.excludes, mut c.weight, v)
+    } else if arg(line, "todayMarker") is .Some(_) {
+        return
+    } else if arg(line, "weekday") is .Some(v) {
+        let day = std.text.lower(diagram_art.trimmed(v))
+        if !diagram_art.date.is_weekday(day) { fail .NotDrawable }
+    } else if arg(line, "weekend") is .Some(v) {
+        let day = std.text.lower(diagram_art.trimmed(v))
+        if day != "friday" && day != "saturday" { fail .NotDrawable }
+        c.friday = day == "friday"
+    } else if arg(line, "title") is .Some(v) {
+        c.title = v.clone()
+    } else if arg(line, "section") is .Some(v) {
+        c.section = diagram_art.trimmed(v).to_owned()
+        c.weight.items += 1
+        c.weight.text += c.section.len()
+    } else if diagram_art.after_colon(line, "accTitle") is .Some(v) {
+        c.acc_title = diagram_art.trimmed(v).to_owned()
+    } else if diagram_art.after_colon(line, "accDescr") is .Some(v) {
+        c.acc_descr = diagram_art.trimmed(v).to_owned()
+    } else if diagram_art.description_block(s, from, to, mut at)? is .Some(v) {
+        c.acc_descr = v.clone()
+    } else if word_at(diagram_art.trim_front(line), 0, "click") {
+        click(mut c, diagram_art.trim_front(line))?
+    } else {
+        let text = diagram_art.trim_front(line)
+        let .Some(colon) = text.find_sub_in(0, text.len(), ":") else { fail .NotDrawable }
+        let data = diagram_art.before_mark(text[colon + 1..text.len()])
+        if colon > 0 && !diagram_art.is_blank(data) { task(mut c, text[0..colon], data) }
+    }
+}
+
+/// The names after `after` or `until`.
+priv fn names_after(s: view str, word: str) -> Option<Vec<str>> {
+    if !s.starts_with(word) { return .None }
+    let at = word.len()
+    let spare = false
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !(std.text.is_whitespace(d.c) && d.c != '\u{85}') && d.c != '\u{feff}' { break }
+        if d.c == ' ' && at > word.len() { spare = true }
+        at += d.len
+    }
+    if at == word.len() { return .None }
+    let end = at
+    while end < s.len() && (std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '_' || s.byte(end) == '-' || s.byte(end) == ' ') { end += 1 }
+    // Without a name a second space counts as one, which no task has.
+    if end == at && !spare { return .None }
+    .Some(diagram_art.words_of(s[at..end]))
+}
+
+/// When a task starts. `None` when that is not known yet.
+priv fn start_of(c: Chart, f: diagram_art.date.Format, s: str) -> Option<i64> fails { diagram_art.Refused } {
+    if names_after(s, "after") is .Some(ids) {
+        let known = false
+        let latest: Option<i64> = .None
+        for id in ids {
+            let .Some(n) = find(c, id) else { continue }
+            let end = c.tasks[n].end
+            if !known {
+                latest = end
+                known = true
+            } else if end is .Some(e) {
+                if latest is .Some(l) { if e > l { latest = end } }
+            }
+        }
+        // Today.
+        return if known { latest } else { .Some(0) }
+    }
+    if f.is_unix() { if diagram_art.date.count(s) is .Some(t) { return .Some(t) } }
+    if f.read(s) is .Some(t) { return .Some(t) }
+    let .Some(t) = diagram_art.date.loose(s) else { fail .NotDrawable }
+    .Some(t)
+}
+
+priv fn end_of(c: Chart, f: diagram_art.date.Format, start: i64, s: str) -> Option<i64> {
+    if names_after(s, "until") is .Some(ids) {
+        let known = false
+        let earliest: Option<i64> = .None
+        for id in ids {
+            let .Some(n) = find(c, id) else { continue }
+            let begin = c.tasks[n].start
+            if !known {
+                earliest = begin
+                known = true
+            } else if begin is .Some(b) {
+                if earliest is .Some(e) { if b < e { earliest = begin } }
+            }
+        }
+        return if known { earliest } else { .Some(0) }
+    }
+    if f.read(s) is .Some(t) { return .Some(if c.inclusive { diagram_art.date.add_days(t, 1) ?? t } else { t }) }
+    .Some(diagram_art.date.after(start, s) ?? start)
+}
+
+/// The days that are not worked on.
+@derive(Copy)
+priv struct Idle {
+    weekdays: [bool; 7] = [false, false, false, false, false, false, false],
+    each_week: i64 = 0,
+    /// Some names may be days, so every day has to be written out.
+    dated: bool = false,
+}
+
+priv fn idle_of(c: Chart, f: diagram_art.date.Format) -> Idle {
+    let idle = Idle { dated: f.bracketed }
+    for word in c.excludes.to_vec_cloned() {
+        if word == "weekends" {
+            let first: u64 = if c.friday { 4 } else { 5 }
+            idle.weekdays[first] = true
+            idle.weekdays[first + 1] = true
+        } else if diagram_art.date.weekday_named(word) is .Some(n) {
+            idle.weekdays[n] = true
+        } else {
+            idle.dated = true
+        }
+    }
+    for word in c.includes.to_vec_cloned() { if word != "weekends" && !diagram_art.date.is_weekday(word) { idle.dated = true } }
+    for w in idle.weekdays { if w { idle.each_week += 1 } }
+    idle
+}
+
+priv fn is_idle(c: Chart, idle: Idle, f: diagram_art.date.Format, time: i64) -> bool {
+    let weekly = idle.weekdays[diagram_art.date.weekday_of(time)]
+    if !idle.dated { return weekly }
+    let written = f.write(time)
+    let day = diagram_art.date.excluded_name(time)
+    if c.includes.contains(written) || c.includes.contains(day) { return false }
+    weekly || c.excludes.contains(written) || c.excludes.contains(day)
+}
+
+/// Moves the end of task `n` past the days off that it spans.
+priv fn move_end(mut c: Chart, idle: Idle, f: diagram_art.date.Format, n: u64, start: i64, end: i64) fails { diagram_art.Refused } {
+    if c.includes.is_empty() && idle.each_week == 7 { fail .NotDrawable }
+    let .Some(day) = diagram_art.date.add_days(start, 1) else { return }
+    let last = end
+    let off = false
+    let row: u64 = 0
+    let drawn: Option<i64> = .None
+    let steps: u64 = 0
+    while day <= last {
+        if !off { drawn = .Some(last) }
+        off = is_idle(c, idle, f, day)
+        if off {
+            row += 1
+            if row > MAX_IDLE { fail .NotDrawable }
+            let .Some(later) = diagram_art.date.add_days(last, 1) else { fail .NotDrawable }
+            last = later
+        } else {
+            row = 0
+        }
+        let .Some(next) = diagram_art.date.add_days(day, 1) else { fail .NotDrawable }
+        day = next
+        steps += 1
+        c.days += 1
+        if c.days > MAX_DAYS { fail .TooLarge }
+        // The weeks in the middle are all alike.
+        if steps == 7 && !idle.dated && idle.each_week < 7 && day <= last {
+            let weeks = (last - day) / diagram_art.date.DAY / (7 - idle.each_week) - 8
+            if weeks > 0 {
+                let .Some(later) = diagram_art.date.add_days(last, weeks * idle.each_week) else { fail .NotDrawable }
+                last = later
+                day += weeks * 7 * diagram_art.date.DAY
+            }
+        }
+    }
+    c.tasks[n].end = .Some(last)
+    c.tasks[n].drawn_end = drawn
+}
+
+/// Works out the times of every task that can be known so far. Were all known?
+priv fn pass(mut c: Chart, f: diagram_art.date.Format, idle: Idle) -> bool fails { diagram_art.Refused } {
+    let all = true
+    for n in 0..c.tasks.len() {
+        let start = c.tasks[n].start
+        if c.tasks[n].start_text is .Some(s) {
+            if start_of(c, f, s)? is .Some(t) { start = .Some(t) }
+        } else if c.tasks[n].before is .Some(id) {
+            if find(c, id) is .Some(b) { start = c.tasks[b].end }
+        }
+        c.tasks[n].start = start
+        let .Some(from) = start else {
+            all = false
+            continue
+        }
+        let text = c.tasks[n].end_text.clone()
+        let end = end_of(c, f, from, text)
+        c.tasks[n].end = end
+        let .Some(to) = end else {
+            all = false
+            continue
+        }
+        if !c.excludes.is_empty() && !diagram_art.date.is_day(text) { move_end(mut c, idle, f, n, from, to)? }
+    }
+    all
+}
+
+priv fn shown(t: Task) -> str fails { diagram_art.Refused } {
+    let .Some(start) = t.start else { fail .NotDrawable }
+    let .Some(end) = t.end else { fail .NotDrawable }
+    let flags: Vec<str> = []
+    if t.milestone { flags.push("milestone") }
+    if t.active { flags.push("active") }
+    if t.done { flags.push("done") }
+    if t.critical { flags.push("crit") }
+    if t.vertical { flags.push("vert") }
+    let line = "${t.name} [${diagram_art.date.shown(start)} -> ${diagram_art.date.shown(t.drawn_end ?? end)}]"
+    if !flags.is_empty() { line.push(" [${diagram_art.joined(flags, ", ")}]") }
+    line
+}
+
+pub fn draw(source: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let s = source.code
+    let c = Chart {}
+    let at: u64 = 0
+    let opened = false
+    while at < s.len() {
+        let from = at
+        let to = diagram_art.line_end(s, at)
+        at = std.num.min(to + 1, s.len())
+        let line = diagram_art.trimmed(s[from..to])
+        if line.is_empty() || (line.starts_with("%%") && !line.starts_with("%%{")) { continue }
+        if !opened {
+            if !diagram_art.opens(line, "gantt") { fail .NotDrawable }
+            opened = true
+            from = past_space(s[0..to], past_space(s[0..to], from) + 5)
+            let rest: view str = s[from..to]
+            if diagram_art.is_blank(rest) || (rest.starts_with("%%") && !rest.starts_with("%%{")) { continue }
+        }
+        statement(mut c, s, from, to, mut at)?
+    }
+    let f = diagram_art.date.Format.of(c.date_format)
+    let idle = idle_of(c, f)
+    let passes: u64 = 0
+    while !pass(mut c, f, idle)? && passes < 10 { passes += 1 }
+    let out = diagram_art.Listing.headed(c.title, c.acc_title, c.acc_descr, source.config)
+    if !c.date_format.is_empty() { out.raw("dateFormat: ${c.date_format}") }
+    if !c.axis_format.is_empty() { out.raw("axisFormat: ${c.axis_format}") }
+    let lines: Vec<str> = []
+    for t in c.tasks {
+        lines.push(shown(t)?)
+        c.weight.items += 1 + t.classes
+        let start = if t.start_text is .Some(v) { v.len() + 12 } else { (t.before ?? "").len() + 11 }
+        c.weight.text += t.id.len() + t.name.len() + t.section.len() * 2 + t.classes * 9 + (t.before ?? "").len() + t.data + start + t.end_text.len()
+    }
+    for l in c.links.entries_cloned() {
+        c.weight.items += 1
+        c.weight.text += l.1
+    }
+    c.weight.check()?
+    for i in 0..lines.len() {
+        if i == 0 || c.tasks[i].section != c.tasks[i - 1].section { out.raw("section: ${c.tasks[i].section}") }
+        out.say("  - ", "    ", lines[i])
+    }
+    out.finished()
+}

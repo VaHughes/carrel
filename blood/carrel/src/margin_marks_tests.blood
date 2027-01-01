@@ -1,0 +1,155 @@
+/// The marks in the left margin never cost each other. From
+/// tests/margin_marks.rs.
+///
+/// A block can have four marks beside its text: the bar of a change, the dot of a
+/// bookmark, the bar of the code cursor and the fold mark of a heading. They
+/// share two cells a row at most, the one next to the text (the state column)
+/// and the one beyond it (the fold column), and fewer in a narrow window.
+///
+/// - Nothing is painted over text.
+/// - With any margin at all, a change shows on every row of its block: as the
+///   bar, or as the mark that needs the bar's cell, reversed.
+/// - A bookmark always has a cell on the first row.
+/// - A fold mark has the fold column when there is one, and otherwise the state
+///   column unless a bookmark needs it. The `…` still says that it is folded.
+/// - Every fold target is on a painted mark, and every painted mark is a target.
+namespace carrel.app
+
+priv const MARKED: str = "# Plan\n\nShort line.\n\nA paragraph long enough to wrap onto several rows at every width this test uses, narrow ones included, so it goes on for a while longer still and then a little more.\n\n```\ncode one\ncode two\n```\n\n## Tail\n"
+
+test "the margins these widths give are the ones named" {
+    let margins: Vec<u16> = []
+    for cols in [19u16, 40, 80, 100] {
+        let r = no_bar(cols, 70, MARKED)
+        margins.push(r.app.block_span_x(r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("Short") })).x)
+    }
+    assert margins == [0, 1, 2, 4]
+}
+
+test "clicking the fold marker in a one cell margin still unfolds a changed heading" {
+    provide { carrel_state.RealDisk } {
+        let r = no_bar(40, 70, MARKED)
+        let at = r.byte_of("Tail")
+        let head = r.app.doc.block_at_doc(carrel_core.DocByte { raw: at })
+        let id = r.app.doc.node_for_block(head).id
+        r.app.changed.push(head)
+        let _ = r.go(.FoldAt(at))
+        assert r.app.folded.contains(id)
+        let s = carrel.frames.shot(mut r)
+        let y = r.app.layout.row_start(head).to_u16() + r.app.text_y()
+        assert s.buf.symbol(0, y) == "▸"
+        // It wears the change.
+        assert s.is(0, y, term.REVERSED)
+        let clicked = s.click(0, y)
+        assert clicked == .Some(.Do(.FoldAt(at)))
+        if clicked is .Some(a) { let _ = r.act(a) }
+        assert !r.app.folded.contains(id)
+    }
+}
+
+priv struct Marks { changed: bool, bookmarked: bool, folded: bool, focused: bool }
+
+priv fn put_marks(mut r: carrel.fixture.Rig, b: carrel_core.BlockIdx, m: Marks) needs { carrel_state.Disk } {
+    let at = r.app.doc.node_for_block(b).doc.start
+    if m.changed {
+        r.app.changed.push(b)
+        r.app.changed.sort_by({ a, b => std.Ord.cmp(a, b) })
+    }
+    if m.bookmarked { r.app.marks.push(at) }
+    if m.folded { let _ = r.go(.FoldAt(at)) }
+    if m.focused { r.app.code_focus = .Some(b) }
+}
+
+/// All of the rule about one block.
+priv fn marks_hold(app: App, s: carrel.frames.Shot, b: carrel_core.BlockIdx, m: Marks) {
+    let x = app.block_span_x(b).x
+    let top = app.layout.row_start(b).to_u16() + app.text_y()
+    let rows = app.layout.content_height(app.doc, b).to_u16()
+    assert app.doc.block_text(b).starts_with(s.buf.symbol(x, top))
+    let folds = [t.zone for t in s.painted.targets.as_slice() if t.action is .Do(.FoldAt(_)) && t.zone.y == top]
+    if x == 0 {
+        assert folds.is_empty()
+        return
+    }
+    let state = x - 1
+    let bar = m.changed || m.focused
+    for y in top..top + rows {
+        if m.changed { assert s.buf.symbol(state, y) == "▎" || s.is(state, y, term.REVERSED) }
+        if m.focused && y > top { assert s.buf.symbol(state, y) == "┃" }
+        // Two bars in one cell: the second is cut into the first.
+        if m.changed && m.focused { assert s.is(state, y, term.REVERSED) }
+    }
+    if m.bookmarked {
+        assert s.buf.symbol(state, top) == "▪"
+        assert s.is(state, top, term.REVERSED) == bar
+    }
+    if m.folded {
+        if x >= 2 || !m.bookmarked {
+            let at = if x >= 2 { x - 2 } else { state }
+            assert s.buf.symbol(at, top) == "▸"
+            if at == state { assert s.is(at, top, term.REVERSED) == bar }
+            assert folds.len() == 1
+            assert folds[0].x == at && folds[0].w == 1
+        } else {
+            assert folds.is_empty()
+        }
+        assert s.span(top, x, s.buf.area.width).contains("…")
+    } else {
+        assert folds.is_empty()
+    }
+    if !bar && !m.bookmarked && !m.folded { assert s.buf.symbol(state, top) == " " }
+}
+
+test "every mark survives every combination at every margin" {
+    provide { carrel_state.RealDisk } {
+        for cols in [19u16, 40, 80, 100] {
+            for mask in 0..8u64 {
+                let (one, two, three) = (mask % 2 == 1, mask / 2 % 2 == 1, mask >= 4)
+                let r = no_bar(cols, 70, MARKED)
+                let marked: Vec<(str, Marks)> = [
+                    ("Tail", Marks { changed: one, bookmarked: two, folded: three, focused: false }),
+                    ("Short", Marks { changed: one, bookmarked: two, folded: false, focused: false }),
+                    ("A paragraph", Marks { changed: one, bookmarked: two, folded: false, focused: false }),
+                    ("code one", Marks { changed: one, bookmarked: two, folded: false, focused: three }),
+                ]
+                for (words, m) in marked {
+                    let b = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of(words) })
+                    put_marks(mut r, b, m)
+                }
+                let s = carrel.frames.shot(mut r)
+                for (words, m) in marked {
+                    let b = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of(words) })
+                    if words == "A paragraph" { assert r.app.layout.content_height(r.app.doc, b) > 1 }
+                    marks_hold(r.app, s, b, m)
+                }
+            }
+        }
+    }
+}
+
+/// A `<details>` summary always has its `▾`, so it meets a change and a bookmark
+/// far more often than a folded heading does.
+test "an open summary marker follows the same rule" {
+    provide { carrel_state.RealDisk } {
+        let cases: Vec<(u16, bool)> = [(40, false), (40, true), (80, false), (80, true)]
+        for (cols, bookmarked) in cases {
+            let r = no_bar(cols, 70, "Intro.\n\n<details>\n<summary>The fine print</summary>\n\nhidden words\n\n</details>\n")
+            let b = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("The fine print") })
+            put_marks(mut r, b, Marks { changed: true, bookmarked: bookmarked, folded: false, focused: false })
+            let s = carrel.frames.shot(mut r)
+            let x = r.app.block_span_x(b).x
+            let y = r.app.layout.row_start(b).to_u16() + r.app.text_y()
+            assert s.is(x - 1, y, term.REVERSED) || s.buf.symbol(x - 1, y) == "▎"
+            let folds = [t.zone for t in s.painted.targets.as_slice() if t.action is .Do(.FoldAt(_))]
+            if x < 2 && bookmarked {
+                assert s.buf.symbol(x - 1, y) == "▪"
+                assert folds.is_empty()
+            } else {
+                let at = if x >= 2 { x - 2 } else { x - 1 }
+                assert s.buf.symbol(at, y) == "▾"
+                assert folds.len() == 1
+                assert folds[0].x == at && folds[0].y == y
+            }
+        }
+    }
+}

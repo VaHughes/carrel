@@ -1,0 +1,355 @@
+/// A reader's highlights and notes, anchored in display-text bytes and stored
+/// apart from the document, one sidecar per document.
+///
+/// Unlike the other files here, what cannot be read is an error and stops the
+/// save: these are the reader's own words, never to be silently lost.
+namespace carrel_state.marginalia
+
+/// Characters of text kept on either side of a passage, to find it again.
+priv const CONTEXT: u64 = 32
+priv const HEADER: str = "carrel-marginalia-v1"
+
+@derive(Eq, Show)
+pub struct Annotation {
+    /// Where the passage is in the current text; `None` when it is not there
+    /// or cannot be told from another like it.
+    pub range: Option<carrel_core.Span>,
+    pub quote: str,
+    /// Empty for a bare highlight.
+    pub note: str,
+    pub before: str,
+    pub after: str,
+}
+
+/// A note on `text[range]`; `None` for an empty range or one that is not on
+/// character boundaries inside the text.
+pub fn Annotation.new(text: str, range: carrel_core.Span, note: str) -> Option<Annotation> {
+    let start = range.start.to_u64()
+    let end = range.end.to_u64()
+    if start >= end || end > text.len() { return .None }
+    if !text.is_char_boundary(start) || !text.is_char_boundary(end) { return .None }
+    let from = start
+    let to = end
+    for _ in 0..CONTEXT {
+        if from > 0 { from = std.text.char_start_before(text, from) }
+        if to < text.len() { to += std.text.decode_char(text, to).len }
+    }
+    .Some(Annotation {
+        range: .Some(range),
+        quote: text[start..end].clone(),
+        note: note.clone(),
+        before: text[from..start].clone(),
+        after: text[end..to].clone(),
+    })
+}
+
+/// Find the passage in `text`: where the quote stands once, or where it stands
+/// once between the words that were around it.
+pub fn Annotation.reanchor(mut a: Annotation, text: str) {
+    a.range = .None
+    if a.quote.is_empty() { return }
+    let all: u64 = 0
+    let like: u64 = 0
+    let first: u64 = 0
+    let alike: u64 = 0
+    let from: u64 = 0
+    // One byte on, not one quote: matches that overlap are ambiguous too.
+    while (try std.text.find_from(text, a.quote, from)) is .Ok(at) {
+        if all == 0 { first = at }
+        all += 1
+        let end = at + a.quote.len()
+        if text[0..at].ends_with(a.before) && text[end..text.len()].starts_with(a.after) {
+            alike = at
+            like += 1
+        }
+        from = at + std.text.decode_char(text, at).len
+    }
+    if all != 1 && like != 1 { return }
+    let start = if all == 1 { first } else { alike }
+    a.range = .Some(carrel_core.Span { start: start.to_u32(), end: (start + a.quote.len()).to_u32() })
+}
+
+priv fn invalid(why: str) -> carrel_state.Fault { carrel_state.fault(.InvalidData, why) }
+
+/// A document's sidecar and the key in its header.
+priv struct Identity { priv hash: str, priv path: Vec<u8>, priv key: str }
+
+/// The name is a hash of the document's path, and the whole path is in the
+/// header: a collision fails safely and never overwrites.
+priv fn identity(dir: [u8], file: [u8]) -> Identity needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let absolute = if carrel_state.path.is_absolute(file) {
+        file.to_vec()
+    } else {
+        carrel_state.path.join(carrel_state.canonicalize(".")?, file)
+    }
+    let canonical = carrel_state.store.key(absolute)
+    let key = ""
+    for b in canonical { std.text.push_hex_u64(mut key, b.to_u64(), 2) }
+    let hash = carrel_state.record.hex16(carrel_state.record.fnv1a(canonical))
+    let path = carrel_state.path.join(carrel_state.path.join(dir, "marginalia"), "$hash.notes")
+    Identity { hash, path, key }
+}
+
+priv fn decode(text: str, key: str) -> Vec<Annotation> fails { carrel_state.Fault } {
+    let lines = carrel_state.record.text_lines(text)
+    if lines.is_empty() || lines[0] != "$HEADER\t$key" {
+        fail invalid("annotation file has an unsupported version or different document path")
+    }
+    let out: Vec<Annotation> = []
+    for i in 1..lines.len() { out.push(decode_line(lines[i])?) }
+    out
+}
+
+priv fn decode_line(line: str) -> Annotation fails { carrel_state.Fault } {
+    let f = line.split("\t")
+    if f.len() != 6 { fail invalid("malformed annotation record") }
+    let range: Option<carrel_core.Span> = .None
+    if f[0] != "-" || f[1] != "-" {
+        let .Some(start) = carrel_state.record.parse_unsigned(f[0], 4294967295) else {
+            fail invalid("invalid annotation start")
+        }
+        let .Some(end) = carrel_state.record.parse_unsigned(f[1], 4294967295) else {
+            fail invalid("invalid annotation end")
+        }
+        if start >= end { fail invalid("empty or reversed annotation range") }
+        range = .Some(carrel_core.Span { start: start.to_u32(), end: end.to_u32() })
+    }
+    let quote = carrel_state.record.unescape_field(f[2])
+    let fits = match range { .Some(r) => (r.end - r.start).to_u64() == quote.len(), .None => true }
+    if quote.is_empty() || !fits { fail invalid("annotation range does not match quote") }
+    Annotation {
+        range,
+        quote,
+        note: carrel_state.record.unescape_field(f[3]),
+        before: carrel_state.record.unescape_field(f[4]),
+        after: carrel_state.record.unescape_field(f[5]),
+    }
+}
+
+/// The notes on disk. No file is none; one that cannot be read is an error.
+priv fn stored(id: Identity) -> Vec<Annotation> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let bytes = match try carrel_state.store.read_regular(id.path) {
+        .Ok(b) => b,
+        .Err(e) => {
+            if e.kind is .NotFound { return Vec.new() }
+            fail e
+        },
+    }
+    if !std.bytes.is_valid_utf8(bytes) { fail invalid("stream did not contain valid UTF-8") }
+    decode(std.text.from_utf8_lossy(bytes), id.key)?
+}
+
+priv fn write_sidecar(id: Identity, notes: [Annotation]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let out = "$HEADER\t${id.key}\n"
+    for a in notes {
+        match a.range { .Some(r) => out.push("${r.start}\t${r.end}"), .None => out.push("-\t-") }
+        for field in [a.quote.clone(), a.note.clone(), a.before.clone(), a.after.clone()] {
+            out.push("\t")
+            out.push(carrel_state.record.escape_field(field))
+        }
+        out.push("\n")
+    }
+    // A caller may have built an annotation by hand: never write what could
+    // not be read back.
+    let _ = decode(out, id.key)?
+    carrel_state.make_dirs(carrel_state.path.parent_or_dot(id.path))?
+    carrel_state.store.write_private(id.path, out)?
+}
+
+/// `file`'s notes, found again in `text` as it is now. A missing sidecar means
+/// none.
+pub fn load_in(dir: [u8], file: [u8], text: str) -> Vec<Annotation>
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let notes = stored(identity(dir, file)?)?
+    for i in 0..notes.len() { notes[i].reanchor(text) }
+    notes
+}
+
+/// Replace `file`'s notes whole. A sidecar that cannot be read is left alone.
+/// Right only for a caller that knows nobody else has the document open.
+pub fn save_in(dir: [u8], file: [u8], notes: [Annotation]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let id = identity(dir, file)?
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    let _ = stored(id)?
+    write_sidecar(id, notes)?
+}
+
+/// Save this session's notes over what other sessions saved since `base` was
+/// read, keeping every text either side wrote. Returns what was written.
+pub fn sync_in(dir: [u8], file: [u8], text: str, base: [Annotation], mine: [Annotation]) -> Vec<Annotation>
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let id = identity(dir, file)?
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    let merged = merge(text, base, mine, stored(id)?)
+    write_sidecar(id, merged)?
+    merged
+}
+
+/// Are these notes on one passage?
+priv fn same_passage(a: Annotation, b: Annotation) -> bool {
+    a.quote == b.quote && a.before == b.before && a.after == b.after
+}
+
+/// Which of the notes on its passage each one is, counting from 0.
+priv fn ranks(list: [Annotation]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..list.len {
+        let n: u64 = 0
+        for j in 0..i { if same_passage(list[j], list[i]) { n += 1 } }
+        out.push(n)
+    }
+    out
+}
+
+/// The text of the `n`th note in `list` on `a`'s passage.
+priv fn note_on(list: [Annotation], ranks: [u64], a: Annotation, n: u64) -> Option<str> {
+    for i in 0..list.len {
+        if ranks[i] == n && same_passage(list[i], a) { return .Some(list[i].note.clone()) }
+    }
+    .None
+}
+
+priv fn paragraphs(s: str) -> Vec<str> {
+    let out = s.split("\n\n")
+    out.retain({ p => !p.is_empty() })
+    out
+}
+
+/// One note edited on both sides: joined by paragraph with the three-way rule,
+/// so that a paragraph both hold is there once.
+priv fn both(base: str, mine: str, theirs: str) -> str {
+    std.text.join(carrel_state.store.merge3(paragraphs(base), paragraphs(mine), paragraphs(theirs)), "\n\n")
+}
+
+priv fn merge(text: str, base: [Annotation], mine: [Annotation], disk: [Annotation]) -> Vec<Annotation> {
+    let base_n = ranks(base)
+    let mine_n = ranks(mine)
+    let disk_n = ranks(disk)
+    let out: Vec<Annotation> = []
+    for i in 0..mine.len {
+        let kept = mine[i].clone()
+        let was = note_on(base, base_n, mine[i], mine_n[i])
+        match note_on(disk, disk_n, mine[i], mine_n[i]) {
+            // Deleted there; gone unless it was edited here.
+            .None => { if was == Option.Some(kept.note.clone()) { continue } },
+            .Some(theirs) => {
+                if was == Option.Some(kept.note.clone()) {
+                    kept.note = theirs
+                } else if was != Option.Some(theirs.clone()) {
+                    kept.note = both(was ?? "", kept.note, theirs)
+                }
+            },
+        }
+        out.push(kept)
+    }
+    for i in 0..disk.len {
+        if note_on(mine, mine_n, disk[i], disk_n[i]) is .Some(_) { continue }
+        // Deleted here; gone unless it was edited there since.
+        if note_on(base, base_n, disk[i], disk_n[i]) == Option.Some(disk[i].note.clone()) { continue }
+        let theirs = disk[i].clone()
+        theirs.reanchor(text)
+        out.push(theirs)
+    }
+    out
+}
+
+/// Where an export goes: named for its document so that a person can find it,
+/// and by its path so that two `README.md`s do not overwrite each other.
+priv fn export_path(dir: [u8], file: [u8]) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let id = identity(dir, file)?
+    let whole = std.text.from_utf8_lossy(carrel_state.path.file_stem(file) ?? Vec.new())
+    let stem = ""
+    let taken: u64 = 0
+    for c: u32 in whole.chars() {
+        if taken == 48 { break }
+        std.text.push_scalar(mut stem, if c < 0x20 || (c >= 0x7F && c <= 0x9F) { '_' } else { c })
+        taken += 1
+    }
+    if carrel_state.record.trim(stem).is_empty() { stem = "document" }
+    carrel_state.path.join(carrel_state.path.join(dir, "exports"), "$stem-notes-${id.hash[0..8]}.md")
+}
+
+/// Write `file`'s notes as a markdown document of their own, under the state
+/// directory. Returns its path.
+pub fn export_in(dir: [u8], file: [u8], notes: [Annotation]) -> Vec<u8>
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = export_path(dir, file)?
+    carrel_state.make_dirs(carrel_state.path.parent_or_dot(path))?
+    carrel_state.store.write_atomic(path, export_markdown(file, notes))?
+    path
+}
+
+/// The notes as markdown, for a file or the clipboard.
+pub fn export_markdown(file: [u8], notes: [Annotation]) -> str {
+    // One line, whatever the file is called: this is pasted, and a newline in
+    // a file name would start a second command line.
+    let out = "# Notes\n\nDocument: ${carrel_state.clip.line(std.text.from_utf8_lossy(file))}\n"
+    for i in 0..notes.len {
+        out.push("\n## ${i + 1}\n\n")
+        if notes[i].range is .None {
+            out.push("*Unresolved: this passage could not be located in the current document.*\n\n")
+        }
+        for line in literal(notes[i].quote).split("\n") {
+            out.push(if line.is_empty() { ">\n" } else { "> $line\n" })
+        }
+        if !notes[i].note.is_empty() { out.push("\n${literal(notes[i].note)}\n") }
+    }
+    out
+}
+
+priv fn without_cr(s: str) -> view str {
+    let to = s.len()
+    while to > 0 && s.byte(to - 1) == '\r' { to -= 1 }
+    s[0..to]
+}
+
+/// Typed text as markdown that reads back as that text: every character that
+/// could mean something is escaped, and a line break is a hard break.
+pub fn literal(text: str) -> str {
+    let lines = text.split("\n")
+    let out = std.text.with_capacity(text.len() + text.len() / 8)
+    for i in 0..lines.len() {
+        let line = without_cr(lines[i])
+        let start: u64 = 0
+        // Leading blanks as entities: as themselves they would be indent.
+        while start < line.len() && (line.byte(start) == ' ' || line.byte(start) == '\t') {
+            out.push(if line.byte(start) == '\t' { "&#9;" } else { "&#32;" })
+            start += 1
+        }
+        push_literal(mut out, line[start..line.len()])
+        if i + 1 < lines.len() {
+            // A hard break between two lines of one paragraph. Trailing spaces
+            // would do it too, invisibly, and editors strip them.
+            if start < line.len() && !carrel_state.record.trim(without_cr(lines[i + 1])).is_empty() {
+                out.push("\\")
+            }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn push_literal(mut out: str, body: str) {
+    let digits: u64 = 0
+    while digits < body.len() && std.text.is_ascii_digit(body.byte(digits)) { digits += 1 }
+    let from: u64 = 0
+    for at in 0..body.len() {
+        let c = body.byte(at)
+        let opens_block = (at == 0 && among(c, "#+-=:>")) || (digits > 0 && at == digits && among(c, ".)"))
+        // Quotes curl, and `--` and `...` become dashes and an ellipsis:
+        // escaping the second of a run keeps each one as typed.
+        let smart = c == '\'' || c == '"' || ((c == '-' || c == '.') && at > 0 && body.byte(at - 1) == c)
+        if opens_block || smart || among(c, "\\`*_[]<>&~^$$|!") {
+            out.push(body[from..at])
+            out.push("\\")
+            from = at
+        }
+    }
+    out.push(body[from..body.len()])
+}
+
+priv fn among(c: u8, set: str) -> bool { std.bytes.find_byte_opt(set, c) is .Some(_) }

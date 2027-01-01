@@ -1,0 +1,139 @@
+/// A resize must not move the reader, which is why this project exists. The
+/// terminal's half of the core's "search results survive reflow". From
+/// tests/resize.rs.
+namespace carrel.app
+
+/// The table has three columns and needs 73 cells, inside the widths tried, so
+/// both its views are met. "the", which one test searches for, is twice in its
+/// cells, so a match can be in a row on either side of the change.
+priv const EVERY_WRAP: str = "# Heading one\n\nalpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon\n\n- a list item long enough to wrap at most widths under test\n- another one\n\n> a quoted paragraph that also wraps when narrow\n\n| name | description | note |\n|---|---|---|\n| alpha | a value long enough to overflow the narrow widths | the first one |\n| beta | another lengthy entry that keeps going | short |\n\nFinal paragraph with 日本語 and a supercalifragilisticexpialidocious word.\n"
+
+priv fn between(mut rng: std.rand.Rng, lo: u16, hi: u16) -> u16 { lo + rng.below((hi - lo).to_u64() + 1).to_u16() }
+
+/// Whether `anchor` is a byte of a table past the end of row `top` and still on
+/// its line: padding that an aligned row leaves out, or the line's own newline,
+/// which is a card rule's byte.
+priv fn ends_its_line(app: App, top: carrel_core.Span, anchor: u32) -> bool {
+    let b = app.doc.block_at_doc(carrel_core.DocByte { raw: anchor })
+    if !(app.doc.node_for_block(b).kind is .Table { .. }) || top.end > anchor { return false }
+    let rest = app.doc.text[top.end.to_u64()..anchor.to_u64()].clone()
+    rest.trim().is_empty() && !rest.contains("\n")
+}
+
+test "the reader does not move on resize" {
+    provide { carrel_state.RealDisk } {
+        let rng = std.rand.seeded(1)
+        for _ in 0..256u64 {
+            let scroll = rng.below(40).to_i32()
+            let w1 = between(mut rng, 8, 120)
+            let w2 = between(mut rng, 8, 120)
+            let h = between(mut rng, 4, 40)
+            let r = carrel.fixture.reader(EVERY_WRAP, w1, h)
+            let _ = r.go(.Scroll(.Line, scroll))
+            let before = r.app.view.anchor
+            assert carrel.pointer.top_row(mut r).start == before
+
+            r.app.on_resize(mut r.words, w2, h)
+            // The anchor is what counts.
+            assert r.app.view.anchor == before
+            // The end of a short document can pull the top above the anchor, to
+            // keep the window full; it must never fall past it.
+            let top = carrel.pointer.top_row(mut r)
+            assert top.start <= before
+            if r.app.view.scroll_row < r.app.layout.max_scroll(r.app.text_h()) {
+                // A card's rule is named by the newline that ends the card above,
+                // which no row of the column view holds: there it is the line that
+                // ends at it.
+                assert carrel.pointer.holds(top, before) || top.start == before || ends_its_line(r.app, top, before)
+            }
+
+            r.app.on_resize(mut r.words, w1, h)
+            assert r.app.view.anchor == before
+            assert carrel.pointer.top_row(mut r).start == before
+        }
+    }
+}
+
+test "scroll row stays within the document" {
+    provide { carrel_state.RealDisk } {
+        let rng = std.rand.seeded(2)
+        for _ in 0..256u64 {
+            let scroll = rng.below(200).to_i32()
+            let w = between(mut rng, 8, 120)
+            let r = carrel.fixture.reader(EVERY_WRAP, w, between(mut rng, 4, 40))
+            let _ = r.go(.Scroll(.Line, scroll))
+            assert r.app.view.scroll_row <= r.app.layout.max_scroll(r.app.text_h())
+        }
+    }
+}
+
+/// A resize leaves the matches and the current one as they were.
+test "matches survive a resize" {
+    provide { carrel_state.RealDisk } {
+        let rng = std.rand.seeded(3)
+        for _ in 0..256u64 {
+            let w1 = between(mut rng, 8, 120)
+            let w2 = between(mut rng, 8, 120)
+            let h = between(mut rng, 4, 40)
+            let r = carrel.fixture.reader(EVERY_WRAP, w1, h)
+            let _ = r.go(.SearchOpen(.Forward))
+            for c in "the".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+            let _ = r.go(.SearchKey(.Accept))
+            assert r.app.matches is .Some(found) && found.len() >= 2
+            let before = r.app.matches.clone()
+            r.app.on_resize(mut r.words, w2, h)
+            assert r.app.matches is .Some(now) && before is .Some(was) && now.ranges == was.ranges && now.current == was.current
+        }
+    }
+}
+
+/// A card's rule on top comes back as itself, after a resize to the same size
+/// and after a trip through the column view. When a rule was named by the next
+/// card's first byte, which that card's first row holds too, it came back a row
+/// lower, and the last rule a whole card higher.
+test "every card row survives a resize and a trip through the column view" {
+    let long = "a value easily long enough to overflow any narrow terminal"
+    let srcs = [
+        "lead\n\n| name | description |\n|---|---|\n| alpha | $long |\n| beta | short |\n\nafter\n",
+        "| a | b | c |\n|---|---|---|\n| x | $long | |\n| y | | |\n| z |\n\nafter\n",
+        "> | k | v |\n> |---|---|\n> | one | $long |\n> | two | |\n\nafter\n",
+        "intro\n\n| k | v |\n|---|---|\n| one | $long |\n| two | |",
+        "intro\n\n| k | v |\n|---|---|\n| one | $long |\n| two | $long |\n\nafter\n",
+        "intro\n\n- item\n\n  | k | v |\n  |---|---|\n  | one | $long |\n  | two | $long |\n",
+    ]
+    let h: u16 = 6
+    let rules: u64 = 0
+    for i in 0..srcs.len {
+        // Enough below every table that the column view can put it on top: a
+        // short page is held back, and the look in between would prove nothing.
+        let src = "${srcs[i]}\n\n${"more\n\n".repeat(12)}"
+        for w1 in [20u16, 28, 40, 60] {
+            // The same size, then one far past where cards end, and back.
+            for w2 in [w1, 200] {
+                let r = carrel.fixture.reader(src, w1, h)
+                for row in 0..=r.app.layout.max_scroll(r.app.text_h()) {
+                    r.app = App.new("t.md", carrel_core.Document.parse(src), w1, h, mut r.words)
+                    let th = r.app.text_h()
+                    r.app.view.scroll_to(r.app.doc, r.app.layout, mut r.words, row, th)
+                    let b = r.app.layout.block_at_row(row)
+                    if !(r.app.doc.node_for_block(b).kind is .Table { .. }) { continue }
+                    let rows = carrel.pointer.rows_of(mut r, b.raw.to_u64())
+                    let on_top = rows[(row - r.app.layout.row_start(b)).to_u64()]
+                    if on_top.is_decoration() && on_top.doc.start != r.app.doc.node_for_block(b).doc.start { rules += 1 }
+                    let anchor = r.app.view.anchor
+                    r.app.on_resize(mut r.words, w2, h)
+                    // In between, too, the top row is the one with the anchor, or
+                    // for a rule's newline the line that ends at it. The last
+                    // rule's newline must not land on the gap below the table.
+                    let top = carrel.pointer.top_row(mut r)
+                    let found = carrel.pointer.holds(top, anchor) || top.start == anchor || ends_its_line(r.app, top, anchor)
+                    assert found
+                    r.app.on_resize(mut r.words, w1, h)
+                    assert r.app.view.scroll_row == row
+                }
+            }
+        }
+    }
+    // The documents do reach the rules between cards.
+    assert rules > 20
+}

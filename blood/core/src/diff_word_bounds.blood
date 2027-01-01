@@ -1,0 +1,194 @@
+// Ported from the Rust crate unicode-segmentation 1.13.3, src/word.rs.
+// Copyright 2012-2014 The Rust Project Developers. Used under its MIT
+// license, whose notice is in diff_word_tables.blood.
+
+/// Unicode word boundaries (UAX #29), as the Rust build splits words.
+/// `std.text` has none. Only the forward iterator is ported; nothing in
+/// carrel walks words backward.
+namespace carrel_core.diff
+
+@derive(Copy, Eq, Show)
+priv enum WordCat {
+    Any, ALetter, Cr, DoubleQuote, Extend, ExtendNumLet, Format, HebrewLetter, Katakana, Lf,
+    MidLetter, MidNum, MidNumLet, Newline, Numeric, RegionalIndicator, SingleQuote, WSegSpace, Zwj,
+}
+
+/// Is `c` in one of the ranges, and which? They are sorted and disjoint.
+priv fn range_of(from: [u32], to: [u32], c: u32) -> Option<u64> {
+    let i = partition(from.len(), { i => from[i] <= c })
+    if i > 0 && c <= to[i - 1] { .Some(i - 1) } else { .None }
+}
+
+priv fn word_cat(c: u32) -> WordCat {
+    let .Some(i) = range_of(WORD_FROM, WORD_TO, c) else { return .Any }
+    match WORD_KIND.byte(i) {
+        'a' => .ALetter,
+        'r' => .Cr,
+        'q' => .DoubleQuote,
+        'x' => .Extend,
+        'u' => .ExtendNumLet,
+        'f' => .Format,
+        'h' => .HebrewLetter,
+        'k' => .Katakana,
+        'n' => .Lf,
+        'l' => .MidLetter,
+        'm' => .MidNum,
+        'b' => .MidNumLet,
+        'w' => .Newline,
+        'd' => .Numeric,
+        'i' => .RegionalIndicator,
+        's' => .SingleQuote,
+        'p' => .WSegSpace,
+        'z' => .Zwj,
+        _ => .Any,
+    }
+}
+
+priv fn is_emoji(c: u32) -> bool { range_of(EMOJI_FROM, EMOJI_TO, c).is_some() }
+
+@derive(Copy, Eq, Show)
+priv enum WordState {
+    Start, Letter, HLetter, Numeric, Katakana, ExtendNumLet, RegionalHalf, RegionalFull, Zwj, Emoji, WSegSpace,
+    /// Something was met that joins only if the right thing follows it, or
+    /// (`AcceptNone`, `AcceptQLetter`) that stands whatever does.
+    AcceptNone, AcceptQLetter, RequireLetter, RequireHLetter, RequireNumeric,
+}
+
+priv fn is_required(s: WordState) -> bool { s is .RequireLetter | .RequireHLetter | .RequireNumeric }
+
+/// The state after `cat` joins the word being read in `state`; `None` when a
+/// boundary stands before it. `skipped`: an extend, format or joiner was.
+priv fn joined(state: WordState, cat: WordCat, skipped: bool) -> Option<WordState> {
+    match state {
+        .WSegSpace => if cat == .WSegSpace && !skipped { .Some(.WSegSpace) } else { .None }, // WB3d
+        .Letter | .HLetter => match cat {
+            .ALetter => .Some(.Letter), // WB5
+            .HebrewLetter => .Some(.HLetter), // WB5
+            .Numeric => .Some(.Numeric), // WB9
+            .ExtendNumLet => .Some(.ExtendNumLet), // WB13a
+            .DoubleQuote => if state == .HLetter { .Some(.RequireHLetter) } else { .None }, // WB7b
+            .SingleQuote => if state == .HLetter { .Some(.AcceptQLetter) } else { .Some(.RequireLetter) }, // WB7a, WB6
+            .MidLetter | .MidNumLet => .Some(.RequireLetter), // WB6
+            _ => .None,
+        },
+        .Numeric => match cat {
+            .Numeric => .Some(.Numeric), // WB8
+            .ALetter => .Some(.Letter), // WB10
+            .HebrewLetter => .Some(.HLetter), // WB10
+            .ExtendNumLet => .Some(.ExtendNumLet), // WB13a
+            .MidNum | .MidNumLet | .SingleQuote => .Some(.RequireNumeric), // WB12
+            _ => .None,
+        },
+        .Katakana => match cat {
+            .Katakana => .Some(.Katakana), // WB13
+            .ExtendNumLet => .Some(.ExtendNumLet), // WB13a
+            _ => .None,
+        },
+        .ExtendNumLet => match cat {
+            .ExtendNumLet => .Some(.ExtendNumLet), // WB13a
+            .ALetter => .Some(.Letter), // WB13b
+            .HebrewLetter => .Some(.HLetter), // WB13b
+            .Numeric => .Some(.Numeric), // WB13b
+            .Katakana => .Some(.Katakana), // WB13b
+            _ => .None,
+        },
+        .RegionalHalf => if cat == .RegionalIndicator { .Some(.RegionalFull) } else { .None }, // WB13c
+        _ => .None,
+    }
+}
+
+/// The state a word opens in with a character of `cat`; `None` when it is a
+/// word by itself.
+priv fn opened(cat: WordCat) -> Option<WordState> {
+    match cat {
+        .ALetter => .Some(.Letter),
+        .HebrewLetter => .Some(.HLetter),
+        .Numeric => .Some(.Numeric),
+        .Katakana => .Some(.Katakana),
+        .ExtendNumLet => .Some(.ExtendNumLet),
+        .RegionalIndicator => .Some(.RegionalHalf),
+        .Zwj => .Some(.Zwj),
+        .WSegSpace => .Some(.WSegSpace),
+        _ => .None,
+    }
+}
+
+/// Where the word starting at `from` ends. (The Rust iterator also carries the
+/// category it last looked up into the next word; it is a cache, and gone.)
+priv fn word_end(s: str, from: u64) -> u64 {
+    let state: WordState = .Start
+    let cat: WordCat = .Any
+    // The character being read, and whether the word takes it.
+    let idx = from
+    let take = true
+    // Where to go back to when what a quote or a stop needs does not follow.
+    let save = from
+    let skipped = false
+    let at = from
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        idx = at
+        at += d.len
+        // Joiners collapse into the state before them (WB4), so whether the
+        // last character was one is kept apart, for WB3c.
+        let after_zwj = cat == .Zwj
+        cat = word_cat(d.c)
+        if state != .Start && (cat is .Extend | .Format | .Zwj) {
+            skipped = true
+            continue
+        }
+        if after_zwj && is_emoji(d.c) {
+            state = .Emoji
+            continue
+        }
+        if state == .Start {
+            let next: WordCat = if at < s.len() { word_cat(std.text.scalar_at(s, at)) } else { .Any }
+            if cat == .Cr {
+                if next == .Lf { idx += 1 } // WB3
+                break // WB3a
+            }
+            if cat is .Lf | .Newline { break } // WB3a
+            if opened(cat) is .Some(to) {
+                state = to
+                continue
+            }
+            if next is .Format | .Extend | .Zwj { // WB4
+                state = .AcceptNone
+                continue
+            }
+            break // WB999
+        }
+        let to: Option<WordState> = match state {
+            .RequireNumeric => if cat == .Numeric { .Some(.Numeric) } else { .None }, // WB11
+            .RequireLetter | .AcceptQLetter => match cat { // WB7, WB7a
+                .ALetter => .Some(.Letter),
+                .HebrewLetter => .Some(.HLetter),
+                _ => .None,
+            },
+            .RequireHLetter => if cat == .HebrewLetter { .Some(.HLetter) } else { .None }, // WB7b
+            _ => joined(state, cat, skipped),
+        }
+        if to is .Some(next) {
+            if is_required(next) { save = idx }
+            state = next
+            continue
+        }
+        take = false
+        break
+    }
+    if is_required(state) { return save }
+    if take { idx + std.text.decode_char(s, idx).len } else { idx }
+}
+
+/// The words of `s`, spaces and punctuation among them, as `split_word_bounds`
+/// of the Rust crate gives them: they cover `s` whole.
+pub fn word_bounds(s: str) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let end = word_end(s, at)
+        out.push(Run { start: at, end: end })
+        at = end
+    }
+    out
+}

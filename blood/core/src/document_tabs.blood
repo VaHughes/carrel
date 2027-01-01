@@ -1,0 +1,65 @@
+/// Tabs, which do not survive into the text: a tab's width depends on the
+/// column it lands in, which no measure of one cluster can say.
+namespace carrel_core.document
+
+const TAB_STOP: u16 = 4
+
+priv fn plus16(a: u16, b: u16) -> u16 { if a > std.u16.MAX - b { std.u16.MAX } else { a + b } }
+priv fn less16(a: u16, b: u16) -> u16 { if a > b { a - b } else { 0 } }
+
+/// Appends `s` to `out` with each tab as spaces up to the next stop, `col`
+/// being the column since the last line break.
+priv fn push_expanded(mut out: str, s: str, mut col: u16) {
+    if std.text.find_byte_in(s, 0, s.len(), '\t') == s.len() {
+        advance_col(s, mut col)
+        out.push(s)
+        return
+    }
+    let at: u64 = 0
+    while at < s.len() {
+        let end = carrel_core.grapheme.next(s, at)
+        let c = s.byte(at)
+        if c == '\t' {
+            let n = TAB_STOP - col % TAB_STOP
+            for _ in 0..n { out.push(" ") }
+            col = plus16(col, n)
+        } else if c == '\n' {
+            out.push("\n")
+            col = 0
+        } else {
+            out.push(s[at..end])
+            col = plus16(col, carrel_core.layout.cluster_width(s[at..end]))
+        }
+        at = end
+    }
+}
+
+/// Moves `col` past `s`, which holds no tab.
+priv fn advance_col(s: str, mut col: u16) {
+    let from = s.len()
+    while from > 0 && s.byte(from - 1) != '\n' { from -= 1 }
+    if from > 0 { col = 0 }
+    let plain = true
+    for i in from..s.len() {
+        let c = s.byte(i)
+        if c < 0x20 || c > 0x7E { plain = false }
+    }
+    // Printable ASCII is a cell a byte. The count wraps, as in the Rust.
+    if plain {
+        col = plus16(col, (s.len() - from).to_u16())
+        return
+    }
+    while from < s.len() {
+        let end = carrel_core.grapheme.next(s, from)
+        col = plus16(col, carrel_core.layout.cluster_width(s[from..end]))
+        from = end
+    }
+}
+
+/// The width of `s` laid out from column 0 with its tabs expanded.
+priv fn expanded_width(s: str) -> u16 {
+    let col: u16 = 0
+    let out = ""
+    push_expanded(mut out, s, mut col)
+    col
+}

@@ -1,0 +1,136 @@
+namespace carrel_core.html
+
+/// Every page here, with no image.
+priv fn page_of(src: str) -> Page {
+    let h = carrel_core.highlight.Highlighter.new()
+    page(carrel_core.Document.parse(src), mut h)
+}
+
+/// The character reference at `at` that the emitter writes, and its length.
+priv fn reference(html: str, at: u64) -> (str, u64) {
+    let rest: view str = html[at..]
+    if rest.starts_with("&amp;") { return ("&", 5) }
+    if rest.starts_with("&lt;") { return ("<", 4) }
+    if rest.starts_with("&gt;") { return (">", 4) }
+    if rest.starts_with("&#13;") { return ("\r", 5) }
+    ("", 0)
+}
+
+/// The text nodes an HTML parser makes of `html`, by the rules at the top of
+/// html.blood: the newline after `<pre>` goes, references are read, and
+/// adjacent text is one node. Attributes are skipped whole.
+priv fn text_nodes(html: str) -> Vec<str> {
+    let nodes: Vec<str> = []
+    let current = ""
+    let i: u64 = 0
+    while i < html.len() {
+        let c = html.byte(i)
+        if c == '<' {
+            let end = std.text.find_byte_in(html, i, html.len(), '>')
+            assert end < html.len()
+            if !current.is_empty() { nodes.push(current.clone()) }
+            current = ""
+            let drops = html[i + 1..end].starts_with("pre") && end + 1 < html.len() && html.byte(end + 1) == '\n'
+            i = if drops { end + 2 } else { end + 1 }
+        } else if c == '&' {
+            let r = reference(html, i)
+            // One the emitter does not write is a hole in it.
+            assert r.1 > 0
+            current.push(r.0)
+            i += std.num.max(r.1, 1)
+        } else {
+            let n = std.text.decode_char(html, i).len
+            current.push(html[i..i + n])
+            i += n
+        }
+    }
+    if !current.is_empty() { nodes.push(current) }
+    nodes
+}
+
+/// Text node `i` IS segment `i` of the text: what the desktop reader's search
+/// stands on.
+priv fn mapped(src: str) {
+    let doc = carrel_core.Document.parse(src)
+    let h = carrel_core.highlight.Highlighter.new()
+    let p = page(doc, mut h)
+    let want: Vec<str> = []
+    let end: u32 = 0
+    for r in p.segments {
+        assert r.start >= end && r.end > r.start
+        end = r.end
+        let shown = carrel_core.text.cut(doc.text, r).to_owned()
+        want.push(shown.replace("\0", "\u{fffd}"))
+    }
+    assert text_nodes(p.html) == want
+}
+
+test "a footnote definition wears its label, not a bullet" {
+    let html = page_of("Claim.[^1]\n\n[^1]: The note.\n\n- item\n").html
+    assert html.contains("data-p=\"[^1]:\"")
+    assert html.contains("data-p=\"\u{2022}\"")
+}
+
+test "every text node is its segment of the document" {
+    mapped("# Café\n\n**猫** and `<script> &`\n\n[read](https://example.org)")
+    mapped("- one\n- two *three*\n  - nested\n\n1. first\n2. second\n")
+    mapped("- [x] done\n- [ ] not yet\n")
+    mapped("> quoted *text*\n>\n> > deeper\n")
+    mapped("> [!NOTE]\n> careful\n")
+    mapped("```rust\nfn main() { let x = \"s\"; }\n```\n")
+    mapped("```\n\nstarts with a blank line\n```\n")
+    mapped("| a | b |\n|---|---|\n| **x** | y z |\n| | last |\n")
+    mapped("---\ntitle: T\ntags: [a, b]\n---\n\nbody\n")
+    mapped("$$$$\nx^2 + y\n$$$$\n\ninline $$a$$ math\n")
+    mapped("term\n: definition\n")
+    mapped("![alt *text*](pic.png)\n\n---\n\nafter")
+    mapped("x^2^ and H~2~O, ~~gone~~, [[wiki|label]]")
+    mapped("a\u{0}b and a carriage\rreturn")
+    mapped("hard  \nbreak\\\nand soft\nbreak")
+}
+
+test "each heading and styled cell keeps its own markup" {
+    let src = "# Heading\n\n|a|b|\n|---|---|\n|*one*|**two**|\n|**three**|*four*|\n\n# Heading\n"
+    let html = page_of(src).html
+    assert html.contains("<h1 id=\"heading\"")
+    assert html.contains("<h1 id=\"heading-1\"")
+    for cell in ["<em>one</em>", "<strong>two</strong>", "<strong>three</strong>", "<em>four</em>"] {
+        assert html.contains("<td>$cell</td>")
+    }
+    mapped(src)
+}
+
+test "only the emitter's markup reaches the page" {
+    let html = page_of("# Café\n\n**猫** and `<script> &`\n\n[read](https://example.org)").html
+    assert html.contains("<h1 id=\"café\" data-b=\"0\">Café</h1>")
+    assert html.contains("<strong>猫</strong>")
+    assert html.contains("&lt;script&gt; &amp;")
+    assert html.contains("read") && !html.contains("example.org")
+    assert html.contains("href=\"#carrel-link-0\"")
+}
+
+test "hostile attributes stay attributes" {
+    let html = page_of("```x\" onload=\"y\n1\n```\n\n![a](\"><img src=x>)").html
+    assert !html.contains("\" onload")
+    assert !html.contains("<img")
+}
+
+test "an image loads only what the frontend vouches for" {
+    let h = carrel_core.highlight.Highlighter.new()
+    let doc = carrel_core.Document.parse("![a cat](cat.png)\n\n![far](../far.png)")
+    let html = page_with(doc, mut h, { u => if u == "cat.png" { Option.Some("file:///d/cat.png") } else { .None } }).html
+    assert html.contains("<img src=\"file:///d/cat.png\" alt=\"\">")
+    assert html.split("<img").len() == 2
+    assert html.contains("<figcaption>far</figcaption>")
+    // What it vouched for is still only an attribute's value.
+    let odd = page_with(doc, mut h, { _ => .Some("a\"&<b") }).html
+    assert odd.contains("<img src=\"a&quot;&amp;&lt;b\" alt=\"\">")
+}
+
+test "a link's fragment round trips" {
+    assert link_of_fragment(link_href(7)[1..]) == Option.Some(7u32)
+    assert link_of_fragment("carrel-link-4294967295") == Option.Some(4294967295u32)
+    for junk in ["setup", "carrel-link-x", "carrel-link-", "carrel-link-4294967296", "carrel-link--1"] {
+        assert link_of_fragment(junk) is .None
+    }
+}

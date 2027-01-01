@@ -1,0 +1,329 @@
+/// What stands over the page: at most one thing at a time, and how to close it.
+namespace carrel.app
+
+/// Something modal: while it is up it takes the keys and the pointer. A
+/// footnote's box is none, because it refuses nothing: whatever comes next
+/// closes it, and happens.
+@derive(Copy, Eq, Show)
+pub enum Pane {
+    Lightbox,
+    /// The list of notes, or a note being written.
+    Notes,
+    Menu,
+    Help,
+    Settings,
+    Outline,
+    Marks,
+    Backlinks,
+    Forward,
+    Info,
+    /// The search prompt.
+    Search,
+    /// The folder chooser of the file list.
+    Picker,
+}
+
+/// What an action would put on the screen.
+@derive(Copy, Eq, Show)
+pub enum Opens { Pane(Pane), Peek }
+
+/// What `a` opens, if it opens anything. No catch-all: a new action does not
+/// compile until someone has said, so no pane can get past the rule that there
+/// is one at a time. What opens a pane also closes it.
+pub fn opened_by(a: carrel.Action) -> Option<Opens> {
+    match a {
+        .Do(i) => opened_by_intent(i),
+        .MenuOpen { .. } => .Some(.Pane(.Menu)),
+        .FootnotePeek { .. } => .Some(.Peek),
+        .GoToRow(_) | .ThemeCycle | .HintsToggle | .BreadcrumbToggle | .PeekGo | .PeekScroll(_) | .AutoTick
+        | .DragScroll(_) | .HelpKey(_) | .HelpRun(_) | .ScrollTo(_) | .Hover(_) | .MenuMove(_) | .MenuHover(_)
+        | .MenuChoose | .MenuPick(_) | .MenuClose | .Absorb | .PaneClose | .MeasureStep(_) | .SettingsMove(_)
+        | .SettingsAdjust(_) | .SettingsPickAt(_) => .None,
+    }
+}
+
+priv fn opened_by_intent(i: carrel_state.intent.Intent) -> Option<Opens> {
+    match i {
+        .HelpToggle => .Some(.Pane(.Help)),
+        .SettingsToggle => .Some(.Pane(.Settings)),
+        .OutlineToggle => .Some(.Pane(.Outline)),
+        .MarkListToggle => .Some(.Pane(.Marks)),
+        .BacklinksToggle => .Some(.Pane(.Backlinks)),
+        .ForwardToggle => .Some(.Pane(.Forward)),
+        .InfoToggle => .Some(.Pane(.Info)),
+        .NotesToggle | .NoteEdit | .NoteAt(_) => .Some(.Pane(.Notes)),
+        // Following a link opens the image, where an image is on top and no link
+        // is selected. What can open a pane is classed by it.
+        .ImageOpen(_) | .LinkFollow => .Some(.Pane(.Lightbox)),
+        .SearchOpen(_) => .Some(.Pane(.Search)),
+        .PickerOpen => .Some(.Pane(.Picker)),
+        .Scroll(_, _) | .GoToStart | .GoToEnd | .BlockStep(_) | .Recenter(_) | .AutoToggle | .FollowToggle
+        | .FocusToggle | .TableToggle | .TableScroll { .. } | .RenderedToggle | .SearchKey(_) | .MatchStep(_)
+        | .FoldToggle | .FoldAll | .UnfoldAll | .FoldAt(_) | .OutlineMove(_) | .OutlineKey(_) | .OutlineJump
+        | .OutlineJumpAt(_) | .OutlineJumpTo(_) | .CrumbJump(_) | .LinkStep(_) | .LinkOpen(_) | .LinkCopy | .Back
+        | .Forward | .BackTo(_) | .BacklinksMove(_) | .BacklinksOpen | .BacklinksOpenAt(_) | .ForwardMove(_)
+        | .ForwardOpen | .ForwardOpenAt(_) | .FootnoteJump | .FootnoteJumpAt(_) | .SiblingOpen | .ImageStep(_)
+        | .ImageAllow(_, _) | .SelectAnchor(_) | .SelectDrag(_) | .SelectRelease | .SelectWord(_) | .SelectBlock(_)
+        | .YankBlock | .YankBlockAt(_) | .CodeStep(_) | .CopyRef(_) | .CopySection(_) | .CopyQuote | .TaskStep(_)
+        | .TaskOpen | .ChangeStep(_) | .MarkToggle | .MarkNext | .MarkListMove(_) | .MarkListJump
+        | .MarkListJumpAt(_) | .HighlightAdd | .HighlightAt(_) | .NoteMove(_) | .NoteSelect(_) | .NoteJump
+        | .NoteNext | .NoteDelete | .NotesExport | .NotesCopy | .NoteInput(_) | .Dismiss | .CloseFile | .GoHome
+        | .Quit | .HomeMove(_) | .HomePage(_) | .HomeSelect(_) | .HomeGo(_) | .HomeOpen | .HomeKey(_)
+        | .HomeNormalMode | .HomeFilterMode | .HomeSearchMode | .HomeOpenResults | .HomeTags | .HomeOpenTags
+        | .TagOpen(_) | .HomeSort | .HomeUp | .HomeCrumb(_) | .HomeResume(_) | .WelcomeOpen | .PickerSelect(_)
+        | .PickerChoose | .PickerCancel | .PickerDescend | .PickerUp => .None,
+    }
+}
+
+/// Whether `a` does nothing but open a pane. Such a one replaces the pane that
+/// is up; one that also acts on the page is refused, for the page is hidden.
+/// These are also the keys `key_action` lets through a pane that takes no
+/// typing, so that the two cannot disagree.
+pub fn switches(a: carrel.Action) -> bool {
+    match a {
+        .MenuOpen { .. } => true,
+        .Do(i) => i is .HelpToggle | .SettingsToggle | .OutlineToggle | .MarkListToggle | .BacklinksToggle
+            | .ForwardToggle | .InfoToggle | .NotesToggle | .SearchOpen(_) | .PickerOpen,
+        _ => false,
+    }
+}
+
+/// The one modal thing that is up. `update` lets no second one join it, the keys
+/// go by this, and it alone is painted, so those three are one answer. The order
+/// matters only for a state made by hand.
+pub fn App.pane(app: App) -> Option<Pane> {
+    if app.lightbox is .Some(_) { return .Some(.Lightbox) }
+    if app.notes.draft is .Some(_) || app.notes.pane is .Some(_) { return .Some(.Notes) }
+    if app.menu is .Some(_) { return .Some(.Menu) }
+    if app.help is .Some(_) { return .Some(.Help) }
+    if app.backlinks is .Some(_) { return .Some(.Backlinks) }
+    if app.forward is .Some(_) { return .Some(.Forward) }
+    if app.settings is .Some(_) { return .Some(.Settings) }
+    if app.mark_list is .Some(_) { return .Some(.Marks) }
+    if app.outline is .Some(_) { return .Some(.Outline) }
+    if app.info { return .Some(.Info) }
+    if app.searching() { return .Some(.Search) }
+    if app.picking() { return .Some(.Picker) }
+    .None
+}
+
+pub fn App.searching(app: App) -> bool { app.prompt is .Some(_) }
+fn App.picking(app: App) -> bool { app.is_home() && app.home.mode is .Picker }
+
+/// Whether anything is over the document, so that the pointer is not on it.
+pub fn App.covered(app: App) -> bool { app.pane() is .Some(_) || app.peek is .Some(_) || app.is_home() }
+
+/// What closes the pane that is up, as its own key would. `None` for a note
+/// being written: it is nowhere else, and only its own keys may end it.
+pub fn App.pane_closer(app: App) -> Option<carrel.Action> {
+    match app.pane()? {
+        .Notes => if app.notes.draft is .Some(_) { .None } else { .Some(.Do(.Dismiss)) },
+        .Lightbox => .Some(.Do(.Dismiss)),
+        .Menu => .Some(.MenuClose),
+        .Help => .Some(.Do(.HelpToggle)),
+        .Settings => .Some(.Do(.SettingsToggle)),
+        .Outline => .Some(.Do(.OutlineToggle)),
+        .Marks => .Some(.Do(.MarkListToggle)),
+        .Backlinks => .Some(.Do(.BacklinksToggle)),
+        .Forward => .Some(.Do(.ForwardToggle)),
+        .Info => .Some(.Do(.InfoToggle)),
+        // As Escape does: back to where the search began.
+        .Search => .Some(.Do(.SearchKey(.Cancel))),
+        .Picker => .Some(.Do(.PickerCancel)),
+    }
+}
+
+/// A pane's name and what closes it, for the card that says it needs room.
+pub struct Blocked { pub name: str, pub close: carrel.Action }
+
+/// The pane that is up, if it has no room to show its choices. It may only be
+/// closed, or given room. Paint and the keys ask the same question.
+pub fn App.blocked_pane(app: App) -> Option<Blocked> {
+    let card = app.pane_card()?
+    if app.pane_fits(app.pane_rows()) { .None } else { .Some(card) }
+}
+
+/// The pane that is up by name, whether or not it has room.
+pub fn App.pane_card(app: App) -> Option<Blocked> {
+    if app.lightbox is .Some(_) { return .Some(Blocked { name: "image", close: .Do(.Dismiss) }) }
+    if app.notes.draft is .Some(_) || app.notes.pane is .Some(_) {
+        return .Some(Blocked { name: "notes", close: .Do(.Dismiss) })
+    }
+    if app.menu is .Some(_) { return .Some(Blocked { name: "menu", close: .MenuClose }) }
+    if app.help is .Some(_) { return .Some(Blocked { name: "help", close: .Do(.Dismiss) }) }
+    if app.settings is .Some(_) { return .Some(Blocked { name: "settings", close: .Do(.SettingsToggle) }) }
+    if app.outline is .Some(_) { return .Some(Blocked { name: "outline", close: .Do(.OutlineToggle) }) }
+    if app.mark_list is .Some(_) { return .Some(Blocked { name: "bookmarks", close: .Do(.MarkListToggle) }) }
+    if app.backlinks is .Some(_) { return .Some(Blocked { name: "links here", close: .Do(.BacklinksToggle) }) }
+    if app.forward is .Some(_) { return .Some(Blocked { name: "links", close: .Do(.ForwardToggle) }) }
+    if app.info { return .Some(Blocked { name: "document", close: .Do(.InfoToggle) }) }
+    if app.picking() { return .Some(Blocked { name: "folder", close: .Do(.PickerCancel) }) }
+    .None
+}
+
+/// Whether the pane can show its choices in `room` rows. The image, the notes
+/// and a menu may cover the whole window, and are measured against it.
+pub fn App.pane_fits(app: App, room: u16) -> bool {
+    if app.cols < 12 { return false }
+    if app.lightbox is .Some(_) || app.notes.draft is .Some(_) || app.notes.pane is .Some(_) { return app.rows >= 5 }
+    if app.menu is .Some(_) { return app.rows >= 3 }
+    if app.help is .None && app.settings is .Some(at) {
+        let rows = settings_rows(app)
+        let size = carrel.layout.panel_size(app.cols, room, 60, rows.len().to_u16() + 3)
+        let lines = carrel.layout.less16(size.rows, if size.rows >= 10 { 3 } else { 2 })
+        if room < 4 || at >= rows.len() { return false }
+        let row = rows[at]
+        return carrel.layout.setting_lines(row.label, row.value, carrel.layout.less16(size.cols, 2)).len() <= lines.to_u64()
+    }
+    let another = app.help is .Some(_) || app.outline is .Some(_) || app.mark_list is .Some(_)
+        || app.backlinks is .Some(_) || app.forward is .Some(_) || app.info
+    if !another && app.picking() { return room >= 4 }
+    room >= 3
+}
+
+/// The rows an open menu may cover: those above the status row, when all of it
+/// fits there, for a menu that has to scroll is worse than a covered row.
+pub fn App.menu_rows(app: App) -> u16 {
+    let above = pane_rows_of(app.rows, app.hints)
+    if app.menu is .Some(m) && m.items.len() + 2 <= above.to_u64() { above } else { app.rows }
+}
+
+/// The rows an open pane may cover: those above the status row, unless it could
+/// not show its choices there.
+pub fn App.pane_rows(app: App) -> u16 {
+    let above = pane_rows_of(app.rows, app.hints)
+    if app.pane_fits(above) { above } else { app.rows }
+}
+
+/// A line of the information card.
+pub struct InfoRow { pub label: str, pub value: str }
+
+/// What the card about the document says. All of it is counted anew but the
+/// links, which ask the disk; see `App.info_links`.
+pub fn App.info_rows(app: App) -> Vec<InfoRow> needs { carrel_state.Disk } {
+    let headings: u64 = 0
+    let code: u64 = 0
+    let tables: u64 = 0
+    let images: u64 = 0
+    let math: u64 = 0
+    for n in app.doc.nodes {
+        match n.kind {
+            .Heading(_) => headings += 1,
+            .CodeBlock(_) => code += 1,
+            .Table { .. } => tables += 1,
+            .Image(_) => images += 1,
+            .Math => math += 1,
+            _ => {},
+        }
+    }
+    let links = app.info_links ?? count_links(app)
+    let done: u64 = 0
+    let tasks = app.doc.tasks()
+    for t in tasks { if t.done { done += 1 } }
+    let shown = if images > 0 && app.image_kind is .Some(kind) { "$images · shown as $kind" } else { "$images" }
+    let minutes = (app.words + carrel_state.text.READING_WPM.to_u64() - 1) / carrel_state.text.READING_WPM.to_u64()
+    let out: Vec<InfoRow> = [
+        InfoRow { label: "document", value: if app.path.is_empty() { "(stdin)" } else { app.path.clone() } },
+        InfoRow { label: "words", value: "${app.words}" },
+        InfoRow { label: "reading time", value: "$minutes min total" },
+        InfoRow { label: "headings", value: "$headings" },
+        InfoRow { label: "code blocks", value: "$code" },
+        InfoRow { label: "tables", value: "$tables" },
+        InfoRow { label: "images", value: shown },
+        InfoRow { label: "math blocks", value: "$math" },
+        InfoRow { label: "links", value: links.text() },
+        InfoRow {
+            label: "footnotes",
+            value: "${app.doc.footnote_refs().len()} refs · ${app.doc.footnote_defs().len()} notes",
+        },
+        InfoRow { label: "tasks", value: "$done of ${tasks.len()} done" },
+        InfoRow { label: "details folds", value: "${app.doc.details.len()}" },
+        InfoRow { label: "bookmarks", value: "${app.marks.len()}" },
+    ]
+    if app.mtime is .Some(t) {
+        // The last second of the year 9999.
+        let secs = std.num.clamp(t.secs, 0, 253_402_300_799).to_u64()
+        out.push(InfoRow { label: "last changed", value: format_epoch(secs) })
+    }
+    out
+}
+
+/// The card's size, which its paint and its scrolling share.
+pub fn App.info_size(app: App) -> carrel.layout.Size needs { carrel_state.Disk } { app.info_size_of(app.info_rows()) }
+
+fn App.info_size_of(app: App, rows: [InfoRow]) -> carrel.layout.Size {
+    carrel.layout.panel_size(app.cols, app.pane_rows(), 56, rows.len.to_u16() + 2)
+}
+
+/// The card's rows, wrapped so that every one can be read.
+pub fn App.info_lines(app: App) -> Vec<str> needs { carrel_state.Disk } {
+    let rows = app.info_rows()
+    let width = std.num.max(carrel.layout.less16(app.info_size_of(rows).cols, 2), 1)
+    let out: Vec<str> = []
+    for r in rows { out.append_move(carrel.layout.wrap_ui_text("${r.label}: ${r.value}", width)) }
+    out
+}
+
+/// Seconds since 1970 as `YYYY-MM-DD HH:MM UTC`. In UTC, and saying so: there is
+/// no table of time zones here, and an unlabeled time was off by hours.
+pub fn format_epoch(secs: u64) -> str {
+    let rem = secs % 86_400
+    // Howard Hinnant's `civil_from_days`, for days after 1970 only.
+    let z = secs / 86_400 + 719_468
+    let era = z / 146_097
+    let doe = z % 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1u64 } else { 0u64 })
+    "${pad(y, 4)}-${pad(m, 2)}-${pad(d, 2)} ${pad(rem / 3600, 2)}:${pad(rem % 3600 / 60, 2)} UTC"
+}
+
+priv fn pad(n: u64, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, "$n", width, std.text.Char('0'))
+    out
+}
+
+/// The preferences that can be changed inside carrel. `sort` is set from the
+/// file list, and `mouse`, `root` and `place` have no row.
+@derive(Copy, Eq, Show)
+pub enum Setting { Theme, TextWidth, Hyphenate, Hints, HeadingBar, OutlineMargin, Titles, Preview }
+
+/// A row of the settings, made anew each time from what is so.
+@derive(Eq, Show)
+pub struct SettingsRow { pub label: str, pub value: str, pub key: Setting }
+
+pub fn settings_rows(app: App) -> Vec<SettingsRow> {
+    let width = if app.max_width == 0 { "the whole window" } else { "${app.max_width} columns" }
+    [
+        SettingsRow { label: "Theme", value: app.theme_name.clone(), key: .Theme },
+        SettingsRow { label: "Text width", value: width, key: .TextWidth },
+        SettingsRow { label: "Hyphenate narrow text", value: on_off(app.hyphenate), key: .Hyphenate },
+        SettingsRow { label: "Hint row", value: on_off(app.hints), key: .Hints },
+        SettingsRow { label: "Heading bar", value: on_off(app.breadcrumb), key: .HeadingBar },
+        SettingsRow { label: "Outline in the margin", value: on_off(app.outline_margin), key: .OutlineMargin },
+        SettingsRow { label: "Titles in the file list", value: on_off(app.titles), key: .Titles },
+        SettingsRow { label: "Preview beside the file list", value: on_off(app.preview), key: .Preview },
+    ]
+}
+
+priv fn on_off(on: bool) -> str { if on { "on" } else { "off" } }
+
+/// The headings the outline shows, best match first; all of them, in order,
+/// while nothing is typed.
+pub fn App.outline_matches(app: App) -> Vec<carrel_core.BlockIdx> {
+    let needle = if app.outline is .Some(o) { carrel_state.cased.lower(carrel_state.record.trim(o.filter)) } else { "" }
+    let all = app.headings()
+    if needle.is_empty() { return all }
+    let scored: Vec<(i32, carrel_core.BlockIdx)> = []
+    for b in all {
+        if carrel_state.fuzzy.score(app.doc.block_text(b), needle) is .Some(s) { scored.push((s, b)) }
+    }
+    scored.sort_by({ a, b => std.Ord.cmp(b.0, a.0) })
+    let out: Vec<carrel_core.BlockIdx> = []
+    for s in scored { out.push(s.1) }
+    out
+}

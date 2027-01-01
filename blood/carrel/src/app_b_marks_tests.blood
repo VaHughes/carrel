@@ -1,0 +1,202 @@
+/// Bookmarks and their list. From the tests of `app.rs`.
+namespace carrel.app
+
+/// The first byte of block `b`.
+priv fn b_start_of(app: App, b: u32) -> u32 { app.doc.node_for_block(carrel_core.BlockIdx { raw: b }).doc.start }
+/// The first byte of the block on the top row.
+priv fn b_here(app: App) -> u32 { app.doc.node_for_block(app.top_block()).doc.start }
+
+test "clicking a bookmark row jumps to that bookmark" {
+    provide { carrel_state.RealDisk } {
+        // Tall enough that the end is not the top: else the second mark would
+        // land on the first and remove it, and leave nothing to click.
+        let body = "para\n\n".repeat(40)
+        let r = carrel.fixture.named("f.md", "# One\n\n$body# Two\n\nlast\n", 60, 8)
+        let _ = r.go(.MarkToggle)
+        let _ = r.go(.GoToEnd)
+        let _ = r.go(.MarkToggle)
+        let _ = r.go(.MarkListToggle)
+        assert r.app.marks.len() == 2
+
+        assert r.go(.MarkListJumpAt(1)) == .Redraw
+        assert r.app.view.anchor == r.app.marks[1]
+        assert r.app.mark_list is .None
+    }
+}
+
+test "the mark list opens preselected and jumps" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("m.md", "# One\n\nfirst body\n\n# Two\n\nsecond body\n", 40, 10)
+        r.app.file = .Some(std.bytes.of_str("m.md"))
+        // With no marks the list does not open and says why.
+        let _ = r.go(.MarkListToggle)
+        assert (r.app.note ?? "").contains("no bookmarks")
+        // Two marks by hand: a document this small cannot scroll, so marking
+        // through the view would mark one block twice.
+        r.app.marks = [b_start_of(r.app, 0), b_start_of(r.app, 2)]
+
+        let _ = r.go(.MarkListToggle)
+        // The view is above both, so the first is the one at or after it.
+        assert r.app.mark_list is .Some(_)
+        assert r.app.marks[r.app.mark_list ?? 1] == b_start_of(r.app, 0)
+
+        let _ = r.go(.MarkListMove(-1))
+        let _ = r.go(.MarkListJump)
+        assert r.app.mark_list is .None
+        // Back can undo the jump.
+        assert r.app.history.len() == 1
+        assert b_here(r.app) == r.app.marks[0]
+    }
+}
+
+test "the mark list cursor saturates and clamps" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("m.md", "one\ntwo\n", 40, 10)
+        r.app.marks = [0, 8]
+        let _ = r.go(.MarkListToggle)
+        let _ = r.go(.MarkListMove(-9))
+        assert r.app.mark_list == Option.Some(0)
+        let _ = r.go(.MarkListMove(9))
+        assert r.app.mark_list == Option.Some(1)
+        let _ = r.go(.MarkListToggle)
+        assert r.app.mark_list is .None
+    }
+}
+
+test "clearing marks under the open list keeps the cursor honest" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("m.md", "one\ntwo\nthree\n", 40, 10)
+        r.app.marks = [0, 4, 10]
+        let _ = r.go(.MarkListToggle)
+        let _ = r.go(.MarkListMove(2))
+        assert r.app.mark_list == Option.Some(2)
+        // A mark that goes under the pane leaves fewer rows, and the cursor is
+        // held to those there are.
+        r.app.marks.truncate(2)
+        let _ = r.go(.MarkListMove(1))
+        assert r.app.mark_list == Option.Some(1)
+    }
+}
+
+priv fn b_marked_app() -> carrel.fixture.Rig {
+    let body = ""
+    for i in 0..40u64 { body.push("Para $i here.\n\n") }
+    carrel.fixture.reader(body, 40, 8)
+}
+
+test "a bookmark toggles and lands on a block not a scroll offset" {
+    provide { carrel_state.RealDisk } {
+        let r = b_marked_app()
+        let _ = r.go(.Scroll(.Line, 6))
+        let _ = r.go(.MarkToggle)
+        assert r.app.marks.len() == 1
+        // On the start of a block, so that no resize can move it off what it
+        // marks.
+        let on_a_block = false
+        for n in r.app.doc.nodes { if n.doc.start == r.app.marks[0] { on_a_block = true } }
+        assert on_a_block
+        // The same key clears it.
+        let _ = r.go(.MarkToggle)
+        assert r.app.marks.is_empty()
+    }
+}
+
+test "the quote key walks the bookmarks and wraps" {
+    provide { carrel_state.RealDisk } {
+        let r = b_marked_app()
+        let _ = r.go(.Scroll(.Line, 4))
+        let _ = r.go(.MarkToggle)
+        let _ = r.go(.Scroll(.Line, 20))
+        let _ = r.go(.MarkToggle)
+        assert r.app.marks.len() == 2
+
+        let _ = r.go(.GoToStart)
+        let _ = r.go(.MarkNext)
+        assert b_here(r.app) == r.app.marks[0]
+        let _ = r.go(.MarkNext)
+        assert b_here(r.app) == r.app.marks[1]
+        // It goes around and does not stop.
+        let _ = r.go(.MarkNext)
+        assert b_here(r.app) == r.app.marks[0]
+    }
+}
+
+test "a bookmark survives a resize because it is a doc byte" {
+    provide { carrel_state.RealDisk } {
+        let r = b_marked_app()
+        let _ = r.go(.Scroll(.Line, 8))
+        let _ = r.go(.MarkToggle)
+        let at = r.app.marks[0]
+        r.app.on_resize(mut r.words, 24, 8)
+        assert r.app.marks == [at]
+        let _ = r.go(.GoToStart)
+        let _ = r.go(.MarkNext)
+        // Still the same block at the new width.
+        assert b_here(r.app) == at
+    }
+}
+
+test "the quote key says so when there is nothing to go to" {
+    provide { carrel_state.RealDisk } {
+        let r = b_marked_app()
+        let _ = r.go(.MarkNext)
+        assert r.app.note is .Some(_)
+    }
+}
+
+/// The selection of the list is an index into the marks, and a reload can merge
+/// or drop them. Enter on the row shown selected did nothing, for the index was
+/// past the last mark.
+test "a reload that drops a bookmark keeps the list selection on a row" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "m.md")
+            carrel.temp.put(f, "one\n\ntwo\n\nthree\n")?
+            let r = carrel.fixture.named("m.md", "one\n\ntwo\n\nthree\n", 60, 20)
+            r.app.file = .Some(f.clone())
+            r.app.marks = [b_start_of(r.app, 1), b_start_of(r.app, 2)]
+            let _ = r.go(.MarkListToggle)
+            let _ = r.go(.MarkListMove(1))
+            assert r.app.mark_list == Option.Some(1)
+            carrel.temp.put(f, "one\n\ntwo\n")?
+            r.app.reload(mut r.words)?
+            assert r.app.marks.len() == 1
+            assert r.app.mark_list == Option.Some(0)
+            // Enter jumps and closes the list.
+            let _ = r.go(.MarkListJump)
+            assert r.app.mark_list is .None
+            // And a reload that leaves no marks closes it.
+            let _ = r.go(.MarkListToggle)
+            assert r.app.mark_list is .Some(_)
+            carrel.temp.put(f, "")?
+            r.app.reload(mut r.words)?
+            assert r.app.marks.is_empty()
+            assert r.app.mark_list is .None
+        }?
+    }
+}
+
+/// A reload carries bookmarks by the rule that saved places use: a release put
+/// on top of a changelog adds another `### Fixed` above, and the mark on the
+/// old one moved up to the new one.
+test "a reload that adds a copy above leaves a bookmark on its own copy" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "c.md")
+            let src = "# Log\n\n## Old\n\n### Fixed\n\n- old thing\n"
+            carrel.temp.put(f, src)?
+            let r = carrel.fixture.named("c.md", src, 60, 20)
+            r.app.file = .Some(f.clone())
+            let fixed = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("Fixed") })
+            r.app.marks = [b_start_of(r.app, fixed.raw)]
+            carrel.temp.put(f, "# Log\n\n## New\n\n### Fixed\n\n- new thing\n\n## Old\n\n### Fixed\n\n- old thing\n")?
+            r.app.reload(mut r.words)?
+            assert r.app.marks.len() == 1
+            // The copy under Old is the last one, the heading above its item.
+            let item = r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.byte_of("old thing") })
+            let old = carrel_core.BlockIdx { raw: item.raw - 1 }
+            assert r.app.doc.block_text(old) == "Fixed"
+            assert r.app.doc.block_at_doc(carrel_core.DocByte { raw: r.app.marks[0] }) == old
+        }?
+    }
+}

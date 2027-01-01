@@ -1,0 +1,199 @@
+/// The two differences there may be between a frame of the Rust and one of
+/// ours, for tools/app-oracle.
+///
+/// What the Rust lays over the page keeps the page's attributes, and its colors
+/// where the pane sets none; and the rows of a menu that cannot be chosen, or
+/// are lit, keep the page's background. Here a cell that is covered has what the
+/// pane gave it. `as_the_rust` puts back what the Rust keeps: it paints the
+/// layers one by one, and gives each covered cell the looks of the one under it.
+/// What comes out has to be the Rust's frame to the last bit, so nothing else
+/// may differ, on a pane or beside one.
+///
+/// A leak that the page happens to hide in that sum is found by `leaks`, which
+/// paints over cells full of looks that no style has.
+namespace carrel.oracle
+
+priv enum Cover { Card, Notes, Picker, Menu }
+/// `own` are the places in it whose style sets every color.
+priv struct Layer { zone: carrel.Zone, cover: Cover, own: Vec<carrel.Zone> = [] }
+
+/// The looks of a frame's cells.
+@derive(Copy, Eq)
+priv struct Ink { fg: term.Color, bg: term.Color, mods: term.Modifier }
+
+priv fn ink_at(b: term.Buffer, x: u16, y: u16) -> Ink {
+    let .Some(c) = b.cell(x, y) else { return Ink { fg: .Reset, bg: .Reset, mods: term.PLAIN } }
+    Ink { fg: c.fg, bg: c.bg, mods: c.modifier }
+}
+
+priv struct Under { b: term.Buffer, inks: Vec<Ink>, covered: Vec<bool> }
+
+/// The first rectangle that was taken since there were `from` targets.
+priv fn taken(p: carrel.render.Painted, from: u64) -> Option<carrel.Zone> {
+    let all = p.targets.as_slice()
+    for i in from..all.len { if all[i].action == .Absorb && all[i].z >= carrel.render.Z_OVERLAY { return .Some(all[i].zone) } }
+    .None
+}
+
+/// `b`, which is what `Look.draw` drew, as the Rust would have it.
+fn Look.as_the_rust(
+    mut l: Look, app: carrel.app.App, mut words: hyphen.Hyphenators, mut pictures: images.Pictures, b: term.Buffer,
+) -> term.Buffer needs { carrel_state.Disk } {
+    let out = b.clone()
+    let area = b.area
+    // These have the whole frame and are painted over nothing.
+    let notes = app.notes.pane is .Some(_) || app.notes.draft is .Some(_)
+    let tiny = area.width < 2 || area.height < (if app.is_home() { 3u16 } else { 2u16 })
+    if area.is_empty() || app.blocked_pane() is .Some(_) || app.lightbox is .Some(_) || notes && (area.width < 12 || area.height < 5) || tiny {
+        return out
+    }
+    let p = carrel.render.Painted.new()
+    let u = Under { b: term.Buffer.empty(area), inks: [], covered: Vec.filled(area.area(), false) }
+    u.b.set_style(area, l.theme.body())
+    if app.is_home() { carrel.render.draw_home(app, l.theme, mut words, mut u.b, mut p.targets) }
+    else { carrel.render.draw_reader(app, l.theme, mut words, mut l.tokens, mut l.highlighter, mut pictures, mut u.b, mut p) }
+    for y in 0u16..area.height { for x in 0u16..area.width { u.inks.push(ink_at(u.b, x, y)) } }
+
+    let from = p.targets.as_slice().len
+    if app.is_home() { carrel.render.draw_picker_over(app, l.theme, mut u.b, mut p.targets) }
+    if taken(p, from) is .Some(z) {
+        let own: Vec<carrel.Zone> = []
+        // The two at the bottom, and not the `✕`.
+        for t in p.targets.as_slice()[from..] { if t.action is .Do(.PickerChoose | .PickerCancel) && t.zone.y > z.y { own.push(t.zone) } }
+        u.lay(l.theme, app, Layer { zone: z, cover: .Picker, own: own })
+    }
+
+    from = p.targets.as_slice().len
+    carrel.render.draw_pane(app, l.theme, mut words, mut u.b, mut p.targets)
+    if taken(p, from) is .Some(z) { u.lay(l.theme, app, Layer { zone: z, cover: if app.pane() == .Some(.Notes) { .Notes } else { .Card } }) }
+
+    from = p.targets.as_slice().len
+    if !app.is_home() { carrel.render.draw_peek(app, l.theme, mut words, mut l.tokens, mut l.highlighter, mut u.b, mut p.targets) }
+    if taken(p, from) is .Some(z) { u.lay(l.theme, app, Layer { zone: z, cover: .Card }) }
+
+    from = p.targets.as_slice().len
+    carrel.render.draw_menu(app, l.theme, mut u.b, mut p.targets)
+    if taken(p, from) is .Some(z) {
+        let whole = z == carrel.Zone.new(0, 0, area.width, area.height) && u.b.symbol(0, 0) != "╭"
+        u.lay(l.theme, app, Layer { zone: z, cover: if whole { .Card } else { .Menu } })
+    }
+
+    for y in 0u16..area.height {
+        for x in 0u16..area.width {
+            let i = y.to_u64() * area.width.to_u64() + x.to_u64()
+            if !u.covered[i] { continue }
+            // What the frame has over the layers is the light under the pointer.
+            let last = ink_at(u.b, x, y)
+            let real = ink_at(b, x, y)
+            if real.fg != last.fg || real.bg != last.bg || !real.mods.contains(last.mods) { continue }
+            let was = u.inks[i]
+            let lit = real.mods.without(last.mods)
+            out.reset_look(x, y, was.fg, was.bg, was.mods.union(lit))
+        }
+    }
+    out
+}
+
+/// Give a cell these looks and leave the rest of it.
+priv fn term.Buffer.reset_look(mut b: term.Buffer, x: u16, y: u16, fg: term.Color, bg: term.Color, mods: term.Modifier) {
+    let every = term.Modifier { bits: 511 }
+    b.set_cell_style(x, y, term.Style { fg: .Some(fg), bg: .Some(bg), sub_modifier: every, ..term.Style.new() })
+    b.set_cell_style(x, y, term.Style { add_modifier: mods, ..term.Style.new() })
+}
+
+/// Work out what the Rust's cells have once a layer is painted.
+priv fn Under.lay(mut u: Under, theme: carrel.theme.Theme, app: carrel.app.App, l: Layer) {
+    let z = l.zone
+    let width = u.b.area.width
+    let body = theme.body()
+    let status = theme.status()
+    let ground = Ink { fg: body.fg ?? term.Color.Reset, bg: body.bg ?? term.Color.Reset, mods: body.add_modifier }
+    for y in z.y..std.num.min(z.y + z.h, u.b.area.height) {
+        for x in z.x..std.num.min(z.x + z.w, width) {
+            let i = y.to_u64() * width.to_u64() + x.to_u64()
+            let own = ink_at(u.b, x, y)
+            let was = u.inks[i]
+            u.covered[i] = true
+            // The second cell of a wide character is made anew by both.
+            if x > z.x && term.symbol_width(u.b.symbol(x - 1, y)) > 1 {
+                u.inks[i] = own
+                continue
+            }
+            // Whatever the pane does not set stays the page's.
+            let got = Ink { fg: own.fg, bg: own.bg, mods: was.mods.union(own.mods) }
+            if theme.is_mono() {
+                if own.fg == .Reset { got.fg = was.fg }
+                if own.bg == .Reset { got.bg = was.bg }
+            }
+            match l.cover {
+                .Card => {},
+                .Notes => {
+                    let full = u.b.area
+                    let roomy = full.width >= 30 && full.height >= 8
+                    let margin = roomy && (x < 2 || y < 1 || x >= full.width - 2 || y >= full.height - 1)
+                    if margin {
+                        if body.fg is .None && own.fg == .Reset { got.fg = was.fg }
+                        if body.bg is .None && own.bg == .Reset { got.bg = was.bg }
+                    }
+                },
+                .Picker => {
+                    let button = false
+                    for o in l.own { if o.contains(x, y) { button = true } }
+                    if !button {
+                        if own.fg == ground.fg { got.fg = was.fg }
+                        if own.bg == ground.bg { got.bg = was.bg }
+                        got.mods = was.mods.union(own.mods.without(ground.mods))
+                    }
+                },
+                .Menu => {
+                    let edge = x == z.x || x == z.x + z.w - 1 || y == z.y || y == z.y + z.h - 1
+                    if app.menu is .Some(menu) && !edge {
+                        let row = menu.first(width, std.num.min(app.menu_rows(), u.b.area.height)) + (y - z.y - 1).to_u64()
+                        if row < menu.items.len() {
+                            // Only from the looks these rows are to have. Any
+                            // other is left, and so told apart from the Rust.
+                            let off = theme.off()
+                            let lit = theme.selected()
+                            if menu.selected == Option.Some(row) {
+                                if own.bg == ground.bg && own.mods == ground.mods.union(term.BOLD) {
+                                    got = Ink { fg: if lit.fg is .Some(c) { c } else { was.fg }, bg: was.bg, mods: was.mods.union(term.BOLD) }
+                                }
+                            } else if !menu.items[row].pickable() && own.fg == (off.fg ?? term.Color.Reset)
+                                && own.bg == (status.bg ?? term.Color.Reset) && own.mods == status.add_modifier.union(if theme.is_mono() { term.DIM } else { term.PLAIN }) {
+                                got = Ink { fg: if off.fg is .Some(c) { c } else { was.fg }, bg: was.bg, mods: was.mods }
+                            }
+                        } else {
+                            // The Rust paints nothing past the last row.
+                            got = was
+                        }
+                    }
+                },
+            }
+            u.inks[i] = got
+        }
+    }
+}
+
+/// Attributes and colors that no style has.
+priv const STAIN: term.Modifier = term.Modifier { bits: 16 | 32 | 128 }
+
+/// The covered cells that keep something of what was there before them.
+fn Look.leaks(mut l: Look, app: carrel.app.App, mut words: hyphen.Hyphenators, mut pictures: images.Pictures, area: term.Rect) -> Vec<(u16, u16)>
+    needs { carrel_state.Disk } {
+    let b = term.Buffer.empty(area)
+    b.set_style(area, term.Style.new().fg(.Indexed(201)).bg(.Indexed(202)).add(STAIN))
+    let p = carrel.render.Painted.new()
+    carrel.render.draw(app, l.theme, mut words, mut l.tokens, mut l.highlighter, mut pictures, mut b, mut p)
+    let out: Vec<(u16, u16)> = []
+    if app.pane() == .Some(.Search) { return out }
+    for t in p.targets.as_slice() {
+        if t.action != .Absorb || t.z < carrel.render.Z_OVERLAY { continue }
+        for y in t.zone.y..std.num.min(carrel.layout.plus16(t.zone.y, t.zone.h), area.height) {
+            for x in t.zone.x..std.num.min(carrel.layout.plus16(t.zone.x, t.zone.w), area.width) {
+                let k = ink_at(b, x, y)
+                if k.fg == .Indexed(201) || k.bg == .Indexed(202) || k.mods.intersects(STAIN) { out.push((x, y)) }
+            }
+        }
+    }
+    out
+}

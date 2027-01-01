@@ -1,0 +1,241 @@
+/// The two that can take the whole window: the image viewer and the notes.
+namespace carrel.render
+
+/// The viewer of one image. It has the whole frame, so that no other picture and
+/// no link shows through.
+///
+/// Over an image that the folder rule refused the question comes first: a row
+/// of it, then `[show]`, then the title.
+fn draw_lightbox(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut pictures: images.Pictures, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) needs { carrel_state.Disk } {
+    let area = buf.area
+    buf.cover(area, theme.body())
+    targets.push(.Absorb, zone_of(area), Z_OVERLAY)
+    let .Some(block) = app.lightbox else { return }
+    let node = app.doc.node_for_block(block)
+    let .Image(url) = node.kind else { return }
+    let asks = app.image_outside.contains(block)
+    let buttons = viewer_buttons(if asks { .Some(.Do(.ImageAllow(block, app.image_plan))) } else { .None }, area.width)
+
+    let kind_rows: u16 = if !asks && area.height > 2 { 1 } else { 0 }
+    // The question wants two rows, where it leads and what it asks.
+    let want: u16 = if asks { 2 } else { 1 }
+    let most = std.num.max(carrel.layout.less16(area.height, want + kind_rows), 1)
+    let button_rows = std.num.min(std.num.min(cells(buttons.len()), most), carrel.layout.less16(area.height, 1 + kind_rows))
+    let title_rows: u16 = if area.height > button_rows + kind_rows + want { 1 } else { 0 }
+    if title_rows > 0 {
+        let all = images.image_blocks(app.doc)
+        let at: u64 = 0
+        for i in 0..all.len() { if all[i] == block { at = i } }
+        put(mut buf, 0, 0, "Image ${at + 1}/${all.len()}  $url", area.width, theme.status())
+    }
+    let body = term.Rect.new(0, title_rows, area.width, carrel.layout.less16(area.height, title_rows + button_rows + kind_rows))
+    if body.height > 0 {
+        if pictures.has(block) { let _ = pictures.paint(block, body, mut buf) } else {
+            let lines = viewer_lines(app, block, url, body)
+            for i in 0..std.num.min(lines.len(), body.height.to_u64()) { put(mut buf, 0, body.y + i.to_u16(), lines[i], area.width, theme.dim()) }
+            if lines.len() < body.height.to_u64() {
+                put(mut buf, 0, body.y + lines.len().to_u16(), carrel_core.text.cut(app.doc.text, node.doc), area.width, theme.body())
+            }
+        }
+    }
+    let first = area.height - button_rows
+    if kind_rows > 0 { put(mut buf, 0, first - 1, app.image_kind ?? "image display unavailable", area.width, theme.dim()) }
+    for i in 0..button_rows {
+        for b in buttons[i.to_u64()] {
+            let w = std.num.min(cells(b.label.len()), carrel.layout.less16(area.width, b.x))
+            put(mut buf, b.x, first + i, b.label, w, theme.status())
+            targets.push(b.action, carrel.Zone.new(b.x, first + i, w, 1), Z_OVERLAY + 1)
+        }
+    }
+}
+
+priv struct ViewerButton { x: u16, label: str, action: carrel.Action }
+
+/// The viewer's buttons on as many rows as they need. `[show]` is first, since
+/// it is what the screen asks.
+priv fn viewer_buttons(show: Option<carrel.Action>, width: u16) -> Vec<Vec<ViewerButton>> {
+    let all: Vec<ViewerButton> = []
+    if show is .Some(a) { all.push(ViewerButton { x: 0, label: "[show]", action: a }) }
+    all.push(ViewerButton { x: 0, label: "[close]", action: .Do(.Dismiss) })
+    all.push(ViewerButton { x: 0, label: "[previous]", action: .Do(.ImageStep(0 - 1)) })
+    all.push(ViewerButton { x: 0, label: "[next]", action: .Do(.ImageStep(1)) })
+    let rows: Vec<Vec<ViewerButton>> = []
+    let row: Vec<ViewerButton> = []
+    let x: u16 = 0
+    for b in all {
+        let w = b.label.len().to_u16()
+        if x > 0 && x + w > width {
+            rows.push(std.mem.take(mut row))
+            x = 0
+        }
+        row.push(ViewerButton { x: x, label: b.label.clone(), action: b.action })
+        x += w + 1
+    }
+    rows.push(move row)
+    rows
+}
+
+/// What stands where no picture is: the question about a refused one, or why
+/// there is none. Wrapped and not cut, for an error names its file last.
+priv fn viewer_lines(app: carrel.app.App, block: carrel_core.BlockIdx, url: str, body: term.Rect) -> Vec<str> needs { carrel_state.Disk } {
+    if app.image_outside.get_view(block) is .Some(path) {
+        return images.outside_question(images.outside_where(url, path[..], app.root(), { p => carrel.plain.shown(p) }), body.width, body.height)
+    }
+    let says = if app.image_errors.lookup(block) is .Some(why) { "Cannot display image: $why" }
+        else if no_image_file(app, url) is .Some(why) { "Image unavailable: $why" }
+        else { "Loading image…" }
+    images.wrap_cells(says, body.width)
+}
+
+/// Why an image's address names no file, or `None` when it does.
+fn no_image_file(app: carrel.app.App, url: str) -> Option<str> needs { carrel_state.Disk } {
+    let dir: Option<Vec<u8>> = if app.file is .Some(f) { carrel_state.path.parent(f) } else { .None }
+    if carrel_state.links.local_image(dir, url) is .Some(_) { return .None }
+    if carrel_state.links.has_scheme(url) || url.starts_with("//") { return .Some("remote images are never fetched.") }
+    if dir is .None && carrel_state.links.local_image(.Some(std.bytes.of_str(".")), url) is .Some(_) {
+        return .Some("a relative path needs a document file, and this one was piped in.")
+    }
+    .Some("this image names no file.")
+}
+
+/// A button of the notes, left out whole where it does not fit.
+priv fn put_note_button(
+    theme: carrel.theme.Theme, label: str, action: carrel.Action, mut x: u16, y: u16, right: u16, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    let w = carrel_core.layout.display_width(label)
+    if carrel.layout.plus16(x, w) > right { return }
+    put(mut buf, x, y, label, w, theme.marker())
+    targets.push(action, carrel.Zone.new(x, y, w, 1), Z_MENU)
+    x += w + 1
+}
+
+/// The rows of a note being written, as ranges of it. A last row that is full
+/// has an empty one after it, for the caret.
+fn draft_rows(text: str, width: u16) -> Vec<(u64, u64)> {
+    let room = std.num.max(width, 1)
+    let rows: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let col: u16 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let next = carrel_core.grapheme.next(text, at)
+        if text[at..next] == "\n" {
+            rows.push((from, at))
+            from = next
+            col = 0
+        } else {
+            let w = carrel_core.layout.cluster_width(text[at..next])
+            if col > 0 && carrel.layout.plus16(col, w) > room {
+                rows.push((from, at))
+                from = at
+                col = 0
+            }
+            col = carrel.layout.plus16(col, w)
+        }
+        at = next
+    }
+    rows.push((from, text.len()))
+    if col >= room { rows.push((text.len(), text.len())) }
+    rows
+}
+
+/// The notes, or one being written. They cover the page and its hints, so that
+/// nothing of it shows at the edges.
+fn draw_notes(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    if app.notes.pane is .None && app.notes.draft is .None { return }
+    let full = buf.area
+    buf.cover(full, theme.body())
+    targets.push(.Absorb, zone_of(full), Z_MENU)
+    let roomy = full.width >= 30 && full.height >= 8
+    let area = if roomy { term.Rect.new(full.x + 2, full.y + 1, full.width - 4, full.height - 2) } else { full }
+    if area.is_empty() { return }
+    buf.cover(area, theme.status())
+    let right = area.right()
+
+    // The title names the keys, and each it names is a button.
+    let drafting = app.notes.draft is .Some(_)
+    let hints: Vec<carrel.keymap.Hint> = []
+    if drafting {
+        for h in carrel.keymap.HINT_NOTE_DRAFT { if h.click is .Some(_) { hints.push(h.clone()) } }
+    } else {
+        for h in carrel.keymap.HINT_NOTES { if h.key == "esc" { hints.push(h.clone()) } }
+    }
+    let tx = area.x
+    put_run(mut buf, mut tx, area.y, right, if drafting { "Note · " } else { app.notes.title() }, theme.status())
+    put_hints(mut buf, theme, mut targets, mut tx, area.y, right, hints, Z_MENU)
+    if area.height < 5 || area.width < 12 {
+        if area.height > 1 { put(mut buf, area.x, area.y + 1, "Enlarge to read notes", area.width, theme.dim()) }
+        let x = area.x
+        put_note_button(theme, "[close]", .Do(.Dismiss), mut x, area.bottom() - 1, right, mut buf, mut targets)
+        return
+    }
+    let inner = term.Rect.new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
+    let foot = area.bottom() - 1
+    // By words, so that the place an export went to can be read to its end.
+    let says = if app.notes.load_error is .Some(e) { Option.Some(e.clone()) } else { app.note.clone() }
+    let lines: Vec<str> = if says is .Some(m) { carrel.layout.wrap_ui_text(m, inner.width) } else { [] }
+    let kept = std.num.max(std.num.min(lines.len(), ((area.height - 4) / 2).to_u64()), 1).to_u16()
+    let list = term.Rect { height: carrel.layout.less16(carrel.layout.less16(foot, kept), inner.y), ..inner }
+    let x = inner.x
+    if app.notes.draft is .Some(draft) {
+        draw_draft(draft, theme, list, mut buf)
+        put_note_button(theme, "[save]", .Do(.NoteInput(.Save)), mut x, foot, right, mut buf, mut targets)
+        put_note_button(theme, "[cancel]", .Do(.NoteInput(.Cancel)), mut x, foot, right, mut buf, mut targets)
+        put_note_button(theme, "Ctrl-J newline", .Do(.NoteInput(.Newline)), mut x, foot, right, mut buf, mut targets)
+    } else {
+        draw_note_list(app.notes, theme, list, mut buf, mut targets)
+        put_note_button(theme, "[go]", .Do(.NoteJump), mut x, foot, right, mut buf, mut targets)
+        put_note_button(theme, "[edit]", .Do(.NoteEdit), mut x, foot, right, mut buf, mut targets)
+        put_note_button(theme, "[delete]", .Do(.NoteDelete), mut x, foot, right, mut buf, mut targets)
+        put_note_button(theme, "[export]", .Do(.NotesExport), mut x, foot, right, mut buf, mut targets)
+        put_note_button(theme, "[copy all]", .Do(.NotesCopy), mut x, foot, right, mut buf, mut targets)
+        put_note_button(theme, "[close]", .Do(.NotesToggle), mut x, foot, right, mut buf, mut targets)
+    }
+    for i in 0..std.num.min(kept.to_u64(), lines.len()) { put(mut buf, inner.x, foot - kept + i.to_u16(), lines[i], inner.width, theme.dim()) }
+}
+
+/// The passage, and under it the note with its caret, scrolled to the caret.
+priv fn draw_draft(draft: carrel.notes.Draft, theme: carrel.theme.Theme, area: term.Rect, mut buf: term.Buffer) {
+    put(mut buf, area.x, area.y, "> ${draft.annotation.quote.replace("\n", " ")}", area.width, theme.dim())
+    let rows = draft_rows(draft.text, area.width)
+    let caret: u64 = 0
+    for i in 0..rows.len() { if rows[i].0 <= draft.cursor { caret = i } }
+    let height = std.num.max(carrel.layout.less16(area.height, 1), 1).to_u64()
+    let first = caret.saturating_sub(height - 1)
+    for i in first..std.num.min(first + height, rows.len()) {
+        let y = area.y + 1 + (i - first).to_u16()
+        let (from, to) = rows[i]
+        put(mut buf, area.x, y, draft.text[from..to], area.width, theme.status())
+        if i == caret {
+            let col = std.num.min(carrel_core.layout.display_width(draft.text[from..std.num.min(draft.cursor, to)]), area.width - 1)
+            buf.set_style(term.Rect.new(area.x + col, y, 1, 1), theme.selected().add(term.REVERSED))
+        }
+    }
+}
+
+/// Two rows to a note: the passage, marked `?` when it is no longer in the
+/// document, and what was written.
+priv fn draw_note_list(notes: carrel.notes.Notes, theme: carrel.theme.Theme, area: term.Rect, mut buf: term.Buffer, mut targets: carrel.Targets) {
+    if notes.entries.is_empty() {
+        put(mut buf, area.x, area.y + 1, "No notes yet. Select text, then a to add a note.", area.width, theme.dim())
+        return
+    }
+    let selected = notes.pane ?? 0
+    let slots = std.num.max(area.height.to_u64() / 2, 1)
+    let first = selected.saturating_sub(slots - 1)
+    for i in first..std.num.min(first + slots, notes.entries.len()) {
+        let e: view carrel_state.marginalia.Annotation = notes.entries[i]
+        let y = area.y + 2 * (i - first).to_u16()
+        let style = if i == selected { theme.selected() } else { theme.status() }
+        put(mut buf, area.x, y, "${if e.range is .None { "?" } else { ">" }} ${e.quote.replace("\n", " ")}", area.width, style)
+        put(mut buf, area.x, y + 1, if e.note.is_empty() { "(highlight)" } else { e.note.replace("\n", " · ") }, area.width, style)
+        targets.push(.Do(.NoteSelect(i.to_u32())), carrel.Zone.new(area.x, y, area.width, 2), Z_MENU)
+    }
+}

@@ -1,0 +1,471 @@
+// Made by blood/diagrams/tools/oracle/golden.py in the tag rust-final.
+namespace diagram_art
+
+priv const GOLDEN_GANTT: str = r##"%%%%
+%%{init: {"themeVariables": {"textColor": "#f8fafc", "taskTextColor": "#f8fafc", "taskBkgColor": "#111827", "taskBorderColor": "#facc15", "taskTextOutsideColor": "#fb923c", "doneTaskBkgColor": "#22c55e", "doneTaskBorderColor": "#16a34a"}}}%%
+gantt
+  title Visible Task Audit
+  dateFormat YYYY-MM-DD
+  section Core
+  Build : 2026-01-01, 15d
+  Outside Label : 2026-01-16, 1d
+  Ship :done, 2026-01-17, 3d
+
+%%%%
+Visible Task Audit
+dateFormat: YYYY-MM-DD
+section: Core
+  - Build [2026-01-01 -> 2026-01-16]
+  - Outside Label [2026-01-16 -> 2026-01-17]
+  - Ship [2026-01-17 -> 2026-01-20] [done]
+%%%%
+gantt
+dateFormat x
+section Boundary
+Task: task,0,{duration}
+
+%%%%
+dateFormat: x
+section: Boundary
+  - Task [1970-01-01 -> 1970-01-01]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section Vacation
+London Trip 1: 2024-12-01, 7d
+London Trip 2: 202-12-01, 7d
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: Vacation
+  - London Trip 1 [2024-12-01 -> 2024-12-08]
+  - London Trip 2 [0202-12-01 -> 0202-12-08]
+%%%%
+gantt
+  title Profile Plan
+  dateFormat YYYY-MM-DD
+  section Core
+  Build : 2026-01-01, 15d
+  Critical :crit, 2026-01-16, 2d
+  Ship :done, 2026-01-18, 3d
+%%%%
+Profile Plan
+dateFormat: YYYY-MM-DD
+section: Core
+  - Build [2026-01-01 -> 2026-01-16]
+  - Critical [2026-01-16 -> 2026-01-18] [crit]
+  - Ship [2026-01-18 -> 2026-01-21] [done]
+%%%%
+gantt
+dateFormat YYYY-MM-DD
+a b  0 :t0,after __proto__,1969-11-22
+  a b  1:after __proto__, 2023-02-22
+  a b  2:done, t2, after t0 t0, 2020-10-11
+%%%%
+dateFormat: YYYY-MM-DD
+section: 
+  - a b 0 [1970-01-01 -> 1969-11-22]
+  - a b 1 [1970-01-01 -> 2023-02-22]
+  - a b 2 [1969-11-22 -> 2020-10-11] [done]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+excludes weekends 2019-02-06,friday
+section weekends skip test
+test1: id1,2019-02-01,1d
+test2: id2,after id1,2d
+test3: id3,after id2,7d
+test4: id4,2019-02-01,2019-02-20
+test5: id5,after id4,1d
+section full ending task on last day
+test6: id6,2019-02-13,2d
+test7: id7,after id6,1d
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: weekends skip test
+  - test1 [2019-02-01 -> 2019-02-02]
+  - test2 [2019-02-04 -> 2019-02-06]
+  - test3 [2019-02-07 -> 2019-02-20]
+  - test4 [2019-02-01 -> 2019-02-20]
+  - test5 [2019-02-20 -> 2019-02-21]
+section: full ending task on last day
+  - test6 [2019-02-13 -> 2019-02-15]
+  - test7 [2019-02-18 -> 2019-02-19]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section A
+Clickable task: id1, 2026-01-01, 1d
+clickhouse migration: id2, 2026-01-02, 1d
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: A
+  - Clickable task [2026-01-01 -> 2026-01-02]
+  - clickhouse migration [2026-01-02 -> 2026-01-03]
+%%%%
+gantt
+dateFormat YYYY-MM-DD HH:mm
+%%%%
+dateFormat: YYYY-MM-DD HH:mm
+%%%%
+gantt
+dateFormat HH:mm
+title Plan 漢 x
+
+%%%%
+Plan 漢 x
+dateFormat: HH:mm
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section A
+task: id1, 2013-01-01, 1d
+click id1 href "https://example.com/" "open details"
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: A
+  - task [2013-01-01 -> 2013-01-02]
+%%%%
+---
+title: "T"
+---
+gantt
+dateFormat YYYY-MM-DD;
+section A
+  Task0 :after z z z, 10d
+section 漢字 part
+  a b  1:t1,after z z,7y
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: A
+  - Task0 [1970-01-01 -> 1970-01-11]
+section: 漢字 part
+  - a b 1 [1970-01-01 -> 1977-01-01]
+%%%%
+gantt
+dateFormat SS S#x
+weekday monday
+excludes 2024-02-17, Sunday
+
+%%%%
+dateFormat: SS S
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+excludes weekends,2019-02-06
+excludes WEEKENDS friday
+excludes monday,2019-02-06
+includes 2019-02-09
+includes 2019-02-10,2019-02-09
+
+%%%%
+dateFormat: YYYY-MM-DD
+%%%%
+gantt
+dateFormat DM;
+accDescr: d
+excludes 21
+%%%%
+accDescr: d
+dateFormat: DM
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section testa1
+test1: 2013-01-01,2013-01-12
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: testa1
+  - test1 [2013-01-01 -> 2013-01-12]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+excludes weekends
+weekend friday
+section friday-saturday weekends skip test
+test1: id1,2024-02-28,3d
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: friday-saturday weekends skip test
+  - test1 [2024-02-28 -> 2024-03-04]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section A
+task: id1, 2013-01-01, 1d
+click id1 call myFn("a,b", c)
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: A
+  - task [2013-01-01 -> 2013-01-02]
+%%%%
+gantt
+accDescr {desc} title Tail
+%%%%
+Tail
+accDescr: desc
+%%%%
+gantt
+Task0:milestone, crit ,2024-01-31,2024-01-02
+Task1 : crit ,milestone,t1,1-2-3-4:5,30d
+  Task2:2024-03-09
+%%%%
+section: 
+  - Task0 [2024-01-31 -> 2024-01-31] [milestone, crit]
+  - Task1 [0003-01-02 -> 0003-02-01] [milestone, crit]
+  - Task2 [0003-02-01 -> 0003-02-01]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+inclusiveEndDates
+test1: id1,2019-02-01,1d
+test2: id2,2019-02-01,2019-02-03
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: 
+  - test1 [2019-02-01 -> 2019-02-02]
+  - test2 [2019-02-01 -> 2019-02-04]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section testa1
+test1: id1,2013-01-01,2m
+test2: id2,2013-01-01,2s
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: testa1
+  - test1 [2013-01-01 -> 2013-01-01]
+  - test2 [2013-01-01 -> 2013-01-01]
+%%%%
+gantt
+dateFormat YYYY-MM-DD#x
+accDescr {
+ a
+ b }
+excludes Sunday, tuesday wednesday, 2024-02-21
+includes 2024-01-13
+  Task0: t0,2025-06-05,1.5y
+section B
+漢字1: t1,2025-12-09,2023-09-30
+
+%%%%
+accDescr: a
+b
+dateFormat: YYYY-MM-DD
+section: 
+  - Task0 [2025-06-05 -> 2025-06-05]
+section: B
+  - 漢字1 [2025-12-09 -> 2023-09-30]
+%%%%
+gantt
+dateFormat MM-DD
+section Demo
+Missing year: id1,03-01,1d
+Missing ref: id2,after missing,1d
+
+%%%%
+dateFormat: MM-DD
+section: Demo
+  - Missing year [1970-03-01 -> 1970-03-02]
+  - Missing ref [1970-01-01 -> 1970-01-02]
+%%%%
+gantt
+accDescr {
+ a
+ b }
+  Long name of a task that is really very much too long for one line of the drawing, so0: 2024-01-13, 3
+  x1:t1, 2024-02-12, 10y
+  x2 :done,2024-02-05
+  Long name of a task that is really very much too long for one line of the drawing, so3: active,done,2024-01-02
+
+%%%%
+accDescr: a
+b
+section: 
+  - Long name of a task that is really very much too long for one line of the
+    drawing, so0 [2024-01-13 -> 2024-01-13]
+  - x1 [2024-02-12 -> 2034-02-12]
+  - x2 [2034-02-12 -> 2034-02-12] [done]
+  - Long name of a task that is really very much too long for one line of the
+    drawing, so3 [2034-02-12 -> 2034-02-12] [active, done]
+%%%%
+gantt
+dateFormat YYYY-MM-DDTHH:mm:ss.SSSZ
+includes friday, tuesday wednesday, friday
+
+%%%%
+dateFormat: YYYY-MM-DDTHH:mm:ss.SSSZ
+%%%%
+gantt
+dateFormat MMM D YYYY
+漢字0 :vert, done, after  漢, Mar 2 2100
+
+%%%%
+dateFormat: MMM D YYYY
+section: 
+  - 漢字0 [1970-01-01 -> 2100-03-02] [done, vert]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section A
+task: id1, 2013-01-01, 1d
+task2: id2, 2013-01-02, 1d
+click id1 myFn
+click id2 href "https://example.com/" myOtherFn
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: A
+  - task [2013-01-01 -> 2013-01-02]
+  - task2 [2013-01-02 -> 2013-01-03]
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section testa1
+test1: id1,2013-01-01,2013-01-12
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: testa1
+  - test1 [2013-01-01 -> 2013-01-12]
+%%%%
+gantt
+dateFormat YYYY-MM-DD
+  a b  0:t0, after z z z, 30d
+
+%%%%
+dateFormat: YYYY-MM-DD
+section: 
+  - a b 0 [1970-01-01 -> 1970-01-31]
+%%%%
+gantt
+dateFormat YYYY-MM-DD
+section 漢字 part
+  accDescr{a}
+
+
+%%%%
+accDescr: a
+dateFormat: YYYY-MM-DD
+%%%%
+gantt
+excludes tuesday wednesday,2024-02-06
+  a b  0 :1.5
+  漢字1 :milestone, t1, after z z, 2025-10-31
+  漢字2 :done,after __proto__,1s
+漢字3 :after 	漢, 2025-11-05 %% c
+  x4: milestone, vert, 2023-10-01, 0d
+
+%%%%
+-
+%%%%
+
+gantt
+todayMarker off
+
+%%%%
+-
+%%%%
+gantt
+excludes friday, 2024-01-13
+includes 2024-01-28, 2024-02-21
+
+%%%%
+-
+%%%%
+gantt
+dateFormat YYYY-MM-DD
+excludes Sunday, weekends
+  漢字0 :t0, afterx, 0.25s
+  Long name of a task that is really very much too long for one line of the drawing, so1: 2023-02-11,2024-06-31
+
+%%%%
+-
+%%%%
+
+gantt
+dateFormat YYYYMMDD
+test1: id1,202304,1d
+
+%%%%
+-
+%%%%
+gantt
+dateFormat DM;
+accDescr {
+ a
+ b }
+excludes Sunday
+excludes 2024-03-18 monday 272
+a b  0 :t0,after	漢,until t1
+%%%%
+-
+%%%%
+
+gantt
+dateFormat YYYY-MM-DD
+section sec1
+base: id1,2013-01-01,2d
+next: id2,After id1,1d
+
+%%%%
+-
+%%%%
+gantt
+dateFormat{spacing}YYYY-MM-DD
+section Demo
+Task: id,2026-01-01,1d
+
+%%%%
+-
+%%%%
+gantt weekend
+%%%%
+-
+%%%%
+gantt
+
+%%%%
+-
+%%%%
+gantt
+dateFormat YYYY
+excludes weekends, Sunday
+excludes 2024-01-29,2024
+section A
+x0 :active,t0,after z z,2024
+
+%%%%
+-
+%%%%
+gantt
+dateFormat YYYY-MM-DD
+section A
+a b  0: milestone,active,t0,afterx,2020-09-10
+a b  1:crit, done, t1, after t0 t0 t0, 0M
+%%%%
+-
+"##
+
+test "gantt: the art is the Rust renderer's" { assert_golden(GOLDEN_GANTT) }

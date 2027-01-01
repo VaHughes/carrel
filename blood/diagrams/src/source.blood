@@ -1,0 +1,393 @@
+/// A diagram's source made ready to parse: line ends, frontmatter, directives,
+/// comments and entities, and which kind of diagram it is. From merman-core's
+/// `preprocess` and `detect`. Copyright (c) 2026 merman contributors, MIT OR
+/// Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Flowchart, Sequence, Class, State, Er, Gantt, Journey, Mindmap, Timeline, GitGraph,
+    Kanban, Packet, XyChart, TreeView,
+    /// Mermaid knows it; there is no drawing of it.
+    Undrawn,
+}
+
+pub struct Source {
+    pub code: str,
+    pub kind: Kind,
+    pub title: Option<str> = .None,
+    pub config: Config,
+}
+
+pub fn Source.read(input: view str) -> Source fails { Refused } {
+    let text = attributes_requoted(plain_line_ends(input))
+    let front = split_front(text)
+    let title: Option<str> = .None
+    let settings: Value = .Table([])
+    if front is .Some(f) {
+        let fields = front_fields(f.body)?
+        if fields.at("title") is .Some(t) { if t.truthy() { title = .Some(t.shown()) } }
+        settings = front_settings(fields)
+        text = text[f.rest..text.len()].clone()
+    }
+    let blocks = directives(text)
+    if !blocks.is_empty() {
+        let bare = without(text, blocks)
+        let given: Value = .Table([])
+        for b in blocks {
+            if b.text is .Some(raw) { given = merged(given, directive_settings(raw, bare)?, 2) }
+        }
+        settings = merged(settings, given, 2)
+        text = move bare
+    }
+    let code = entities_hidden(without_comments(text))
+    if code.starts_with("---") { fail .NotDrawable }
+    let config = Config.new(settings)
+    let kind = kind_of(code, config)?
+    if title is .Some(t) {
+        let clean = sanitized(t, config)
+        title = if clean.is_empty() { .None } else { .Some(clean) }
+    }
+    Source { code: move code, kind: kind, title: move title, config: move config }
+}
+
+/// Without a byte order mark, and with `\n` for every line end.
+priv fn plain_line_ends(s: view str) -> str {
+    let out = ""
+    let from: u64 = if s.starts_with("\u{feff}") { 3 } else { 0 }
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == '\r' {
+            out.push(s[from..i])
+            out.push("\n")
+            if i + 1 < s.len() && s.byte(i + 1) == '\n' { i += 1 }
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+/// `="x"` in a tag as `='x'`, so that the quotes do not end a label.
+priv fn attributes_requoted(s: view str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '<' {
+            i += 1
+            continue
+        }
+        i += 1
+        if i >= s.len() || !is_word_byte(s.byte(i)) { continue }
+        while i < s.len() && is_word_byte(s.byte(i)) { i += 1 }
+        let .Some(end) = s.find_sub_in(i, s.len(), ">") else { break }
+        loop {
+            let .Some(start) = s.find_sub_in(i, end, "=\"") else { break }
+            i = start + 2
+            let .Some(stop) = s.find_sub_in(i, end, "\"") else { continue }
+            out.push(s[from..start + 1])
+            out.push("'")
+            out.push(s[i..stop])
+            out.push("'")
+            from = stop + 1
+            i = stop + 1
+        }
+        i = end + 1
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv struct Front { body: str, rest: u64 }
+
+pub fn line_end(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// The settings between two lines of `---`, if the text opens with them.
+priv fn split_front(s: view str) -> Option<Front> {
+    let end = line_end(s, 0)
+    if end >= s.len() { return .None }
+    let indent = end - trim_front(s[0..end]).len()
+    let first = s[0..end]
+    if !first.matches_at(indent, "---") || !is_blank(first[indent + 3..end]) { return .None }
+    let body = ""
+    let from = end + 1
+    let lines: u64 = 0
+    while from < s.len() {
+        let to = line_end(s, from)
+        let line = s[from..to]
+        let ours = line.starts_with(first[0..indent])
+        let rest = if ours { line[indent..line.len()] } else { line }
+        if ours && rest.starts_with("---") && is_blank(rest[3..rest.len()]) {
+            return .Some(Front { body: move body, rest: std.num.min(to + 1, s.len()) })
+        }
+        if lines > 0 { body.push("\n") }
+        lines += 1
+        body.push(rest)
+        from = to + 1
+    }
+    .None
+}
+
+priv fn front_fields(body: str) -> Value fails { Refused } {
+    if nesting(body) > MAX_CONFIG_NESTING { fail .NotDrawable }
+    let v = parse_yaml(body)?
+    if v is .Table(_) { v } else { .Table([]) }
+}
+
+/// How deep brackets nest outside quotes.
+priv fn nesting(s: view str) -> u64 {
+    let deepest: u64 = 0
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == '\\' { i += 1 } else if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '{' || b == '[' {
+            depth += 1
+            deepest = std.num.max(deepest, depth)
+        } else if (b == '}' || b == ']') && depth > 0 {
+            depth -= 1
+        }
+        i += 1
+    }
+    deepest
+}
+
+/// The settings that may stand at the top of the frontmatter. The rest go
+/// under `config`.
+priv fn front_settings(fields: Value) -> Value {
+    let out: Value = .Table([])
+    for pair in [("classDiagram", "class"), ("erDiagram", "er"), ("flowchart-v2", "flowchart"), ("flowchart-elk", "flowchart"), ("stateDiagram", "state"), ("xychart", "xyChart")] {
+        if fields.at(pair.0) is .Some(v) { out = out.with(pair.1, v) }
+    }
+    for name in ["class", "er", "flowchart", "gantt", "gitGraph", "journey", "kanban", "mindmap", "packet", "sequence", "state", "swimlane", "timeline", "treeView", "xyChart"] {
+        if fields.at(name) is .Some(v) { out = out.with(name, v) }
+    }
+    if fields.at("config") is .Some(v) { if v.truthy() { out = merged(out, v, 2) } }
+    if fields.at("displayMode") is .Some(v) {
+        if v.truthy() {
+            let gantt: Value = out.at("gantt") ?? .Table([])
+            out = out.with("gantt", gantt.with("displayMode", .Text(v.shown())))
+        }
+    }
+    move out
+}
+
+priv struct Block { from: u64, to: u64, text: Option<str> }
+
+/// The `%%{ .. }%%` blocks. One that is not closed runs to the end.
+priv fn directives(s: view str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let at: u64 = 0
+    loop {
+        let .Some(start) = s.find_sub_in(at, s.len(), "%%{") else { return out }
+        let .Some(end) = s.find_sub_in(start + 3, s.len(), "}%%") else {
+            out.push(Block { from: start, to: s.len(), text: .None })
+            return out
+        }
+        let inside = s[start + 3..end].clone()
+        at = end + 3
+        out.push(Block { from: start, to: at, text: .Some(move inside) })
+    }
+}
+
+priv fn without(s: view str, blocks: Vec<Block>) -> str {
+    let out = ""
+    let from: u64 = 0
+    for b in blocks {
+        out.push(s[from..b.from])
+        from = b.to
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn directive_settings(raw: view str, bare: view str) -> Value fails { Refused } {
+    let none: Value = .Table([])
+    let own = trimmed(raw).to_owned()
+    let s = own.replace("'", "\"")
+    let i: u64 = 0
+    while i < s.len() && is_word_byte(s.byte(i)) { i += 1 }
+    let name = s[0..i].clone()
+    if name == "wrap" { return none.with("wrap", .Flag(true)) }
+    if name != "init" && name != "initialize" { return move none }
+    let rest = trimmed(s[i..s.len()]).to_owned()
+    if !rest.starts_with(":") { return move none }
+    let args = trimmed(rest[1..rest.len()]).to_owned()
+    if !(args.starts_with("{") || args.starts_with("[")) { return move none }
+    if args.len() > 1024 * 1024 || nesting(args) > MAX_CONFIG_NESTING { fail .NotDrawable }
+    let v = parse_json5(args) catch { Refused.NotDrawable | Refused.TooLarge | Refused.Budget => return move none }
+    let out = cleaned(v)
+    let .Some(own) = v.at("config") else { return move out }
+    let front = split_front(bare)
+    let from: u64 = if front is .Some(f) { f.rest } else { 0 }
+    let kind = kind_of(without_comments(bare[from..bare.len()]), Config {}) catch { Refused.NotDrawable | Refused.TooLarge | Refused.Budget => return move out }
+    out.with(namespace_of(kind), cleaned(own))
+}
+
+/// Without what a diagram may not set, and with doubtful text emptied.
+priv fn cleaned(v: Value) -> Value {
+    match v {
+        .Table(fields) => {
+            let kept: Vec<Field> = []
+            for f in fields {
+                if f.value is .Null || f.key == "secure" || f.key == "config" { continue }
+                if f.key.starts_with("__") || f.key.contains("proto") || f.key.contains("constr") { continue }
+                kept.push(Field { key: f.key.clone(), value: cleaned(f.value) })
+            }
+            .Table(move kept)
+        }
+        .Text(s) => if s.contains("<") || s.contains(">") || s.contains("url(data:") { .Text("") } else { .Text(s.clone()) }
+        _ => v.clone()
+    }
+}
+
+priv fn namespace_of(kind: Kind) -> str {
+    match kind {
+        .Flowchart => "flowchart"
+        .Sequence => "sequence"
+        .Class => "class"
+        .State => "state"
+        .Er => "er"
+        .Gantt => "gantt"
+        .Journey => "journey"
+        .Mindmap => "mindmap"
+        .Timeline => "timeline"
+        .GitGraph => "gitGraph"
+        .Kanban => "kanban"
+        .Packet => "packet"
+        .XyChart => "xyChart"
+        .TreeView => "treeView"
+        .Undrawn => "undrawn"
+    }
+}
+
+/// Without its `%%` lines, and without the white space it opens with.
+priv fn without_comments(s: view str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while from < s.len() {
+        let end = line_end(s, from)
+        let next = std.num.min(end + 1, s.len())
+        let line = trim_front(s[from..end])
+        if !(line.starts_with("%%") && line.len() > 2 && line.byte(2) != '{') { out.push(s[from..next]) }
+        from = next
+    }
+    trim_front(out).to_owned()
+}
+
+/// `#name;` as `ﬂ°name¶ß`, so that neither `#` nor `;` means anything to a
+/// parser. `decoded` undoes it.
+priv fn entities_hidden(raw: view str) -> str {
+    let once = hex_semicolons_dropped(raw, "style")
+    let s = hex_semicolons_dropped(once, "classDef")
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '#' {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        let digits = true
+        while end < s.len() && is_word_byte(s.byte(end)) {
+            if !std.text.is_ascii_digit(s.byte(end)) { digits = false }
+            end += 1
+        }
+        if end == i + 1 || end >= s.len() || s.byte(end) != ';' {
+            i += 1
+            continue
+        }
+        out.push(s[from..i])
+        out.push(if digits { "ﬂ°°" } else { "ﬂ°" })
+        out.push(s[i + 1..end])
+        out.push("¶ß")
+        i = end + 1
+        from = i
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// On a line that styles something with a `#` color, the `;` after it goes.
+priv fn hex_semicolons_dropped(s: view str, keyword: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while from < s.len() {
+        let end = line_end(s, from)
+        let at = from
+        let copied = from
+        loop {
+            let .Some(start) = s.find_sub_in(at, end, keyword) else { break }
+            let .Some(hash) = styled_hash(s, start + keyword.len(), end) else { break }
+            let semi = end
+            while semi > hash && s.byte(semi - 1) != ';' { semi -= 1 }
+            if semi <= hash + 1 { break }
+            out.push(s[copied..semi - 1])
+            copied = semi
+            at = semi
+        }
+        let next = std.num.min(end + 1, s.len())
+        out.push(s[copied..next])
+        from = next
+    }
+    out
+}
+
+/// The `#` that follows a `:` with no space between.
+priv fn styled_hash(s: view str, from: u64, end: u64) -> Option<u64> {
+    let colon = false
+    for (i, c) in s[from..end].char_indices() {
+        if c == ':' { colon = true } else if is_space(c) { colon = false } else if c == '#' && colon { return .Some(from + i) }
+    }
+    .None
+}
+
+priv fn starts_folded(s: view str, prefix: str) -> bool {
+    s.len() >= prefix.len() && s.is_char_boundary(prefix.len()) && std.text.eq_ignore_ascii_case(s[0..prefix.len()], prefix)
+}
+
+/// Which kind of diagram this is. The order is Mermaid's, and it matters.
+priv fn kind_of(code: view str, config: Config) -> Kind fails { Refused } {
+    let s = trim_front(code)
+    if std.text.eq_ignore_ascii_case(trimmed(s), "error") || s.starts_with("---") { return .Undrawn }
+    let flow = config.text("flowchart.defaultRenderer") ?? "dagre-wrapper"
+    if s.starts_with("flowchart-elk") { return .Flowchart }
+    if flow == "elk" && (s.starts_with("flowchart") || s.starts_with("graph")) { return .Flowchart }
+    if s.starts_with("mindmap") { return .Mindmap }
+    if s.starts_with("architecture") || s.starts_with("zenuml") { return .Undrawn }
+    if s.starts_with("C4Context") || code.contains("C4Container") || code.contains("C4Component") { return .Undrawn }
+    if code.contains("C4Dynamic") || code.contains("C4Deployment") { return .Undrawn }
+    if s.starts_with("kanban") { return .Kanban }
+    if s.starts_with("classDiagram") { return .Class }
+    if s.starts_with("erDiagram") { return .Er }
+    if s.starts_with("gantt") { return .Gantt }
+    if s.starts_with("info") || s.starts_with("pie") || s.starts_with("requirement") { return .Undrawn }
+    if s.starts_with("sequenceDiagram") { return .Sequence }
+    if s.starts_with("swimlane-beta") && (s.len() == 13 || !is_word_byte(s.byte(13))) { return .Flowchart }
+    if flow != "dagre-d3" && s.starts_with("flowchart") { return .Flowchart }
+    if s.starts_with("graph") { return .Flowchart }
+    if s.starts_with("timeline") { return .Timeline }
+    if s.starts_with("gitGraph") { return .GitGraph }
+    if s.starts_with("stateDiagram") { return .State }
+    if s.starts_with("journey") { return .Journey }
+    if s.starts_with("quadrantChart") || s.starts_with("sankey") { return .Undrawn }
+    if s.starts_with("packet") { return .Packet }
+    if s.starts_with("xychart") { return .XyChart }
+    if s.starts_with("block") || s.starts_with("eventmodeling") { return .Undrawn }
+    if s.starts_with("treeView-beta") { return .TreeView }
+    fail .NotDrawable
+}

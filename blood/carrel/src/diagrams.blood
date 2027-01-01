@@ -1,0 +1,47 @@
+/// Which diagrams of a document to draw.
+///
+/// Drawing takes a budget of seconds, so the loop does it on a thread: when
+/// `App.parses` has moved it empties `diagram_art` and `diagram_refused`, asks
+/// for a `Plan`, notes its `refused`, draws `requests` in order with
+/// `diagram_art.render`, and stops when `RENDER_BUDGET_MS` or
+/// `MAX_DOC_ART_CELLS` is spent, refusing the rest with `.Budget`. Each result
+/// goes into one of those two maps, and `App.relayout` follows.
+namespace carrel.diagrams
+
+@derive(Eq, Show)
+pub struct Request { pub block: carrel_core.BlockIdx, pub source: str }
+
+@derive(Eq, Show)
+pub struct Refusal { pub block: carrel_core.BlockIdx, pub why: diagram_art.Refused }
+
+@derive(Eq, Show)
+pub struct Plan {
+    /// In order.
+    pub requests: Vec<Request> = [],
+    /// Refused for their text alone.
+    pub refused: Vec<Refusal> = [],
+}
+
+pub fn Plan.is_empty(p: Plan) -> bool { p.requests.is_empty() && p.refused.is_empty() }
+
+/// Every `mermaid` block: to draw, or refused because its text is past a limit
+/// or the document has asked for `MAX_DOC_SOURCE_BYTES` already.
+pub fn plan(doc: carrel_core.Document) -> Plan {
+    let out = Plan {}
+    let spent: u64 = 0
+    for i in 0..doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        let .CodeBlock(lang) = doc.node_for_block(b).kind else { continue }
+        if lang != Option.Some("mermaid") { continue }
+        let source = doc.block_text(b)
+        if !diagram_art.admits(source) {
+            out.refused.push(Refusal { block: b, why: .TooLarge })
+        } else if spent + source.len() > diagram_art.MAX_DOC_SOURCE_BYTES {
+            out.refused.push(Refusal { block: b, why: .Budget })
+        } else {
+            spent += source.len()
+            out.requests.push(Request { block: b, source: source.to_owned() })
+        }
+    }
+    out
+}

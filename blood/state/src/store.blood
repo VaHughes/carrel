@@ -1,0 +1,298 @@
+/// Reading and writing the files this package keeps, without ever losing one.
+///
+/// Nothing here chooses a directory: every function is handed one, and the
+/// readers' own are named by `base_dir`, which only a frontend's startup calls.
+namespace carrel_state.store
+
+/// The most `read_regular` reads: far above anything this package writes.
+pub const MAX_STATE_BYTES: u64 = 268435456
+
+/// Bound the wait for another reader, which may be suspended with the lock.
+priv const LOCK_WAIT_NS: u64 = 2_000_000_000
+priv const LOCK_POLL_NS: u64 = 2_000_000
+
+/// The bits of a mode that chmod sets.
+priv const MODE_BITS: u32 = 0o7777
+
+/// Replace a file's contents without ever truncating it in place: a sibling
+/// temporary file is written, synced and renamed over it, so a crash or a
+/// concurrent reader sees the whole old file or the whole new one.
+///
+/// A symlink is written through, not replaced. The file keeps its mode, and one
+/// this process may not write is refused with nothing changed, though `rename`
+/// would only need the directory to be writable. A file that does not exist yet
+/// gets the umask's default; `write_private` is the one for reading history.
+///
+/// Concurrent writers are made safe one level up, by `hold`.
+pub fn write_atomic(path: [u8], text: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    write_with(path, text, .None)?
+}
+
+/// `write_atomic`, creating a file that does not exist yet as 0600: what was
+/// read and where is nobody else's business on a shared machine.
+pub fn write_private(path: [u8], text: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    write_with(path, text, .Some(0o600))?
+}
+
+/// The file a write to `path` is really to: where a link leads, even a link to
+/// nothing.
+priv fn target_of(path: [u8]) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let is_link = match try carrel_state.lstat(path) { .Ok(s) => s.kind is .Symlink, .Err(_) => false }
+    if !is_link { return path.to_vec() }
+    match try carrel_state.canonicalize(path) {
+        .Ok(p) => p,
+        .Err(_) => {
+            let to = carrel_state.read_link(path)?
+            carrel_state.path.join(carrel_state.path.parent_or_dot(path), to)
+        },
+    }
+}
+
+priv fn write_with(path: [u8], text: [u8], new_mode: Option<u32>)
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let to = target_of(path)?
+    let mode: Option<u32> = match try carrel_state.stat(to) {
+        .Ok(s) => {
+            if !(s.kind is .File) { fail not_regular() }
+            .Some(writable_mode(to)?)
+        },
+        .Err(e) => { if e.kind is .NotFound { new_mode } else { fail e } },
+    }
+    let made = create_sibling(to, mode, 0)?
+    let Sibling { path: tmp, fd } = move made
+    let wrote = try fill(fd, text, mode)
+    carrel_state.close(move fd)
+    match wrote {
+        .Ok(_) => (),
+        .Err(e) => {
+            discard(tmp)
+            fail e
+        },
+    }
+    match try carrel_state.rename(tmp, to) {
+        .Ok(_) => (),
+        .Err(e) => {
+            discard(tmp)
+            fail e
+        },
+    }
+}
+
+priv fn not_regular() -> carrel_state.Fault { carrel_state.fault(.InvalidInput, "not a regular file") }
+
+/// Remove a temporary file of ours. The failure being reported is the write's.
+priv fn discard(tmp: [u8]) needs { carrel_state.Disk } {
+    if (try carrel_state.remove(tmp)).is_err() { return }
+}
+
+/// Ask the kernel whether `path` may be written, without truncating it, and
+/// answer its mode. The open does not block and the handle is checked: the
+/// name may have become a FIFO since it was looked at.
+priv fn writable_mode(path: [u8]) -> u32 needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let fd = carrel_state.open(path, std.os.O_WRONLY | std.os.O_NONBLOCK, 0)?
+    defer carrel_state.close(move fd)
+    let s = carrel_state.stat_open(fd)?
+    if !(s.kind is .File) { fail not_regular() }
+    s.mode.to_u32() & MODE_BITS
+}
+
+/// Fill a new file and have it on the disk. The sync before the rename is what
+/// makes a crash safe: without it the rename can land before the data.
+priv fn fill(fd: std.os.Fd, text: [u8], mode: Option<u32>)
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    if mode is .Some(m) {
+        // The umask may have narrowed it. A file system without modes is not
+        // a reason to lose the save.
+        std.os.fchmod(fd.borrow().raw_fd(), m) catch { std.os.Errno { .. } => skip() }
+    }
+    carrel_state.write_synced(fd, text)?
+}
+priv fn skip() {}
+
+/// A temporary file, open.
+linear struct Sibling { path: Vec<u8>, fd: std.os.Fd }
+
+/// Create a file beside `path` that no one else has: the pid tells two readers
+/// apart, and a name that is taken is passed over, never reused.
+fn create_sibling(path: [u8], mode: Option<u32>, first: u64) -> Sibling
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let dir = carrel_state.path.parent_or_dot(path)
+    let name = std.text.from_utf8_lossy(carrel_state.path.file_name(path) ?? Vec.new())
+    let pid = carrel_state.Native.getpid()
+    let n = first
+    while true {
+        let tmp = carrel_state.path.join(dir, ".$name.$pid.$n.tmp")
+        let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL
+        match try carrel_state.open(tmp, flags, mode ?? 0o666) {
+            .Ok(fd) => return Sibling { path: tmp, fd: move fd },
+            .Err(e) => { if !(e.kind is .AlreadyExists) { fail e } },
+        }
+        n += 1
+    }
+    fail not_regular()
+}
+
+/// The save lock of one directory, held.
+pub linear struct Held { priv fd: std.os.Fd }
+
+/// Take `dir`'s turn to save, waiting up to two seconds for another reader.
+/// Every read-modify-write runs under it, the rename included. The lock is on
+/// a file of its own because each save replaces its target.
+pub fn hold(dir: [u8]) -> Held needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    hold_within(dir, LOCK_WAIT_NS)?
+}
+
+pub fn Held.release(move h: Held) needs { carrel_state.Disk } {
+    let Held { fd } = move h
+    carrel_state.close(move fd)
+}
+
+fn hold_within(dir: [u8], wait_ns: u64) -> Held needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = carrel_state.path.join(dir, ".lock")
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_APPEND | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let fd = carrel_state.open(path, flags, 0o600) catch {
+        e => fail carrel_state.fault(e.kind, "could not open the save lock (.lock): ${e.text}"),
+    }
+    errdefer carrel_state.close(move fd)
+    if !(carrel_state.stat_open(fd)?.kind is .File) {
+        fail carrel_state.fault(.InvalidInput, "the save lock must be a regular file")
+    }
+    let until = std.sys.Clock.now() + wait_ns
+    while true {
+        match try std.os.flock(fd, .ExclusiveNonBlocking) {
+            .Ok(_) => return Held { fd: move fd },
+            .Err(e) => {
+                let why = carrel_state.os_fault(e.code)
+                if !(why.kind is .WouldBlock) {
+                    fail carrel_state.fault(
+                        why.kind,
+                        "could not lock the save directory: ${why.text}. Choose a writable directory that supports file locking",
+                    )
+                }
+            },
+        }
+        if std.sys.Clock.now() >= until {
+            fail carrel_state.fault(.WouldBlock, "another reader is saving; try again")
+        }
+        std.sys.Clock.sleep(std.time.nanos(LOCK_POLL_NS))
+    }
+    fail carrel_state.fault(.WouldBlock, "another reader is saving; try again")
+}
+
+/// Merge a list this session edited with what is on disk now, given what the
+/// session last saw there.
+///
+/// The baseline is what tells an item another session added (on disk, not in
+/// `base`: kept) from one this session deleted (on disk and in `base`, not in
+/// `mine`: dropped), and one another session deleted (in `base`, gone from
+/// disk: dropped, even though `mine` still holds it). The order is `mine`'s,
+/// then the other sessions' additions in disk order.
+pub fn merge3<T: std.Eq + std.Clone>(base: [T], mine: [T], disk: [T]) -> Vec<T> {
+    let out: Vec<T> = []
+    for m in mine {
+        let deleted_elsewhere = has(base, m) && !has(disk, m)
+        if !deleted_elsewhere && !has(out, m) { out.push(m.clone()) }
+    }
+    for d in disk {
+        if !has(base, d) && !has(out, d) { out.push(d.clone()) }
+    }
+    out
+}
+
+priv fn has<T: std.Eq>(xs: [T], x: T) -> bool {
+    for y in xs { if y == x { return true } }
+    false
+}
+
+/// An open file and its length.
+pub linear struct Regular { pub fd: std.os.Fd, pub len: u64 }
+
+/// Open `path` for reading, only if it is a regular file, and without ever
+/// blocking: open(2) on a FIFO with no writer waits forever. The check is on
+/// the opened handle, so a file swapped for a FIFO cannot block either.
+pub fn open_regular(path: [u8]) -> Regular needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let fd = carrel_state.open(path, std.os.O_RDONLY | std.os.O_NONBLOCK, 0)?
+    checked_regular(move fd)?
+}
+
+/// `fd` if it is a regular file, else closed and refused.
+pub fn checked_regular(move fd: std.os.Fd) -> Regular needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    errdefer carrel_state.close(move fd)
+    let s = carrel_state.stat_open(fd)?
+    if !(s.kind is .File) {
+        let kind: carrel_state.Kind = if s.kind is .Dir { .IsADirectory } else { .InvalidInput }
+        fail carrel_state.fault(kind, "not a regular file, so it was not read")
+    }
+    Regular { fd: move fd, len: s.len }
+}
+
+pub fn Regular.close(move r: Regular) needs { carrel_state.Disk } {
+    let Regular { fd, .. } = move r
+    carrel_state.close(move fd)
+}
+
+/// A whole file through `open_regular`. One longer than `MAX_STATE_BYTES` is
+/// refused unread: a length is a claim, and a sparse file can claim anything.
+pub fn read_regular(path: [u8]) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let r = open_regular(path)?
+    defer r.close()
+    if r.len > MAX_STATE_BYTES { fail too_large() }
+    // A file may grow between the stat and the read; the limit holds.
+    let bytes = carrel_state.read_past(r.fd, MAX_STATE_BYTES)?
+    if bytes.len() > MAX_STATE_BYTES { fail too_large() }
+    bytes
+}
+
+/// Why `read_regular` would refuse `path`, asked without reading it; `None`
+/// for a file it would read and for one that is not there. Every reader here
+/// treats a file it cannot read as an absent one, which is wrong for the person
+/// whose settings silently became the defaults.
+pub fn unreadable(path: [u8]) -> Option<carrel_state.Fault> needs { carrel_state.Disk } {
+    match try open_regular(path) {
+        .Ok(r) => {
+            let len = r.len
+            r.close()
+            if len > MAX_STATE_BYTES { .Some(too_large()) } else { .None }
+        },
+        .Err(e) => if e.kind is .NotFound { .None } else { .Some(e) },
+    }
+}
+
+priv fn too_large() -> carrel_state.Fault {
+    carrel_state.fault(.InvalidData, "too large to be a carrel file, so it was not read")
+}
+
+/// A state file's bytes; one that is not there yet is empty. Any other failure
+/// stops the save: each rewrites the whole file from what it read, so a file it
+/// could not read would be replaced by the one entry being saved.
+pub fn read_state(path: [u8]) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    match try read_regular(path) {
+        .Ok(b) => b,
+        .Err(e) => { if e.kind is .NotFound { Vec.new() } else { fail e } },
+    }
+}
+
+/// The canonical key for a file: links resolved when possible, so one document
+/// reached by two spellings is one document.
+pub fn key(file: [u8]) -> Vec<u8> needs { carrel_state.Disk } {
+    carrel_state.canonicalize(file) ?? file.to_vec()
+}
+
+/// The directory an XDG variable names, or `fallback` under `$HOME`. A value
+/// that is empty or relative is ignored, as the XDG specification requires:
+/// honored, it put this reader's files in the folder being read.
+pub fn base_dir(name: str, fallback: str) -> Option<Vec<u8>> needs { std.sys.Env } {
+    base_dir_from(env(name), env("HOME"), fallback)
+}
+
+/// An environment variable, empty for one that is not set.
+pub fn env(name: str) -> Vec<u8> needs { std.sys.Env } {
+    match std.sys.Env.var_bytes(name) { .Some(b) => b.view_of().to_vec(), .None => Vec.new() }
+}
+
+/// `base_dir` over the two values; an unset one is empty.
+fn base_dir_from(xdg: [u8], home: [u8], fallback: str) -> Option<Vec<u8>> {
+    if carrel_state.path.is_absolute(xdg) { return .Some(xdg.to_vec()) }
+    if carrel_state.path.is_absolute(home) { return .Some(carrel_state.path.join(home, fallback)) }
+    .None
+}

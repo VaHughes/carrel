@@ -1,0 +1,204 @@
+/// Carrel's desktop reader in Blood.
+///
+///     carrel_gtk [FILE_OR_FOLDER...]
+///
+/// Each file opens in a window of its own; without one there is the home page.
+namespace carrel_gtk
+
+priv const APP_ID: str = "org.carrel.Reader"
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Stdio } {
+    provide { gtk.Linked, carrel_state.RealDisk, std.sys.Threads.Live } { run() }
+}
+
+/// What the command line asks for.
+@derive(Eq, Show)
+enum Command {
+    /// These files and folders, by name or address; the home page when none.
+    Show(Vec<Vec<u8>>),
+    Help,
+    Version,
+    Unknown(str),
+}
+/// Whatever begins with a dash is an option, up to a bare `--`.
+fn command(args: [Vec<u8>]) -> Command {
+    let files: Vec<Vec<u8>> = []
+    let plain = false
+    for a in args {
+        if plain || a.len() < 2 || a[0] != 45 {
+            files.push(a.clone())
+            continue
+        }
+        match std.text.from_utf8_lossy(a) {
+            "--" => { plain = true }
+            "-h" | "--help" => { return .Help }
+            "-V" | "--version" => { return .Version }
+            _ => { return .Unknown(shown(a)) }
+        }
+    }
+    .Show(files)
+}
+priv const USAGE: str = "Usage:\n  carrel-gtk [OPTION…] [FILE_OR_FOLDER…]\n\nEach opens in a window of its own; without one there is the home page.\n\nOptions:\n  -h, --help      Show this help\n  -V, --version   Show the version\n"
+
+priv fn run() -> u8 needs { Desktop, std.sys.Env } {
+    let given: Vec<Vec<u8>> = []
+    for a in std.os.args_bytes() { given.push(a.view_of().to_vec()) }
+    let args: Vec<Vec<u8>> = match command(given) {
+        .Help => {
+            std.sys.Stdio.write_out(std.bytes.of_str(USAGE)) ?? ()
+            return 0
+        }
+        .Version => {
+            std.sys.Stdio.write_out(std.bytes.of_str("carrel-gtk $VERSION\n")) ?? ()
+            return 0
+        }
+        .Unknown(what) => {
+            std.sys.Stdio.eprintln("Unknown option $what")
+            return 1
+        }
+        .Show(files) => files,
+    }
+    // The fonts and icons, unpacked; without a place for them, installed fonts
+    // stand in. A font added after GTK's first text is laid out is not found.
+    let data: Option<Vec<u8>> = .None
+    if carrel_state.scan.cache_dir() is .Some(cache) {
+        match try unpack(cache) {
+            .Ok(dir) => { data = .Some(dir) }
+            .Err(e) => std.sys.Stdio.eprintln("carrel-gtk: could not unpack the fonts and icons: ${e.text}"),
+        }
+    }
+    let faces = ""
+    if data is .Some(d) {
+        for (name, _) in FONTS { if !gtk.add_font(carrel_state.path.join(d, name)) { std.sys.Stdio.eprintln("carrel-gtk: could not load the font $name") } }
+        faces = font_faces(d)
+    }
+    let ui = match try gtk.open(APP_ID, "carrel-gtk") {
+        .Ok(ui) => move ui,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("carrel-gtk: ${e.why}")
+            return 1
+        }
+    }
+    if data is .Some(d) { ui.add_icons(carrel_state.path.join(d, "icons")) }
+    // Before the first web view, whose process loads it.
+    let library = page_library()
+    match library {
+        .Some(folder) => gtk.page_library(folder),
+        .None => std.sys.Stdio.eprintln("carrel-gtk: $PAGE_LIBRARY of $VERSION is not installed with this program: find, the outline and reading places will not work"),
+    }
+    let config = carrel_state.config.config_dir()
+    let lamp: Option<str> = match config { .Some(d) => carrel_state.config.load_gtk_in(d, "lamp"), .None => .None }
+    let zoom: Option<str> = match config { .Some(d) => carrel_state.config.load_gtk_in(d, "zoom"), .None => .None }
+    let size = std.num.parse_i64(zoom ?? "100") ?? 100
+    let all = ui.scope()
+    ui.follow_motion(all)
+    let style = ui.style(all)
+    let lit = match lamp { .Some("on") => true, .Some("off") => false, _ => gtk.desktop_is_dark(ui) }
+    let a = App {
+        ui: move ui,
+        crew: Crew.new(),
+        style,
+        lit,
+        zoom: (if size < 60 { 60 } else if size > 250 { 250 } else { size }).to_i32(),
+        faces,
+        home: match std.sys.Env.var_bytes("HOME") { .Some(h) => Option<Vec<u8>>.Some(h.view_of().to_vec()), .None => Option<Vec<u8>>.None },
+        config,
+        state: carrel_state.state.state_dir(),
+        debug: std.sys.Env.var("CARREL_GTK_DEBUG").is_some(),
+        library: library.is_some(),
+        all,
+        writer: Writer {},
+        waiting: false,
+        pens: .None,
+    }
+    a.ui.dress(style, window_css(a.lit))
+
+    let readers: Vec<Reader> = []
+    if args.is_empty() { readers.push(Reader.new(mut a, true)) }
+    for arg in args {
+        let r = Reader.new(mut a, false)
+        match gtk.named_file(arg) {
+            .Some(path) => if carrel_state.is_dir(path) {
+                r.enter(mut a, .Some(path))
+                r.go_home(mut a)
+            } else { r.open(mut a, path, .Choose) },
+            .None => r.note(mut a, "Carrel reads files on this computer only."),
+        }
+        readers.push(r)
+    }
+    loop {
+        let events = a.ui.next(true)
+        for e in move events {
+            if e.scope == all {
+                if e.tag == T_SAVE { a.save_now() }
+                continue
+            }
+            let lit = a.lit
+            for i in 0..readers.len() {
+                if readers[i].has(e.scope) {
+                    readers[i].hear(mut a, e)
+                    break
+                }
+            }
+            if lit != a.lit {
+                a.ui.dress(a.style, window_css(a.lit))
+                for i in 0..readers.len() { if !readers[i].gone { readers[i].relight(mut a) } }
+            }
+            readers.retain({ r => !r.gone })
+        }
+        loop {
+            let .Some(x) = a.crew.next() else { break }
+            let scope = x.scope
+            let request = x.request
+            a.heed(x.done)
+            if x.pens is .Some(_) { a.pens = std.mem.replace(mut x.pens, Option<carrel_core.highlight.Highlighter>.None) }
+            for i in 0..readers.len() {
+                if readers[i].scope == scope {
+                    readers[i].answer(mut a, request, x.done)
+                    break
+                }
+            }
+        }
+        // The last places are written before the program ends.
+        if readers.is_empty() && a.writer.is_idle() { break }
+        if readers.is_empty() { a.save_now() }
+    }
+    let App { ui, crew, debug, .. } = move a
+    // What was to be remembered is written before the program ends.
+    crew.end()
+    ui.end(all)
+    let left = ui.close()
+    if debug { std.sys.Stdio.eprintln("carrel-gtk: ended with $left kept") }
+    0
+}
+
+priv const PAGE_LIBRARY: str = "libcarrel_page.so"
+
+/// The folder of the library that is this program's side of the page. It
+/// stands beside the program in a build tree and in PREFIX/lib when installed,
+/// in a folder named for the version, so no other version's is ever taken.
+priv fn page_library() -> Option<Vec<u8>> needs { carrel_state.Disk } {
+    let program = (try carrel_state.read_link(std.bytes.of_str("/proc/self/exe"))).ok()?
+    library_folders(program).find({ f => carrel_state.is_file(carrel_state.path.join(f, PAGE_LIBRARY)) })
+}
+/// Where to look for it, for the program at `program`.
+fn library_folders(program: [u8]) -> Vec<Vec<u8>> {
+    let here = carrel_state.path.parent_or_dot(program)
+    let out: Vec<Vec<u8>> = [carrel_state.path.join(here, "carrel-gtk-page/$VERSION")]
+    if carrel_state.path.parent(here) is .Some(prefix) { out.push(carrel_state.path.join(prefix, "lib/carrel-gtk/$VERSION")) }
+    out
+}
+
+/// What an answer means for the program, whatever its window makes of it.
+priv fn App.heed(mut a: App, done: Done) needs { Desktop } {
+    match done {
+        .Placed { path, failed } => {
+            a.writer.done()
+            if failed is .Some(why) { std.sys.Stdio.eprintln("carrel-gtk: ${unsaved(path, why)}") }
+            a.save_now()
+        }
+        .Unkept { why } => std.sys.Stdio.eprintln("carrel-gtk: $why"),
+        _ => {}
+    }
+}

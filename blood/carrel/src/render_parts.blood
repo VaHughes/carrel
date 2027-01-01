@@ -1,0 +1,272 @@
+/// The pieces the painters are made of: text put in a row, a card with its
+/// title and its border, hints that are buttons, and a list with one entry open.
+namespace carrel.render
+
+// Layers of click targets, higher over lower: what is painted over the page
+// takes the click the page would have had.
+const Z_DOC: u8 = 0
+const Z_CHROME: u8 = 1
+/// With a pane up, all of the frame under it closes it: over the page and what
+/// stands around it, under the pane.
+const Z_SCRIM: u8 = 2
+const Z_OVERLAY: u8 = 3
+/// A menu covers everything, a pane too. So `Targets.covered_at(.., Z_MENU)`
+/// answers "was that click inside the menu".
+pub const Z_MENU: u8 = 4
+
+/// `text` at a cell, in at most `room` cells.
+fn put(mut buf: term.Buffer, x: u16, y: u16, text: view str, room: u16, style: term.Style) {
+    let _ = buf.set_string(x, y, text, room.to_u64(), style)
+}
+
+/// `text` at `x`, cut at `right`, and `x` moved past it.
+fn put_run(mut buf: term.Buffer, mut x: u16, y: u16, right: u16, text: view str, style: term.Style) {
+    if x >= right { return }
+    put(mut buf, x, y, text, right - x, style)
+    x = carrel.layout.plus16(x, carrel_core.layout.display_width(text))
+}
+
+/// `put_run` for a label that acts.
+fn put_button(
+    mut buf: term.Buffer, theme: carrel.theme.Theme, mut targets: carrel.Targets, mut x: u16, y: u16, right: u16,
+    text: view str, action: carrel.Action, z: u8,
+) {
+    let from = x
+    put_run(mut buf, mut x, y, right, text, theme.button())
+    let w = std.num.min(x - from, carrel.layout.less16(right, from))
+    targets.push(action, carrel.Zone.new(from, y, w, 1), z)
+}
+
+fn zone_of(r: term.Rect) -> carrel.Zone { carrel.Zone.new(r.x, r.y, r.width, r.height) }
+
+/// Where a pane may stand: above the status row and the hints, so that `≡` and
+/// the lamp still answer. `App.blocked_pane` asks for the same rows.
+fn pane_area(app: carrel.app.App, frame: term.Rect) -> term.Rect {
+    term.Rect.new(frame.x, frame.y, frame.width, std.num.min(app.pane_rows(), frame.height))
+}
+
+/// All of a small area, and a centered card in a large one.
+fn panel_rect(area: term.Rect, width: u16, height: u16) -> term.Rect {
+    let size = carrel.layout.panel_size(area.width, area.height, width, height)
+    term.Rect.new(area.x + (area.width - size.cols) / 2, area.y + (area.height - size.rows) / 2, size.cols, size.rows)
+}
+
+/// The card of a pane that filters: placed for all its rows, `full`, and as
+/// tall as those that are left, so that the title, where the filter is typed,
+/// stays where it is.
+fn panel_rect_top(area: term.Rect, width: u16, full: u16, height: u16) -> term.Rect {
+    let placed = panel_rect(area, width, std.num.max(full, height))
+    term.Rect { height: panel_rect(area, width, height).height, ..placed }
+}
+
+/// A row count and what stands around the rows, in cells.
+fn rows_and(n: u64, more: u16) -> u16 { carrel.layout.plus16(cells(n), more) }
+fn cells(n: u64) -> u16 { std.num.min(n, std.u16.MAX.to_u64()).to_u16() }
+
+/// An empty card: its cells are its own, a rule with its name is on top, and a
+/// `×` closes it.
+fn card(
+    mut buf: term.Buffer, theme: carrel.theme.Theme, mut targets: carrel.Targets, r: term.Rect, title: str,
+    close: carrel.Action,
+) {
+    targets.push(.Absorb, zone_of(r), Z_OVERLAY)
+    buf.cover(r, theme.status())
+    put(mut buf, r.x, r.y, "$title ${std.text.repeat("─", r.width.to_u64())}", r.width, theme.status())
+    let x = r.right() - 3
+    put(mut buf, x, r.y, " × ", 3, theme.button())
+    targets.push(close, carrel.Zone.new(x, r.y, 3, 1), Z_OVERLAY)
+}
+
+/// A window too small for a pane says which one is up, and offers a way out.
+fn small_panel(mut buf: term.Buffer, theme: carrel.theme.Theme, mut targets: carrel.Targets, title: str, close: carrel.Action) {
+    let area = buf.area
+    if area.is_empty() { return }
+    targets.push(.Absorb, zone_of(area), Z_MENU)
+    buf.cover(area, theme.status())
+    let label = if area.width >= 7 { "[close]" } else { "×" }
+    let w = std.num.min(carrel_core.layout.display_width(label), area.width)
+    let y = area.bottom() - 1
+    // On one row the words stop a cell short of the button.
+    let x = if area.height == 1 { area.right() - w } else { area.x }
+    let room = if area.height == 1 { carrel.layout.less16(area.width, w + 1) } else { area.width }
+    put(mut buf, area.x, area.y, "$title needs room", room, theme.status())
+    put(mut buf, x, y, label, w, theme.button())
+    targets.push(close, carrel.Zone.new(x, y, w, 1), Z_MENU)
+}
+
+/// The layer of the lamp and of a pane's own hints: over the scrim while a pane
+/// is up, for they are the pane's, and the lamp answers in any state.
+fn lamp_z(app: carrel.app.App) -> u8 { if app.pane() is .Some(_) { Z_OVERLAY } else { Z_CHROME } }
+
+/// A pane's hints where it names its keys. One that names a key is a button
+/// that does what the key does; `↑/↓` is two of them; a sentence is none.
+fn put_hints(
+    mut buf: term.Buffer, theme: carrel.theme.Theme, mut targets: carrel.Targets, mut x: u16, y: u16, right: u16,
+    hints: [carrel.keymap.Hint], z: u8,
+) {
+    for i in 0..hints.len {
+        if i > 0 { put_run(mut buf, mut x, y, right, " · ", theme.status()) }
+        let h: view carrel.keymap.Hint = hints[i]
+        let .Some(action) = h.click else {
+            put_run(mut buf, mut x, y, right, "${h.key} ${h.label}", theme.status())
+            continue
+        }
+        if h.key == "↑/↓" && carrel.keymap.upward(action) is .Some(up) {
+            put_button(mut buf, theme, mut targets, mut x, y, right, "↑", up, z)
+            put_run(mut buf, mut x, y, right, "/", theme.status())
+            put_button(mut buf, theme, mut targets, mut x, y, right, "↓", action, z)
+            put_run(mut buf, mut x, y, right, " ${h.label}", theme.status())
+            continue
+        }
+        let from = x
+        put_run(mut buf, mut x, y, right, h.key, theme.button_key())
+        put_run(mut buf, mut x, y, right, " ${h.label}", theme.button())
+        let w = std.num.min(x - from, carrel.layout.less16(right, from))
+        targets.push(action, carrel.Zone.new(from, y, w, 1), z)
+    }
+}
+
+/// A card's lower border: a count when it has one, then the pane's hints.
+fn card_foot(
+    mut buf: term.Buffer, app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators,
+    mut targets: carrel.Targets, r: term.Rect, lead: str,
+) {
+    let y = carrel.layout.less16(r.bottom(), 1)
+    put(mut buf, r.x, y, std.text.repeat("─", r.width.to_u64()), r.width, theme.status())
+    let right = r.right()
+    let x = r.x
+    put_run(mut buf, mut x, y, right, "└ ", theme.status())
+    if !lead.is_empty() { put_run(mut buf, mut x, y, right, "$lead · ", theme.status()) }
+    let room = carrel.layout.less16(right, carrel.layout.plus16(x, 1))
+    let hints = hints_in(carrel.footer.of(app, mut words).hints.clone(), room.to_u64())
+    put_hints(mut buf, theme, mut targets, mut x, y, right, hints, Z_OVERLAY)
+    put_run(mut buf, mut x, y, right, " ", theme.status())
+}
+
+/// The cells a hint takes, without what stands around it.
+fn hint_width(h: carrel.keymap.Hint) -> u64 {
+    (carrel_core.layout.display_width(h.key) + 1 + carrel_core.layout.display_width(h.label)).to_u64()
+}
+
+/// The hints a border has room for. Whole ones go, from the right, but a
+/// closing `esc` goes last: a reader stuck in a pane needs that one.
+priv fn hints_in(move hints: Vec<carrel.keymap.Hint>, room: u64) -> Vec<carrel.keymap.Hint> {
+    let pinned = hints.len() > 0 && hints[hints.len() - 1].key == "esc"
+    while hints.len() > 0 && run_width(hints) > room {
+        let n = hints.len()
+        let _ = try hints.remove(if pinned && n > 1 { n - 2 } else { n - 1 })
+    }
+    hints
+}
+
+priv fn run_width(hints: [carrel.keymap.Hint]) -> u64 {
+    let n = 3 * hints.len.saturating_sub(1)
+    for h in hints { n += hint_width(h) }
+    n
+}
+
+/// Which end of an entry is kept when it does not fit.
+@derive(Copy, Eq)
+enum Keep {
+    /// A heading or a paragraph is named by how it begins.
+    Start,
+    /// A path is named by how it ends.
+    End,
+    /// The first line is a path and the answer. It is kept, or its end, and the
+    /// rest has the room that is left.
+    Name,
+}
+
+/// An entry of a list, of one line or two.
+struct Entry { text: str, action: carrel.Action }
+
+priv fn one_row(text: str, width: u16, keep: Keep) -> str {
+    match keep {
+        .Start => carrel.layout.head_text(text, width),
+        .End => carrel.layout.tail_text(text, width),
+        .Name => {
+            let lines = carrel_state.record.text_lines(text)
+            let name = if lines.is_empty() { "" } else { lines[0].to_owned() }
+            if carrel_core.layout.display_width(name) >= width { return carrel.layout.tail_text(name, width) }
+            carrel.layout.head_text(text.replace("\n", " · "), width)
+        },
+    }
+}
+
+/// The rows of the entry that is selected. It opens only over rows the others
+/// do not need; in a list that scrolls anyway, over half.
+priv fn open_rows(text: str, width: u16, room: u64, others: u64, keep: Keep) -> Vec<str> {
+    let lines: Vec<str> = []
+    for l in carrel_state.record.text_lines(text) { lines.append_move(carrel.layout.wrap_ui_text(l.to_owned(), width)) }
+    if lines.is_empty() { lines.push("") }
+    let cap = if others < room { room - others } else { std.num.max(room / 2, 1) }
+    if lines.len() <= cap { return lines }
+    lines.truncate(cap - 1)
+    let last = match keep {
+        // What was not shown yet, so that nothing is shown starting twice.
+        .Start => carrel.layout.head_text(rest_of(text, lines), width),
+        .End => carrel.layout.tail_text(text.replace("\n", " "), width),
+        .Name => if cap == 1 { one_row(text, width, .Name) } else { carrel.layout.head_text(rest_of(text, lines), width) },
+    }
+    lines.push(last)
+    lines
+}
+
+/// The entries of a list, scrolled so that the selected one is in view.
+fn put_entries(
+    mut buf: term.Buffer, theme: carrel.theme.Theme, mut targets: carrel.Targets, area: term.Rect, entries: [Entry],
+    picked: u64, keep: Keep,
+) {
+    if entries.len == 0 || area.height == 0 { return }
+    let selected = std.num.min(picked, entries.len - 1)
+    let width = std.num.max(carrel.layout.less16(area.width, 2), 1)
+    let lines = open_rows(entries[selected].text, width, area.height.to_u64(), entries.len - 1, keep)
+    let first = selected.saturating_sub(area.height.to_u64().saturating_sub(lines.len()))
+    let y = area.y
+    for i in first..entries.len {
+        let here = i == selected
+        let one = if here { [] } else {
+            let text = entries[i].text
+            [one_row(if keep == .Name { text.clone() } else { text.replace("\n", " · ") }, width, keep)].to_vec()
+        }
+        let shown: view Vec<str> = if here { lines } else { one }
+        let height = cells(shown.len())
+        if height > carrel.layout.less16(area.bottom(), y) { break }
+        for k in 0..shown.len() {
+            let mark = if here && k == 0 { "▸ " } else { "  " }
+            put(mut buf, area.x, y, "$mark${shown[k]}", area.width, if here { theme.selected() } else { theme.status() })
+            y += 1
+        }
+        targets.push(entries[i].action, carrel.Zone.new(area.x, y - height, area.width, height), Z_OVERLAY)
+    }
+}
+
+/// `label` after what its first wrapped rows show, blanks made one. It is cut
+/// from the label and not joined from rows: a row may end inside a path.
+fn rest_of(label: str, shown: [str]) -> str {
+    let skip: u64 = 0
+    for l in shown { for c in l.chars() { if !std.text.is_whitespace(std.text.Char(c)) { skip += 1 } } }
+    let at: u64 = 0
+    while at < label.len() {
+        let d = std.text.decode_char(label, at)
+        if !std.text.is_whitespace(std.text.Char(d.c)) {
+            if skip == 0 { break }
+            skip -= 1
+        }
+        at += d.len
+    }
+    let out = ""
+    let gap = false
+    while at < label.len() {
+        let d = std.text.decode_char(label, at)
+        if std.text.is_whitespace(std.text.Char(d.c)) {
+            gap = true
+        } else {
+            if gap { out.push(" ") }
+            gap = false
+            out.push(label[at..at + d.len])
+        }
+        at += d.len
+    }
+    out
+}

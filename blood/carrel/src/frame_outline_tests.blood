@@ -1,0 +1,103 @@
+/// The outline and the bookmarks name a heading or a paragraph by how it begins:
+/// a row too long for the pane keeps its start and ends in `…`. Paths, in the
+/// panes of links, keep their end. From tests/outline.rs.
+namespace carrel.frames
+
+priv const LONG: str = "Section with a considerably longer heading title that goes on and on"
+
+test "a long heading keeps its start in the outline" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Top\n\nBody.\n\n## $LONG\n\nMore.\n\n## Short\n\nEnd.\n", 100, 30)
+        let _ = r.go(.OutlineToggle)
+        let rows = shot(mut r).box_rows("outline")
+        assert holding(rows, "Section with a considerably") == 1
+        assert holding(rows, "…") == 1 && holding(rows, "…erably") == 0
+    }
+}
+
+test "a long bookmarked paragraph keeps its start in the list" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Top\n\n$LONG and then a great deal more after it.\n", 60, 20)
+        r.app.marks.push(r.byte_of("Section"))
+        r.app.marks.push(0)
+        let _ = r.go(.MarkListToggle)
+        // The other row is selected, so this one is one line.
+        r.app.mark_list = .Some(1)
+        for l in shot(mut r).box_rows("bookmarks") {
+            if l.contains("Section") { assert l.contains("Section with a considerably") && l.contains("…") }
+        }
+        assert holding(shot(mut r).box_rows("bookmarks"), "Section with a considerably") == 1
+    }
+}
+
+/// Long enough to wrap over several rows of any pane.
+priv fn para(n: u64) -> str {
+    "Paragraph $n is a long stretch of prose that a reader bookmarked because it said something worth coming back to later on, at length, twice over and more besides."
+}
+
+/// The selected one opens out over several rows, and does not take those that
+/// the others need.
+test "every long bookmark is listed once whichever is selected" {
+    provide { carrel_state.RealDisk } {
+        for (cols, rows) in [(80u16, 24u16), (60u16, 20u16), (120u16, 40u16)] {
+            let r = carrel.fixture.reader("# Top\n\n${para(1)}\n\n${para(2)}\n\n${para(3)}\n", cols, rows)
+            for n in 1..4u64 { r.app.marks.push(r.byte_of("Paragraph $n")) }
+            let _ = r.go(.MarkListToggle)
+            for selected in 0..3u64 {
+                r.app.mark_list = .Some(selected)
+                let pane = shot(mut r).box_rows("bookmarks")
+                for n in 1..4u64 { assert holding(pane, "Paragraph $n is") == 1 }
+                assert holding(pane, "▸ Paragraph ${selected + 1} is") == 1
+            }
+        }
+    }
+}
+
+priv fn heading(n: u64) -> str { "Heading $n $LONG and further still beyond the edge of any pane" }
+
+test "every long heading is listed once whichever is selected" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("## ${heading(1)}\n\na\n\n## ${heading(2)}\n\nb\n\n## ${heading(3)}\n\nc\n", 80, 24)
+        let _ = r.go(.OutlineToggle)
+        for selected in 0..3u64 {
+            r.app.outline = .Some(carrel.app.Outline { selected: selected })
+            let pane = shot(mut r).box_rows("outline")
+            for n in 1..4u64 { assert holding(pane, "Heading $n Section") == 1 }
+            assert holding(pane, "▸ Heading ${selected + 1} ") == 1
+        }
+    }
+}
+
+/// Its last row goes on with it, and does not start it again.
+test "a selected label that is cut goes on from row to row" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Top\n\n${para(1)} ${para(1).replace("Paragraph 1", "and then")}\n", 60, 20)
+        r.app.marks.push(r.byte_of("Paragraph 1"))
+        let _ = r.go(.MarkListToggle)
+        let rows = shot(mut r).box_rows("bookmarks")
+        assert holding(rows, "Paragraph 1 is") == 1
+        assert rows.len() >= 2
+        assert rows[0].contains("▸ Paragraph 1 is")
+        assert rows[1].contains("bookmarked") || rows[1].contains("because")
+        assert std.text.trim_end(rows[rows.len() - 1]).ends_with("…")
+    }
+}
+
+/// A long list scrolls in any case, so what is selected takes up to half of the
+/// pane and leaves the rest to those around it.
+test "a long list still opens out what is selected" {
+    provide { carrel_state.RealDisk } {
+        let src = ""
+        for n in 1..41u64 { src.push("## ${heading(n)}\n\nx\n\n") }
+        let r = carrel.fixture.reader(src, 80, 24)
+        let _ = r.go(.OutlineToggle)
+        r.app.outline = .Some(carrel.app.Outline { selected: 5 })
+        let rows = shot(mut r).box_rows("outline")
+        let at: Option<u64> = .None
+        for i in 0..rows.len() { if rows[i].contains("▸ Heading 6 ") { at = .Some(i) } }
+        let next = rows[(at ?? 0) + 1].clone()
+        assert at is .Some(_)
+        assert next.contains("further") || next.contains("goes on")
+        assert holding(rows, "  Heading ") * 2 >= rows.len() - 1
+    }
+}

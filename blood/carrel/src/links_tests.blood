@@ -1,0 +1,152 @@
+/// Links that lead nowhere, and links in a document opened by name. From
+/// tests/links.rs.
+namespace carrel.app
+
+priv const LINKS_SRC: str = "# Home\n\n[there](other.md) and [gone](missing.md) and [web](https://example.com/x)\n\n[up](#home) and [nowhere](#no-such-heading) and [line](#L3)\n\n[[other]] and [[absent]] and [spaced](my%20notes.md)\n\n[outside](../elsewhere/secret.md) and [sub](sub/deep.md#part)\n"
+
+priv fn links_folder(dir: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel.steps.write(dir, "home.md", LINKS_SRC)?
+    carrel.steps.write(dir, "other.md", "# Other\n")?
+    carrel.steps.write(dir, "my notes.md", "spaced\n")?
+    carrel_state.make_dirs(carrel.steps.at(dir, "sub"))?
+    carrel.steps.write(dir, "sub/deep.md", "# Part\n")?
+    // Built the way the program builds a file named on the command line: by
+    // hand, then told where it lives.
+    let r = carrel.steps.told(dir, "home.md", LINKS_SRC, 100, 30)
+    r.app.index_links()
+    r
+}
+
+/// The link whose words are `label`.
+priv fn links_labeled(app: App, label: str) -> u32 {
+    for n in app.doc.nodes {
+        for i in n.inlines {
+            if i.link is .Some(id) && carrel_core.text.cut(app.doc.text, i.doc) == label { return id.raw }
+        }
+    }
+    assert label == "a link of the document"
+    0
+}
+
+test "only a link carrel could open and cannot is called dead" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            // A missing file, a missing heading and a missing note, and nothing
+            // else.
+            assert nav_dead(links_folder(d)?.app) == ["#no-such-heading", "absent", "missing.md"]
+        }?
+    }
+}
+
+test "a path that leaves the folder is never probed or judged" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            // `../elsewhere/secret.md` does not exist. It is still not called
+            // dead: carrel does not go looking outside the folder on a document's
+            // say-so, so it does not know.
+            let r = links_folder(d)?
+            for l in nav_dead(r.app) { assert !l.contains("elsewhere") }
+
+            // The same absent name inside the folder is dead: the control.
+            r.app.reload_from(mut r.words, "[inside](elsewhere/secret.md)\n")
+            assert nav_dead(r.app) == ["elsewhere/secret.md"]
+        }?
+    }
+}
+
+test "a reload judges the links again" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = links_folder(d)?
+            assert nav_dead(r.app).contains("missing.md")
+            // The file that the plan was linking to gets written.
+            carrel.steps.write(d, "missing.md", "now here\n")?
+            r.app.reload(mut r.words)?
+            assert !nav_dead(r.app).contains("missing.md")
+        }?
+    }
+}
+
+test "a pipe that is still arriving is not judged" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin)", "x", 80, 20)
+        r.app.streaming = true
+        r.app.piped = .Some("x")
+        r.app.reload_from(mut r.words, "[gone](definitely-not-here.md)\n")
+        assert r.app.dead_links.is_empty()
+        // Once it has all arrived, it is.
+        r.app.streaming = false
+        r.app.reload_from(mut r.words, "[gone](definitely-not-here.md)\n")
+        assert r.app.dead_links.len() == 1
+    }
+}
+
+/// A `[[note]]` in a document opened by name was never resolved at all, so it
+/// could not be followed.
+test "a wikilink in a document opened by name can be followed" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = links_folder(d)?
+            let wiki: Option<u32> = .None
+            for i in 0..r.app.doc.links.len() {
+                if wiki is .None && r.app.doc.links[i].wiki && r.app.doc.links[i].dest == "other" { wiki = .Some(i.to_u32()) }
+            }
+            assert wiki is .Some(_)
+            let _ = r.go(.LinkOpen(wiki ?? 0))
+            assert r.app.file == Option.Some(carrel.steps.at(d, "other.md"))
+        }?
+    }
+}
+
+/// A click is a press and a release, and the release reaches the state machine as
+/// an action of its own. A note is said once, and whatever happens next clears
+/// it, so the release of the very click that produced a note used to be the next
+/// thing that happened: "cannot open …" and "copied …" were on the screen for as
+/// long as the mouse button was down.
+test "the note a click produced survives the button coming up" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = links_folder(d)?
+            let gone = links_labeled(r.app, "gone")
+            let web = links_labeled(r.app, "web")
+
+            // The reason that the link did not open.
+            let _ = r.go(.LinkOpen(gone))
+            let _ = r.go(.SelectRelease)
+            assert carrel.steps.said(r.app).contains("cannot open")
+
+            // That it was copied.
+            let _ = r.go(.LinkOpen(web))
+            let _ = r.go(.SelectRelease)
+            assert carrel.steps.said(r.app).contains("copied")
+            // A release that ends a real selection still does its job.
+            r.app.selection = .Some(carrel_core.Span { start: 0, end: 4 })
+            let _ = r.go(.SelectRelease)
+            assert carrel.steps.copied(r.app) == Option.Some("Home")
+        }?
+    }
+}
+
+test "a dead link is struck through and a live one is not" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = links_folder(d)?
+            let s = carrel.frames.shot(mut r)
+            for label in ["gone", "nowhere", "absent"] {
+                let id = links_labeled(r.app, label)
+                assert r.app.dead_links.contains(carrel_core.LinkId { raw: id })
+                let z = s.zones(.Do(.LinkOpen(id)))[0]
+                for x in z.x..z.x + z.w { assert s.is(x, z.y, term.CROSSED_OUT) }
+            }
+            for label in ["there", "web", "up", "line", "other", "spaced", "outside", "sub"] {
+                let id = links_labeled(r.app, label)
+                assert !r.app.dead_links.contains(carrel_core.LinkId { raw: id })
+                let z = s.zones(.Do(.LinkOpen(id)))[0]
+                for x in z.x..z.x + z.w { assert !s.is(x, z.y, term.CROSSED_OUT) }
+            }
+            // Nor is a dead one handed to the terminal as a link.
+            assert [l.url.clone() for l in s.painted.links if l.url.contains("missing.md")].is_empty()
+            assert ![l.url.clone() for l in s.painted.links if l.url.contains("other.md")].is_empty()
+        }?
+    }
+}

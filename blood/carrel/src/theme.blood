@@ -1,0 +1,362 @@
+/// What things look like. **The only file with a color in it**, and the only
+/// place a semantic scope becomes a style of a terminal's.
+///
+/// The Rust keeps the palette in use in three globals. Blood has none, so here
+/// it is a value, `Theme`, which the event loop owns and lends to the painter.
+namespace carrel.theme
+
+/// Every color decision, for one theme. `bg` and `fg` of `None` are the
+/// terminal's own, which is all the `terminal` theme is.
+@derive(Eq, Show)
+pub struct Palette {
+    bg: Option<term.Color>,
+    fg: Option<term.Color>,
+    heading_hi: term.Color,
+    heading_lo: term.Color,
+    code_fg: term.Color,
+    code_bg: term.Color,
+    link: term.Color,
+    dim: term.Color,
+    status_fg: term.Color,
+    status_bg: term.Color,
+    match_bg: term.Color,
+    cur_fg: term.Color,
+    cur_bg: term.Color,
+    /// The selected row of a list.
+    sel: term.Color,
+    /// The selected link, an inverted pill.
+    lsel_fg: term.Color,
+    lsel_bg: term.Color,
+    wordmark: term.Color,
+    kw: term.Color,
+    string: term.Color,
+    comment: term.Color,
+    number: term.Color,
+    func: term.Color,
+    ty: term.Color,
+    punct: term.Color,
+    /// A diff line that adds, and one that removes: from each theme's own
+    /// green and red, which `string` and `kw` are not in every one.
+    ins: term.Color,
+    del: term.Color,
+}
+
+priv fn c(hex: u32) -> term.Color { term.rgb((hex >> 16).to_u8(), (hex >> 8 & 0xFF).to_u8(), (hex & 0xFF).to_u8()) }
+
+/// The name the desktop's palette answers to, in the config and on `T`.
+pub const OMARCHY: str = "omarchy"
+
+/// The palette in use: a place in `PALETTES`, or the desktop's.
+@derive(Copy, Eq)
+priv enum Slot { Shipped(u64), Desktop }
+
+/// The palette in use, and what changes it.
+pub struct Theme {
+    priv slot: Slot,
+    /// Colors off, weight kept.
+    priv mono: bool,
+    priv desktop: Option<Palette>,
+}
+
+/// The `terminal` theme, in color.
+pub fn Theme.new() -> Theme { Theme { slot: .Shipped(0), mono: false, desktop: .None } }
+
+/// `NO_COLOR`: no colors, but weight and emphasis stay.
+pub fn Theme.set_mono(mut t: Theme, on: bool) { t.mono = on }
+pub fn Theme.is_mono(t: Theme) -> bool { t.mono }
+
+/// How many themes ship; the desktop's is one more when there is one.
+pub fn shipped() -> u64 { PALETTES.len }
+
+/// The name of the `i`th.
+pub fn shipped_name(i: u64) -> str { NAMES[i] }
+
+/// Is there a desktop palette to change to?
+pub fn Theme.omarchy_available(t: Theme) -> bool { t.desktop.is_some() }
+
+priv fn active(t: Theme) -> Palette {
+    match t.slot {
+        .Shipped(i) => PALETTES[i]
+        // Chosen but not there, on a machine that has no Omarchy any more.
+        .Desktop => t.desktop ?? PALETTES[0]
+    }
+}
+
+/// Where the theme with this name or alias is, in any letter case.
+priv fn palette_named(name: str) -> Option<u64> {
+    if name.is_empty() { return .None }
+    for i in 0..NAMES.len {
+        if std.text.eq_ignore_ascii_case(NAMES[i], name) || std.text.eq_ignore_ascii_case(ALIASES[i], name) { return .Some(i) }
+    }
+    .None
+}
+
+/// Choose a theme by name. `false`, and no change, when there is none.
+pub fn Theme.set(mut t: Theme, name: str) -> bool {
+    let wanted = carrel.trim(name).to_owned()
+    if std.text.eq_ignore_ascii_case(wanted, OMARCHY) {
+        if t.desktop.is_none() { return false }
+        t.slot = .Desktop
+        return true
+    }
+    let .Some(i) = palette_named(wanted) else { return false }
+    t.slot = .Shipped(i)
+    true
+}
+
+/// Go on to the next theme and return its name. The desktop's comes last.
+pub fn Theme.cycle(mut t: Theme) -> str {
+    t.slot = match t.slot {
+        .Desktop => .Shipped(0)
+        .Shipped(i) => if i + 1 < PALETTES.len { .Shipped(i + 1) } else if t.desktop.is_some() { .Desktop } else { .Shipped(0) }
+    }
+    t.name()
+}
+
+pub fn Theme.name(t: Theme) -> str {
+    match t.slot {
+        .Shipped(i) => NAMES[i]
+        .Desktop => OMARCHY
+    }
+}
+
+/// Take the desktop's colors. `true` when that changed anything: the file is
+/// looked at every second, and the same colors again are no reason to paint.
+pub fn Theme.install_omarchy(mut t: Theme, d: carrel.omarchy.Colors) -> bool {
+    let next = from_desktop(d)
+    if t.desktop is .Some(p) {
+        if p == next { return false }
+    }
+    t.desktop = .Some(next)
+    true
+}
+
+/// `pct` per cent of `b` in `a`, channel by channel.
+priv fn mix(a: u32, b: u32, pct: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        out = out << 8 | ((a >> shift & 0xFF) * (100 - pct) + (b >> shift & 0xFF) * pct) / 100
+    }
+    out
+}
+
+/// How bright it looks, up to 255, by the CCIR 601 weights.
+priv fn luma(hex: u32) -> u32 { (299 * (hex >> 16 & 0xFF) + 587 * (hex >> 8 & 0xFF) + 114 * (hex & 0xFF)) / 1000 }
+
+/// The first of these that can be read on `bg`, or `fallback`. A theme may
+/// have a blue that is nearly its background, and links must not vanish.
+priv fn legible(candidates: [u32], bg: u32, fallback: u32) -> u32 {
+    let floor = luma(bg)
+    for x in candidates {
+        let l = luma(x)
+        if (if l > floor { l - floor } else { floor - l }) >= 48 { return x }
+    }
+    fallback
+}
+
+/// The desktop's terminal palette as one of carrel's. What is derived is mixed
+/// toward the page or the ink and never toward black or white, so light themes
+/// and dark ones both come out right.
+priv fn from_desktop(d: carrel.omarchy.Colors) -> Palette {
+    let bg = d.background
+    let fg = d.foreground
+    // A panel just off the page, and text sunk a little into it.
+    let panel = mix(bg, fg, 10)
+    let muted = mix(fg, bg, 45)
+    let red = d.ansi[1]
+    let green = d.ansi[2]
+    let yellow = d.ansi[3]
+    let blue = d.ansi[4]
+    let magenta = d.ansi[5]
+    let cyan = d.ansi[6]
+    // Links are blue by long convention; the accent is the theme's signature
+    // and goes on the headings.
+    let link = legible([blue, cyan, d.accent], bg, fg)
+    let head = legible([d.accent, magenta, blue], bg, fg)
+    let lamp = legible([yellow, d.accent], bg, fg)
+    Palette {
+        bg: .Some(c(bg)),
+        fg: .Some(c(fg)),
+        heading_hi: c(head),
+        heading_lo: c(mix(head, bg, 35)),
+        code_fg: c(fg),
+        code_bg: c(panel),
+        link: c(link),
+        dim: c(muted),
+        status_fg: c(fg),
+        status_bg: c(mix(bg, fg, 16)),
+        // A search hit is a selection, and the desktop has a color for that.
+        match_bg: c(legible([d.selection], bg, mix(lamp, bg, 60))),
+        cur_fg: c(bg),
+        cur_bg: c(lamp),
+        sel: c(head),
+        lsel_fg: c(bg),
+        lsel_bg: c(link),
+        wordmark: c(head),
+        kw: c(legible([magenta, red], bg, fg)),
+        string: c(legible([green], bg, fg)),
+        comment: c(muted),
+        number: c(legible([yellow], bg, fg)),
+        func: c(legible([blue, cyan], bg, fg)),
+        ty: c(legible([cyan, blue], bg, fg)),
+        punct: c(muted),
+        ins: c(legible([green], bg, fg)),
+        del: c(legible([red], bg, fg)),
+    }
+}
+
+/// What every style with a color passes through. Without color, one that had a
+/// background is reversed: that was all there was to see of it.
+priv fn tinted(t: Theme, s: term.Style) -> term.Style {
+    if !t.mono { return s }
+    let m = term.Style { fg: .None, bg: .None, ..s }
+    if s.bg.is_some() { m.add(term.REVERSED) } else { m }
+}
+
+priv fn plain() -> term.Style { term.Style.new() }
+/// Text of one color.
+priv fn ink(t: Theme, color: term.Color) -> term.Style { tinted(t, plain().fg(color)) }
+priv fn bold_ink(t: Theme, color: term.Color) -> term.Style { tinted(t, plain().fg(color).add(term.BOLD)) }
+priv fn on(t: Theme, fg: term.Color, bg: term.Color) -> term.Style { tinted(t, plain().fg(fg).bg(bg)) }
+
+/// The page.
+pub fn Theme.body(t: Theme) -> term.Style {
+    let p = active(t)
+    tinted(t, term.Style { fg: p.fg, bg: p.bg, ..plain() })
+}
+
+/// An inline run.
+pub fn Theme.inline(t: Theme, scope: carrel_core.Style) -> term.Style {
+    let p = active(t)
+    let s = plain()
+    if scope.contains(carrel_core.Style.STRONG) { s = s.add(term.BOLD) }
+    if scope.contains(carrel_core.Style.EMPHASIS) { s = s.add(term.ITALIC) }
+    if scope.contains(carrel_core.Style.STRIKETHROUGH) { s = s.add(term.CROSSED_OUT) }
+    if scope.contains(carrel_core.Style.CODE) { s = s.fg(p.code_fg).bg(p.code_bg) }
+    if scope.contains(carrel_core.Style.LINK) { s = s.fg(p.link).add(term.UNDERLINED) }
+    // No terminal raises or lowers text. Dim is what every one of them has
+    // that says "not the main line".
+    if scope.contains(carrel_core.Style.SUPERSCRIPT) || scope.contains(carrel_core.Style.SUBSCRIPT) { s = s.add(term.DIM) }
+    tinted(t, s)
+}
+
+pub fn Theme.heading(t: Theme, level: u8) -> term.Style {
+    let p = active(t)
+    bold_ink(t, if level <= 2 { p.heading_hi } else { p.heading_lo })
+}
+
+/// Bullets and list numbers.
+pub fn Theme.marker(t: Theme) -> term.Style { ink(t, active(t).dim) }
+pub fn Theme.quote_bar(t: Theme) -> term.Style { ink(t, active(t).dim) }
+
+pub fn Theme.status(t: Theme) -> term.Style {
+    let p = active(t)
+    on(t, p.status_fg, p.status_bg)
+}
+
+pub fn Theme.match_normal(t: Theme) -> term.Style { tinted(t, plain().bg(active(t).match_bg)) }
+
+/// The lamp: it stays on when everything else moves.
+pub fn Theme.match_current(t: Theme) -> term.Style {
+    let p = active(t)
+    on(t, p.cur_fg, p.cur_bg)
+}
+
+/// Code, by what it is. `Plain` has the block's own colors.
+pub fn Theme.token(t: Theme, kind: carrel_core.highlight.TokenKind) -> term.Style {
+    let p = active(t)
+    let code = plain().fg(p.code_fg).bg(p.code_bg)
+    tinted(t, match kind {
+        .Keyword => code.fg(p.kw)
+        .String => code.fg(p.string)
+        .Comment => code.fg(p.comment).add(term.ITALIC)
+        .Number => code.fg(p.number)
+        .Function => code.fg(p.func).add(term.BOLD)
+        .Type => code.fg(p.ty)
+        .Punctuation => code.fg(p.punct)
+        // Weight as well as hue: in a theme of low contrast the green and the
+        // red alone are hard to tell apart.
+        .Inserted => code.fg(p.ins).add(term.BOLD)
+        .Deleted => code.fg(p.del)
+        .InsertedWord => code.fg(p.code_bg).bg(p.ins).add(term.BOLD.union(term.UNDERLINED))
+        .DeletedWord => code.fg(p.code_bg).bg(p.del).add(term.BOLD.union(term.UNDERLINED))
+        .Meta => code.fg(p.comment).add(term.BOLD)
+        .Plain => code
+    })
+}
+
+/// A saved highlight, underlined so that it shows without color too.
+pub fn Theme.annotation(t: Theme) -> term.Style { tinted(t, plain().bg(active(t).match_bg).add(term.UNDERLINED)) }
+
+pub fn Theme.annotation_current(t: Theme) -> term.Style {
+    let p = active(t)
+    tinted(t, plain().fg(p.cur_fg).bg(p.cur_bg).add(term.UNDERLINED))
+}
+
+/// The name on the home screen.
+pub fn Theme.wordmark(t: Theme) -> term.Style { bold_ink(t, active(t).wordmark) }
+
+/// An alert's accent, from slots every palette has.
+pub fn Theme.alert(t: Theme, kind: carrel_core.AlertKind) -> term.Style {
+    let p = active(t)
+    ink(t, match kind {
+        .Note => p.link
+        .Tip => p.string
+        .Important => p.heading_hi
+        .Warning => p.sel
+        .Caution => p.kw
+    })
+}
+
+/// The splash's bulb and its light: `selected` without the weight, so that ░
+/// reads as a glow.
+pub fn Theme.lamp(t: Theme) -> term.Style { ink(t, active(t).sel) }
+
+/// A mark cut into a margin bar, by reversing the bar's own style. One cell
+/// then says two things, in every palette and without color.
+pub fn bar_cut(bar: term.Style) -> term.Style { bar.add(term.REVERSED) }
+
+/// A footer button: the status bar's surface.
+pub fn Theme.button(t: Theme) -> term.Style { t.status() }
+
+/// The key on a button, which is the part to be typed.
+pub fn Theme.button_key(t: Theme) -> term.Style {
+    let p = active(t)
+    tinted(t, plain().fg(p.sel).bg(p.status_bg).add(term.BOLD))
+}
+
+/// Quiet secondary text.
+pub fn Theme.dim(t: Theme) -> term.Style { ink(t, active(t).dim) }
+
+/// A row of a menu that cannot be chosen now. Without color the quiet ink is
+/// no different, so there the attribute says it.
+pub fn Theme.off(t: Theme) -> term.Style { if t.mono { t.dim().add(term.DIM) } else { t.dim() } }
+
+/// A frontmatter key and its value: context, so both are dim.
+pub fn Theme.meta_key(t: Theme) -> term.Style { bold_ink(t, active(t).dim) }
+pub fn Theme.meta_value(t: Theme) -> term.Style { ink(t, active(t).dim) }
+
+/// An inline `#tag`. It has a link's color and not its underline, because it
+/// opens the tags page and goes nowhere.
+pub fn Theme.tag(t: Theme) -> term.Style { ink(t, active(t).link) }
+
+/// The selected row of a list.
+pub fn Theme.selected(t: Theme) -> term.Style { bold_ink(t, active(t).sel) }
+
+/// The link `Tab` has selected.
+pub fn Theme.link_selected(t: Theme) -> term.Style {
+    let p = active(t)
+    on(t, p.lsel_fg, p.lsel_bg)
+}
+
+/// A link to nothing: struck through, which no palette can hide.
+pub fn Theme.dead_link(t: Theme) -> term.Style { ink(t, active(t).dim).add(term.CROSSED_OUT) }
+
+/// What is under the pointer. Attributes only: most palettes give code and the
+/// status bar the same background, so a tint taken from one would be invisible
+/// on the other. Both of these, because a link is underlined already and a
+/// selected row is bold already.
+pub fn hover() -> term.Style { plain().add(term.BOLD.union(term.UNDERLINED)) }
+
+/// Text selected with the mouse, as terminals show it themselves.
+pub fn selection() -> term.Style { plain().add(term.REVERSED) }

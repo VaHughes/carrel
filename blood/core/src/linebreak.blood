@@ -1,0 +1,55 @@
+/// UAX #14 line breaking: unicode-linebreak 0.1.5, Unicode 15.0. Copyright
+/// Axel Forsman, Apache-2.0; see blood/notices/unicode-crates.txt. The rules
+/// and the tables stay that crate's, whatever Unicode has decided since,
+/// because where a line may end is what every layout is built on.
+namespace carrel_core.linebreak
+
+const ALLOWED: u8 = 0x80
+const MANDATORY: u8 = 0x40
+
+priv fn class_of(c: u32) -> u8 {
+    let run = CLASS_ROOT[c >> 12].to_u32() * 64 + ((c >> 6) & 63)
+    CLASS_LEAF[CLASS_MID[run].to_u32() * 64 + (c & 63)]
+}
+
+/// The class of an ASCII letter, AL. Its state is the same number.
+const LETTER: u8 = 29
+
+priv fn is_ascii_letter(b: u8) -> bool { (b | 0x20) >= 'a' && (b | 0x20) <= 'z' }
+
+/// Calls `sink(at, mandatory)` for every byte offset `text` may be broken at,
+/// in order. The end of the text is always the last, and mandatory.
+pub fn each_break(text: view str, sink: (u64, bool) -> ()) {
+    let state = SOT
+    let after_zwj = false
+    let at: u64 = 0
+    loop {
+        let done = at >= text.len()
+        let class = EOT
+        let next = at
+        if !done {
+            let b = text.byte(at)
+            if b < 0x80 {
+                // The first two leaves of the table are ASCII's.
+                class = CLASS_LEAF[b]
+                next += 1
+            } else {
+                let d = carrel_core.text.scalar_at(text, at)
+                class = class_of(d.c)
+                next += d.len
+            }
+        }
+        let val = PAIRS[state * COLUMNS + class.to_u64()]
+        let mandatory = val & MANDATORY != 0
+        // ZWJ is handled outside the table, as the crate does.
+        if val & ALLOWED != 0 && (!after_zwj || mandatory) { sink(at, mandatory) }
+        if done { break }
+        state = (val & 0x3F).to_u64()
+        // A letter after a letter is no break and leaves the state as it is.
+        if class == LETTER && state == LETTER.to_u64() {
+            while next < text.len() && is_ascii_letter(text.byte(next)) { next += 1 }
+        }
+        after_zwj = class == ZWJ
+        at = next
+    }
+}

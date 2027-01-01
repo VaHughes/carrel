@@ -1,0 +1,120 @@
+/// The tests of `plain.rs`.
+namespace carrel.plain
+
+/// A document that holds control bytes everywhere one can stand: in a row, in
+/// a cell, and in a footnote's label, which is printed as a prefix.
+pub const CONTROL_BYTES: str = "# t\n\n\x1b[31mRED\x1b[0m \x07bell \x1b]0;PWNED\x07\n\n- \0nul item\n\n> \x1b]8;;http://evil\x1b\\quoted\n\n| a\x1bb | c |\n| --- | --- |\n| \x07d | e |\n\ntext[^e\x1bx]\n\n[^e\x1bx]: the definition\n"
+
+fn plain(src: str, width: u16) -> str { render(carrel_core.Document.parse(src), width) }
+pub fn has_control(s: str) -> bool {
+    for c in s.chars() {
+        if is_control(c) && c != '\n' { return true }
+    }
+    false
+}
+
+test "the report is checkbox lines in reading order" {
+    assert task_report(carrel_core.Document.parse("- a\n- [ ] open\n- [x] done\n")) == "- [ ] open\n- [x] done\n"
+}
+
+test "task text carries no control characters" {
+    let out = task_report(carrel_core.Document.parse("- [ ] ta\x1b]0;X\x07sk \u{9b}2J\n- [x] do\x1bc\r\x08ne\n"))
+    assert out.contains("- [ ] ta") && out.contains("- [x] do")
+    assert !has_control(out)
+}
+
+test "an ordinary name is unchanged" { assert shown_name("docs/PLAN ü.md") == "docs/PLAN ü.md" }
+
+test "control characters in a name become visible escapes" {
+    assert shown_name("a\x1b]0;X\x07.md") == "a\\x1b]0;X\\x07.md"
+    assert shown_name("l\nb\tc\r\x08\x7f") == "l\\x0ab\\x09c\\x0d\\x08\\x7f"
+    assert shown_name("c1\u{9b}2J") == "c1\\u{9b}2J"
+}
+
+test "bidi controls in a name are escaped" {
+    assert shown_name("bidi\u{202e}dm.txt") == "bidi\\u{202e}dm.txt"
+    assert shown_name("\u{2066}x\u{2069}") == "\\u{2066}x\\u{2069}"
+    // Hebrew letters are content.
+    assert shown_name("שלום.md") == "שלום.md"
+}
+
+test "two names differing by a control still print differently" { assert shown_name("a\x1b.md") != shown_name("a.md") }
+
+test "a path is shown through the same escape" {
+    assert shown("dir\x1bc/README\u{9b}.md") == "dir\\x1bc/README\\u{9b}.md"
+}
+
+test "a literal backslash escape and the control it spells differ" {
+    assert shown_name("a\\x1b.md") == "a\\\\x1b.md"
+    assert shown_name("a\\x1b.md") != shown_name("a\x1b.md")
+    assert shown_name("a\\b") == "a\\\\b"
+}
+
+/// `s` with each `~` made the byte `b`.
+fn raw(s: str, b: u8) -> Vec<u8> {
+    let out = std.bytes.of_str(s)
+    for i in 0..out.len() {
+        if out[i] == '~' { out[i] = b }
+    }
+    out
+}
+
+test "bytes that are not utf8 are written as hex and not collapsed" {
+    assert shown(raw("/d/~.md", 0xff)) == "/d/\\xff.md"
+    assert shown(raw("/d/~.md", 0xff)) != shown(raw("/d/~.md", 0xfe))
+    // A name that spells `\xff` is a third one.
+    assert shown(raw("/d/~.md", 0xff)) != shown("/d/\\xff.md")
+    assert shown(raw("\x1b~(\\.md", 0xc3)) == "\\x1b\\xc3(\\\\.md"
+}
+
+test "document text drops controls and keeps the rest" {
+    assert clean_text("He\x1b]0;P\x07llo \u{9b}2J\r\x08w\u{ad}orld") == "He]0;Pllo 2Jworld"
+}
+
+/// `s` spelled in tag characters.
+fn tags(s: str) -> str {
+    let out = ""
+    for c in s.chars() { std.text.push_scalar(mut out, 0xE0000 + c) }
+    out
+}
+
+test "hidden text is not printed and a name holding it says so" {
+    let england = "\u{1F3F4}${tags("gbeng")}\u{E007F}"
+    let body = "pay${tags(" nobody")} now \u{FFF9}x\u{FFFB} $england"
+    assert clean_text(body) == "pay now x $england"
+    let out = plain("# T${tags("h")}\n\n$body\n", 60)
+    assert out == "T\n\npay now x $england\n"
+    assert shown_name("a\u{E0041}b\u{FFF9}.md") == "a\\u{e0041}b\\u{fff9}.md"
+}
+
+test "plain output carries structure and never an escape byte" {
+    let s = plain("# Title\n\n- first item long enough to wrap at a narrow width for sure\n\n> quoted words\n\n> [!NOTE]\n> advice\n\n![a chart](x.png)\n", 30)
+    for part in ["Title", "- first item", "> quoted words", "Note", "a chart"] { assert s.contains(part) }
+    assert !s.contains("\x1b") && !s.contains("│")
+    // The item's second row hangs under its text.
+    let lines = std.text.split_views(s, "\n")
+    let item = 0
+    while !lines[item].starts_with("- ") { item += 1 }
+    assert lines[item + 1].starts_with("  ") && !carrel.trim(lines[item + 1]).is_empty()
+}
+
+test "control bytes in the document never reach the output" {
+    let doc = carrel_core.Document.parse(CONTROL_BYTES)
+    assert doc.text.contains("\x1b")
+    let s = render(doc, 40)
+    assert !has_control(s)
+    // The bytes go, not the lines that held them.
+    for part in ["RED", "nul item", "the definition"] { assert s.contains(part) }
+}
+
+test "no word is divided and no soft hyphen is written" {
+    let doc = carrel_core.Document.parse("A super\u{AD}cali\u{AD}fragi\u{AD}listic\u{AD}expi\u{AD}ali\u{AD}docious word and sha256:0123456789abcdef0123456789abcdef0123456789 too.\n")
+    let s = render(doc, 20)
+    assert !s.contains("\u{AD}")
+    assert s.contains("supercalifragilisticexpialidocious")
+    assert s.contains("sha256:0123456789abcdef0123456789abcdef0123456789")
+}
+
+test "blank lines separate blocks but never pile up" {
+    assert plain("one\n\ntwo\n\nthree\n", 40) == "one\n\ntwo\n\nthree\n"
+}

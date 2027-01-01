@@ -1,0 +1,176 @@
+/// Headings, sections and footnotes: all worked out from the nodes when asked
+/// for, never stored. A caller that wants many answers asks once.
+namespace carrel_core
+
+/// GitHub's rules for a heading's anchor, near enough: letters, digits, `-`
+/// and `_` stay, in lower case, spaces become `-`, and the rest goes.
+priv fn slugify(text: str) -> str {
+    let s = carrel_core.text.trimmed(text)
+    let out = std.text.with_capacity(s.len())
+    for c in s.chars() {
+        if c == '-' || c == '_' {
+            out.push_char(c)
+        } else if c == ' ' {
+            out.push("-")
+        } else if c == 0x130 {
+            // The one letter whose lower case is two characters.
+            out.push("i\u{307}")
+        } else if std.text.is_alphanumeric(c) {
+            out.push_char(std.text.lower_char(c))
+        }
+    }
+    out
+}
+
+/// Every heading with its slug. A repeated one takes `-1`, `-2` and so on
+/// until it is free, as on GitHub, so every slug is unique: a heading that
+/// reads "Setup 1" and a second "Setup" cannot share one.
+pub fn Document.heading_slugs(doc: Document) -> Vec<Slug> {
+    // Ordered, not hashed: these keys are the author's to pick.
+    let seen: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    let out: Vec<Slug> = []
+    for node in doc.nodes {
+        if !(node.kind is .Heading(_)) { continue }
+        let base = slugify(carrel_core.text.cut(doc.text, node.doc))
+        let slug = base.clone()
+        let n = seen.get_cloned(base) ?? 0
+        let taken = seen.contains(slug)
+        while taken {
+            n += 1
+            slug = "$base-$n"
+            taken = seen.contains(slug)
+        }
+        if n > 0 { seen.insert(base.clone(), n) }
+        seen.insert(slug.clone(), 0)
+        out.push(Slug { heading: node.id, slug: slug })
+    }
+    out
+}
+
+/// Where `#fragment` leads: a heading by its slug, or else an anchor written
+/// by hand.
+pub fn Document.fragment_target(doc: Document, fragment: str) -> Option<u32> {
+    for s in doc.heading_slugs() {
+        if s.slug == fragment { return .Some(doc.node(s.heading).doc.start) }
+    }
+    for a in doc.anchors {
+        if a.name == fragment {
+            // What the stripped tag stood in front of may begin after the
+            // break it left behind.
+            let at = std.num.min(a.at.to_u64(), doc.text.len())
+            while at < doc.text.len() && doc.text.byte(at) == '\n' { at += 1 }
+            return .Some(at.to_u32())
+        }
+    }
+    .None
+}
+
+/// The `#fragment` that names `heading`: the inverse of `fragment_target`.
+pub fn Document.fragment_for(doc: Document, heading: NodeId) -> Option<str> {
+    for s in doc.heading_slugs() {
+        if s.heading == heading { return .Some(s.slug.clone()) }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct OpenSection { level: u8, at: u64 }
+
+/// The headings that enclose `at`, outermost first. Their levels rise but may
+/// skip. By level only: a heading in a quote or a list counts like any other.
+pub fn Document.section_path(doc: Document, at: u32) -> Vec<NodeId> {
+    let levels: Vec<u8> = []
+    let path: Vec<NodeId> = []
+    for node in doc.nodes {
+        let .Heading(level) = node.kind else { continue }
+        if node.doc.start > at { break }
+        while levels.len() > 0 && levels[levels.len() - 1] >= level {
+            levels.truncate(levels.len() - 1)
+            path.truncate(path.len() - 1)
+        }
+        levels.push(level)
+        path.push(node.id)
+    }
+    path
+}
+
+/// Where `heading`'s section ends: at the next heading of its level or above,
+/// or with the text.
+pub fn Document.section_end(doc: Document, heading: NodeId) -> u32 {
+    let len = doc.text.len().to_u32()
+    let .Heading(level) = doc.node(heading).kind else { return len }
+    for i in heading.raw.to_u64() + 1..doc.nodes.len() {
+        if doc.nodes[i].kind is .Heading(l) {
+            if l <= level { return doc.nodes[i].doc.start }
+        }
+    }
+    len
+}
+
+/// `section_end` of every heading, in one pass. `git log` is a heading per
+/// commit, and asking for each would scan to the end each time.
+pub fn Document.section_ends(doc: Document) -> Vec<SectionEnd> {
+    let out: Vec<SectionEnd> = []
+    // The headings whose section is open, as places in `out`. Their levels
+    // rise, so a heading closes the last few.
+    let open: Vec<OpenSection> = []
+    for node in doc.nodes {
+        let .Heading(level) = node.kind else { continue }
+        while open.len() > 0 && open[open.len() - 1].level >= level {
+            out[open[open.len() - 1].at].end = node.doc.start
+            open.truncate(open.len() - 1)
+        }
+        open.push(OpenSection { level: level, at: out.len() })
+        out.push(SectionEnd { heading: node.id, end: doc.text.len().to_u32() })
+    }
+    out
+}
+
+/// Is `at` in a code block or a code span of `node`?
+priv fn in_code(node: Node, at: u32) -> bool {
+    if node.kind is .CodeBlock(_) { return true }
+    let i = node.inlines[..].partition_point({ r => r.doc.end <= at })
+    i < node.inlines.len() && node.inlines[i].doc.start <= at && node.inlines[i].style.contains(Style.CODE)
+}
+
+/// Every `[^name]` the reader sees, in order. One in code is a sample, and is
+/// not counted.
+pub fn Document.footnote_refs(doc: Document) -> Vec<Named> {
+    let out: Vec<Named> = []
+    let end = doc.text.len()
+    let i: u64 = 0
+    while std.text.find_sub_in(doc.text, i, end, "[^") is .Some(open) {
+        let close = std.text.find_byte_in(doc.text, open + 2, end, ']')
+        if close == end { break }
+        i = close + 1
+        let at = open.to_u32()
+        if close > open + 2 && !in_code(doc.node_for_block(doc.block_at_doc(DocByte { raw: at })), at) {
+            out.push(Named { name: doc.text[open + 2..close].clone(), at: at })
+        }
+    }
+    out
+}
+
+/// Every footnote definition, where its text starts. Its label is a `Prefix`
+/// and not text, so it is read from there.
+pub fn Document.footnote_defs(doc: Document) -> Vec<Named> {
+    let out: Vec<Named> = []
+    for id in doc.layout_order {
+        let n = doc.node(id)
+        if n.prefix is .Some(p) {
+            if !p.text.starts_with("[^") { continue }
+            let close = std.text.find_byte_in(p.text, 2, p.text.len(), ']')
+            if close < p.text.len() && p.text[close + 1..].starts_with(":") {
+                out.push(Named { name: p.text[2..close].clone(), at: n.doc.start })
+            }
+        }
+    }
+    out
+}
+
+/// The whole of the footnote definition whose text starts at `start`, a byte
+/// `footnote_defs` gives.
+pub fn Document.footnote_def_range(doc: Document, start: u32) -> Option<Span> {
+    let i = doc.footnote_spans[..].partition_point({ r => r.start < start })
+    if i < doc.footnote_spans.len() && doc.footnote_spans[i].start == start { .Some(doc.footnote_spans[i]) } else { .None }
+}

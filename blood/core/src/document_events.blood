@@ -1,0 +1,277 @@
+/// The parser's events as the reader takes them: the options, wikilinks with
+/// an empty label, and frontmatter, which is only ever at the very start.
+namespace carrel_core.document
+
+pub const OPTIONS: cmark.Options = cmark.Options {
+    tables: true,
+    gfm: true,
+    footnotes: true,
+    strikethrough: true,
+    tasklists: true,
+    smart_punctuation: true,
+    wikilinks: true,
+    math: true,
+    definition_list: true,
+    superscript: true,
+    subscript: true,
+}
+
+/// `p` as the document's own span type.
+priv fn span(p: cmark.Span) -> carrel_core.Span { carrel_core.Span { start: p.start, end: p.end } }
+
+/// A wikilink with an EMPTY label, `[[x|]]`, which the parser reads as a link
+/// that shows nothing. The first `|` divides the label, escaped or not.
+priv fn is_empty_label(text: str, e: cmark.Spanned) -> bool {
+    let .Start(tag) = e.event else { return false }
+    let .Link(link) = tag else { return false }
+    if !(link.view().link_type is .WikiLink { has_pothole: true }) { return false }
+    let s = carrel_core.text.cut(text, span(e.span))
+    s.starts_with("[[") && s.ends_with("|]]") && std.text.find_byte_in(s, 0, s.len(), '|') == s.len() - 3
+}
+
+/// How many masking rounds before the parse is taken as it stands. One nearly
+/// always settles it.
+const MASK_ROUNDS: u64 = 8
+
+/// What the parser made of a text, after masking.
+priv struct Masked {
+    /// The text that was parsed, when it is not the source itself.
+    text: Option<str>
+    parsed: cmark.Parsed
+}
+
+/// How many bytes before an event's range a mask's backslash may be and still
+/// be read as an escape there; none when the event shows no source bytes.
+priv fn escape_reach(e: cmark.Event) -> Option<u32> {
+    match e {
+        .Text(p) => if p is .Source(_) { .Some(1) } else { .None },
+        .Code(p) | .Html(p) | .InlineHtml(p) | .InlineMath(p) | .DisplayMath(p) =>
+            if p is .Source(_) { .Some(0) } else { .None },
+        .Start(_) | .End(_) | .FootnoteReference(_) | .SoftBreak | .HardBreak | .Rule | .TaskListMarker(_) => .None,
+    }
+}
+
+/// Parses `src` as if each empty-label wikilink were escaped, `\[\[x|\]\]`.
+///
+/// Each one's `[[` and `]]` are masked with `%`: the same length, so every
+/// offset holds, and punctuation as the backslash is, so emphasis beside it
+/// reads alike. The masked text is parsed, and because an event names the
+/// bytes it shows, reading them from the real source puts the brackets back.
+///
+/// Smart punctuation never opens a `'` after `]`, so before one the closing
+/// mask ends in an escaped bracket: with `%` the `'` of `[[x|]]'s` would open
+/// a quote. An escape that nothing reads as one (it is in a link's address)
+/// goes back to the plain mask.
+priv fn parse_masked(src: str) -> Masked {
+    let parsed = cmark.parse(src, OPTIONS)
+    if !src.contains("|]]") { return Masked { text: .None, parsed: parsed } }
+    let masked = src.clone()
+    let changed = false
+    // Where a closing mask is an escaped bracket, in order.
+    let escapes: Vec<u32> = []
+    for _ in 0..MASK_ROUNDS {
+        let found: Vec<carrel_core.Span> = []
+        let read: Vec<bool> = Vec.filled(escapes.len(), false)
+        for e in parsed.events {
+            if is_empty_label(masked, e) {
+                found.push(span(e.span))
+                continue
+            }
+            if escapes.len() == 0 { continue }
+            let .Some(reach) = escape_reach(e.event) else { continue }
+            let from = escapes[..].partition_point({ at => at + reach < e.span.start })
+            let to = escapes[..].partition_point({ at => at < e.span.end })
+            for i in from..std.num.max(from, to) { read[i] = true }
+        }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(masked)
+        let kept: Vec<u32> = []
+        for i in 0..escapes.len() {
+            if read[i] { kept.push(escapes[i]) } else { put_two(mut bytes, escapes[i], '%', '%') }
+        }
+        if found.len() == 0 && kept.len() == escapes.len() { break }
+        escapes = move kept
+        for r in found {
+            put_two(mut bytes, r.start, '%', '%')
+            if r.end.to_u64() < src.len() && src.byte(r.end.to_u64()) == '\'' {
+                put_two(mut bytes, r.end - 2, '\\', ']')
+                escapes.push(r.end - 2)
+            } else {
+                put_two(mut bytes, r.end - 2, '%', '%')
+            }
+        }
+        escapes.sort()
+        masked = bytes.to_str() ?? src.clone()
+        changed = true
+        parsed = cmark.parse(masked, OPTIONS)
+    }
+    Masked { text: if changed { .Some(masked) } else { .None }, parsed: parsed }
+}
+
+priv fn put_two(mut b: std.bytes.Bytes, at: u32, first: u8, second: u8) {
+    b.set(at.to_u64(), first)
+    b.set(at.to_u64() + 1, second)
+}
+
+/// The parser's events for markdown with no frontmatter, as the reader takes
+/// them. Their pieces are of `src`. `diff` checks its escapes against exactly
+/// this stream: a stream it did not share is a parse it did not check.
+pub fn body_events(src: str) -> Vec<cmark.Spanned> {
+    let Masked { text, parsed } = parse_masked(src)
+    let cmark.Parsed { events, .. } = move parsed
+    let .Some(masked) = text else { return events }
+    for i in 0..events.len() {
+        // Text that opens with the `]` of a `\]` mask: where the backslash
+        // stood the source has the other bracket.
+        let r = events[i].span
+        if r.start == 0 { continue }
+        let before = r.start.to_u64() - 1
+        if masked.byte(before) != '\\' || src.byte(before) != ']' { continue }
+        let .Text(p) = events[i].event else { continue }
+        let .Source(s) = p else { continue }
+        if s.end > s.start && masked.byte(s.start.to_u64()) == ']' {
+            let whole = cmark.Span { start: r.start - 1, end: r.end }
+            events[i] = cmark.Spanned { event: .Text(.Source(whole)), span: whole }
+        }
+    }
+    events
+}
+
+/// Where the link reference definitions in `src` open, by the parser's own
+/// reading: each `[` whose label it took with a destination, showing nothing.
+pub fn reference_definitions(src: str) -> Vec<u32> {
+    let Masked { text, parsed } = parse_masked(src)
+    let read = text ?? src.clone()
+    let opens: Vec<u32> = []
+    for d in parsed.definitions {
+        let end = d.span.end.to_u64()
+        let at = std.text.find_byte_in(read, d.span.start.to_u64(), end, '[')
+        if at < end { opens.push(at.to_u32()) }
+    }
+    opens.sort()
+    opens
+}
+
+/// A frontmatter block at the start of a source.
+@derive(Copy, Eq, Show)
+pub struct Frontmatter {
+    pub format: carrel_core.MetaFormat,
+    /// The body, from the line after the opening fence to the start of the
+    /// closing one.
+    pub body: carrel_core.Span,
+    /// Just past the closing fence, its line break not included: where the
+    /// reader starts parsing markdown.
+    pub end: u32,
+}
+
+/// The parser's events for a frontmatter block, relative to `base`.
+priv struct Front { events: Vec<cmark.Spanned>, base: u64, end: u64 }
+
+/// The length of a byte-order mark that opens `src`.
+priv fn bom_len(src: str) -> u64 { if src.starts_with("\u{feff}") { 3 } else { 0 } }
+
+priv fn format_of(k: cmark.MetadataKind) -> carrel_core.MetaFormat {
+    match k {
+        .Yaml => .Yaml,
+        .Pluses => .Toml,
+    }
+}
+
+/// The frontmatter that opens `src`, by the rule `Document.parse` uses,
+/// because it is the same code. Nothing past the closing fence is parsed, so
+/// this serves whoever scans a folder for tags or titles.
+///
+/// `src` may be the head of a file: a block that does not close in it is
+/// none, never half a block.
+pub fn frontmatter(src: str) -> Option<Frontmatter> {
+    let .Some(front) = front_events(src) else { return .None }
+    let .Start(tag) = front.events[0].event else { return .None }
+    let .MetadataBlock(kind) = tag else { return .None }
+    let open = front.base + front.events[0].span.start.to_u64()
+    let start = std.text.find_byte_in(src, open, src.len(), '\n') + 1
+    // The closing fence is the last line of the block.
+    let last = front.end
+    if last > 0 && src.byte(last - 1) == '\n' { last -= 1 }
+    while last > start && src.byte(last - 1) != '\n' { last -= 1 }
+    .Some(Frontmatter {
+        format: format_of(kind),
+        body: carrel_core.Span { start: start.to_u32(), end: std.num.max(last, start).to_u32() },
+        end: front.end.to_u32(),
+    })
+}
+
+/// The events of the frontmatter block that opens `src`.
+///
+/// It is parsed alone, because the parser takes a `---` block at ANY block
+/// start when asked for metadata, and a changelog section between two rules
+/// is not frontmatter. The parser still decides what a block is.
+priv fn front_events(src: str) -> Option<Front> {
+    let base = bom_len(src)
+    let .Some(len) = frontmatter_candidate(src[base..]) else { return .None }
+    let options = cmark.Options { yaml_metadata: true, pluses_metadata: true, ..OPTIONS }
+    let cmark.Parsed { events, .. } = cmark.parse(src[base..base + len], options)
+    if events.len() == 0 { return .None }
+    let .Start(tag) = events[0].event else { return .None }
+    if !(tag is .MetadataBlock(_)) { return .None }
+    for i in 0..events.len() {
+        if events[i].event is .End(.MetadataBlock(_)) {
+            let end = base + events[i].span.end.to_u64()
+            events.truncate(i + 1)
+            return .Some(Front { events: move events, base: base, end: end })
+        }
+    }
+    .None
+}
+
+/// Three of `c`, then only spaces to the line's end.
+priv fn is_fence(line: str, c: u8) -> bool {
+    if line.len() < 3 { return false }
+    if line.byte(0) != c || line.byte(1) != c || line.byte(2) != c { return false }
+    let i: u64 = 3
+    while i < line.len() && line.byte(i) == ' ' { i += 1 }
+    i == line.len() || line.byte(i) == '\r'
+}
+
+/// Where a frontmatter block that opens `src` could end: past the first line
+/// that is a closing fence by the parser's own rule. Only a candidate; the
+/// parser, run over that much, decides.
+priv fn frontmatter_candidate(src: str) -> Option<u64> {
+    let fence: u8 = if src.starts_with("---") { '-' } else if src.starts_with("+++") { '+' } else { return .None }
+    let at = std.text.find_byte_in(src, 0, src.len(), '\n') + 1
+    while at < src.len() {
+        let nl = std.text.find_byte_in(src, at, src.len(), '\n')
+        let end = std.num.min(nl + 1, src.len())
+        if is_fence(src[at..nl], fence) || (fence == '-' && is_fence(src[at..nl], '.')) { return .Some(end) }
+        at = end
+    }
+    .None
+}
+
+/// What inline math shows: its rendering, or its source when it will not
+/// parse.
+priv fn render_inline_math(t: view str) -> str from {} {
+    if latex.parse(t) is .Some(e) { latex.inline_text(e) } else { t.to_owned() }
+}
+
+/// `src` with every inline formula replaced by what `Document.parse` shows for
+/// it, or none when it holds none. Rendering reorders (`x^{ab}_{c}` shows
+/// `x_c^(ab)`), so the source filter searches this as well as the source.
+pub fn inline_math_rendered(src: str) -> Option<str> {
+    let base = body_start(src)
+    let out = ""
+    let at: u64 = 0
+    for e in body_events(src[base..]) {
+        let .InlineMath(t) = e.event else { continue }
+        out.push(src[at..base + e.span.start.to_u64()])
+        out.push(render_inline_math(t.of(src[base..])))
+        at = base + e.span.end.to_u64()
+    }
+    if at == 0 { return .None }
+    out.push(src[at..])
+    .Some(out)
+}
+
+/// Where the markdown starts: past the frontmatter, or the byte-order mark.
+priv fn body_start(src: str) -> u64 {
+    if front_events(src) is .Some(f) { f.end } else { bom_len(src) }
+}

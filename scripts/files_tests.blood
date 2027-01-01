@@ -1,0 +1,44 @@
+/// Installing, and the package files, in folders of the tests' own.
+namespace scripts.files_tests
+
+priv fn made(names: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { scripts.Stop } {
+    let folder = scripts.files.temporary()?
+    for n in names { scripts.files.put("$folder/$n", b"x", 0o600)? }
+    folder
+}
+
+test "a file is put with just its mode, in the place of a link" {
+    provide { std.sys.Host } {
+        let folder = made(["kept"])?
+        defer scripts.files.remove(folder)
+        std.sys.Fs.symlink("$folder/kept", "$folder/put")?
+        scripts.files.put("$folder/put", b"new", 0o755)?
+        assert scripts.files.read("$folder/kept")? == "x"
+        assert scripts.files.read("$folder/put")? == "new"
+        assert std.sys.Fs.stat("$folder/put")?.mode & 0o7777 == 0o755
+    }
+}
+
+test "the desktop reader's files are none of the terminal reader's" {
+    provide { std.sys.Host } {
+        let folder = made(["built/carrel", "built/carrel-gtk"])?
+        defer scripts.files.remove(folder)
+        let repo = scripts.repo.here()?
+        scripts.files.put(scripts.install.built_library(repo, "$folder/built"), b"x", 0o755)?
+        let places = scripts.install.Places { destdir: "$folder/one", prefix: "/usr", zsh: .Some("/z") }
+        scripts.install.install(repo, places, false, "$folder/built")?
+        let one = scripts.files.under("$folder/one")?
+        assert one.len() == 10u64
+        assert one.contains("z/_carrel")
+        scripts.install.install(repo, places, true, "$folder/built")?
+        assert scripts.files.under("$folder/one")?.len() == one.len() + 8
+    }
+}
+
+test "a file that is not there stops the task" {
+    provide { std.sys.Host } {
+        let folder = made([])?
+        defer scripts.files.remove(folder)
+        assert (try scripts.install.install(scripts.repo.here()?, scripts.install.Places { destdir: "$folder/one" }, false, folder)) is .Err(_)
+    }
+}

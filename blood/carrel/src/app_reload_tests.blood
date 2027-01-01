@@ -1,0 +1,62 @@
+/// The file is written while it is read.
+namespace carrel.app
+
+test "reload after an append keeps the anchor bit for bit" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "live.md")
+            write_doc(f, SMALL)?
+            let r = carrel.fixture.named("live.md", SMALL, 20, 6)
+            r.app.file = .Some(f.clone())
+            let _ = r.go(.Scroll(.Line, 3))
+            let anchor = r.app.view.anchor
+            let rows = r.app.layout.total_rows()
+
+            write_doc(f, "$SMALL\nappended tail paragraph here\n")?
+            r.app.reload(mut r.words)?
+            // What is added at the end moves nothing.
+            assert r.app.view.anchor == anchor
+            assert r.app.layout.total_rows() > rows
+            // The note says what it was, and how to go to it.
+            assert r.app.note == Option.Some("reloaded — 1 change · c goes to it")
+        }?
+    }
+}
+
+/// A reload under the open card counts the new document's links.
+test "the info card recounts its links when the document reloads" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            make_linked_folder(d)?
+            let r = linked_reader(d, [0], false)
+            let _ = r.go(.InfoToggle)
+            r.app.reload_from(mut r.words, "[one](one.md) and [two](sub/two.md)\n")
+            assert links_line(r.app) == "2 local · 0 external"
+            // Counted once for the card, and not by each paint of it.
+            assert r.app.info_links is .Some(_)
+        }?
+    }
+}
+
+/// Resolved wikilinks are kept by the number of the link. The pane made its rows
+/// again before those of the new parse were resolved, so a link added above the
+/// others handed each row the target of the one before it.
+test "the forward pane follows a reload that adds a link above" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            write_doc(carrel.temp.at(d, "one.md"), "x")?
+            write_doc(carrel.temp.at(d, "two.md"), "x")?
+            let r = carrel.fixture.named("doc.md", "[[one]] [[two]]\n", 60, 20)
+            r.app.file = .Some(carrel.temp.at(d, "doc.md"))
+            r.app.index_links()
+            let _ = r.go(.ForwardToggle)
+            r.app.reload_from(mut r.words, "[[gone]] [[One]] [[two]]\n")
+            assert r.app.forward is .Some(_)
+            let rows = if r.app.forward is .Some(f) { f.rows.clone() } else { [] }
+            assert rows.len() == 3
+            assert rows[0].dest == "gone" && rows[0].target is .None
+            assert rows[1].dest == "One" && rows[1].target == Option.Some(carrel.temp.at(d, "one.md"))
+            assert rows[2].dest == "two" && rows[2].target == Option.Some(carrel.temp.at(d, "two.md"))
+        }?
+    }
+}

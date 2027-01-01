@@ -1,0 +1,203 @@
+namespace carrel_core.layout
+
+priv fn unit(start: u32, end: u32, width: u32, trailing_ws: u32, mandatory: bool) -> Unit {
+    Unit { start: start, end: end, width: width, trailing_ws: trailing_ws, trailing_ws_bytes: trailing_ws, mandatory: mandatory }
+}
+/// `unit`, ending in the author's soft hyphen.
+priv fn softly(start: u32, end: u32, width: u32) -> Unit {
+    Unit { soft_hyphen: true, ..unit(start, end, width, 0, false) }
+}
+priv fn uniform(avail: u16) -> LineFit {
+    LineFit { first_indent: 0, cont_indent: 0, first_avail: avail, cont_avail: avail }
+}
+priv fn never(u: Unit, n: u32) -> Option<Halves> { .None }
+
+/// `u` cut `cells` in: a byte is a cell in these hand-built units.
+priv fn cut_at(u: Unit, cells: u32, cut: Cut) -> Halves {
+    let at = u.start + cells
+    Halves { head: unit(u.start, at, cells, 0, false), tail: Unit { start: at, width: u.width - cells, ..u }, cut: cut }
+}
+
+/// Rows as `start-end`, then `h` for a hyphen or `m` for a mark.
+priv fn spell(rows: [Row]) -> str {
+    let out = ""
+    for r in rows {
+        if out.len() > 0 { out.push(" ") }
+        out.push("${r.doc.start}-${r.doc.end}")
+        if r.hyphen { out.push("h") }
+        if r.split { out.push("m") }
+    }
+    out
+}
+priv fn rows_cut(units: [Unit], avail: u16, split: (Unit, u32) -> Option<Halves>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let first = true
+    let n = pack(units, 0, carrel_core.BlockIdx { raw: 0 }, uniform(avail), mut first, { r => out.push(r) }, { u, n => never(u, n) }, split)
+    assert n.to_u64() == out.len()
+    out
+}
+priv fn rows_of(units: [Unit], avail: u16) -> str {
+    spell(rows_cut(units, avail, { u, n => never(u, n) }))
+}
+
+@derive(Copy)
+priv struct Point { start: u32, letters: u32 }
+
+/// Dividing through a table: the unit at `start` may be cut `letters` in.
+priv fn rows_divided(units: [Unit], avail: u16, table: [Point]) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let first = true
+    pack(units, 0, carrel_core.BlockIdx { raw: 0 }, uniform(avail), mut first, { r => out.push(r) }, { u, room =>
+        let found: Option<Halves> = .None
+        for p in table {
+            if p.start == u.start && p.letters + MARK_COLS <= room { found = .Some(cut_at(u, p.letters, .Hyphen)) }
+        }
+        found
+    }, { u, n => never(u, n) })
+    out
+}
+
+/// `aaaa bbbbbbbb cc`
+priv fn three_words() -> Vec<Unit> {
+    [unit(0, 5, 5, 1, false), unit(5, 14, 9, 1, false), unit(14, 16, 2, 0, true)]
+}
+/// `aaa ` and then a 25-cell run with no break in it.
+priv fn long_run() -> Vec<Unit> { [unit(0, 4, 4, 1, false), unit(4, 29, 25, 0, true)] }
+
+priv fn ladder_of_three(rows: [Row]) -> bool {
+    let run: u64 = 0
+    for r in rows {
+        run = if r.hyphen { run + 1 } else { 0 }
+        if run == 3 { return true }
+    }
+    false
+}
+
+test "the budget narrows after the first row of a logical line" {
+    let fit = LineFit { first_indent: 0, cont_indent: 6, first_avail: 9, cont_avail: 4 }
+    let units = [unit(0, 5, 5, 1, false), unit(5, 10, 5, 1, false), unit(10, 14, 4, 0, true)]
+    let out: Vec<Row> = []
+    let first = true
+    pack(units, 0, carrel_core.BlockIdx { raw: 0 }, fit, mut first, { r => out.push(r) }, { u, n => never(u, n) }, { u, n => never(u, n) })
+    assert out.len() == 2
+    assert out[0].indent == 0
+    assert out[0].first_in_block
+    assert !out[0].continued
+    assert out[1].indent == 6
+    assert !out[1].first_in_block
+    assert out[1].continued
+}
+test "a word that misses the row end is divided to fill it, with no gap" {
+    assert spell(rows_divided(three_words(), 10, [Point { start: 5, letters: 4 }])) == "0-9h 9-16"
+}
+test "a head too wide for the hole takes the ordinary break" {
+    assert spell(rows_divided(three_words(), 10, [Point { start: 5, letters: 5 }])) == "0-4 5-13 14-16"
+}
+test "a divider that overfills the hole is not believed" {
+    let out: Vec<Row> = []
+    let first = true
+    pack(three_words(), 0, carrel_core.BlockIdx { raw: 0 }, uniform(10), mut first, { r => out.push(r) }, { u, _ => Option.Some(cut_at(u, 7, .Hyphen)) }, { u, n => never(u, n) })
+    assert spell(out) == "0-4 5-13 14-16"
+}
+test "a small hole is left ragged" {
+    let units = [unit(0, 7, 7, 1, false), unit(7, 16, 9, 1, false), unit(16, 18, 2, 0, true)]
+    for r in rows_divided(units, 10, [Point { start: 7, letters: 2 }]) { assert !r.hyphen }
+}
+test "the hole worth filling grows with the row" {
+    assert min_room(10) == 4
+    assert min_room(32) == 4
+    assert min_room(40) == 5
+    assert min_room(64) == 8
+}
+test "the last word of a line is never divided" {
+    let units = [unit(0, 5, 5, 1, false), unit(5, 13, 8, 0, true)]
+    assert spell(rows_divided(units, 10, [Point { start: 5, letters: 4 }])) == "0-4 5-13"
+}
+test "no more than two rows in a row end with a hyphen" {
+    let units: Vec<Unit> = [unit(0, 5, 5, 1, false)]
+    let table: Vec<Point> = []
+    for i in 0..6u32 {
+        let s = 5 + i * 11
+        units.push(unit(s, s + 11, 11, 1, false))
+        table.push(Point { start: s, letters: 3 })
+    }
+    units.push(unit(71, 73, 2, 0, true))
+    let rows = rows_divided(units, 12, table)
+    assert rows[0].hyphen
+    assert rows[1].hyphen
+    assert !ladder_of_three(rows)
+}
+test "authored hyphens count toward the ladder" {
+    let units = [softly(0, 7, 6), softly(7, 14, 6), unit(14, 20, 6, 1, false), unit(20, 30, 10, 1, false), unit(30, 32, 2, 0, true)]
+    let rows = rows_divided(units, 10, [Point { start: 20, letters: 3 }])
+    assert rows[0].hyphen
+    assert rows[1].hyphen
+    assert !rows[2].hyphen
+}
+test "an authored ladder of any length is kept" {
+    let units: Vec<Unit> = []
+    for i in 0..300u32 { units.push(softly(i * 9, i * 9 + 9, 8)) }
+    let rows = rows_divided(units, 10, [])
+    assert rows.len() == 300
+    for i in 0..299 { assert rows[i].hyphen }
+}
+test "a ladder of emergency hyphens of any length is kept" {
+    let rows = rows_cut([unit(0, 3000, 3000, 0, true)], 10, { u, avail => Option.Some(cut_at(u, avail - 1, .Hyphen)) })
+    assert rows.len() == 334
+}
+test "an unmarked head wider than the row is believed and goes alone" {
+    let rows = rows_cut([unit(0, 6, 6, 0, true)], 1, { u, _ => if u.width > 2 { Option.Some(cut_at(u, 2, .Plain)) } else { Option<Halves>.None } })
+    assert spell(rows) == "0-2 2-4 4-6"
+    let marked = rows_cut([unit(0, 6, 6, 0, true)], 1, { u, _ => Option.Some(cut_at(u, 2, .Marked)) })
+    assert spell(marked) == "0-6"
+}
+test "a run wider than a u16 is cut until every row fits" {
+    let rows = rows_cut([unit(0, 100_000, 100_000, 0, true)], 20, { u, avail => Option.Some(cut_at(u, avail, .Plain)) })
+    assert rows.len() == 5000
+    for r in rows { assert r.doc.end - r.doc.start == 20 }
+}
+test "units that fit share one row" {
+    assert rows_of([unit(0, 4, 4, 1, false), unit(4, 7, 3, 0, true)], 10) == "0-7"
+}
+test "trailing whitespace is excluded from the fit test and the row end" {
+    assert rows_of([unit(0, 4, 4, 1, false), unit(4, 8, 4, 1, true)], 7) == "0-7"
+    assert rows_of([unit(0, 4, 4, 1, false), unit(4, 8, 4, 0, true)], 4) == "0-3 4-8"
+}
+test "rows are ordered and do not overlap" {
+    assert rows_of([unit(0, 4, 4, 1, false), unit(4, 9, 5, 1, false), unit(9, 13, 4, 0, true)], 5) == "0-3 4-8 9-13"
+}
+test "a mandatory break ends the row even when there is room" {
+    assert rows_of([unit(0, 2, 2, 1, true), unit(2, 4, 2, 0, true)], 80) == "0-1 2-4"
+}
+test "no units still produces one empty row" {
+    assert rows_of([], 80) == "0-0"
+}
+test "a unit wider than the row is cut until what is left fits" {
+    assert spell(rows_cut(long_run(), 10, { u, avail => Option.Some(cut_at(u, avail - 1, .Marked)) })) == "0-3 4-13m 13-22m 22-29"
+}
+test "a cut is asked only of a unit that misses an empty row" {
+    let asked: u64 = 0
+    let rows = rows_cut(long_run(), 30, { u, avail =>
+        asked += 1
+        never(u, avail)
+    })
+    assert spell(rows) == "0-29"
+    assert asked == 0
+}
+test "a cut that leaves no room for its mark is not believed" {
+    assert spell(rows_cut(long_run(), 10, { u, avail => Option.Some(cut_at(u, avail, .Marked)) })) == "0-3 4-29"
+    let plain = rows_cut(long_run(), 10, { u, avail => Option.Some(cut_at(u, avail, .Plain)) })
+    assert plain[1].doc == carrel_core.Span { start: 4, end: 14 }
+}
+test "a cut that makes no progress is not believed" {
+    for cells in [0u32, 25u32] {
+        assert spell(rows_cut(long_run(), 10, { u, _ => Option.Some(cut_at(u, cells, .Plain)) })) == "0-3 4-29"
+    }
+}
+test "a hyphenated cut is marked as a hyphen" {
+    assert spell(rows_cut(long_run(), 10, { u, avail => Option.Some(cut_at(u, avail - 1, .Hyphen)) })) == "0-3 4-13h 13-22h 22-29"
+}
+test "a soft hyphen before a mandatory break is not drawn, so takes no cell" {
+    assert softly(0, 7, 6).end_width() == 7
+    assert Unit { mandatory: true, ..softly(0, 7, 6) }.end_width() == 6
+}

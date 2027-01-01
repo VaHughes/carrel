@@ -1,0 +1,184 @@
+/// CommonMark and GitHub Markdown events with source offsets: a port of the
+/// Rust crate pulldown-cmark 0.13.6 (https://github.com/raphlinus/pulldown-cmark),
+/// Copyright 2015 Google Inc., under the MIT license in LICENSE.
+///
+/// The events, their order and their byte ranges are the crate's own, from
+/// `Parser::new_ext(..).into_offset_iter()`. Every string in an event says
+/// whether it is the source's own bytes or was made (an entity, a curled
+/// quote, a joined line): see `Piece`.
+///
+/// Left out, because nothing here uses them: heading attributes, the old
+/// footnote syntax, the broken-link callback and the HTML writer.
+namespace cmark
+
+/// A byte range in the source. Offsets are `u32`, so a source must be
+/// smaller than 4 GiB.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u32, pub end: u32 }
+
+/// Text in an event.
+@derive(Eq, Show)
+pub enum Piece {
+    /// The source's own bytes: `CowStr::Borrowed` in the crate.
+    Source(Span),
+    /// Text the source does not hold as it stands. An empty one is also how
+    /// a missing title or id is given.
+    Owned(str),
+}
+
+priv fn piece(start: u64, end: u64) -> Piece {
+    .Source(Span { start: start.to_u32(), end: end.to_u32() })
+}
+
+/// The text itself, given the source the event came from.
+pub fn Piece.of(p: Piece, text: str) -> view str from { p, text } {
+    match p {
+        .Source(s) => text[s.start.to_u64()..s.end.to_u64()],
+        .Owned(s) => s,
+    }
+}
+pub fn Piece.len(p: Piece) -> u64 {
+    match p {
+        .Source(s) => (s.end - s.start).to_u64(),
+        .Owned(s) => s.len(),
+    }
+}
+
+/// Extensions to turn on. Each is the crate's `Options::ENABLE_*` flag.
+@derive(Copy, Eq, Show)
+pub struct Options {
+    pub tables: bool = false,
+    pub footnotes: bool = false,
+    pub strikethrough: bool = false,
+    pub tasklists: bool = false,
+    pub smart_punctuation: bool = false,
+    /// Metadata between `---` lines, at any point a block may start.
+    pub yaml_metadata: bool = false,
+    /// Metadata between `+++` lines.
+    pub pluses_metadata: bool = false,
+    pub math: bool = false,
+    /// Alerts: `> [!NOTE]`.
+    pub gfm: bool = false,
+    pub definition_list: bool = false,
+    pub superscript: bool = false,
+    pub subscript: bool = false,
+    pub wikilinks: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+pub enum BlockQuoteKind { Note, Tip, Important, Warning, Caution }
+
+@derive(Copy, Eq, Show)
+pub enum MetadataKind { Yaml, Pluses }
+
+@derive(Copy, Eq, Show)
+pub enum Alignment { None, Left, Center, Right }
+
+@derive(Copy, Eq, Show)
+pub enum LinkType {
+    Inline,
+    Reference,
+    Collapsed,
+    Shortcut,
+    Autolink,
+    Email,
+    /// `has_pothole` is whether it has a `|`.
+    WikiLink { has_pothole: bool },
+}
+
+/// A link or an image. `id` is the label of a reference, else empty.
+@derive(Eq, Show)
+pub struct Link { pub link_type: LinkType, pub dest: Piece, pub title: Piece, pub id: Piece }
+
+@derive(Eq, Show)
+pub enum CodeBlockKind { Indented, Fenced(Piece) }
+
+@derive(Eq, Show)
+pub enum Tag {
+    Paragraph,
+    /// The level, 1 to 6.
+    Heading(u8),
+    BlockQuote(Option<BlockQuoteKind>),
+    CodeBlock(CodeBlockKind),
+    HtmlBlock,
+    /// The first number of an ordered list.
+    List(Option<u64>),
+    Item,
+    FootnoteDefinition(Piece),
+    DefinitionList,
+    DefinitionListTitle,
+    DefinitionListDefinition,
+    Table(Vec<Alignment>),
+    TableHead,
+    TableRow,
+    TableCell,
+    Emphasis,
+    Strong,
+    Strikethrough,
+    Superscript,
+    Subscript,
+    /// In a box: it is three times as large as any other event, and there is one
+    /// event for every few characters.
+    Link(std.Box<Link>),
+    Image(std.Box<Link>),
+    MetadataBlock(MetadataKind),
+}
+
+@derive(Copy, Eq, Show)
+pub enum TagEnd {
+    Paragraph,
+    Heading(u8),
+    BlockQuote(Option<BlockQuoteKind>),
+    CodeBlock,
+    HtmlBlock,
+    /// Whether the list is ordered.
+    List(bool),
+    Item,
+    FootnoteDefinition,
+    DefinitionList,
+    DefinitionListTitle,
+    DefinitionListDefinition,
+    Table,
+    TableHead,
+    TableRow,
+    TableCell,
+    Emphasis,
+    Strong,
+    Strikethrough,
+    Superscript,
+    Subscript,
+    Link,
+    Image,
+    MetadataBlock(MetadataKind),
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Start(Tag),
+    End(TagEnd),
+    Text(Piece),
+    Code(Piece),
+    InlineMath(Piece),
+    DisplayMath(Piece),
+    Html(Piece),
+    InlineHtml(Piece),
+    FootnoteReference(Piece),
+    SoftBreak,
+    HardBreak,
+    Rule,
+    /// Whether the box is checked.
+    TaskListMarker(bool),
+}
+
+/// An event and the source it covers.
+@derive(Eq, Show)
+pub struct Spanned { pub event: Event, pub span: Span }
+
+/// A link reference definition, `[label]: dest "title"`.
+@derive(Eq, Show)
+pub struct Definition {
+    pub label: Piece,
+    pub dest: Piece,
+    pub title: Option<Piece>,
+    pub span: Span,
+}

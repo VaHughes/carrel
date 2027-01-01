@@ -1,0 +1,205 @@
+/// The layout's invariants over random text at random widths: proptests.rs,
+/// 256 cases each (eight seeds of 32). Number 6, that a search hit paints the
+/// same characters at every width, is in `search_tests.blood`.
+namespace carrel_core.layout
+
+const CASES: u32 = 32
+
+/// Wide characters, clusters of several code points, runs of white space, hard
+/// newlines, words wider than the view and words that divide. No tabs: they
+/// are expanded at parse and cannot reach the layout.
+const PIECES: [str; 21] = [
+    "a", "the", "quick", "brown", "antidisestablishmentarianism", "documentation", "international", "(readable),",
+    " ", "  ", "\n", "日", "本語", "e\u{301}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "🇯🇵", "—",
+    "\n    ", "\n        ", "\u{AD}", "Donau\u{AD}dampf\u{AD}schiff",
+]
+/// Letters with the author's division points in them.
+const RUN: [str; 5] = ["a", "bc", "def", "documentation", "\u{AD}"]
+
+@derive(Copy)
+priv struct Rng { state: u64 }
+/// Spreads the seeds 0 to 7. `below` is xorshift64, all shifts, so it cannot trap.
+priv fn rng(seed: u64) -> Rng { Rng { state: 0x9E37_79B9_7F4A_7C15 ^ (seed + 1) * 0x1_0000_01B3 } }
+priv fn below(mut r: Rng, n: u64) -> u64 {
+    let x = r.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    r.state = x
+    (x >> 20) % n
+}
+priv fn random_text(mut r: Rng) -> str {
+    let out = ""
+    for _ in 0..below(mut r, 40) { out.push(PIECES[below(mut r, 21)]) }
+    out
+}
+priv fn random_width(mut r: Rng, most: u64) -> u16 { (1 + below(mut r, most)).to_u16() }
+
+priv fn budget(width: u16, r: Row) -> u16 { std.num.max(less16(width, r.indent), 1) }
+
+/// Clusters that take a cell. A soft hyphen beside a wide cluster takes none,
+/// so it does not make the overhang a second cluster's fault.
+priv fn visible_clusters(s: view str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let end = carrel_core.grapheme.next(s, at)
+        if cluster_width(s[at..end]) > 0 { n += 1 }
+        at = end
+    }
+    n
+}
+
+/// Every byte that is not white space lands in exactly one row, and rows are
+/// in order and apart.
+priv fn covers(text: str, rows: [Row]) {
+    let count: Vec<u8> = []
+    for _ in 0..text.len() { count.push(0) }
+    let last: u32 = 0
+    for r in rows {
+        assert last <= r.doc.start
+        last = r.doc.end
+        for i in r.doc.start..r.doc.end { count[i] += 1 }
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if !is_space(d.c) { assert count[at] == 1 }
+        at += d.len
+    }
+}
+
+/// A row fits the space its indent leaves, its hyphen or mark included, or is
+/// a single cluster that could not.
+priv fn fits(text: str, rows: [Row], width: u16) {
+    for r in rows {
+        let s = row_text(text, r)
+        let marked = r.hyphen || r.split
+        let cells = display_width(s) + (if marked { 1 } else { 0 })
+        assert cells <= budget(width, r) || (visible_clusters(s) <= 1 && !marked)
+    }
+}
+
+test "no row exceeds the viewport, and rows cover the text once in order" (seed: u64) {
+    let r = rng(seed)
+    for _ in 0..CASES {
+        let t = random_text(mut r)
+        let width = random_width(mut r, 200)
+        let rows = wrap_all(t, How { width: width })
+        fits(t, rows, width)
+        covers(t, rows)
+        // Plain wrapping divides only where the author did.
+        for row in rows { assert !row.hyphen || row_text(t, row).ends_with("\u{AD}") }
+        // Wrapping twice gives the same rows.
+        assert rows == wrap_all(t, How { width: width })
+    }
+}
+
+test "a marked cut elides nothing" (seed: u64) {
+    let r = rng(seed)
+    let marks: u32 = 0
+    for _ in 0..CASES {
+        let t = random_text(mut r)
+        let rows = wrap_all(t, How { width: random_width(mut r, 40) })
+        for i in 1..std.num.max(rows.len(), 1) {
+            let head = rows[i - 1]
+            if !head.split && !head.hyphen { continue }
+            marks += 1
+            assert head.doc.end == rows[i].doc.start
+            let before = t[..head.doc.end.to_u64()]
+            assert content_len(before) == before.len()
+        }
+    }
+    assert marks > 0
+}
+
+test "dividing words keeps every invariant" (seed: u64) {
+    let r = rng(seed)
+    let divided: u32 = 0
+    for _ in 0..CASES {
+        let t = random_text(mut r)
+        let width = random_width(mut r, if seed % 2 == 0 { 200 } else { 40 })
+        let rows = wrap_all(t, How { width: width, words: .English })
+        fits(t, rows, width)
+        covers(t, rows)
+        for i in 0..rows.len() {
+            if rows[i].hyphen || rows[i].split { assert rows[i].doc.end == rows[i + 1].doc.start }
+            if rows[i].hyphen && !row_text(t, rows[i]).ends_with("\u{AD}") { divided += 1 }
+        }
+    }
+    if seed % 2 == 1 { assert divided > 0 }
+}
+
+test "many ranges in one walk match one range at a time" (seed: u64) {
+    let r = rng(seed)
+    for _ in 0..CASES {
+        let t = random_text(mut r)
+        let base = below(mut r, 4).to_u32()
+        let indent = below(mut r, 4).to_u16()
+        let ranges: Vec<carrel_core.Span> = []
+        let at: u32 = 0
+        for _ in 0..below(mut r, 12) {
+            let start = at + 1 + below(mut r, 16).to_u32()
+            at = start + 1 + below(mut r, 16).to_u32()
+            ranges.push(carrel_core.Span { start: start, end: at })
+        }
+        let many = cols_for_doc_ranges(t, base, indent, ranges)
+        assert many.len() == ranges.len()
+        for i in 0..many.len() {
+            let one = carrel_core.Span { start: std.num.max(ranges[i].start, base), end: ranges[i].end }
+            assert many[i] == cols_for_doc_range(t, base, indent, one)
+        }
+    }
+}
+
+/// No break inside `s` but at the author's soft hyphens.
+priv fn unbreakable(s: view str) -> bool {
+    for at in breaks_in(s) { if !ends_soft(s[..at]) { return false } }
+    true
+}
+
+test "Never divides nothing and overhangs only with one run" (seed: u64) {
+    let r = rng(seed)
+    for _ in 0..CASES {
+        let t = random_text(mut r)
+        let width = random_width(mut r, 200)
+        let rows = wrap_all(t, How { width: width, code: below(mut r, 2) == 1, division: .Never })
+        covers(t, rows)
+        let breaks = breaks_in(t)
+        for i in 0..rows.len() {
+            let s = row_text(t, rows[i])
+            assert !rows[i].hyphen && !rows[i].split
+            assert display_width(s) <= budget(width, rows[i]) || unbreakable(s)
+            // Rows that meet with no gap meet at a break of the text's own.
+            if i + 1 < rows.len() && rows[i].doc.end == rows[i + 1].doc.start {
+                assert !ends_soft(s)
+                if !s.is_empty() { assert breaks.contains(rows[i].doc.end.to_u64()) }
+            }
+        }
+    }
+}
+
+test "Overwide keeps every invariant of the screen's layout" (seed: u64) {
+    let r = rng(seed)
+    for _ in 0..CASES {
+        let t = random_text(mut r)
+        let width = random_width(mut r, 200)
+        let rows = wrap_all(t, How { width: width, words: if below(mut r, 2) == 1 { .English } else { .None }, division: .Overwide })
+        fits(t, rows, width)
+        covers(t, rows)
+        for i in 0..rows.len() {
+            assert !(rows[i].hyphen && rows[i].split)
+            if rows[i].hyphen || rows[i].split { assert rows[i].doc.end == rows[i + 1].doc.start }
+        }
+    }
+}
+
+test "Overwide cuts a lone run where the screen does" (seed: u64) {
+    let r = rng(seed)
+    for _ in 0..CASES {
+        let t = ""
+        for _ in 0..1 + below(mut r, 23) { t.push(RUN[below(mut r, 5)]) }
+        let how = How { width: random_width(mut r, 40), words: if below(mut r, 2) == 1 { .English } else { .None } }
+        assert wrap_all(t, How { division: .Overwide, ..how }) == wrap_all(t, how)
+    }
+}

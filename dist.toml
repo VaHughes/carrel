@@ -1,0 +1,19 @@
+# What dist builds. dist has no notion of Blood, so Carrel is one of its
+# "generic" packages: a command that leaves the program in the root, and what
+# Cargo.toml used to say about it. dist-workspace.toml has the rest.
+#
+# `version` is blood/VERSION, kept so by `blood run -- stamp-version`. `license` is
+# the one place the expression is written by hand; check-packaging holds the
+# recipes to it. It is for the terminal program; the GTK one adds OFL-1.1.
+[package]
+name = "carrel"
+version = "2027.1.1"
+description = "A quiet place to read your markdown."
+repository = "https://github.com/VaHughes/carrel"
+homepage = "https://github.com/VaHughes/carrel"
+license = "(MIT OR Apache-2.0) AND MIT AND Apache-2.0 AND BSD-3-Clause AND Unicode-3.0 AND Unicode-DFS-2016 AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN"
+readme = "README.md"
+changelog = "CHANGELOG.md"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+binaries = ["carrel"]
+build-command = ["blood", "run", "--", "build", "--dist"]

@@ -1,0 +1,227 @@
+/// The document as styled linear text, for `--render`: weight, slant, strike,
+/// faint and hyperlinks, and never a color, because a pipe has no palette to
+/// match. Unstyled, as under `NO_COLOR`, it is `plain`'s output to the byte.
+///
+/// The walk over the rows is `plain.render`'s, and so is what opens a row; the
+/// bodies of the lines differ in every branch.
+namespace carrel.ansi
+
+priv const RESET: str = "\x1b[0m"
+priv const OSC8_CLOSE: str = "\x1b]8;;\x1b\\"
+
+/// The SGR sequence for a run of style `s`, empty when it has none. Code and
+/// math are faint, the quietest mark there is without a palette.
+priv fn sgr(s: carrel_core.Style, heading: bool) -> str {
+    let codes: Vec<str> = []
+    if heading || s.contains(carrel_core.Style.STRONG) { codes.push("1") }
+    if s.contains(carrel_core.Style.CODE) || s.contains(carrel_core.Style.MATH) { codes.push("2") }
+    if s.contains(carrel_core.Style.EMPHASIS) { codes.push("3") }
+    if s.contains(carrel_core.Style.STRIKETHROUGH) { codes.push("9") }
+    if codes.is_empty() { return "" }
+    "\x1b[${std.text.join(codes, ";")}m"
+}
+
+priv fn push_escape(mut out: str, b: u8) {
+    out.push("%")
+    out.push(std.text.fmt_hex_u64_upper(b.to_u64(), 2))
+}
+
+/// An address in the only form an OSC 8 sequence may carry: printable ASCII,
+/// the rest percent-encoded. Every hyperlink written anywhere comes through
+/// here.
+///
+/// It is first cleaned as the clipboard's is, so what a terminal opens is what
+/// a copy carries. An address reaches us with its entities decoded, so it may
+/// hold a raw ESC. A space is encoded because it ends the address in more than
+/// one terminal; `;` passes, as the parameters are closed before the address.
+pub fn osc8_target(url: str) -> str {
+    let clean = carrel_state.clip.line(url)
+    let out = std.text.with_capacity(clean.len())
+    for i in 0..clean.len() {
+        let b = clean.byte(i)
+        if b > 0x20 && b < 0x7F { std.text.push_byte(mut out, b) } else { push_escape(mut out, b) }
+    }
+    out
+}
+
+/// `p` made absolute without asking the disk about it: no link is followed and
+/// no `..` folded, so it is the path the reader itself would open.
+pub fn absolute(p: [u8]) -> Vec<u8> needs { carrel_state.Disk } {
+    if p.len == 0 { return [] }
+    let out: Vec<u8> = []
+    if !carrel_state.path.is_absolute(p) {
+        out = (try carrel_state.canonicalize(".")).ok() ?? std.bytes.of_str(".")
+    } else if p.len > 1 && p[1] == '/' && (p.len == 2 || p[2] != '/') {
+        // Two slashes and no more are a root of their own.
+        out.push('/')
+    }
+    if out.len() == 1 && out[0] == '/' && !carrel_state.path.is_absolute(p) { out.clear() }
+    for part in carrel_state.path.parts(p) {
+        if part is .Up {
+            out.push_bytes("/..")
+        } else if part is .Name { from, to } {
+            out.push('/')
+            out.push_bytes(p[from..to])
+        }
+    }
+    // Empty is the root, and one slash is the other root with no name after it.
+    if out.len() < 2 || (p[p.len - 1] == '/' && out[out.len() - 1] != '/') { out.push('/') }
+    out
+}
+
+/// A local path as a `file://` address, always the absolute one: what follows
+/// `file://` is a host, and `file://plain.md` names a machine and no file.
+/// `#`, `?` and `%` are part of a name, so all but the unreserved characters
+/// are encoded, byte for byte.
+pub fn osc8_file_uri(path: [u8]) -> str needs { carrel_state.Disk } {
+    let whole = absolute(path)
+    let out = std.text.with_capacity(whole.len() + 16)
+    out.push("file://")
+    for b in whole {
+        if std.text.is_ascii_alnum(b) || b == '/' || b == '-' || b == '.' || b == '_' || b == '~' {
+            std.text.push_byte(mut out, b)
+        } else {
+            push_escape(mut out, b)
+        }
+    }
+    out
+}
+
+/// The address of `file`, which a relative link `dest` was found to name, with
+/// the `#fragment` of `dest`.
+pub fn osc8_local(file: [u8], dest: str) -> str needs { carrel_state.Disk } {
+    let out = osc8_file_uri(file)
+    let hash = std.text.find_byte_in(dest, 0, dest.len(), '#')
+    if hash + 1 < dest.len() {
+        out.push("#")
+        out.push(osc8_target(dest[hash + 1..]))
+    }
+    out
+}
+
+/// What each link of the document is to a terminal, by its number: an address
+/// ready to be written, or `None` for no hyperlink. The screen's rule, for a
+/// page with no library:
+///
+/// - with a scheme, the address itself;
+/// - a relative path, the file it names beside `file`, when there is one and it
+///   does not leave the document's folder;
+/// - a `[[wikilink]]`, the note of that name when it stands beside `file`: a
+///   note's name is no address;
+/// - anything else, nothing: a terminal can do nothing with `#heading` or with
+///   a file that is not there.
+priv fn link_targets(doc: carrel_core.Document, file: Option<Vec<u8>>) -> Vec<Option<str>> needs { carrel_state.Disk } {
+    let out: Vec<Option<str>> = Vec.with_capacity(doc.links.len())
+    if doc.links.is_empty() { return out }
+    let dir: Option<Vec<u8>> = if file is .Some(f) { .Some(carrel.app.folder_of(f)) } else { .None }
+    // Absolute, as the folder rule compares paths.
+    let here: Option<Vec<u8>> = if dir is .Some(d) { .Some((try carrel_state.canonicalize(d)).ok() ?? absolute(d)) } else { .None }
+    let notes = carrel_state.wiki.Resolver.new(dir ?? [], .None)
+    for link in doc.links {
+        let dest = link.dest
+        let bare = dest[..std.text.find_byte_in(dest, 0, dest.len(), '#')].clone()
+        let target = ""
+        if link.wiki {
+            if dir is .Some(_) && !bare.is_empty() && notes.resolve(bare, []) is .Some(note) { target = osc8_local(note, dest) }
+        } else if carrel_state.links.has_scheme(dest) {
+            target = osc8_target(dest)
+        } else if here is .Some(h) && !bare.is_empty() && carrel.app.local_link(h, .Some(h.clone()), bare) is .File(found) {
+            target = osc8_local(found, dest)
+        }
+        out.push(if target.is_empty() { .None } else { .Some(target) })
+    }
+    out
+}
+
+/// `render_for`, for a document from a pipe.
+pub fn render_with(doc: carrel_core.Document, width: u16, styled: bool) -> str needs { carrel_state.Disk } {
+    let words = hyphen.Hyphenators.new()
+    render_for(doc, mut words, width, styled, .None)
+}
+
+/// The whole document at `width`, for the document at `file`: without one, as
+/// from a pipe, no local link is a hyperlink.
+///
+/// Lines break where plain output's do, but for one thing: a run wider than its
+/// row is divided as the screen divides it, at its language's point or a soft
+/// hyphen with a hyphen, otherwise with `↩`, and that mark is faint. Unstyled
+/// there is no way to say that a character was added, so none is.
+pub fn render_for(
+    doc: carrel_core.Document,
+    mut words: hyphen.Hyphenators,
+    width: u16,
+    styled: bool,
+    file: Option<Vec<u8>>,
+) -> str needs { carrel_state.Disk } {
+    if !styled { return carrel.plain.render(doc, width) }
+    let page = carrel.layout.Page.linear(std.num.max(width, 20), doc.hyphenation(), .Overwide)
+    let l = carrel.layout.Layout.build(doc, mut words, page, Map.new(), Set.new())
+    let targets = link_targets(doc, file)
+    let out = std.text.with_capacity(doc.text.len() + doc.text.len() / 4)
+    let rows: Vec<carrel.layout.Row> = []
+    let gap = false
+    for i in 0..doc.block_count() {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        let node = doc.node_for_block(b)
+        let heading = node.kind is .Heading(_)
+        l.rows_for(doc, mut words, b, mut rows)
+        let first = true
+        for row in rows {
+            let .Text { hyphen, split, .. } = row.kind else {
+                gap = true
+                continue
+            }
+            // The prefix comes back unstyled: a bullet needs no weight.
+            carrel.plain.close_gap(mut out, mut gap)
+            let line = carrel.plain.open_row(node, row.indent, first)
+            first = false
+            push_body(mut line, doc, node, row.doc, heading, targets)
+            if hyphen || split {
+                // In the cell the layout kept for it, after any link has closed.
+                line.push("\x1b[2m")
+                line.push(if hyphen { "-" } else { "↩" })
+                line.push(RESET)
+            }
+            out.push(carrel.trim_end(line))
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// A row's text, run by run, with the plain stretches between the runs.
+priv fn push_body(
+    mut line: str,
+    doc: carrel_core.Document,
+    node: carrel_core.Node,
+    row: carrel_core.Span,
+    heading: bool,
+    targets: [Option<str>],
+) {
+    let at = row.start
+    for run in node.inlines {
+        let s = std.num.max(run.doc.start, row.start)
+        let e = std.num.min(run.doc.end, row.end)
+        if s >= e { continue }
+        if s > at { push_run(mut line, doc.text[at.to_u64()..s.to_u64()], carrel_core.Style { bits: 0 }, heading) }
+        let linked = false
+        if run.link is .Some(id) && id.raw < targets.len && targets[id.raw.to_u64()] is .Some(target) {
+            line.push("\x1b]8;;")
+            line.push(target)
+            line.push("\x1b\\")
+            linked = true
+        }
+        push_run(mut line, doc.text[s.to_u64()..e.to_u64()], run.style, heading)
+        if linked { line.push(OSC8_CLOSE) }
+        at = e
+    }
+    if at < row.end { push_run(mut line, doc.text[at.to_u64()..row.end.to_u64()], carrel_core.Style { bits: 0 }, heading) }
+}
+
+/// The file's own escapes are filtered from `text`: only this file's are written.
+priv fn push_run(mut line: str, text: str, style: carrel_core.Style, heading: bool) {
+    let seq = sgr(style, heading)
+    line.push(seq)
+    carrel.plain.push_text(mut line, text)
+    if !seq.is_empty() { line.push(RESET) }
+}

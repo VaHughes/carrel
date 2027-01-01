@@ -1,0 +1,181 @@
+/// What is typed in the search prompt, and the searches it remembers. From
+/// tests/search_input.rs. The helpers that look into the prompt and the matches
+/// are in `paste_tests.blood`.
+namespace carrel.app
+
+priv fn searcher() -> carrel.fixture.Rig { carrel.fixture.named("search.md", "alpha beta alpha beta", 80, 24) }
+
+/// Open the prompt and put `query` in it.
+priv fn ask_for(mut r: carrel.fixture.Rig, query: str) needs { carrel_state.Disk } {
+    let _ = r.go(.SearchOpen(.Forward))
+    let _ = paste_in(mut r, query)
+}
+priv fn look_for(mut r: carrel.fixture.Rig, query: str) needs { carrel_state.Disk } {
+    ask_for(mut r, query)
+    let _ = r.go(.SearchKey(.Accept))
+}
+/// Up or Down in the prompt, and what is in it then.
+priv fn recalled(mut r: carrel.fixture.Rig, dir: carrel_state.intent.Direction) -> str needs { carrel_state.Disk } {
+    let _ = r.go(.SearchKey(.Recall(dir)))
+    prompt_text(r.app) ?? "(the prompt closed)"
+}
+
+test "backward search has a backward prompt" {
+    provide { carrel_state.RealDisk } {
+        let r = searcher()
+        let _ = r.go(.SearchOpen(.Backward))
+        for c in "alpha".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+        assert prompt_text(r.app) == Option.Some("alpha")
+        if r.app.prompt is .Some(p) { assert p.dir == .Backward }
+        let text = carrel.frames.shot(mut r).text()
+        assert text.contains("?alpha") && !text.contains("/alpha")
+    }
+}
+
+test "recent searches restore an unfinished query without wrapping" {
+    provide { carrel_state.RealDisk } {
+        let r = searcher()
+        look_for(mut r, "alpha")
+        look_for(mut r, "beta")
+        ask_for(mut r, "unfinished")
+        assert recalled(mut r, .Forward) == "unfinished"
+        assert recalled(mut r, .Backward) == "beta"
+        assert pasted_count(r.app) == Option.Some(2u64)
+        assert recalled(mut r, .Backward) == "alpha"
+        // The oldest is a stop.
+        assert recalled(mut r, .Backward) == "alpha"
+        r.app.on_resize(mut r.words, 24, 8)
+        assert recalled(mut r, .Forward) == "beta"
+        assert recalled(mut r, .Forward) == "unfinished"
+        assert pasted_count(r.app) == Option.Some(0u64)
+    }
+}
+
+test "canceled searches are not remembered and duplicates move to the front" {
+    provide { carrel_state.RealDisk } {
+        let r = searcher()
+        look_for(mut r, "alpha")
+        look_for(mut r, "beta")
+        look_for(mut r, "alpha")
+        ask_for(mut r, "canceled")
+        let _ = r.go(.SearchKey(.Cancel))
+        ask_for(mut r, "")
+        assert recalled(mut r, .Backward) == "alpha"
+        assert recalled(mut r, .Backward) == "beta"
+        // One searched for twice has one place.
+        assert recalled(mut r, .Backward) == "beta"
+    }
+}
+
+test "editing a recalled query keeps the edit when browsing again" {
+    provide { carrel_state.RealDisk } {
+        let r = searcher()
+        look_for(mut r, "alpha")
+        ask_for(mut r, "draft")
+        let _ = recalled(mut r, .Backward)
+        let _ = r.go(.SearchKey(.Backspace))
+        assert prompt_text(r.app) == Option.Some("alph")
+        assert recalled(mut r, .Backward) == "alpha"
+        assert recalled(mut r, .Forward) == "alph"
+    }
+}
+
+test "history is bounded and queries work in the next document" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = searcher()
+            for i in 0..25u64 { look_for(mut r, "query$i") }
+            let file = carrel.temp.at(d, "other.md")
+            carrel.temp.put(file, "query24 query24")?
+            r.app.open_path(mut r.words, file)?
+            ask_for(mut r, "")
+            assert recalled(mut r, .Backward) == "query24"
+            assert pasted_count(r.app) == Option.Some(2u64)
+            for _ in 0..30u64 { let _ = recalled(mut r, .Backward) }
+            // Twenty are kept.
+            assert prompt_text(r.app) == Option.Some("query5")
+        }?
+    }
+}
+
+test "search arrows recall queries but reader arrows still scroll" {
+    let keys = carrel.keys.Keys.new()
+    for up in [true, false] {
+        let key = carrel.keys.Press.plain(if up { .Up } else { .Down })
+        let dir: carrel_state.intent.Direction = if up { .Backward } else { .Forward }
+        assert keys.map(key, true) == Option.Some(carrel.Action.Do(.SearchKey(.Recall(dir))))
+        assert keys.map(key, false) is .Some(.Do(.Scroll(_, _)))
+    }
+}
+
+test "clickable history hints recall in the current search direction" {
+    provide { carrel_state.RealDisk } {
+        let r = searcher()
+        look_for(mut r, "alpha")
+        let _ = r.go(.SearchOpen(.Backward))
+        r.app.on_resize(mut r.words, 100, 24)
+        assert !carrel.frames.shot(mut r).zones(.Do(.SearchKey(.Recall(.Backward)))).is_empty()
+        assert recalled(mut r, .Backward) == "alpha"
+        let _ = r.go(.SearchKey(.Accept))
+        // Going back, a search lands on the last match.
+        assert pasted_match(r.app) == Option.Some(1u64)
+    }
+}
+
+test "backward wrap reports the end of the document" {
+    provide { carrel_state.RealDisk } {
+        let r = searcher()
+        look_for(mut r, "alpha")
+        let _ = r.go(.MatchStep(-1))
+        assert pasted_match(r.app) == Option.Some(1u64)
+        assert r.app.note == Option.Some("wrapped round to the end")
+    }
+}
+
+test "canceling search after a reload keeps a valid position in the new document" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("live.md", "paragraph\n\n".repeat(50), 40, 8)
+        let _ = r.go(.GoToEnd)
+        assert r.app.view.anchor > 100
+        ask_for(mut r, "paragraph")
+        r.app.reload_from(mut r.words, "界")
+        // What was being searched for outlives the rewrite.
+        assert prompt_text(r.app) == Option.Some("paragraph")
+        let _ = r.go(.SearchKey(.Cancel))
+        assert r.app.view.anchor.to_u64() <= r.app.doc.text.len()
+        assert r.app.doc.text.is_char_boundary(r.app.view.anchor.to_u64())
+        r.app.on_resize(mut r.words, 20, 4)
+        assert r.app.view.anchor.to_u64() <= r.app.doc.text.len()
+    }
+}
+
+test "reload does not leave a position inside a multibyte character" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("live.md", "a\n\nb\n\nc\n\nd", 10, 2)
+        let _ = r.go(.Scroll(.Line, 1))
+        let replacement = "界".repeat(20)
+        // The old position has to fall inside a character of the new text.
+        assert !carrel_core.Document.parse(replacement).text.is_char_boundary(r.app.view.anchor.to_u64())
+        r.app.reload_from(mut r.words, replacement)
+        assert r.app.doc.text.is_char_boundary(r.app.view.anchor.to_u64())
+    }
+}
+
+/// The text from the match that is stood on.
+priv fn from_match(app: App) -> str { app.doc.text[(app.match_byte() ?? 0).to_u64()..].clone() }
+
+test "a live rewrite keeps the selected occurrence when earlier matches change" {
+    provide { carrel_state.RealDisk } {
+        let original = "needle first\n\nneedle selected\n\nneedle later\n"
+        for replacement in ["needle inserted\n\n$original", original.replace("needle first\n\n", "")] {
+            let r = carrel.fixture.named("live.md", original, 80, 10)
+            look_for(mut r, "needle")
+            let _ = r.go(.MatchStep(1))
+            r.app.reload_from(mut r.words, replacement)
+            assert r.app.match_byte() is .Some(_)
+            assert from_match(r.app).starts_with("needle selected")
+            let _ = r.go(.MatchStep(1))
+            assert from_match(r.app).starts_with("needle later")
+        }
+    }
+}

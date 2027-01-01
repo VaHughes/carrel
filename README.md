@@ -16,7 +16,7 @@ It opens showing you the documents around you, renders them properly, and has a 
 
 The released Carrel application runs in the terminal. A GTK4 desktop preview, built from
 source, reads the same documents in a window: a home page with what you were reading, a sidebar
-with every document in a folder and below it, and your place shared with the terminal reader. [Build and run the preview](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md).
+with every document in a folder and below it, and your place shared with the terminal reader. [Build and run the preview](https://github.com/VaHughes/carrel/blob/main/blood/carrel_gtk/README.md).
 
 <div align="center">
 
@@ -61,7 +61,7 @@ above your root.
 pull a GitHub README, and that is genuinely convenient. Carrel will not, and is not going
 to: a document is a thing you already have, and a reader that opens network connections on
 your behalf is a reader you have to think about before you point it at something. Carrel
-depends on no HTTP client and no TLS library — `cargo tree` is the whole audit — so this is
+depends on no HTTP client and no TLS library — `blood/package.lock` and the `caps` of `blood/*/package.blood` are the whole audit — so this is
 closer to a property you can check than a promise you have to trust. If you want a remote document, fetch it with a tool whose
 job that is and pipe it in — `gh pr view 128 | carrel` — which keeps the fetching, and the
 credentials it uses, somewhere you can see them.
@@ -82,8 +82,8 @@ Carrel targets what terminal markdown readers mostly haven't shipped:
 | **A file-discovery home screen** | Open `carrel` and see what's around you to read, instead of needing a filename — and walk the tree from the path row above the list, a segment at a time. `#` answers what the folder is *about*: every tag — frontmatter or inline `#tag`, nested `project/alpha` under `project` — with its documents under it. |
 | **Clickable links** | Click a link, wherever it is painted: a markdown file beside it opens in the reader, and a URL is copied to your clipboard to paste where you want it. In a terminal that supports it, a link is a real hyperlink too; elsewhere it is plain text. Carrel never fetches a URL and never launches a program to open one. |
 | **Correct emoji and wide characters** | Width is measured per visible character, not per code point, so emoji and CJK text line up instead of drifting. |
-| **Complete markdown** | CommonMark + GFM, footnotes, tables, definition lists, frontmatter, and LaTeX math as terminal box art. Every claim here is [a test](https://github.com/VaHughes/carrel/blob/main/crates/carrel/tests/conformance.rs). |
-| **Desktop preview** | Read in a GTK4 window: a home page, a folder sidebar, links, headings, find painted in the page, live reload, light and dark, and the same saved place as the terminal. Build instructions are in the [desktop README](https://github.com/VaHughes/carrel/blob/main/frontends/carrel-gtk/README.md). |
+| **Complete markdown** | CommonMark + GFM, footnotes, tables, definition lists, frontmatter, and LaTeX math as terminal box art. Every claim here is [a test](https://github.com/VaHughes/carrel/blob/main/blood/carrel/src/conformance_tests.blood). |
+| **Desktop preview** | Read in a GTK4 window: a home page, a folder sidebar, links, headings, find painted in the page, live reload, light and dark, and the same saved place as the terminal. Build instructions are in the [desktop README](https://github.com/VaHughes/carrel/blob/main/blood/carrel_gtk/README.md). |
 
 ## Install
 
@@ -116,16 +116,13 @@ no dependencies. There is no apt repository yet, so updates mean downloading the
 sudo apt install ./carrel_*_amd64.deb   # or _arm64.deb
 ```
 
-**Cargo** (any platform with a Rust toolchain), or prebuilt via
-[`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall):
-
-```bash
-cargo install carrel --locked   # builds from crates.io, with the tested dependency set
-cargo binstall carrel       # fetches the release binary
-```
+**If you installed it with cargo:** crates.io cannot carry a program written in Blood, so
+2026.12.26 is the last version there. Run `cargo uninstall carrel`, then use one of the
+ways above, in that order: the installer script puts `carrel` in the same folder.
 
 Prebuilt archives for every target are on the
-[releases page](https://github.com/VaHughes/carrel/releases). AUR recipes for `carrel`
+[releases page](https://github.com/VaHughes/carrel/releases). The programs for macOS and for
+ARM pass the same tests as the others, on such machines. AUR recipes for `carrel`
 and `carrel-bin` are prepared but not yet published.
 
 **Open `.md` files from your file manager** (optional, Linux): install
@@ -317,7 +314,8 @@ have. A run in code too long for the whole row is never cut.
 Click an image, press Enter at one when no link is selected, or choose **Images…**
 from the menu to open the lightbox. `[` / `]` or the arrow keys walk the document’s
 images; Esc, Enter, or `q` closes it and keeps your reading position. Local images
-fit the window using the available graphics protocol or colored blocks. Remote
+fit the window, drawn with iTerm2's image protocol in the terminals known to have it
+(iTerm2, WezTerm, VS Code's and a few more) and with colored blocks elsewhere. Remote
 images are never fetched.
 
 Select text and press `v` to highlight it, or `a` to add a note. With no selection,
@@ -394,13 +392,16 @@ simply is not offered and `terminal` remains the default.
 
 ## Build from source
 
-Requires Rust 1.95+.
+Requires [Blood](https://blood-lang.org), which there is for Linux and for Apple silicon Macs,
+and Clang 16 or later. The first command fetches the version of Blood that Carrel is built with, checks its
+SHA-256 and puts it in a folder; nothing is installed.
 
 ```bash
 git clone https://github.com/VaHughes/carrel
 cd carrel
-cargo test --workspace
-cargo run -p carrel -- README.md "search"
+export PATH="$(scripts/install-toolchain.sh ~/.cache/carrel-blood):$PATH"
+blood run -- build
+target/blood/carrel README.md "search"
 ```
 
 The gates CI runs, the testing tiers, and the conventions are in
@@ -414,56 +415,37 @@ stale the moment you rebuild, and a stale binary that still answers to `carrel` 
 debugging a fix you already made:
 
 ```bash
-./scripts/build.sh                                    # debug, automatic cache cleanup
-ln -sfn "$PWD/target/debug/carrel" ~/.local/bin/carrel   # once
+blood run -- build
+ln -sfn "$PWD/target/blood/carrel" ~/.local/bin/carrel   # once
 ```
 
-From then on `./scripts/build.sh` *is* the install step, and `carrel --version` reports the
-workspace version. Two things to know:
-
-- **Cleaning breaks the link** until the next successful build — including automatic cleanup
-  if the following build fails. `carrel: command not found` after a clean means exactly this,
-  not a broken PATH.
-- **The debug build is not the shipping build.** It is larger and starts noticeably slower on
-  a large library; syntax highlighting and the initial walk are where you will feel it.
-  Point the link at `target/release/carrel` and use `./scripts/build.sh --release` if you are
-  judging performance rather than behavior.
-
-The helper runs `cargo clean` before building if this checkout's `target/` exceeds 4 GiB,
-including old test and release artifacts. Set `CARREL_BUILD_CACHE_MIB` to change that threshold,
-for example `CARREL_BUILD_CACHE_MIB=2048 ./scripts/build.sh --release`. A build can exceed the
-threshold; cleanup happens on the next helper invocation. The helper always uses the local
-`target/` for final and intermediate files, even if `CARGO_TARGET_DIR` or
-`CARGO_BUILD_BUILD_DIR` is set. Cleanup is skipped if Cargo's cache marker is missing or
-invalid; the helper reports this and still builds. Plain `cargo build`, `test`, and `check` still work
-and use the smaller debug profile, but do not run this cleanup. Debug and test builds retain
-backtrace line numbers, omit full debug symbols, and disable incremental caches to save space.
+From then on `blood run -- build` *is* the install step, and `carrel --version` reports the
+version in `blood/VERSION`. Deleting `target/` breaks the link until the next build:
+`carrel: command not found` then means exactly this, not a broken PATH. The build is the
+one that ships; `blood run -- build --dev` builds sooner and runs slower.
 
 To go back to the packaged binary, remove the symlink and reinstall by whichever route
 [Install](#install) describes for your system.
 
 ## Architecture
 
-Two shared crates, one frontend.
+Packages that know no screen, and two readers that stand on them.
 
 ```
-carrel-core/   document model, search, layout primitives.  NO UI DEPENDENCIES, EVER.
-carrel-state/  what every frontend shares above the model: the intents a reader can ask
-               for, persistence, file discovery.  no UI dependencies, no terminal geometry.
-carrel/        the released terminal frontend (ratatui).
+blood/core/        document model, search, layout.  NO UI, NO EFFECTS, EVER.
+blood/state/       what every reader shares above the model: the intents a reader can ask
+                   for, persistence, file discovery.  no UI, no terminal geometry.
+blood/carrel/      the terminal reader, on blood/term/.
+blood/carrel_gtk/  the desktop reader, on blood/gtk/.  built by itself, so a terminal
+                   build needs neither GTK nor WebKitGTK.
 ```
-
-The GTK4 + WebKitGTK desktop preview lives in `frontends/carrel-gtk/` and uses both shared
-crates. It builds separately so terminal builds and packages need only the terminal dependencies.
 
 Clicks go through the same seam. Keys and pointer events both become an `Action` before
 anything downstream sees them, so the state machine has never heard of either. Every action
 that is addressed by the document (a byte, a block, a heading, a link) is also a shared
-`Intent`, which is what a second frontend produces from menu items and
-`GtkEventControllerKey`. The rest (a cell under the pointer, a row, a menu the terminal draws)
-is the terminal's own chrome, and the two convert by exhaustive match, so a new action does
-not compile until someone decides which it is. For chrome whose position depends on what is being drawn (the hint
-row elides right to left as the terminal narrows), the paint pass **records** where it put
+`Intent`, which any frontend can produce from its own keys and menus. The rest (a cell under the pointer, a row, a menu the terminal draws)
+is the terminal's own chrome, and an `Action` is one or the other by its type, so whoever adds
+one decides which it is. For chrome whose position depends on what is being drawn (the hint row elides right to left as the terminal narrows), the paint pass **records** where it put
 each thing and the event loop reads that back, rather than a hit-test re-deriving geometry
 the painter already computed. Re-derivation is how a click ends up one cell off its glyph,
 which no frame test can see.
@@ -482,7 +464,7 @@ resize handler updates a `Rect`, and VS Code's find feature has *no* wrap-change
 The rules that keep the second frontend possible are enforced mechanically:
 
 ```bash
-./scripts/check-discipline.sh
+blood run -- check-discipline
 ```
 
 The module map, the decisions already made, and the pinned dependencies are in
@@ -497,8 +479,8 @@ The module map, the decisions already made, and the pinned dependencies are in
 - [x] The TUI: view state, resize path, paint loop, vim motions, incremental search
 - [x] File-discovery home screen with a cached index
 - [x] OSC 8 hyperlinks, relative-link traversal with a history stack
-- [x] Syntax highlighting (syntect, semantic scopes not colors)
-- [x] Images (kitty protocol first, half-block fallback everywhere)
+- [x] Syntax highlighting (semantic scopes, not colors)
+- [x] Images (iTerm2's protocol where the terminal has it, colored half blocks elsewhere)
 - [x] Themes: 17 palettes, switched live, persisted — plus the desktop's own on Omarchy
 - [x] Help overlay, reading-position resume, `[[wikilinks]]`
 - [x] Mouse selection that copies clean text (drag, double-click word, triple-click block)
@@ -513,7 +495,7 @@ The module map, the decisions already made, and the pinned dependencies are in
 - [x] Diffs read as documents — `git show | carrel`, collapsible per file, and git's pager
 - [x] Keep up with the end of a growing pipe; copy a code block with `y`
 - [x] Continue reading, bookmarks, backlinks, the outline in the margin
-- [x] Packaging: Homebrew, Fedora COPR, the shell installer, crates.io
+- [x] Packaging: Homebrew, Fedora COPR, the shell installer
 - [x] Click-first: links, collapse markers, pane rows and the whole hint row are buttons,
       on a click-target registry the paint pass fills; `--no-mouse` gives the pointer back
 - [x] Menus: right-click for what is under the pointer, `≡` for everything else, each row
@@ -533,7 +515,7 @@ The module map, the decisions already made, and the pinned dependencies are in
       outline, collapsing and a second search all work on the results, and every match
       jumps to its line
 - [x] Image lightbox — click an image or press Enter at one to view it full-screen;
-      `[`/`]` walks the images, using the available terminal protocol or colored blocks
+      `[`/`]` walks the images
 - [x] Fuzzy matching for the home filter and the outline picker — best alignment wins,
       ranked; substring no longer
 - [x] Word-level color inside changed diff lines, so a prose review reads as prose
@@ -585,23 +567,20 @@ The module map, the decisions already made, and the pinned dependencies are in
 ## Contributing
 
 See [CONTRIBUTING.md](https://github.com/VaHughes/carrel/blob/main/CONTRIBUTING.md). The short version: contributions are welcome inside the
-one-coordinate-space invariant above, and `./scripts/check-discipline.sh` is the referee.
+one-coordinate-space invariant above, and `blood run -- check-discipline` is the referee.
 
 ## License
 
 Carrel's own code is MIT OR Apache-2.0, at your option.
 
-`carrel-core` also embeds hyphenation patterns from the
-[hyph-utf8](https://www.hyphenation.org/tex) package (`src/hyphen/hyph-*.txt`), so every
-carrel binary contains them: American English (Gerard D.C. Kuiken's all-permissive notice,
-and Knuth's notice for his original `hyphen.tex`) and Norwegian under all-permissive
-notices; German, French, Spanish and Dutch under the MIT license; Italian, Danish and
-Polish, each offered under a choice of licenses, taken under MIT; and Portuguese under the
-BSD 3-clause license. Both crates therefore declare
-`(MIT OR Apache-2.0) AND MIT AND BSD-3-Clause AND FSFAP-no-warranty-disclaimer AND Knuth-CTAN`.
+Every carrel program also holds code and data by others: hyphenation patterns from
+[hyph-utf8](https://www.hyphenation.org/tex), the grammars that color code, tables from
+Unicode, the palettes of the themes, and ports of the libraries that the Rust version of
+Carrel was built on. Their licenses are MIT, Apache-2.0, BSD-3-Clause, Unicode's and the
+notices of single hyphenation files. `license` in
+[`dist.toml`](https://github.com/VaHughes/carrel/blob/main/dist.toml) is the exact
+expression. The desktop reader adds three typefaces under the SIL Open Font License.
 
-Each data file is hyph-utf8's own, unmodified, under a header naming the upstream commit
-and reproducing its source's copyright and license notice. The full texts, with a table of
-which file is under which license, are in
+The full texts, each with what it covers, are in
 [THIRD-PARTY-NOTICES](https://github.com/VaHughes/carrel/blob/main/THIRD-PARTY-NOTICES),
 which ships in every release archive and package next to the license files.

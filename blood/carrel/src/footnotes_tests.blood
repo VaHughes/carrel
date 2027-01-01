@@ -1,0 +1,479 @@
+/// A footnote's text shown where its mark is. From tests/footnotes.rs.
+///
+/// What the box holds is asked of `Peek`, and each row of it is then looked for on
+/// the painted frame.
+namespace carrel.app
+
+priv fn foot_reader(src: str, name: str, cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let r = carrel.fixture.named(name, src, cols, rows)
+    r.app.file = .Some(std.bytes.of_str("/w/$name"))
+    r.app.on_resize(mut r.words, cols, rows)
+    r
+}
+
+priv fn foot_plain(cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let s = "# Notes\n\nA claim that needs support[^why], and another[^missing].\n\n"
+    for i in 0..40u64 { s.push("filler paragraph $i\n\n") }
+    s.push("[^why]: Because the measurement said so, twice, on two machines.\n")
+    foot_reader(s, "n.md", cols, rows)
+}
+
+/// Click the first mark that has a footnote.
+priv fn foot_open(mut r: carrel.fixture.Rig) needs { carrel_state.Disk } {
+    let click = carrel.steps.mark_click(mut r)
+    assert r.act(click) == .Redraw
+    assert r.app.peek is .Some(_)
+}
+
+priv fn foot_label(app: App) -> str { if app.peek is .Some(p) { p.label.clone() } else { "" } }
+
+priv fn foot_view(mut r: carrel.fixture.Rig) -> carrel.peek.View {
+    let room = r.app.peek_room()
+    if r.app.peek is .Some(p) { return p.view(r.app, mut r.words, r.app.cols, room) }
+    assert "a box" == "open"
+    carrel.peek.View { lines: [], above: 0, below: 0 }
+}
+
+priv fn foot_zone(mut r: carrel.fixture.Rig) -> carrel.Zone {
+    let room = r.app.peek_room()
+    if r.app.peek is .Some(p) { return p.zone(r.app, mut r.words, r.app.cols, room) }
+    assert "a box" == "open"
+    carrel.Zone.new(0, 0, 0, 0)
+}
+
+/// The text of each row the box shows, top to bottom. A blank between two blocks
+/// and a row of a drawn formula have none. Every row is painted as its own slice of
+/// the text, between the box's blank margins, and a cut row ends in the page's own
+/// mark, in the cell kept for it.
+priv fn foot_rows(mut r: carrel.fixture.Rig) -> Vec<str> needs { carrel_state.Disk } {
+    let out: Vec<str> = []
+    let view = foot_view(mut r)
+    let inset = if r.app.peek is .Some(p) { p.inset(r.app.doc) } else { 0 }
+    let zone = foot_zone(mut r)
+    let room = zone.w - 4
+    let s = carrel.frames.shot(mut r)
+    let (left, right) = (zone.x + 2, zone.x + zone.w - 2)
+    let y = zone.y
+    for line in view.lines {
+        y += 1
+        let .Some(row) = line.row else {
+            assert std.text.trim(s.span(y, left, right)).is_empty()
+            out.push("")
+            continue
+        }
+        if row.is_decoration() && r.app.doc.node_for_block(row.block).kind is .Math {
+            out.push("")
+            continue
+        }
+        let text = carrel_core.text.cut(r.app.doc.text, row.doc).to_owned()
+        let mark: u16 = match row.kind {
+            .Text { hyphen, split, .. } => if hyphen || split { 1 } else { 0 },
+            .Decoration => 0,
+        }
+        assert row.indent >= inset
+        let width = carrel_core.layout.display_width(text)
+        assert row.indent - inset + width + mark <= room
+
+        let x = left + row.indent - inset
+        let got = s.span(y, x, x + width)
+        // The bars between a table's columns, and the dots of a card's label, are
+        // decoration over the blanks of the text.
+        if r.app.doc.node_for_block(row.block).kind is .Table { .. } { got = got.replace("│", " ").replace("·", " ") }
+        assert got == text.replace("\t", " ")
+        let after = x + width
+        if row.kind is .Text { hyphen, split, .. } && (hyphen || split) {
+            assert s.buf.symbol(after, y) == (if hyphen { "-" } else { carrel.render.SPLIT_MARK })
+            after += 1
+        }
+        let rest = s.span(y, after, right)
+        // A card's rule has no text and is all rule.
+        assert std.text.trim(rest).is_empty() || (row.is_decoration() && rest.replace("─", "").is_empty())
+        out.push(text)
+    }
+    out
+}
+
+/// Every row there is, by scrolling the box a row at a time to its end.
+priv fn foot_all_rows(mut r: carrel.fixture.Rig) -> Vec<str> needs { carrel_state.Disk } {
+    let seen: Vec<str> = []
+    for _ in 0..200u64 {
+        for s in foot_rows(mut r) { seen.push(s.clone()) }
+        if foot_view(mut r).below == 0 { return seen }
+        assert r.act(.PeekScroll(1)) == .Redraw
+        // The wheel does not close it.
+        assert r.app.peek is .Some(_)
+    }
+    assert "the footnote" == "at its end"
+    seen
+}
+
+test "clicking a mark shows the footnote where the mark is" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_plain(80, 24)
+        let why = r.byte_of("[^why]")
+        let (_, y) = carrel.steps.cell_of(mut r, why)
+        foot_open(mut r)
+        assert foot_label(r.app) == "[^why]"
+        if r.app.peek is .Some(p) { assert r.app.doc.text[p.span.start.to_u64()..].starts_with("Because the measurement") }
+        // And the reader has not moved.
+        assert r.app.view.scroll_row == 0
+        // The box hangs under the mark.
+        assert foot_zone(mut r).y == y + 1
+        assert std.text.join(foot_rows(mut r), "\n").contains("Because the measurement said so")
+        let s = carrel.frames.shot(mut r)
+        let z = foot_zone(mut r)
+        // Its button is on its own words. The footer has one that does the same.
+        let go = [t for t in s.zones(.PeekGo) if t.y >= z.y && t.y < z.y + z.h]
+        assert go.len() == 1 && s.label(go[0]) == "[ go to it ]"
+        // No click inside the box reaches what is under it.
+        assert s.click(z.x + 1, z.y + 1) == .Some(.Absorb)
+    }
+}
+
+test "whatever comes next closes the peek and still happens" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_plain(80, 24)
+        foot_open(mut r)
+        let _ = r.go(.Scroll(.Line, 3))
+        assert r.app.peek is .None
+        assert r.app.view.scroll_row == 3
+
+        // Esc closes it and does nothing else. The pointer moving does not close
+        // it at all: that is not doing something.
+        let _ = r.go(.Scroll(.Line, -3))
+        foot_open(mut r)
+        let _ = r.act(.Hover((1, 1)))
+        assert r.app.peek is .Some(_)
+        r.app.selection = .Some(carrel_core.Span { start: 0, end: 3 })
+        let _ = r.go(.Dismiss)
+        assert r.app.peek is .None
+        // Esc closed the box, not the selection.
+        assert r.app.selection is .Some(_)
+    }
+}
+
+test "going to the footnote is the long way and back returns" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_plain(80, 24)
+        foot_open(mut r)
+        let def = if r.app.peek is .Some(p) { p.def } else { 0 }
+        let _ = r.act(.PeekGo)
+        assert r.app.peek is .None
+        assert r.app.view.scroll_row > 0
+        // The footnote is the document's last block, so it cannot reach the top
+        // row, but it is on the screen.
+        let row = r.app.layout.row_start(r.app.doc.block_at_doc(carrel_core.DocByte { raw: def }))
+        assert row >= r.app.view.scroll_row && row < r.app.view.scroll_row + r.app.text_h().to_u32()
+        // Back is where the mark was read.
+        let _ = r.go(.Back)
+        assert r.app.view.scroll_row == 0
+    }
+}
+
+test "a mark with no footnote says so instead of opening an empty box" {
+    provide { carrel_state.RealDisk } {
+        // No click gets here any more, as the mark is not a button, but a target
+        // from an older frame can still name one.
+        let r = foot_plain(80, 24)
+        let _ = r.act(.FootnotePeek { at: (4, 4), byte: r.byte_of("[^missing]") })
+        assert r.app.peek is .None
+        assert carrel.steps.said(r.app).contains("[^missing]")
+        // A target from a frame that the document has outlived is inert.
+        assert r.act(.FootnotePeek { at: (0, 0), byte: 9_999_999 }) == .Idle
+    }
+}
+
+/// A click is a press and a release, and the release arrives as an action of its
+/// own. The press opens the box; the release of that same click must not be "the
+/// next thing the reader did".
+test "the release of the click that opened it does not close it" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_plain(80, 24)
+        foot_open(mut r)
+        let _ = r.go(.SelectRelease)
+        assert r.app.peek is .Some(_)
+        // A second click, anywhere on the text, does close it.
+        let _ = r.go(.SelectAnchor((0, 1)))
+        assert r.app.peek is .None
+    }
+}
+
+// --- the whole footnote, not its first paragraph ---
+
+/// A footnote with one of everything that a footnote can hold, under a mark at the
+/// top of the page.
+priv fn foot_rich(cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let s = "# Notes\n\nA claim[^why] to support.\n\n"
+    for i in 0..30u64 { s.push("filler paragraph $i\n\n") }
+    s.push("[^why]: Because the measurement said so.\n\n")
+    s.push("    It was measured again[^again], see [the top](#notes).\n\n")
+    s.push("    - first run\n    - second run\n\n")
+    s.push("    > quoted remark\n\n")
+    s.push("    ```\n    let x = 1;\n    ```\n\n")
+    s.push("    | col a | col b |\n    |---|---|\n    | one | two |\n\n")
+    s.push("    ![a missing figure](missing.png)\n\n")
+    s.push("    $$$$x^2$$$$\n\n")
+    s.push("    ```mermaid\n    graph TD; A-->B\n    ```\n\n")
+    s.push("    The last word.\n\n[^again]: Again text.\n")
+    foot_reader(s, "r.md", cols, rows)
+}
+
+/// Whether the box shows a row that ends in a divided word, and one that ends in a
+/// cut run.
+priv fn foot_cuts(view: carrel.peek.View) -> (bool, bool) {
+    let divided = false
+    let cut = false
+    for l in view.lines {
+        if l.row is .Some(row) && row.kind is .Text { hyphen, split, .. } {
+            divided = divided || hyphen
+            cut = cut || split
+        }
+    }
+    (divided, cut)
+}
+
+/// The box wraps a footnote the way the page wraps prose: in the page's language,
+/// dividing words when hyphenation is on, and marking every cut row as the page
+/// does, `-` for a divided word and `↩` for a run with no break in it. It used to
+/// wrap with hyphenation off and to skip both marks, so a long token cut in the
+/// box ran on to the next row and nothing said so.
+test "a word cut in the box is marked as on the page" {
+    provide { carrel_state.RealDisk } {
+        let hash = "0123456789abcdef".repeat(6)
+        let r = foot_reader(
+            "---\nlang: en\n---\n\n# Notes\n\nA claim[^n] in passing.\n\n[^n]: Notwithstanding extraordinarily incomprehensible internationalization responsibilities, the checksum $hash was recomputed.\n",
+            "h.md", 40, 30,
+        )
+        // The page divides words.
+        assert r.app.hyphenation() != .Off
+        foot_open(mut r)
+        let view = foot_view(mut r)
+        // The whole footnote is in view, with a word divided and the checksum cut.
+        assert view.below == 0
+        assert foot_cuts(view) == (true, true)
+        // Every row, with its mark, has room in the box.
+        let _ = foot_rows(mut r)
+
+        // With hyphenation off nothing is divided, as on the page: the box asks
+        // the reader's setting and not one of its own.
+        r.app.hyphenate = false
+        let (divided, _) = foot_cuts(foot_view(mut r))
+        assert !divided
+    }
+}
+
+test "the box shows every block of the footnote and scrolls to the rest" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_rich(80, 24)
+        foot_open(mut r)
+        let all = std.text.join(foot_all_rows(mut r), "\n")
+        for part in [
+            "Because the measurement said so.",
+            "It was measured again[^again], see the top.",
+            "first run",
+            "second run",
+            "quoted remark",
+            "let x = 1;",
+            "col a",
+            "a missing figure",
+            "graph TD; A-->B",
+            "The last word.",
+        ] {
+            assert all.contains(part)
+        }
+        // The next footnote is not this one, and the page is not the footnote.
+        assert !all.contains("Again text")
+        assert !all.contains("filler")
+    }
+}
+
+/// The row of the box over its lower border.
+priv fn foot_buttons(mut r: carrel.fixture.Rig) -> str needs { carrel_state.Disk } {
+    let z = foot_zone(mut r)
+    carrel.frames.shot(mut r).span(z.y + z.h - 2, z.x, z.x + z.w)
+}
+
+/// The box says what it is not showing, and does not say it when it shows
+/// everything.
+test "a footnote taller than its box says how much more there is" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_rich(80, 24)
+        foot_open(mut r)
+        assert (carrel.peek.more(foot_view(mut r)) ?? "").contains("more")
+        let buttons = foot_buttons(mut r)
+        assert buttons.contains("more") && buttons.contains("[ go to it ]")
+
+        let short = foot_plain(80, 24)
+        foot_open(mut short)
+        assert carrel.peek.more(foot_view(mut short)) is .None
+        assert !foot_buttons(mut short).contains("more")
+    }
+}
+
+/// Acting on the link or on the mark inside the box closes the box and does it.
+test "a link and a mark inside the box are clickable" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_rich(80, 24)
+        foot_open(mut r)
+        let s = carrel.frames.shot(mut r)
+        let box = foot_zone(mut r)
+        let (link, mark): (Option<carrel.Action>, Option<carrel.Action>) = (.None, .None)
+        for t in s.painted.targets.as_slice() {
+            if !box.contains(t.zone.x, t.zone.y) { continue }
+            if t.action is .Do(.LinkOpen(_)) {
+                assert s.label(t.zone) == "the top"
+                link = s.click(t.zone.x, t.zone.y)
+                assert link == .Some(t.action)
+            } else if t.action is .FootnotePeek { .. } {
+                assert s.label(t.zone) == "[^again]"
+                mark = s.click(t.zone.x, t.zone.y)
+                assert mark == .Some(t.action)
+            }
+        }
+        // The mark opens its own footnote in place of this one.
+        assert mark is .Some(_)
+        if mark is .Some(a) { let _ = r.act(a) }
+        assert foot_label(r.app) == "[^again]"
+
+        // And the link closes the box and goes where it says.
+        let r = foot_rich(80, 24)
+        let _ = r.go(.Scroll(.Line, 2))
+        foot_open(mut r)
+        // The fixture starts away from the top.
+        assert r.app.view.scroll_row == 2
+        assert link == .Some(.Do(.LinkOpen(links_labeled(r.app, "the top"))))
+        if link is .Some(a) { let _ = r.act(a) }
+        assert r.app.peek is .None
+        assert r.app.view.scroll_row == 0
+    }
+}
+
+/// At thirty columns the box is narrower and the footnote wraps to fit it; nothing
+/// is clipped off the right.
+test "at thirty columns the footnote wraps inside the box" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_rich(30, 20)
+        foot_open(mut r)
+        assert std.text.join(foot_all_rows(mut r), " ").contains("The last word.")
+    }
+}
+
+/// A table too wide for the box is laid out as the page would at that width, as
+/// cards with each value under its column's label. It was wrapped as prose, which
+/// made its padded columns run on as text out of line.
+test "a wide table in the box is cards as on the page" {
+    provide { carrel_state.RealDisk } {
+        let cell = "longcellvalue"
+        let src = "Mark[^w] here.\n\n[^w]: Wide:\n\n    | a | b | c | d | e | f | g |\n    |---|---|---|---|---|---|---|\n    |${" $cell |".repeat(7)}\n"
+        let r = carrel.fixture.named("w.md", src, 70, 60)
+        r.app.on_resize(mut r.words, 70, 60)
+        foot_open(mut r)
+        // Every value is on a row of its own: none shares one with another.
+        let values: u64 = 0
+        for s in foot_all_rows(mut r) {
+            if s.contains(cell) {
+                assert s.trim() == cell
+                values += 1
+            }
+        }
+        assert values >= 7
+
+        // Scrolled to its end, each value is beside its own column's label.
+        let z = foot_zone(mut r)
+        let s = carrel.frames.shot(mut r)
+        let labels: Vec<str> = []
+        for y in z.y..z.y + z.h {
+            let line = s.span(y, z.x + 1, z.x + z.w - 1)
+            if line.contains(cell) {
+                let label = line.replace("·", " ")
+                for w in std.text.split_whitespace(label) {
+                    labels.push(w.clone())
+                    break
+                }
+            }
+        }
+        assert labels == ["a", "b", "c", "d", "e", "f", "g"]
+    }
+}
+
+/// A formula of its own in a footnote is drawn in the box as the page draws it.
+/// The box once showed the LaTeX beside a page that showed `a² + b² = c²`.
+test "display math in the box is drawn as on the page" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("m.md", "Mark[^m] here.\n\n[^m]: Pythagoras:\n\n    $$$$a^2+b^2=c^2$$$$\n\n    After.\n", 80, 24)
+        r.app.on_resize(mut r.words, 80, 24)
+        foot_open(mut r)
+        // The rows of the drawing, in order and all there.
+        let drawn: Option<carrel_core.BlockIdx> = .None
+        let rows: u16 = 0
+        for l in foot_view(mut r).lines {
+            if l.row is .Some(row) && row.is_decoration() && r.app.doc.node_for_block(row.block).kind is .Math {
+                assert l.nth == rows
+                rows += 1
+                drawn = .Some(row.block)
+            }
+        }
+        assert drawn is .Some(_)
+        let art = r.app.math_art.get_cloned(drawn ?? carrel_core.BlockIdx { raw: 0 })
+        assert art is .Some(_)
+        if art is .Some(a) {
+            assert a.display.rows.len() == rows.to_u64()
+            assert std.text.join(a.display.rows, "\n").contains("a² + b² = c²")
+        }
+        // The source is on no row, and the rows around the drawing are the text's
+        // own.
+        let inside = std.text.join(foot_rows(mut r), "\n")
+        assert !inside.contains("a^2")
+        assert inside.contains("After.")
+        let z = foot_zone(mut r)
+        let s = carrel.frames.shot(mut r)
+        let shown = std.text.join([s.span(y, z.x, z.x + z.w) for y in z.y..z.y + z.h], "\n")
+        assert shown.contains("a² + b² = c²") && !shown.contains("a^2")
+    }
+}
+
+/// A click on a mark in a window too short to draw its box used to do nothing and
+/// say nothing. It says that there is no room, and what works.
+test "a footnote mark in a short window says there is no room" {
+    provide { carrel_state.RealDisk } {
+        let cases: [(u16, bool); 2] = [(4, false), (20, true)]
+        for (rows, opens) in cases {
+            let r = carrel.fixture.named("t.md", "Text with a mark[^m].\n\n[^m]: the footnote text.\n", 40, rows)
+            let _ = r.act(.FootnotePeek { at: (16, 0), byte: r.byte_of("mark") + 4 })
+            assert (r.app.peek is .Some(_)) == opens
+            assert carrel.steps.said(r.app).contains("no room") != opens
+        }
+    }
+}
+
+test "every footnote mark on screen is a button on its own text" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_plain(80, 24)
+        // `[^missing]` has no footnote. It reads like a mark, and so does the
+        // `[^a-z]` in a sentence about regular expressions, so only a mark with
+        // something to show is a button.
+        assert [carrel_core.text.cut(r.app.doc.text, m).to_owned() for m in r.app.footnote_marks] == ["[^why]"]
+        let s = carrel.frames.shot(mut r)
+        assert [s.label(t.zone) for t in s.painted.targets.as_slice() if t.action is .FootnotePeek { .. }] == ["[^why]"]
+    }
+}
+
+test "a search hit in the footnote is lit in the box" {
+    provide { carrel_state.RealDisk } {
+        let r = foot_rich(80, 24)
+        foot_open(mut r)
+        r.app.matches = .Some(r.app.doc.search("measurement", false))
+        let z = foot_zone(mut r)
+        let s = carrel.frames.shot(mut r)
+        let row = s.span(z.y + 1, z.x + 2, z.x + z.w)
+        let at = (try row.find("measurement")).ok() ?? 0
+        assert at > 0
+        let theme = carrel.theme.Theme.new()
+        let lit = [theme.match_normal().bg, theme.match_current().bg]
+        let hit = s.style(z.x + 2 + at.to_u16(), z.y + 1).bg
+        assert hit == lit[0] || hit == lit[1]
+        // And nothing beside it.
+        let other = s.style(z.x + 2, z.y + 1).bg
+        assert other != lit[0] && other != lit[1]
+    }
+}

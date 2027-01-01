@@ -1,0 +1,236 @@
+/// User journeys and timelines: merman-core's and merman-ascii's `journey.rs`
+/// and `timeline.rs`. Copyright (c) 2026 merman contributors, MIT OR
+/// Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.journey
+
+/// A step of a journey or a period of a timeline, and what is listed under it.
+priv struct Step { section: u64, line: str, events: Vec<str> = [] }
+
+priv struct Plan {
+    title: str = "",
+    acc_title: str = "",
+    acc_descr: str = "",
+    sections: Vec<str> = [],
+    steps: Vec<Step> = [],
+    weight: diagram_art.Weight = diagram_art.Weight {},
+}
+
+/// Before the first section.
+const NO_SECTION: u64 = 0
+
+priv fn section(mut p: Plan, name: view str) {
+    p.weight.items += 1
+    p.weight.text += name.len()
+    p.sections.push(name.to_owned())
+}
+
+/// The model repeats a section's name in each of its steps, twice.
+priv fn add(mut p: Plan, move line: str) {
+    let named: u64 = if p.sections.is_empty() { 0 } else { p.sections[p.sections.len() - 1].len() }
+    p.weight.items += 1
+    p.weight.text += line.len() + named * 2
+    p.steps.push(Step { section: p.sections.len(), line: move line })
+}
+
+/// Sections that share a name share their steps too: each shows them all.
+priv fn drawn(p: Plan, move out: diagram_art.Listing) -> str {
+    let numbers: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let groups: Vec<Vec<u64>> = []
+    let loose: Vec<u64> = []
+    let group_of: Vec<u64> = []
+    for name in p.sections {
+        let g = numbers.get_cloned(name) ?? groups.len()
+        if g == groups.len() {
+            numbers.insert(name.clone(), g)
+            groups.push([])
+        }
+        group_of.push(g)
+    }
+    for i in 0..p.steps.len() {
+        let at = p.steps[i].section
+        // A step from before the sections belongs to one without a name.
+        let g: Option<u64> = if at == NO_SECTION { numbers.get_cloned("") } else { .Some(group_of[at - 1]) }
+        if g is .Some(n) { groups[n].push(i) } else { loose.push(i) }
+    }
+    for i in 0..p.sections.len() {
+        out.raw("section: ${p.sections[i]}")
+        for n in groups[group_of[i]] { step(mut out, p.steps[n]) }
+    }
+    for n in loose { step(mut out, p.steps[n]) }
+    out.finished()
+}
+
+priv fn step(mut out: diagram_art.Listing, s: Step) {
+    out.say("  - ", "    ", s.line)
+    for e in s.events { out.say("    * ", "      ", e) }
+}
+
+/// Rust's `as i64` of a number that is finite.
+priv fn whole(n: f64) -> i64 {
+    if n >= 9223372036854775807.0 { return std.i64.MAX }
+    if n <= -9223372036854775808.0 { return std.i64.MIN }
+    std.f64.trunc(n).to_i64()
+}
+
+priv fn score_of(raw: view str) -> str {
+    let s = diagram_art.trimmed(raw).to_owned()
+    if s.is_empty() { return "0" }
+    let n = std.num.parse_f64(s) catch { std.Malformed { .. } => return "NaN" }
+    if std.f64.is_finite(n) { "${whole(n)}" } else { "NaN" }
+}
+
+pub fn draw_journey(source: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let s = source.code
+    let p = Plan {}
+    let actors: std.BTreeSet<str> = std.BTreeSet.new()
+    let headed = false
+    let at: u64 = 0
+    while at < s.len() {
+        let from = at
+        let end = diagram_art.line_end(s, from)
+        at = std.num.min(end + 1, s.len())
+        let raw = s[from..end]
+        let bare = diagram_art.trim_front(raw)
+        if bare.starts_with("%%") && !bare.starts_with("%%{") { continue }
+        let line = diagram_art.before_mark(raw)
+        if diagram_art.is_blank(line) { continue }
+        if !headed {
+            let t = diagram_art.trimmed(line)
+            if !diagram_art.opens(t, "journey") || t.len() != 7 { fail .NotDrawable }
+            headed = true
+            continue
+        }
+        if diagram_art.after_word(line, "title") is .Some(v) {
+            p.title = move v
+            continue
+        }
+        if diagram_art.after_colon(line, "accTitle") is .Some(v) {
+            p.acc_title = diagram_art.trimmed(v).to_owned()
+            continue
+        }
+        if diagram_art.after_colon(line, "accDescr") is .Some(v) {
+            p.acc_descr = diagram_art.trimmed(v).to_owned()
+            continue
+        }
+        if diagram_art.description_block(s, from, from + line.len(), mut at)? is .Some(v) {
+            p.acc_descr = move v
+            continue
+        }
+        if diagram_art.after_word(line, "section") is .Some(v) {
+            let parts = diagram_art.split_byte(v, ':')
+            section(mut p, parts[0])
+            continue
+        }
+        let parts = diagram_art.split_byte(line, ':')
+        if diagram_art.is_blank(parts[0]) || parts.len() < 2 { fail .NotDrawable }
+        if parts.len() == 2 && parts[1].is_empty() { fail .NotDrawable }
+        let who = ""
+        if parts.len() > 2 {
+            let people: Vec<str> = []
+            for one in diagram_art.split_byte(parts[2], ',') {
+                let name = diagram_art.trimmed(one).to_owned()
+                if actors.insert(name.clone()) {
+                    p.weight.items += 1
+                    p.weight.text += name.len()
+                }
+                p.weight.items += 1
+                people.push(move name)
+            }
+            who = " (${diagram_art.joined(people, ", ")})"
+        }
+        add(mut p, "${parts[0]} [score ${score_of(parts[1])}]$who")
+    }
+    p.weight.check()?
+    let out = diagram_art.Listing.headed(p.title, p.acc_title, p.acc_descr, source.config)
+    if !actors.is_empty() {
+        let names: Vec<str> = []
+        for n in actors.to_vec_cloned() { names.push(n.clone()) }
+        out.raw("actors: ${diagram_art.joined(names, ", ")}")
+    }
+    drawn(p, move out)
+}
+
+/// `: one : two`, each after a colon and a white space.
+priv fn events_of(raw: view str, mut out: Vec<str>) fails { diagram_art.Refused } {
+    let from: u64 = 0
+    while from < raw.len() {
+        if raw.byte(from) != ':' { fail .NotDrawable }
+        let next = space_end(raw, from + 1)
+        if next == from + 1 || next >= raw.len() { fail .NotDrawable }
+        let i = next
+        while i < raw.len() && !(raw.byte(i) == ':' && space_end(raw, i + 1) > i + 1) { i += 1 }
+        out.push(raw[next..i].clone())
+        from = i
+    }
+}
+
+/// Past the one white space at `at`, if there is one.
+priv fn space_end(s: view str, at: u64) -> u64 {
+    if at >= s.len() { return at }
+    let d = std.text.decode_char(s, at)
+    if std.text.is_whitespace(d.c) { at + d.len } else { at }
+}
+
+/// What may follow `timeline` on its line.
+priv fn header_fits(rest: view str) -> bool {
+    if rest.is_empty() || rest.starts_with("#") || rest.starts_with("%%") { return true }
+    let t = diagram_art.trim_front(rest)
+    if t.len() == rest.len() { return false }
+    if t.starts_with("#") || t.starts_with("%%") { return true }
+    let words = diagram_art.words_of(t)
+    if !(std.text.eq_ignore_ascii_case(words[0], "LR") || std.text.eq_ignore_ascii_case(words[0], "TD")) { return false }
+    words.len() == 1 || words[1].starts_with("#") || words[1].starts_with("%%")
+}
+
+pub fn draw_timeline(source: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let s = source.code
+    let p = Plan {}
+    let headed = false
+    let at: u64 = 0
+    while at < s.len() {
+        let from = at
+        let end = diagram_art.line_end(s, from)
+        at = std.num.min(end + 1, s.len())
+        let line = diagram_art.trim_front(s[from..end])
+        if line.is_empty() || line.starts_with("%%") || line.starts_with("#") { continue }
+        if !headed {
+            let t = diagram_art.trim_back(line)
+            if !diagram_art.opens(t, "timeline") || !header_fits(t[8..t.len()]) { fail .NotDrawable }
+            headed = true
+            continue
+        }
+        if diagram_art.after_word(line, "title") is .Some(v) {
+            p.title = move v
+            continue
+        }
+        if diagram_art.after_colon(line, "accTitle") is .Some(v) {
+            p.acc_title = diagram_art.trimmed(diagram_art.before_mark(v)).to_owned()
+            continue
+        }
+        if diagram_art.after_colon(line, "accDescr") is .Some(v) {
+            p.acc_descr = diagram_art.trimmed(diagram_art.before_mark(v)).to_owned()
+            continue
+        }
+        if diagram_art.description_block(s, from, end, mut at)? is .Some(v) {
+            p.acc_descr = move v
+            continue
+        }
+        if diagram_art.after_word(line, "section") is .Some(v) {
+            let parts = diagram_art.split_byte(v, ':')
+            section(mut p, parts[0])
+            continue
+        }
+        let i: u64 = 0
+        while i < line.len() && line.byte(i) != ':' && line.byte(i) != '#' { i += 1 }
+        if i > 0 { add(mut p, line[0..i].clone()) }
+        if i >= line.len() || line.byte(i) == '#' { continue }
+        if p.steps.is_empty() { fail .NotDrawable }
+        let events: Vec<str> = []
+        events_of(line[i..line.len()], mut events)?
+        p.weight.items += events.len()
+        for e in events { p.steps[p.steps.len() - 1].events.push(e.clone()) }
+    }
+    p.weight.check()?
+    let out = diagram_art.Listing.headed(p.title, p.acc_title, p.acc_descr, source.config)
+    drawn(p, move out)
+}

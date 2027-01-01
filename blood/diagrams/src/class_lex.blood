@@ -1,0 +1,256 @@
+/// A class diagram's words: merman-core's `class/lexer.rs`. Copyright (c) 2026
+/// merman contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.class
+
+/// What one end of a relation shows.
+@derive(Copy, Eq, Show)
+priv enum End { None, Extension, Dependency, Aggregation, Composition, Lollipop }
+
+@derive(Eq, Show)
+priv enum Tok {
+    Newline, Diagram, Class, Namespace, Note, NoteFor, CssClass, Style, ClassDef, Click, Link, Callback, Href,
+    Open, Close, SquareOpen, SquareClose, AngleOpen, AngleClose, Styled,
+    Mark(End), Line, Dotted,
+    Label(str), Quoted(str), Name(str), Member(str), Rest(str), Target, Function(str), Args(str),
+    /// A line that changes nothing here.
+    Nothing,
+    Finish,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Mode { Top, AfterClass, Body, NeedId, Rest, ClickId, AfterClickId, Function, AfterFunction }
+
+@derive(Copy)
+priv struct Lexer { at: u64 = 0, mode: Mode = .Top }
+
+priv fn is_gap(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == 12 }
+
+priv fn skip_spaces(s: view str, mut l: Lexer) {
+    while l.at < s.len() && (s.byte(l.at) == ' ' || s.byte(l.at) == '\t' || s.byte(l.at) == '\r') { l.at += 1 }
+}
+
+/// Skips `word` if it is next and ends there.
+priv fn take(s: view str, mut l: Lexer, word: str) -> bool {
+    if !s.matches_at(l.at, word) { return false }
+    let end = l.at + word.len()
+    if end < s.len() {
+        let b = s.byte(end)
+        if !(is_gap(b) || b == '{' || b == '}' || b == '[' || b == ']' || b == '"' || b == '`' || b == ':') { return false }
+    }
+    l.at = end
+    true
+}
+
+priv fn rest_of_line(s: view str, mut l: Lexer) -> str {
+    let from = l.at
+    l.at = diagram_art.line_end(s, from)
+    s[from..l.at].clone()
+}
+
+/// The text up to `end`, which is skipped too.
+priv fn up_to(s: view str, mut l: Lexer, end: str) -> Option<str> {
+    let .Some(to) = s.find_sub_in(l.at, s.len(), end) else { return .None }
+    let from = l.at
+    l.at = to + 1
+    .Some(s[from..to].clone())
+}
+
+priv fn read_words(s: view str) -> Vec<Tok> fails { diagram_art.Refused } {
+    let out: Vec<Tok> = []
+    let l = Lexer {}
+    loop {
+        skip_spaces(s, mut l)
+        if l.at >= s.len() { break }
+        if s.matches_at(l.at, "%%") {
+            l.at = diagram_art.line_end(s, l.at)
+            continue
+        }
+        if l.mode == .AfterClickId && take(s, mut l, "call") {
+            l.mode = .Function
+            continue
+        }
+        if l.mode == .Body && s.byte(l.at) == '\n' {
+            l.at += 1
+            continue
+        }
+        out.push(word(s, mut l)?)
+    }
+    if l.mode == .Body { fail .NotDrawable }
+    out
+}
+
+priv fn word(s: view str, mut l: Lexer) -> Tok fails { diagram_art.Refused } {
+    if l.mode == .Rest {
+        l.mode = .Top
+        return .Rest(diagram_art.trimmed(rest_of_line(s, mut l)).to_owned())
+    }
+    if l.mode == .Function {
+        let from = l.at
+        while l.at < s.len() && !is_gap(s.byte(l.at)) && s.byte(l.at) != '(' { l.at += 1 }
+        if l.at > from {
+            l.mode = .AfterFunction
+            return .Function(s[from..l.at].clone())
+        }
+    }
+    for t in ["_self", "_blank", "_parent", "_top"] { if take(s, mut l, t) { return .Target } }
+    let b = s.byte(l.at)
+    if l.mode == .Body && b != '}' {
+        if b == '{' { fail .NotDrawable }
+        return .Member(diagram_art.trim_back(rest_of_line(s, mut l)).to_owned())
+    }
+    if b == '\n' {
+        while l.at < s.len() && s.byte(l.at) == '\n' { l.at += 1 }
+        if l.mode == .AfterClass { l.mode = .Top }
+        return .Newline
+    }
+    if s.matches_at(l.at, "accTitle") {
+        if s.find_sub_in(l.at, s.len(), ":") is .Some(colon) {
+            l.at = diagram_art.line_end(s, colon)
+            return .Nothing
+        }
+    }
+    if s.matches_at(l.at, "accDescr") {
+        let after = s[l.at + 8..s.len()].clone()
+        let inner = diagram_art.trim_front(after)
+        if inner.starts_with("{") {
+            let .Some(end) = s.find_sub_in(l.at, s.len(), "}") else { fail .NotDrawable }
+            l.at = end + 1
+            return .Nothing
+        }
+        if s.find_sub_in(l.at, s.len(), ":") is .Some(colon) {
+            l.at = diagram_art.line_end(s, colon)
+            return .Nothing
+        }
+    }
+    if take(s, mut l, "direction") {
+        skip_spaces(s, mut l)
+        let from = l.at
+        while l.at < s.len() && !is_gap(s.byte(l.at)) && s.byte(l.at) != ';' { l.at += 1 }
+        let dir = s[from..l.at].clone()
+        if !(dir == "TB" || dir == "BT" || dir == "LR" || dir == "RL") { fail .NotDrawable }
+        l.at = diagram_art.line_end(s, l.at)
+        return .Nothing
+    }
+    if keyword(s, mut l) is .Some(t) { return t.clone() }
+    if l.mode == .AfterFunction && b == '(' {
+        l.at += 1
+        let .Some(args) = up_to(s, mut l, ")") else { fail .NotDrawable }
+        l.mode = .AfterClickId
+        return .Args(move args)
+    }
+    if mark(s, mut l) is .Some(t) { return t.clone() }
+    if b == ':' {
+        l.at += 1
+        return .Label(rest_of_line(s, mut l))
+    }
+    if b == '"' {
+        l.at += 1
+        let .Some(text) = up_to(s, mut l, "\"") else { fail .NotDrawable }
+        return .Quoted(move text)
+    }
+    name(s, mut l)?
+}
+
+priv fn keyword(s: view str, mut l: Lexer) -> Option<Tok> {
+    if take(s, mut l, "classDiagram-v2") || take(s, mut l, "classDiagram") { return .Some(.Diagram) }
+    if take(s, mut l, "namespace") { return .Some(.Namespace) }
+    if take(s, mut l, "class") {
+        l.mode = .AfterClass
+        return .Some(.Class)
+    }
+    if s.matches_at(l.at, "note for") {
+        l.at += 8
+        return .Some(.NoteFor)
+    }
+    if take(s, mut l, "note") { return .Some(.Note) }
+    if take(s, mut l, "cssClass") { return .Some(.CssClass) }
+    if take(s, mut l, "style") {
+        l.mode = .NeedId
+        return .Some(.Style)
+    }
+    if take(s, mut l, "classDef") {
+        l.mode = .NeedId
+        return .Some(.ClassDef)
+    }
+    if take(s, mut l, "click") {
+        l.mode = .ClickId
+        return .Some(.Click)
+    }
+    if take(s, mut l, "link") { return .Some(.Link) }
+    if take(s, mut l, "callback") { return .Some(.Callback) }
+    if take(s, mut l, "href") { return .Some(.Href) }
+    .None
+}
+
+priv fn mark(s: view str, mut l: Lexer) -> Option<Tok> {
+    let b = s.byte(l.at)
+    let next: u8 = if l.at + 1 < s.len() { s.byte(l.at + 1) } else { 0 }
+    let long: u64 = 1
+    let t: Option<Tok> = .None
+    if b == '{' {
+        if l.mode == .AfterClass { l.mode = .Body }
+        t = .Some(.Open)
+    } else if b == '}' {
+        if l.mode == .Body { l.mode = .Top }
+        t = .Some(.Close)
+    } else if b == '[' {
+        t = .Some(.SquareOpen)
+    } else if b == ']' {
+        t = .Some(.SquareClose)
+    } else if b == '<' {
+        long = if next == '<' || next == '|' { 2 } else { 1 }
+        t = .Some(if next == '<' { Tok.AngleOpen } else if next == '|' { Tok.Mark(.Extension) } else { Tok.Mark(.Dependency) })
+    } else if b == '>' {
+        long = if next == '>' { 2 } else { 1 }
+        t = .Some(if next == '>' { Tok.AngleClose } else { Tok.Mark(.Dependency) })
+    } else if b == '|' && next == '>' {
+        long = 2
+        t = .Some(.Mark(.Extension))
+    } else if b == '(' && next == ')' {
+        long = 2
+        t = .Some(.Mark(.Lollipop))
+    } else if b == '*' {
+        t = .Some(.Mark(.Composition))
+    } else if b == 'o' && (l.at + 1 == s.len() || next == '-' || next == '.' || next == ' ' || next == '\t') {
+        t = .Some(.Mark(.Aggregation))
+    } else if b == '.' && next == '.' {
+        long = 2
+        t = .Some(.Dotted)
+    } else if b == '-' && next == '-' {
+        long = 2
+        t = .Some(.Line)
+    } else if s.matches_at(l.at, ":::") {
+        long = 3
+        t = .Some(.Styled)
+    }
+    if t is .Some(_) { l.at += long }
+    t
+}
+
+priv fn name(s: view str, mut l: Lexer) -> Tok fails { diagram_art.Refused } {
+    let text = ""
+    if s.byte(l.at) == '`' {
+        l.at += 1
+        if up_to(s, mut l, "`") is .Some(t) {
+            text = t.clone()
+        } else {
+            text = s[l.at..s.len()].clone()
+            l.at = s.len()
+            return .Name(move text)
+        }
+    } else {
+        let from = l.at
+        while l.at < s.len() {
+            let b = s.byte(l.at)
+            if is_gap(b) || b == '{' || b == '}' || b == '[' || b == ']' || b == '"' || b == ',' || b == ':' || b == '<' || b == '>' { break }
+            if (b == '.' || b == '-') && l.at + 1 < s.len() && s.byte(l.at + 1) == b { break }
+            l.at += 1
+        }
+        if l.at == from { fail .NotDrawable }
+        text = s[from..l.at].clone()
+    }
+    if l.mode == .NeedId { l.mode = .Rest }
+    if l.mode == .ClickId { l.mode = .AfterClickId }
+    if !text.is_empty() && std.text.is_ascii_digit(text.byte(0)) { text = "classId-${text}" }
+    .Name(move text)
+}

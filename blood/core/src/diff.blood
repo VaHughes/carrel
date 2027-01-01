@@ -1,0 +1,393 @@
+/// Unified diffs and `git log` output, turned into markdown.
+///
+/// A raw diff is not markdown, and parsing one as markdown is nonsense, so
+/// the input is transformed before it reaches the parser. The transform is
+/// small, because everything downstream is then free: a heading per file
+/// makes files sections, and a `diff`-tagged fence per file is highlighted.
+///
+/// Known and accepted: source offsets of the resulting document are into the
+/// synthesized markdown, not the original diff.
+namespace carrel_core.diff
+
+/// How far in to look for a diff marker before giving up.
+const SNIFF_LINES: u64 = 40
+
+/// Does this look like a unified diff, or `git log`/`git show` output?
+///
+/// Narrow on purpose, and never applied to a `.md` file: the caller restricts
+/// this to piped input and to files named `.diff`/`.patch`.
+pub fn looks_like_diff(text: str) -> bool {
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at < text.len() && seen < SNIFF_LINES {
+        let here = line_at(text, at)
+        let l: view str = text[here.start..here.end]
+        at = here.next
+        seen += 1
+        let is = l.starts_with("diff --git ") || l.starts_with("Index: ") || is_commit_line(l)
+            || mail_commit(l).is_some() || hunk_lines(l).is_some()
+        if is { return true }
+    }
+    false
+}
+
+/// Lines a hunk still has to come, old side and new.
+@derive(Copy, Eq, Show)
+pub struct Counts { pub old: u64, pub new: u64 }
+
+pub fn Counts.is_zero(c: Counts) -> bool { c.old == 0 && c.new == 0 }
+
+/// `12` or `12,3`: the count it gives, one when it gives none. A count too
+/// large to hold is as large as can be.
+priv fn line_range(s: str) -> Option<u64> {
+    let .Some(comma) = find_at(s, ",") else { return if all_digits(s) { .Some(1) } else { .None } }
+    let count: view str = s[comma + 1..]
+    if !all_digits(s[..comma]) || !all_digits(count) { return .None }
+    let n: u64 = 0
+    for i in 0..count.len() {
+        let digit = (count.byte(i) - '0').to_u64()
+        if n > (std.u64.MAX - digit) / 10 { return .Some(std.u64.MAX) }
+        n = n * 10 + digit
+    }
+    .Some(n)
+}
+
+/// How many lines a hunk header says follow on each side: `@@ -1,3 +1,4 @@`
+/// is 3 and 4. `None` when `l` is no hunk header; that is the only shape
+/// unified diffs produce.
+pub fn hunk_lines(l: str) -> Option<Counts> {
+    if !l.starts_with("@@ -") { return .None }
+    let rest: view str = l[4..]
+    let .Some(plus) = find_at(rest, " +") else { return .None }
+    let tail: view str = rest[plus + 2..]
+    let .Some(close) = find_at(tail, " @@") else { return .None }
+    let .Some(old) = line_range(rest[..plus]) else { return .None }
+    let .Some(new) = line_range(tail[..close]) else { return .None }
+    .Some(Counts { old: old, new: new })
+}
+
+/// `commit 4f2a1b…` with a plausible object name.
+priv fn is_commit_line(l: str) -> bool {
+    if !l.starts_with("commit ") { return false }
+    let sha: view str = first_word(l[7..])
+    sha.len() >= 7 && all_hex(sha)
+}
+
+const MAIL_DATE: str = " Mon Sep 17 00:00:00 2001"
+
+/// The commit a `git format-patch` mail is of, from the line that opens it:
+/// `From <sha> Mon Sep 17 00:00:00 2001`. The date is git's own constant.
+priv fn mail_commit(l: str) -> Option<view str> {
+    if !l.starts_with("From ") || !l[5..].ends_with(MAIL_DATE) { return .None }
+    let sha: view str = l[5..l.len() - MAIL_DATE.len()]
+    if (sha.len() == 40 || sha.len() == 64) && all_hex(sha) { .Some(sha) } else { .None }
+}
+
+/// Is `line`, met straight after the lines a hunk's header counted, more of
+/// that hunk? A header can count short, and a line that still opens with a
+/// sigil is then the hunk's. Not when it is plainly something else: the
+/// `---`/`+++` pair opening the next file, or a patch's `-- ` signature,
+/// which has git's version or the end of the mail under it.
+priv fn is_past_the_count(line: str, next: Option<view str>) -> bool {
+    if !starts_with_any(line, [" ", "+", "-"]) { return false }
+    let signature = line == "-- " || line == "--"
+    let .Some(n) = next else { return !signature }
+    if line.starts_with("--- ") && n.starts_with("+++ ") { return false }
+    !(signature && (n.is_empty() || std.text.is_ascii_digit(n.byte(0))))
+}
+
+/// A `git format-patch` mail from its `From <sha>` line to its diff: mail
+/// headers, the message, and under a `---` line the diffstat.
+priv struct Mail {
+    /// Each header unfolded onto one line.
+    headers: Vec<str> = [],
+    /// The blank line that ends the headers has been read.
+    in_message: bool = false,
+    message: Vec<str> = [],
+    /// From the `---` line on, as written; empty before it.
+    stat: str = "",
+}
+
+priv fn read_mail(mut m: Mail, line: view str) {
+    if !m.stat.is_empty() {
+        m.stat.push(line)
+        m.stat.push("\n")
+        return
+    }
+    if !m.in_message {
+        if line.is_empty() {
+            m.in_message = true
+            return
+        }
+        let n = m.headers.len()
+        if n > 0 && (line.starts_with(" ") || line.starts_with("\t")) {
+            // A long header is folded onto lines that open with a space.
+            m.headers[n - 1].push(" ")
+            m.headers[n - 1].push(trimmed_start(line))
+            return
+        }
+        if is_mail_header(line) {
+            m.headers.push(line.to_owned())
+            return
+        }
+        // No blank line ended the headers, and this is not one: the message
+        // has begun.
+        m.in_message = true
+    }
+    if line == "---" { m.stat.push("---\n") } else { m.message.push(line.to_owned()) }
+}
+
+/// `title` less the `[PATCH n/m] ` a mail puts before it.
+priv fn untagged(title: str) -> view str {
+    if !title.starts_with("[") { return title[..] }
+    let .Some(close) = find_at(title, "] ") else { return title[..] }
+    let tag: view str = title[1..close]
+    if tag.contains("PATCH") && !tag.contains("]") { title[close + 2..] } else { title[..] }
+}
+
+/// Write a mail as `git log` writes the commit, so the two read alike:
+/// `From:` is the author, the other headers records under it, `Subject:` the
+/// title, and the message indented beneath. The diffstat keeps its columns in
+/// a fence of its own; a `---` with nothing under it says nothing, and goes.
+priv fn flush_mail(move m: Mail, mut out: str) {
+    let lines: Vec<str> = []
+    let subject: Option<str> = .None
+    let author = false
+    // A header written twice is shown twice: the first names the author or
+    // the title, and a later one stays a record as written.
+    for h in m.headers {
+        if !author && h.starts_with("From: ") {
+            author = true
+            lines.push("Author: ${h[6..]}")
+        } else if subject.is_none() && h.starts_with("Subject: ") {
+            subject = .Some(untagged(h[9..]).to_owned())
+        } else {
+            lines.push(h.clone())
+        }
+    }
+    lines.push("")
+    if subject is .Some(title) { lines.push(if title.is_empty() { "" } else { "    $title" }) }
+    lines.push("")
+    for l in m.message { lines.push(if l.is_empty() { "" } else { "    $l" }) }
+    emit_message(move lines, mut out)
+    let end = m.stat.len()
+    while end > 0 && m.stat.byte(end - 1) == '\n' { end -= 1 }
+    let stat: view str = m.stat[..end]
+    if stat != "---" && !stat.is_empty() { push_fenced(mut out, stat) }
+}
+
+/// `Name: value` as a mail writes a header: a name of letters, digits and
+/// hyphens that begins with a capital, then the colon. The capital is what
+/// tells `Subject:` from a body line whose first word ends in a colon.
+priv fn is_mail_header(l: str) -> bool {
+    let .Some(colon) = find_at(l, ":") else { return false }
+    colon > 0 && std.text.is_ascii_upper(l.byte(0)) && is_name(l[..colon], false)
+}
+
+/// A line other tools write between the files of one diff (`diff -ru`,
+/// Subversion, Mercurial), which keeps the diff going.
+priv fn is_between_files(l: str) -> bool {
+    starts_with_any(l, ["\\", "diff ", "Index: ", "=====", "Only in ", "Binary files "])
+}
+
+/// `index abc..def 100644`, `new file mode`, `similarity index`: plumbing. A
+/// reader does not want it.
+priv fn is_plumbing(l: str) -> bool {
+    starts_with_any(l, [
+        "index ", "new file mode ", "deleted file mode ", "old mode ", "new mode ",
+        "similarity index ", "rename from ", "rename to ",
+    ])
+}
+
+/// The file a `diff --git a/X b/X` line is about: the b-side, which is the
+/// file as it now is, and for a deletion still the real path.
+///
+/// The separator is the last ` b/`, not the first space: git does not quote a
+/// path for having spaces in it. With no `b/` at all (`diff.mnemonicPrefix`,
+/// `--no-prefix`) nothing tells the halves apart, so the first space it is.
+priv fn path_of(l: str) -> view str {
+    let rest: view str = l[11..]
+    if find_last(rest, " b/") is .Some(at) { return rest[at + 3..] }
+    if find_at(rest, " ") is .Some(at) { return rest[at + 1..] }
+    "(unknown file)"
+}
+
+/// A file's accumulated hunks, and the counts to put beside its heading.
+priv struct FileDiff {
+    heading: str = "",
+    body: str = "",
+    added: u64 = 0,
+    removed: u64 = 0,
+    /// A hunk has been read, its lines counted off its header.
+    walked: bool = false,
+    /// A merge's combined diff: a sigil per parent on every line, so no one
+    /// count of lines added and removed, and none is shown.
+    combined: bool = false,
+}
+
+priv fn add_line(mut f: FileDiff, line: str) {
+    f.body.push(line)
+    f.body.push("\n")
+}
+
+/// Write `f`, if it holds anything, and start afresh.
+priv fn flush_file(mut f: FileDiff, mut out: str) {
+    if !f.heading.is_empty() {
+        out.push("## ")
+        out.push(escape_inline(f.heading))
+        if !f.combined && (f.added > 0 || f.removed > 0) { out.push("  +${f.added} −${f.removed}") }
+        out.push("\n\n")
+    }
+    if !carrel_core.text.is_blank(f.body) {
+        let fence = fence_for(f.body)
+        out.push(fence)
+        out.push("diff\n")
+        out.push(f.body)
+        out.push(fence)
+        out.push("\n\n")
+    }
+    f = FileDiff {}
+}
+
+/// What a line of a hunk takes off each side's count, by its sigil. `None`:
+/// the hunk is shorter than it said.
+priv fn side_of(line: str) -> Option<Counts> {
+    // Context, which some tools write with its space trimmed.
+    if line.is_empty() { return .Some(Counts { old: 1, new: 1 }) }
+    match line.byte(0) {
+        ' ' => .Some(Counts { old: 1, new: 1 }),
+        '-' => .Some(Counts { old: 1, new: 0 }),
+        '+' => .Some(Counts { old: 0, new: 1 }),
+        // `\ No newline at end of file` is a line of neither side.
+        '\\' => .Some(Counts { old: 0, new: 0 }),
+        _ => .None,
+    }
+}
+
+/// Turn a unified diff, or `git log`/`git show` output, into markdown.
+///
+/// Commits become `#` headings, files become `##` headings with their line
+/// counts, and each file's hunks become one `diff`-tagged fence. Anything
+/// that is neither passes through as text; see `emit_message` for how it
+/// keeps its lines and its section.
+pub fn to_markdown(src: str) -> str {
+    let out = std.text.with_capacity(src.len() + src.len() / 8)
+    let file = FileDiff {}
+    // Message lines are held back so a run of them is emitted as one.
+    let message: Vec<str> = []
+    // Inside a hunk a line is content whatever it looks like: a removed
+    // `-- note` is written `--- note`.
+    let hunk = Counts { old: 0, new: 0 }
+    // The `git format-patch` mail being read, until its diff begins.
+    let mail = Mail {}
+    let in_mail = false
+    let at: u64 = 0
+    while at < src.len() {
+        let here = line_at(src, at)
+        let line: view str = src[here.start..here.end]
+        at = here.next
+        if !hunk.is_zero() {
+            if side_of(line) is .Some(side) {
+                hunk = Counts { old: drop_to_zero(hunk.old, side.old), new: drop_to_zero(hunk.new, side.new) }
+                if side.old > side.new { file.removed += 1 }
+                if side.new > side.old { file.added += 1 }
+                add_line(mut file, line)
+                continue
+            }
+            hunk = Counts { old: 0, new: 0 }
+        }
+        // The header counted short: the hunk goes on while its lines do.
+        if file.walked {
+            let next: Option<view str> = .None
+            if at < src.len() {
+                let after = line_at(src, at)
+                next = .Some(src[after.start..after.end])
+            }
+            if is_past_the_count(line, next) {
+                if line.starts_with("-") { file.removed += 1 }
+                if line.starts_with("+") { file.added += 1 }
+                add_line(mut file, line)
+                continue
+            }
+        }
+        let from = mail_commit(line)
+        let is_commit = from.is_some() || is_commit_line(line)
+        // `diff --cc <path>` and `diff --combined <path>` name a merge's
+        // file, once and bare.
+        let combined: u64 = if line.starts_with("diff --cc ") { 10 } else if line.starts_with("diff --combined ") { 16 } else { 0 }
+        let is_file = !is_commit && (combined > 0 || line.starts_with("diff --git "))
+        // A commit opens a new section and closes whatever came before, and
+        // so do a mail of `git format-patch`, which is a commit, and a file.
+        if is_commit || is_file {
+            flush_file(mut file, mut out)
+            emit_message(std.mem.take(mut message), mut out)
+            if in_mail { flush_mail(std.mem.replace(mut mail, Mail {}), mut out) }
+            in_mail = from.is_some()
+        }
+        if is_commit {
+            let sha: view str = from ?? first_word(line[7..])
+            out.push("# commit ")
+            out.push(sha[..std.num.min(sha.len(), 12)])
+            out.push("\n\n")
+            continue
+        }
+        if is_file {
+            file.heading = if combined > 0 { line[combined..].clone() } else { path_of(line).to_owned() }
+            file.combined = combined > 0
+            continue
+        }
+        if in_mail {
+            read_mail(mut mail, line)
+            continue
+        }
+        let counts = hunk_lines(line)
+        // Inside a file: hunks and their content. Once a hunk has been read,
+        // only another hunk goes on with the file: its lines were counted
+        // off, so whatever follows them is not the diff.
+        if !file.heading.is_empty() && file.walked && counts.is_none() && !line.starts_with("\\") {
+            flush_file(mut file, mut out)
+        }
+        let is_side = line.starts_with("--- ") || line.starts_with("+++ ")
+        if !file.heading.is_empty() {
+            // The `---`/`+++` pair is dropped: the heading says which file
+            // this is. (In a merge's diff, only above its first `@@@`: under
+            // one, `--- item` is a line both parents had.)
+            let past_headers = file.walked || (file.combined && !file.body.is_empty())
+            if (is_side && !past_headers) || is_plumbing(line) { continue }
+            if counts is .Some(c) {
+                hunk = c
+                // A header that counts no lines says nothing about the ones
+                // under it: they stay, counted by their sigils.
+                if !c.is_zero() { file.walked = true }
+            } else if line.starts_with("+") && !line.starts_with("+++") {
+                file.added += 1
+            } else if line.starts_with("-") && !line.starts_with("---") {
+                file.removed += 1
+            }
+            add_line(mut file, line)
+            continue
+        }
+        // A bare diff with no `diff --git` header: open an unnamed file at
+        // the first hunk so the content still lands inside a fence.
+        if counts.is_some() || is_side {
+            emit_message(std.mem.take(mut message), mut out)
+            if counts is .Some(c) {
+                hunk = c
+                if !c.is_zero() { file.walked = true }
+            }
+            add_line(mut file, line)
+            continue
+        }
+        // Prose under the last hunk of plain `diff -u` output is prose.
+        if !file.body.is_empty() && file.walked && !is_between_files(line) { flush_file(mut file, mut out) }
+        if !file.body.is_empty() {
+            add_line(mut file, line)
+            continue
+        }
+        message.push(line.to_owned())
+    }
+    flush_file(mut file, mut out)
+    emit_message(move message, mut out)
+    if in_mail { flush_mail(move mail, mut out) }
+    out
+}

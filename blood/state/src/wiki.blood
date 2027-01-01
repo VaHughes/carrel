@@ -1,0 +1,181 @@
+/// Where a `[[wikilink]]` leads: an exact sibling, then one whose name differs
+/// only in case, then the best match by name in the scanned index.
+namespace carrel_state.wiki
+
+/// `path` with its `.` and `..` resolved by hand. No disk: the point is to know
+/// where a path leads before deciding whether to look.
+pub fn fold_lexically(path: [u8]) -> Vec<u8> {
+    let names: Vec<[u8]> = []
+    let rooted = false
+    for p in carrel_state.path.parts(path) {
+        match p {
+            .Root => { rooted = true },
+            .Here => (),
+            .Up => { if !names.is_empty() { names.truncate(names.len() - 1) } },
+            .Name { from, to } => {
+                let name: [u8] = path[from..to]
+                names.push(name)
+            },
+        }
+    }
+    let out: Vec<u8> = if rooted { std.bytes.of_str("/") } else { Vec.new() }
+    for i in 0..names.len() {
+        if i > 0 { out.push('/') }
+        out.push_bytes(names[i])
+    }
+    out
+}
+
+/// How far a document's links may make a reader look: the folder rule.
+///
+/// A document is untrusted, and one that names `/etc/hostname` or a network
+/// mount must not have it looked at. So a target is folded without touching the
+/// disk, and only one that stays inside is asked about. Inside is the library's
+/// root when there is one, else the document's own folder.
+pub struct Bounds { priv here: Vec<u8>, priv within: Vec<u8> }
+
+/// `dir` made absolute, its links followed: a place the reader is already in,
+/// so nothing a document chose.
+priv fn absolute(dir: [u8]) -> Vec<u8> needs { carrel_state.Disk } {
+    let named = if dir.len == 0 { std.bytes.of_str(".") } else { dir.to_vec() }
+    carrel_state.canonicalize(named) ?? match try carrel_state.canonicalize(".") {
+        .Ok(cwd) => carrel_state.path.join(cwd, named),
+        .Err(_) => named,
+    }
+}
+
+pub fn Bounds.new(here: [u8], root: Option<Vec<u8>>) -> Bounds needs { carrel_state.Disk } {
+    let from = absolute(here)
+    let within = match root { .Some(r) => absolute(r), .None => from.clone() }
+    Bounds { here: from, within }
+}
+
+/// Where `target`, a path as a link writes it, leads when that is inside. No
+/// disk is touched.
+pub fn Bounds.admit(b: Bounds, target: [u8]) -> Option<Vec<u8>> {
+    if carrel_state.path.is_absolute(target) { return .None }
+    let folded = fold_lexically(carrel_state.path.join(b.here, target))
+    if carrel_state.path.starts_with(folded, b.within) { .Some(folded) } else { .None }
+}
+
+/// Where a wikilink's name leads when that is outside the folder being read,
+/// found without touching the disk: what a follow asks about before opening.
+/// `None` for a name that stays inside, whose file a `Resolver` looks for.
+pub fn outside_target(dir: [u8], root: Option<Vec<u8>>, bare: str) -> Option<Vec<u8>> needs { carrel_state.Disk } {
+    if Bounds.new(dir, root).admit(bare) is .Some(_) { return .None }
+    let here = if dir.len == 0 { std.bytes.of_str(".") } else { dir.to_vec() }
+    let real = carrel_state.canonicalize(here) ?? here.clone()
+    let target = fold_lexically(carrel_state.path.join(real, bare))
+    if carrel_state.path.extension(target) is .None { target.push_bytes(".md") }
+    .Some(target)
+}
+
+/// One target. A caller with a document's worth of them keeps a `Resolver`.
+pub fn resolve(target: str, here: [u8], index: [carrel_state.scan.Entry]) -> Option<Vec<u8>> needs { carrel_state.Disk } {
+    let pass = Resolver.new(here, .None)
+    pass.resolve(target, index)
+}
+
+/// Resolution for one pass over many targets: one document's links, against one
+/// folder and one index. The folder is listed once and the index read once, the
+/// first time a target needs them. A file made later is the next pass's.
+pub struct Resolver {
+    priv here: Vec<u8>,
+    priv root: Option<Vec<u8>>,
+    /// Made on the first target: a pass with none asks the disk nothing.
+    priv bounds: Option<Bounds> = .None,
+    /// The folder's paths by lowercase name, each list in order.
+    priv siblings: Option<Map<str, Vec<Vec<u8>>>> = .None,
+    /// The best path in the index by lowercase name: fewest components, then
+    /// the first in order.
+    priv indexed: Option<Map<str, u64>> = .None,
+    priv answers: Map<str, Option<Vec<u8>>> = Map.new(),
+    priv listings: u64 = 0,
+    /// Every path of a target's that the disk was asked about, and the folder:
+    /// the record the folder rule is tested by.
+    priv asked: Vec<Vec<u8>> = Vec.new(),
+}
+
+/// A pass for a document in `here`. With a library's `root` a target may lead
+/// anywhere inside it, and not only inside `here`.
+pub fn Resolver.new(here: [u8], root: Option<Vec<u8>>) -> Resolver {
+    Resolver { here: here.to_vec(), root: root.clone() }
+}
+
+/// How often the folder has been listed: at most once.
+pub fn Resolver.listings(r: Resolver) -> u64 { r.listings }
+
+/// Resolve one target as `resolve` does. `index` is the same on every call.
+pub fn Resolver.resolve(mut r: Resolver, target: str, index: [carrel_state.scan.Entry]) -> Option<Vec<u8>>
+    needs { carrel_state.Disk } {
+    if r.answers.lookup_str(target) is .Some(known) { return known }
+    let found = look_up(mut r, target, index)
+    r.answers.insert(target.clone(), found.clone())
+    found
+}
+
+priv fn look_up(mut r: Resolver, target: str, index: [carrel_state.scan.Entry]) -> Option<Vec<u8>>
+    needs { carrel_state.Disk } {
+    let want = "$target.md"
+    // The folder rule, before anything is asked of the disk.
+    if r.bounds is .None { r.bounds = .Some(Bounds.new(r.here, r.root)) }
+    let inside = match r.bounds { .Some(b) => b.admit(want) is .Some(_), .None => false }
+    if !inside { return .None }
+
+    let exact = carrel_state.path.join(r.here, want)
+    r.asked.push(exact.clone())
+    if carrel_state.is_file(exact) { return .Some(exact) }
+
+    let lower = carrel_state.cased.lower(want)
+    if r.siblings is .None {
+        r.asked.push(r.here.clone())
+        r.listings += 1
+        r.siblings = .Some(siblings_in(r.here))
+    }
+    if r.siblings is .Some(names) {
+        // The disk is asked about these alone, never about a whole folder.
+        if names.get_view_str(lower) is .Some(paths) {
+            for p in paths { if carrel_state.is_file(p) { return .Some(p.clone()) } }
+        }
+    }
+    if r.indexed is .None { r.indexed = .Some(best_in(index)) }
+    match r.indexed {
+        .Some(names) => names.lookup_str(lower).map({ move i => index[i].path.clone() }),
+        .None => .None,
+    }
+}
+
+priv fn siblings_in(here: [u8]) -> Map<str, Vec<Vec<u8>>> needs { carrel_state.Disk } {
+    let listed: Vec<carrel_state.Listed> = []
+    // A folder that will not list has the names it gave.
+    if (try carrel_state.list_dir(here, mut listed)).is_err() && listed.is_empty() { return Map.new() }
+    listed.sort_by({ a, b => std.bytes.cmp(a.name, b.name) })
+    let out: Map<str, Vec<Vec<u8>>> = Map.new()
+    for e in listed {
+        if !std.bytes.is_valid_utf8(e.name) { continue }
+        let name = carrel_state.cased.lower(std.text.from_utf8_lossy(e.name))
+        out.push_entry(name, carrel_state.path.join(here, e.name))
+    }
+    out
+}
+
+priv fn best_in(index: [carrel_state.scan.Entry]) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for i in 0..index.len {
+        let .Some(raw) = carrel_state.path.file_name(index[i].path) else { continue }
+        if !std.bytes.is_valid_utf8(raw) { continue }
+        let name = carrel_state.cased.lower(std.text.from_utf8_lossy(raw))
+        let better = match out.lookup_str(name) {
+            .Some(held) => is_nearer(index[i].path, index[held].path),
+            .None => true,
+        }
+        if better { out.insert(name, i) }
+    }
+    out
+}
+
+priv fn is_nearer(a: [u8], b: [u8]) -> bool {
+    let deep = carrel_state.path.parts(a).len()
+    let other = carrel_state.path.parts(b).len()
+    deep < other || (deep == other && carrel_state.path.cmp(a, b) is .Less)
+}

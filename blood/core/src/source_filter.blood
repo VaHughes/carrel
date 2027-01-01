@@ -1,0 +1,72 @@
+/// Could the reader find this needle in this file? Answered from the source,
+/// without building a document.
+///
+/// The reader searches the display text, and that is not the source: an entity
+/// shows as what it names, markup between two words vanishes, a link's
+/// destination is never shown, and inline math is rendered. A filter that runs
+/// the reader's own pattern over the source misses all of those, and then the
+/// file list disagrees with the open file.
+///
+/// `SourceFilter.may_match` is a SUPERSET test: `false` only when
+/// `Document.search` finds nothing in `Document.parse(src)`. A `true` costs one
+/// parse and a wrong `false` a file, so every doubt here says `true`. Two passes:
+///
+/// 1. The needle's characters in order over the source, with a gap between any
+///    two that takes in every construct the parser hides: see `Loose`. White
+///    space in the needle is only a gap: a cell, a block break or a `<br>` can
+///    show a space that the source spells without one.
+/// 2. The same over `math_view`, because rendering reorders and invents
+///    (`x^{ab}_{c}` shows `x_c^(ab)`) and no pattern follows that.
+///
+/// It says "maybe", never "how many": a count still comes from parsing.
+namespace carrel_core
+
+/// A needle to ask of many files.
+pub struct SourceFilter { priv loose: Loose }
+
+/// `None` for a blank needle, as for `content_pattern`.
+pub fn SourceFilter.new(needle: str) -> Option<SourceFilter> {
+    // What a document never shows is no part of a needle, as the reader's
+    // search has it.
+    let shown = hidden.strip(needle)
+    if text.is_blank(shown) { return .None }
+    .Some(SourceFilter { loose: Loose.new(shown) })
+}
+
+/// `false` only when the reader's search for the needle finds nothing in
+/// `Document.parse(src)`.
+pub fn SourceFilter.may_match(f: SourceFilter, src: str) -> bool {
+    if f.passes(src) { return true }
+    if math_view(src) is .Some(v) { f.passes(v) } else { false }
+}
+
+/// One of the two passes. `may_match` is this of a file's source, or this of its
+/// `math_view`: the view does not depend on the needle and is the dear part, so
+/// whoever searches the same files again keeps it.
+pub fn SourceFilter.passes(f: SourceFilter, source_or_view: str) -> bool { f.loose.is_in(source_or_view) }
+
+/// `src` with every inline formula replaced by what the reader shows for it, or
+/// `None` when it holds none. It depends on the source alone.
+pub fn math_view(src: str) -> Option<str> {
+    if may_hold_inline_math(src) { document.inline_math_rendered(src) } else { .None }
+}
+
+/// Is there a `$` that could open a formula, one before a non-blank, and a
+/// later one that could close it, after a non-blank? The parser's own rule read
+/// without the rest of the parse, so it errs toward yes.
+priv fn may_hold_inline_math(src: str) -> bool {
+    let n = src.len()
+    let open = std.text.find_byte_in(src, 0, n, '$')
+    while open < n && (open + 1 == n || is_ascii_blank(src.byte(open + 1))) {
+        open = std.text.find_byte_in(src, open + 1, n, '$')
+    }
+    if open == n { return false }
+    let close = std.text.find_byte_in(src, open + 1, n, '$')
+    while close < n {
+        if !is_ascii_blank(src.byte(close - 1)) { return true }
+        close = std.text.find_byte_in(src, close + 1, n, '$')
+    }
+    false
+}
+
+priv fn is_ascii_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }

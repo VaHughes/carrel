@@ -1,0 +1,170 @@
+namespace carrel_state
+
+/// What the workers of a test share: how many files were read, and a switch.
+priv linear struct Bench {
+    reads: std.sync.Shared<std.sync.Atomic<u64>>,
+    switch: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+priv fn Bench.new() -> Bench { Bench { reads: std.sync.Shared.new_atomic(0u64), switch: std.sync.Shared.new_atomic(false) } }
+priv fn Bench.share(b: Bench) -> Bench { Bench { reads: b.reads.share(), switch: b.switch.share() } }
+priv fn Bench.release(move b: Bench) {
+    let Bench { reads, switch } = move b
+    reads.release_atomic()
+    switch.release_atomic()
+}
+priv fn Bench.count(b: Bench) -> u64 { b.reads.with({ n => n.fetch_add(1, .Relaxed) }) }
+priv fn Bench.so_far(b: Bench) -> u64 { b.reads.with({ n => n.load(.Relaxed) }) }
+
+priv fn nowhere(n: u64) -> Vec<carrel_state.scan.Entry> {
+    let out: Vec<carrel_state.scan.Entry> = []
+    for i in 0..n { out.push(carrel_state.scan.Entry { path: std.bytes.of_str("$i"), mtime: carrel_state.scan.EPOCH }) }
+    out
+}
+
+priv fn number(e: carrel_state.scan.Entry) -> u64 { carrel_state.record.parse_unsigned(std.text.from_utf8_lossy(e.path), 1_000_000) ?? 0 }
+
+/// Finds something in every even file.
+priv fn evens(move w: Worker<Bench, u64>) {
+    let b = serve(move w, { b, e =>
+        let _ = b.count()
+        let n = number(e)
+        if n % 2 == 0 { Option.Some(n) } else { Option.None }
+    })
+    b.release()
+}
+
+test "what is found arrives in order up to the cap" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        for (cap, ended, read) in [(5000u64, Ended.Finished, 3000u64), (1500, .Capped, 2999), (10, .Capped, 19)] {
+            let b = Bench.new()
+            let got: Vec<u64> = []
+            let out = in_order(nowhere(3000), b.switch, 4, cap, { => b.share() }, { move w => evens(move w) }, { move n =>
+                got.push(n)
+                true
+            })
+            assert out == (ended, read)
+            assert got.len() == std.num.min(cap, 1500)
+            for i in 0..got.len() { assert got[i] == 2 * i }
+            b.release()
+        }
+    }
+}
+
+/// The first file is done last, when many others wait to be handed on.
+priv fn late(move w: Worker<Bench, u64>) {
+    let b = serve(move w, { b, e =>
+        while number(e) == 0 && b.so_far() < 100 { let _ = b.so_far() }
+        let _ = b.count()
+        Option.Some(number(e))
+    })
+    b.release()
+}
+
+test "the cap holds however many wait" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        if crew_size(4) < 2 { return }
+        let b = Bench.new()
+        let got: Vec<u64> = []
+        let out = in_order(nowhere(3000), b.switch, 4, 3, { => b.share() }, { move w => late(move w) }, { move n =>
+            got.push(n)
+            true
+        })
+        assert out == (Ended.Capped, 3) && got == [0u64, 1, 2].to_vec()
+        b.release()
+    }
+}
+
+test "nobody listening ends it" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        let b = Bench.new()
+        let out = in_order(nowhere(100_000), b.switch, 4, 100_000, { => b.share() }, { move w => evens(move w) }, { move n => n < 20 })
+        assert out == (Ended.Gone, 21)
+        assert b.so_far() < 1000
+        b.release()
+    }
+}
+
+/// Sets the switch at the fifty-first file, and never finds anything. A file
+/// taken after that one is still being read when the switch is set: these take
+/// no time to read, and a busy machine may pause a thread just before it does.
+priv fn leaves(move w: Worker<Bench, u64>) {
+    let b = serve(move w, { b, _e =>
+        let n = b.count()
+        if n == 50 { b.switch.with({ s => s.store(true, .Relaxed) }) }
+        while n > 50 && !is_set(b.switch) {}
+        Option.None
+    })
+    b.release()
+}
+
+/// Every worker ends within the file it is in, though nothing is ever sent that
+/// would tell it that nobody listens.
+test "a search that is left stops reading promptly" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        let b = Bench.new()
+        let out = in_order(nowhere(100_000), b.switch, 8, 5000, { => b.share() }, { move w => leaves(move w) }, { move _n => true })
+        assert out.0 == Ended.Gone
+        assert b.so_far() <= 51 + 8
+        b.release()
+    }
+}
+
+/// One worker takes the only file and sees that it is left; the others wait for a
+/// file that never comes, and the collector for an answer. Without one for that
+/// file all of them waited for ever, and so did whoever ended the search.
+test "a search left before its last file is read still ends" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        let b = Bench.new()
+        b.switch.with({ s => s.store(true, .Relaxed) })
+        for _ in 0..50 {
+            let out = in_order(nowhere(1), b.switch, 4, 10, { => b.share() }, { move w => evens(move w) }, { move _n => true })
+            assert out.0 == Ended.Gone
+        }
+        assert b.so_far() == 0
+        b.release()
+    }
+}
+
+/// The first file is not done until the rest have come as far as they may.
+priv fn stalls(move w: Worker<Bench, u64>) {
+    let b = serve(move w, { b, e =>
+        if number(e) == 0 {
+            // The others can read only files 1 to 255 while this one stands.
+            while b.so_far() < AHEAD - 1 { let _ = b.so_far() }
+            for _ in 0..2_000_000 { let _ = b.so_far() }
+            return Option.Some(b.so_far())
+        }
+        let _ = b.count()
+        Option.None
+    })
+    b.release()
+}
+
+test "a stalled read holds the rest a bounded distance ahead" {
+    provide { OnDisk, std.sys.Threads.Live } {
+        if crew_size(8) < 2 { return }
+        let b = Bench.new()
+        let ahead: u64 = 0
+        let out = in_order(nowhere(10_000), b.switch, 8, 5000, { => b.share() }, { move w => stalls(move w) }, { move n =>
+            ahead = n
+            true
+        })
+        assert ahead == AHEAD - 1
+        assert out == (Ended.Finished, 10_000) && b.so_far() == 9_999
+        b.release()
+    }
+}
+
+test "with no thread to start it reads on this one" {
+    provide { OnDisk, std.sys.Threads.Denied } {
+        let b = Bench.new()
+        let sum: u64 = 0
+        let out = in_order(nowhere(1000), b.switch, 4, 5000, { => b.share() }, { move w => evens(move w) }, { move n =>
+            sum += n
+            true
+        })
+        assert out == (Ended.Finished, 1000) && sum == 249_500
+        b.release()
+    }
+}

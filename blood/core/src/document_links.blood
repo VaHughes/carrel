@@ -1,0 +1,242 @@
+/// GFM extended autolinks: the bare `www.` runs and bare `http://` and
+/// `https://` URLs the reader links. The parser does not find these.
+///
+/// `diff` uses them too: a commit message's escapes depend on exactly which
+/// URLs the reader will link.
+namespace carrel_core.document
+
+/// A URL in a text: where it stands, and the address it is a link to.
+@derive(Eq, Show)
+pub struct Autolink { pub at: carrel_core.Span, pub url: str }
+
+/// A stretch of a text run that smart punctuation wrote: where it is in the
+/// run, and the source it was typed as.
+@derive(Copy)
+priv struct Smart { at: carrel_core.Span, typed: carrel_core.Span }
+
+/// A URL the reader links in a run: where it is, the address it copies, and
+/// what to show there when that is not the run's own text.
+priv struct BareUrl { at: carrel_core.Span, url: str, shown_as: Option<str> }
+
+/// Trimmed from the end of a bare URL: sentence punctuation, and the quotes
+/// and ellipsis an author ends it with, in the curly forms smart punctuation
+/// makes as well. Both curls: `x="` reads `x=“` when nothing follows.
+priv fn is_trail(c: u32) -> bool {
+    match c {
+        '?' | '!' | '.' | ',' | ':' | ';' | '*' | '_' | '~' | '\'' | '"' => true,
+        0x2018 | 0x2019 | 0x201C | 0x201D | 0x2026 => true,
+        _ => false,
+    }
+}
+
+/// Where a bare URL starting at `start` ends: the first whitespace or `<`,
+/// less trailing punctuation and closing brackets it has more of than of
+/// opening ones. So `www.example.com/a_(b)` keeps its last one and
+/// `(www.example.com)` does not.
+priv fn autolink_end(text: str, start: u64) -> u64 {
+    let end = start
+    // Openings less closings; each closing one trimmed gives one back.
+    let round: i64 = 0
+    let square: i64 = 0
+    while end < text.len() {
+        let d = std.text.decode_char(text, end)
+        match d.c {
+            '<' => break,
+            '(' => { round += 1 },
+            ')' => { round -= 1 },
+            '[' => { square += 1 },
+            ']' => { square -= 1 },
+            _ => if carrel_core.text.is_space(d.c) { break },
+        }
+        end += d.len
+    }
+    while end > start {
+        let before = std.text.char_start_before(text, end)
+        let c = std.text.scalar_at(text, before)
+        if c == ')' && round < 0 {
+            round += 1
+        } else if c == ']' && square < 0 {
+            square += 1
+        } else if !is_trail(c) {
+            break
+        }
+        end = before
+    }
+    end
+}
+
+priv fn range(start: u64, end: u64) -> carrel_core.Span { carrel_core.Span { start: start.to_u32(), end: end.to_u32() } }
+
+/// May a `www.` run start at `start`? `youwww.example.com` is not a link.
+priv fn at_boundary(text: str, start: u64) -> bool {
+    if start == 0 { return true }
+    match text.byte(start - 1) {
+        ' ' | '\t' | '\n' | '*' | '_' | '(' | '~' | '"' | '\'' | '[' => true,
+        _ => {
+            let c = std.text.scalar_at(text, std.text.char_start_before(text, start))
+            c == 0x201C || c == 0x2018
+        }
+    }
+}
+
+priv fn www_autolinks(text: str) -> Vec<Autolink> {
+    let out: Vec<Autolink> = []
+    let i: u64 = 0
+    while std.text.find_sub_in(text, i, text.len(), "www.") is .Some(start) {
+        let end = autolink_end(text, start)
+        // `www.` alone is not a host; there must be a dot after it.
+        if at_boundary(text, start) && end > start + 4 && text[start + 4..end].contains(".") {
+            out.push(Autolink { at: range(start, end), url: "http://${text[start..end]}" })
+        }
+        i = std.num.max(end, start + 4)
+    }
+    out
+}
+
+/// The scheme must not be glued to a word (`xhttps://`), and a host must
+/// follow, dotted or not: GitHub links `http://localhost:8080` too.
+priv fn scheme_autolinks(text: str) -> Vec<Autolink> {
+    let out: Vec<Autolink> = []
+    let i: u64 = 0
+    while std.text.find_sub_in(text, i, text.len(), "://") is .Some(colon) {
+        i = colon + 3
+        let before: view str = text[..colon]
+        let scheme: u64 = if before.ends_with("https") { 5 } else if before.ends_with("http") { 4 } else { 0 }
+        if scheme == 0 { continue }
+        let start = colon - scheme
+        if start > 0 {
+            let c = std.text.scalar_at(text, std.text.char_start_before(text, start))
+            if std.text.is_alphanumeric(std.text.Char(c)) { continue }
+        }
+        if i >= text.len() { continue }
+        if !std.text.is_alphanumeric(std.text.decode_char(text, i).c) { continue }
+        let end = autolink_end(text, start)
+        out.push(Autolink { at: range(start, end), url: text[start..end].clone() })
+        i = end
+    }
+    out
+}
+
+/// Every bare URL in `text`, in order and never overlapping.
+pub fn extended_autolinks(text: str) -> Vec<Autolink> {
+    let found = www_autolinks(text)
+    found.append_move(move scheme_autolinks(text))
+    found.sort_by { a, b => a.at.start.cmp(b.at.start) }
+    let out: Vec<Autolink> = []
+    let last: u32 = 0
+    for u in move found {
+        // Should both scans find one, keep the first: no byte is linked twice.
+        if u.at.start >= last {
+            last = u.at.end
+            out.push(u)
+        }
+    }
+    out
+}
+
+/// `url` with smart punctuation undone, only to compare a displayed URL with
+/// one in the source.
+priv fn unsmartened(url: str) -> str {
+    let out = std.text.with_capacity(url.len())
+    for c in url.chars() {
+        match c {
+            0x2018 | 0x2019 => out.push("'"),
+            0x201C | 0x201D => out.push("\""),
+            0x2013 => out.push("--"),
+            0x2014 => out.push("---"),
+            0x2026 => out.push("..."),
+            _ => out.push_char(c),
+        }
+    }
+    out
+}
+
+/// The URLs the reader links in a run. One that ends where the run does, when
+/// the run goes straight on into markup (`runs_on`), was cut short there: it
+/// would copy another page's address, so it stays text.
+priv fn linked(shown: str, runs_on: bool) -> Vec<Autolink> {
+    let hits = extended_autolinks(shown)
+    if runs_on && hits.len() > 0 && hits[hits.len() - 1].at.end.to_u64() == shown.len() {
+        hits.truncate(hits.len() - 1)
+    }
+    hits
+}
+
+/// Where in `raw`, the source of the text run `shown`, each bare URL the
+/// reader links there was typed.
+///
+/// Each displayed URL takes the next source URL it is once smart punctuation
+/// is undone. One that is no source URL (an entity or an escape in it) has
+/// no place there.
+pub fn typed_urls(shown: str, raw: str, runs_on: bool) -> Vec<carrel_core.Span> {
+    let hits = linked(shown, runs_on)
+    let out: Vec<carrel_core.Span> = []
+    if raw == shown {
+        for h in hits { out.push(h.at) }
+        return out
+    }
+    if hits.len() == 0 { return out }
+    let typed = extended_autolinks(raw)
+    let next: u64 = 0
+    for h in hits {
+        // As typed or undone, asked together and in order: asking only for
+        // the undone form let `it’s` take a later `it's`.
+        let plain = unsmartened(h.url)
+        for i in next..typed.len() {
+            if typed[i].url == h.url || typed[i].url == plain {
+                out.push(typed[i].at)
+                next = i + 1
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The URLs the reader links in the run `t`, each with the address the AUTHOR
+/// typed. Smart punctuation rewrites a URL (`it's`, `a--b`) and the result
+/// names another page, so every stretch it wrote is put back from the bytes of
+/// `source` it was typed as. Never guessed from the paragraph: of two URLs
+/// alike but for a typed dash, one would take the other's address.
+priv fn bare_urls(t: str, source: str, runs_on: bool, smart: [Smart]) -> Vec<BareUrl> {
+    let out: Vec<BareUrl> = []
+    for h in move linked(t, runs_on) {
+        let from = smart.partition_point({ s => s.at.start < h.at.start })
+        let to = smart.partition_point({ s => s.at.start < h.at.end })
+        let url = h.url
+        let shown_as: Option<str> = .None
+        if from < to {
+            let whole = put_back(t, source, h.at, smart[from..to], false)
+            // The address of a `www.` run is its text behind `http://`.
+            url = if url.len() > (h.at.end - h.at.start).to_u64() { "http://$whole" } else { whole }
+            for s in smart[from..to] {
+                if source.byte(s.typed.start.to_u64()) == '-' {
+                    shown_as = .Some(put_back(t, source, h.at, smart[from..to], true))
+                    break
+                }
+            }
+        }
+        out.push(BareUrl { at: h.at, url: url, shown_as: shown_as })
+    }
+    out
+}
+
+/// `t` at `r`, with what smart punctuation wrote put back as typed. Only the
+/// dashes when `dashes_only`: no address has a dash, so `a–b` shows one nobody
+/// could type back, while a curled quote still reads as prose.
+priv fn put_back(t: str, source: str, r: carrel_core.Span, smart: [Smart], dashes_only: bool) -> str {
+    let out = std.text.with_capacity((r.end - r.start).to_u64() + 8)
+    let at = r.start
+    for s in smart {
+        out.push(carrel_core.text.cut(t, carrel_core.Span { start: at, end: s.at.start }))
+        let end = std.num.min(s.at.end, r.end)
+        if dashes_only && source.byte(s.typed.start.to_u64()) != '-' {
+            out.push(carrel_core.text.cut(t, carrel_core.Span { start: s.at.start, end: end }))
+        } else {
+            out.push(carrel_core.text.cut(source, s.typed))
+        }
+        at = end
+    }
+    out.push(carrel_core.text.cut(t, carrel_core.Span { start: at, end: r.end }))
+    out
+}

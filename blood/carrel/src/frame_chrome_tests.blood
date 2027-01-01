@@ -1,0 +1,220 @@
+/// The status row, the hints, the outline and the help sheet as they are
+/// painted. From the tests of `render.rs`.
+namespace carrel.frames
+
+test "the status row names the file and the theme's key" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("hello\n", 24, 4)
+        assert shot(mut r).line(3).contains("t.md")
+        // A key nobody sees is a feature nobody has.
+        let wider = carrel.fixture.reader("hello\n", 40, 4)
+        assert shot(mut wider).line(3).contains("T theme")
+    }
+}
+
+test "the help sheet is painted when it is open and not when it is closed" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("body text\n", 60, 30)
+        assert !shot(mut r).text().contains("line down / up")
+        r.app.help = .Some(carrel.app.Help {})
+        let open = shot(mut r).text()
+        assert open.contains("carrel — help") && open.contains("line down / up") && open.contains("moving")
+    }
+}
+
+test "a help sheet scrolled past its end shows its last row" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("body\n", 60, 10)
+        r.app.help = .Some(carrel.app.Help { scroll: 9999 })
+        assert shot(mut r).text().contains(carrel.keymap.READER_HELP[carrel.keymap.READER_HELP.len - 1].what)
+    }
+}
+
+test "typing narrows the help sheet to what matches" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("body text\n", 60, 30)
+        r.app.help = .Some(carrel.app.Help { filter: "collapse" })
+        let text = shot(mut r).text()
+        assert text.contains("/collapse") && text.contains("collapse this section")
+        // The names of its groups are not among what matches.
+        assert !text.contains("motions")
+        r.app.help = .Some(carrel.app.Help { filter: "zzz-no-such-key" })
+        assert shot(mut r).text().contains("no key matches that")
+    }
+}
+
+test "a filtered help sheet keeps its corner and its name" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nbody", 100, 30)
+        r.app.help = .Some(carrel.app.Help { filter: "fold" })
+        assert shot(mut r).text().contains("┌ help /fold ─")
+        // Without room for both, what is typed wins.
+        let narrow = carrel.fixture.reader("# T\n\nbody", 30, 30)
+        narrow.app.help = .Some(carrel.app.Help { filter: std.text.repeat("a", 60) })
+        let text = shot(mut narrow).text()
+        assert text.contains("aaaa") && !text.contains("┌ help")
+    }
+}
+
+test "the help of the file list has the keys of the file list" {
+    provide { carrel_state.RealDisk } {
+        let r = listed(3, 60, 20)
+        r.app.help = .Some(carrel.app.Help {})
+        assert shot(mut r).text().contains("continue reading")
+    }
+}
+
+/// `update` never leaves two panes up. Built by hand, to hold the painter to
+/// `App.pane`, which is also where the keys go.
+test "the pane on top is the one that has the keys" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nbody", 80, 24)
+        r.app.info = true
+        r.app.help = .Some(carrel.app.Help {})
+        assert r.app.pane() == .Some(.Help)
+        let text = shot(mut r).text()
+        assert text.contains("carrel — help") && !text.contains("┌ document")
+    }
+}
+
+/// The page is painted behind the panel, so only the panel's rows are read.
+priv fn panel_rows(s: Shot) -> (u16, u16) {
+    let top = s.row_of("outline") ?? 0
+    let foot = top + 1
+    while !s.line(foot).contains("└") { foot += 1 }
+    (top + 1, foot)
+}
+
+priv fn in_panel(s: Shot, needle: str) -> Option<(u16, u16)> {
+    let (top, foot) = panel_rows(s)
+    for y in top..foot {
+        for x in 0..s.buf.area.width { if s.span(y, x, s.buf.area.width).starts_with(needle) { return .Some((x, y)) } }
+    }
+    .None
+}
+
+test "the outline lists headings indented by level" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# One\n\nbody\n\n## Two Deep\n\nbody\n\n# Three\n\nbody\n", 60, 20)
+        let _ = r.go(.OutlineToggle)
+        let s = shot(mut r)
+        let one = in_panel(s, "One") ?? (99, 0)
+        let two = in_panel(s, "Two Deep") ?? (0, 0)
+        assert two.0 > one.0
+    }
+}
+
+test "the outline's selected row is lit and its filter takes rows out" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Alpha\n\nbody\n\n# Beta\n\nbody\n", 60, 20)
+        let _ = r.go(.OutlineToggle)
+        let s = shot(mut r)
+        let a = in_panel(s, "Alpha") ?? (0, 0)
+        let b = in_panel(s, "Beta") ?? (0, 0)
+        assert s.is(a.0, a.1, term.BOLD)
+        assert b != (0, 0) && !s.is(b.0, b.1, term.BOLD)
+
+        let _ = r.go(.OutlineKey(.Char(std.text.Char('b'))))
+        let _ = r.go(.OutlineKey(.Char(std.text.Char('e'))))
+        let left = shot(mut r)
+        assert in_panel(left, "Alpha") is .None
+        assert in_panel(left, "Beta") is .Some(_)
+    }
+}
+
+test "the reader has the lamp and its hints on the last row" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nbody text here", 60, 12)
+        let s = shot(mut r)
+        let foot = s.line(11)
+        assert foot.starts_with("╭●") && foot.contains("reading") && foot.contains("↑/↓ scroll")
+        assert s.line(10).contains("t.md")
+        let theme = carrel.theme.Theme.new()
+        assert s.style(1, 11).fg == theme.lamp().fg
+        assert s.style(3, 11).fg == theme.wordmark().fg
+    }
+}
+
+/// The bare cell between two is what makes them two buttons and not one bar.
+test "every hint is a chip on the status row's surface" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nbody text here", 60, 12)
+        let s = shot(mut r)
+        let theme = carrel.theme.Theme.new()
+        let surface = theme.button().bg
+        assert surface.is_some()
+        let (at, y) = s.find(" ↑/↓ scroll ") ?? (0, 0)
+        assert y == 11
+        for dx in 0u16..12 { assert s.style(at + dx, 11).bg == surface }
+        assert s.style(at + 1, 11).fg == theme.button_key().fg
+        assert s.style(at - 1, 11).bg != surface && s.style(at + 12, 11).bg != surface
+        assert s.style(at + 13, 11).bg == surface
+        assert !s.line(11).contains("░") && !s.line(11).contains(" · ")
+    }
+}
+
+/// Or the first line anyone sees would offer two buttons that do nothing.
+test "a hint without a key is a sentence and no chip" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nbody", 60, 12)
+        r.app.first_run = true
+        let s = shot(mut r)
+        assert s.line(11).contains("click anything · right-click for a menu")
+        let surface = carrel.theme.Theme.new().button().bg
+        for x in 0u16..60 { assert s.style(x, 11).bg != surface }
+    }
+}
+
+test "the status row counts matches while the text is still typed" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nneedle and needle and thread", 60, 12)
+        let _ = r.go(.SearchOpen(.Forward))
+        // Nothing typed is nothing searched, and not `no matches`.
+        assert !shot(mut r).line(10).contains("match")
+        for c in "needle".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+        let typed = shot(mut r).line(10)
+        assert typed.contains("/needle") && typed.contains("2 matches")
+        for c in "xyz".chars() { let _ = r.go(.SearchKey(.Char(c))) }
+        assert shot(mut r).line(10).contains("no matches")
+        for _ in 0..3 { let _ = r.go(.SearchKey(.Backspace)) }
+        let _ = r.go(.SearchKey(.Accept))
+        assert shot(mut r).line(10).contains("1 of 2")
+    }
+}
+
+test "without hints the lamp is on the status row" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nbody", 60, 12)
+        let _ = r.act(.HintsToggle)
+        let s = shot(mut r)
+        assert s.line(11).starts_with("╰○") && s.line(11).contains("t.md")
+        assert !s.text().contains("↑/↓ scroll")
+    }
+}
+
+test "a narrow row drops hints from the right but keeps help" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nbody", 36, 12)
+        let foot = shot(mut r).line(11)
+        assert foot.contains("h help") && foot.contains("↑/↓ scroll") && !foot.contains("outline")
+    }
+}
+
+test "the search hints are its own and n is not promised before Enter" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# T\n\nneedle", 60, 12)
+        let _ = r.go(.SearchOpen(.Forward))
+        let foot = shot(mut r).line(11)
+        assert foot.contains("searching") && foot.contains("enter jump") && !foot.contains("n/N")
+    }
+}
+
+test "the block of code in focus has a button to copy it" {
+    provide { carrel_state.RealDisk } {
+        let src = "intro\n\n```rust\nfn main() {}\n```\n"
+        let r = carrel.fixture.reader(src, 40, 10)
+        assert !shot(mut r).text().contains("[copy]")
+        let _ = r.go(.CodeStep(1))
+        assert shot(mut r).text().contains("[copy]")
+    }
+}

@@ -1,0 +1,158 @@
+/// The tests of `stream.rs`.
+namespace carrel.stream
+
+/// Everything `pump` sent, joined, and what it stopped at.
+priv fn pumped(read: () -> Result<Vec<u8>, carrel_state.Fault>, limits: Limits) -> (str, Option<Stop>) {
+    let text = ""
+    let stop: Option<Stop> = .None
+    pump(read, limits) { move c =>
+        // Nothing follows a stop.
+        assert stop is .None
+        match move c {
+            .Text(t) => text.push(t),
+            .Stopped(s) => { stop = .Some(s) },
+        }
+        true
+    }
+    (text, stop)
+}
+
+/// Both ways of reading `parts`, one read each, agree on this.
+priv fn both_give(parts: [Vec<u8>], limits: Limits, text: str, stop: Option<Stop>) {
+    let i: u64 = 0
+    let (got, at) = pumped({ => part(parts, mut i) }, limits)
+    assert got == text && at == stop
+    i = 0
+    let c = read_capped({ => part(parts, mut i) }, limits) ?? Capped { bytes: [], stop: .None }
+    assert c == Capped { bytes: std.bytes.of_str(text), stop: stop }
+}
+priv fn part(parts: [Vec<u8>], mut i: u64) -> Result<Vec<u8>, carrel_state.Fault> {
+    i += 1
+    .Ok(if i <= parts.len { parts[i - 1].clone() } else { [] })
+}
+priv fn b(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+/// A pipe that never ends: `line` over and over, in reads of a size that cuts
+/// lines and characters.
+priv struct Endless { line: Vec<u8>, at: u64 = 0 }
+priv fn more(mut e: Endless) -> Result<Vec<u8>, carrel_state.Fault> {
+    let out: Vec<u8> = []
+    for _ in 0..1000u64 {
+        out.push(e.line[e.at % e.line.len()])
+        e.at += 1
+    }
+    .Ok(out)
+}
+priv fn endless(line: str, limits: Limits) -> (str, Option<Stop>) {
+    let e = Endless { line: b(line) }
+    pumped({ => more(mut e) }, limits)
+}
+
+test "both pipe paths count all document line endings" {
+    for sep in ["\r", "\r\n", "\n"] {
+        both_give([b("a${sep}b${sep}c")], Limits { bytes: 100, lines: 2 }, "a${sep}b${sep}", .Some(.Lines(2)))
+    }
+}
+
+test "split crlf counts once and exactly at the cap is complete" {
+    let limits = Limits { bytes: 100, lines: 1 }
+    both_give([b("first\r"), b("\n")], limits, "first\r\n", .None)
+    both_give([b("first\r"), b("\nmore")], limits, "first\r\n", .Some(.Lines(1)))
+}
+
+test "a byte cap inside a scalar split across reads leaves valid text" {
+    for bytes in 7..10u64 {
+        both_give([carrel.plain.raw("first ~", 0xf0), [0x9fu8, 0xa6, 0x80, '!'].to_vec()], Limits { bytes: bytes, lines: 5 }, "first ", .Some(.Bytes(bytes)))
+    }
+}
+
+/// An interruption, then a failure, after some bytes.
+priv fn failing(mut i: u64) -> Result<Vec<u8>, carrel_state.Fault> {
+    i += 1
+    if i == 1 { return .Ok(carrel.plain.raw("prefix ~", 0xe2)) }
+    .Err(carrel_state.fault(if i == 2 { .Interrupted } else { .TimedOut }, "x"))
+}
+
+test "interrupted reads retry and failed reads keep the prefix" {
+    let i: u64 = 0
+    assert pumped({ => failing(mut i) }, LIMITS) == ("prefix \u{FFFD}", .Some(.ReadError(.TimedOut)))
+    i = 0
+    let c = read_capped({ => failing(mut i) }, LIMITS)?
+    assert c == Capped { bytes: carrel.plain.raw("prefix ~", 0xe2), stop: .Some(.ReadError(.TimedOut)) }
+    // Before the first byte it is a plain failure.
+    i = 1
+    assert (try read_capped({ => failing(mut i) }, LIMITS)).is_err()
+}
+
+test "an endless pipe of headings stops at the line limit" {
+    let (text, stop) = endless("# x\n", Limits { bytes: 1048576, lines: 5000 })
+    assert stop == .Some(.Lines(5000))
+    assert text == "# x\n".repeat(5000)
+}
+
+test "an endless pipe of words stops at the byte limit on a line end" {
+    let line = "plain wörds\n"
+    let (text, stop) = endless(line, Limits { bytes: 100000, lines: std.u64.MAX })
+    assert stop == .Some(.Bytes(100000))
+    assert text.len() <= 100000 && text.len() > 100000 - line.len()
+    assert line.repeat(100000 / 12 + 1).starts_with(text)
+}
+
+test "one line longer than the limit keeps what fits" {
+    let (text, stop) = endless("é", Limits { bytes: 10001, lines: std.u64.MAX })
+    assert stop == .Some(.Bytes(10001))
+    assert text == "é".repeat(5000)
+}
+
+test "a pipe under the limits arrives whole and unremarked" {
+    let src = "# a\n\nsome text\n".repeat(100)
+    both_give([b(src)], LIMITS, src, .None)
+    // Exactly at the line limit is still under it.
+    both_give([b(src)], Limits { bytes: std.u64.MAX, lines: 300 }, src, .None)
+}
+
+test "the byte reader stops exactly where the stream does" {
+    for (line, limits) in [
+        ("# x\n", Limits { bytes: 1048576, lines: 5000 }),
+        ("plain w\u{f6}rds\n", Limits { bytes: 100000, lines: std.u64.MAX }),
+        ("\u{e9}", Limits { bytes: 10001, lines: std.u64.MAX }),
+        ("ab\n", Limits { bytes: 3000, lines: 1000 }),
+    ] {
+        let (text, stop) = endless(line, limits)
+        assert stop is .Some(_)
+        let e = Endless { line: b(line) }
+        assert read_capped({ => more(mut e) }, limits)? == Capped { bytes: b(text), stop: stop }
+    }
+}
+
+test "the limit reads as a person would say it" {
+    assert Stop.Bytes(67108864).amount() == "64 MB"
+    assert Stop.Lines(2000000).amount() == "2,000,000 lines"
+    assert Stop.Lines(999).amount() == "999 lines"
+}
+
+test "a pipe is read on a thread to its end and can be left" {
+    provide { carrel.temp.OnDisk, std.sys.Threads.Live } {
+        let (from, to) = carrel.temp.pipe()?
+        let .Ok(p) = try spawn(move from) else {
+            std.os.close_quiet(move to)
+            assert false
+            return
+        }
+        assert (try std.os.write_all(to, "héllo\n")).is_ok()
+        assert p.next() == .Some(.Text("héllo\n"))
+        std.os.close_quiet(move to)
+        assert p.next() is .None
+        p.end()
+        // One whose producer says nothing does not hold the program.
+        let (quiet, held) = carrel.temp.pipe()?
+        let .Ok(q) = try spawn(move quiet) else {
+            std.os.close_quiet(move held)
+            assert false
+            return
+        }
+        assert q.poll() is .None
+        q.end()
+        std.os.close_quiet(move held)
+    }
+}

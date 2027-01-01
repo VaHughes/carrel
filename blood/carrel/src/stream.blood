@@ -1,0 +1,294 @@
+/// A pipe as a document.
+///
+/// Reads do not end where characters do, so a character cut by one is held back
+/// for the next, and bytes that are no text become U+FFFD. A pipe also need not
+/// end at all: reading stops at `LIMITS` and says so.
+namespace carrel.stream
+
+/// How much is asked for at once: the layout's chunk.
+pub const CHUNK: u64 = 65536
+
+/// What the reading thread sends.
+@derive(Eq, Show)
+pub enum Chunk {
+    /// More of the document.
+    Text(str),
+    /// Reading stopped here, and nothing follows. The rest of the pipe is left
+    /// in it: draining an endless one never ends.
+    Stopped(Stop),
+}
+
+/// Why reading stopped before the end.
+@derive(Copy, Eq, Show)
+pub enum Stop {
+    /// `Limits.bytes` of text.
+    Bytes(u64),
+    Lines(u64),
+    /// The producer failed after sending part of the document.
+    ReadError(carrel_state.Kind),
+}
+
+/// The limit as a person would say it: `64 MB`, `2,000,000 lines`.
+pub fn Stop.amount(s: Stop) -> str {
+    match s {
+        .ReadError(kind) => kind_text(kind),
+        .Bytes(n) => "${n >> 20} MB",
+        .Lines(n) => {
+            let digits = "$n"
+            let out = ""
+            for i in 0..digits.len() {
+                if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+                out.push(digits[i..i + 1])
+            }
+            out.push(" lines")
+            out
+        },
+    }
+}
+
+/// A kind of failure in Rust's words for it. `Other` is what a system call
+/// failed with that has no kind of its own.
+pub fn kind_text(kind: carrel_state.Kind) -> str {
+    match kind {
+        .NotFound => "entity not found",
+        .PermissionDenied => "permission denied",
+        .AlreadyExists => "entity already exists",
+        .WouldBlock => "operation would block",
+        .NotADirectory => "not a directory",
+        .IsADirectory => "is a directory",
+        .DirectoryNotEmpty => "directory not empty",
+        .FilesystemLoop => "filesystem loop or indirection limit (e.g. symlink loop)",
+        .ReadOnlyFilesystem => "read-only filesystem or storage medium",
+        .StorageFull => "no storage space",
+        .FileTooLarge => "file too large",
+        .InvalidFilename => "invalid filename",
+        .InvalidInput => "invalid input parameter",
+        .InvalidData => "invalid data",
+        .Interrupted => "operation interrupted",
+        .Unsupported => "unsupported",
+        .TimedOut => "timed out",
+        .Other => "uncategorized error",
+    }
+}
+
+/// How much of a pipe is taken.
+@derive(Copy)
+pub struct Limits { pub bytes: u64, pub lines: u64 }
+
+/// The most of a pipe carrel reads. Every batch that arrives parses the whole
+/// document again, so `yes '# x' | carrel` once grew until memory ran out. Both
+/// bounds are needed: bytes for ordinary text, and lines for tiny blocks, which
+/// cost far more in the model than they are long.
+pub const LIMITS: Limits = Limits { bytes: 67_108_864, lines: 2_000_000 }
+
+/// Line ends seen so far. `\r\n` is one even when a read parts it.
+@derive(Copy)
+priv struct LineCount { ended: u64 = 0, after_cr: bool = false }
+
+/// Where in `data` the line after the last one allowed starts, if it does.
+priv fn cut_lines(mut n: LineCount, data: [u8], limit: u64) -> Option<u64> {
+    let ended = n.ended
+    let after_cr = n.after_cr
+    for i in 0..data.len {
+        let b = data[i]
+        if after_cr && b == '\n' {
+            after_cr = false
+            continue
+        }
+        if ended == limit {
+            n = LineCount { ended: ended, after_cr: after_cr }
+            return .Some(i)
+        }
+        after_cr = b == '\r'
+        if after_cr || b == '\n' { ended += 1 }
+    }
+    n = LineCount { ended: ended, after_cr: after_cr }
+    .None
+}
+
+@derive(Copy)
+priv struct Cut { at: u64, stop: Stop }
+
+priv fn is_continuation(b: u8) -> bool { b & 0xC0 == 0x80 }
+
+/// Where a read must be cut when `bytes` came before it: after the last whole
+/// line that fits, so that a document does not end in the middle of one where
+/// that can be helped, else at the limit, between characters.
+priv fn cut_at(read: [u8], bytes: u64, mut lines: LineCount, limits: Limits) -> Option<Cut> {
+    let by_lines = cut_lines(mut lines, read, limits.lines)
+    let left = if limits.bytes > bytes { limits.bytes - bytes } else { 0 }
+    if read.len <= left {
+        return .Some(Cut { at: by_lines?, stop: .Lines(limits.lines) })
+    }
+    let at = left
+    while at > 0 && is_continuation(read[at]) { at -= 1 }
+    let line = at
+    while line > 0 && read[line - 1] != '\n' && read[line - 1] != '\r' { line -= 1 }
+    if line > 0 { at = line }
+    if by_lines is .Some(l) && l <= at { return .Some(Cut { at: l, stop: .Lines(limits.lines) }) }
+    .Some(Cut { at: at, stop: .Bytes(limits.bytes) })
+}
+
+/// Read to the end or to `limits`, handing each decoded piece to `send`; `false`
+/// from it means that nobody is listening. `read` gives the next bytes, and none
+/// at the end.
+pub fn pump(read: () -> Result<Vec<u8>, carrel_state.Fault>, limits: Limits, send: (move Chunk) -> bool) {
+    let carry = carrel_state.text.Utf8Carry.new()
+    let bytes: u64 = 0
+    let lines = LineCount {}
+    loop {
+        let failed: Option<carrel_state.Kind> = .None
+        let got: Vec<u8> = match read() {
+            .Ok(b) => b,
+            .Err(e) => {
+                if e.kind is .Interrupted { continue }
+                failed = .Some(e.kind)
+                []
+            },
+        }
+        let over = got.is_empty()
+        let s = if over { std.mem.replace(mut carry, carrel_state.text.Utf8Carry.new()).finish() } else { carry.push(got) }
+        if cut_at(std.bytes.of_str(s), bytes, mut lines, limits) is .Some(cut) {
+            if cut.at > 0 && !send(.Text(s[..cut.at].clone())) { return }
+            let _ = send(.Stopped(if failed is .Some(kind) { .ReadError(kind) } else { cut.stop }))
+            return
+        }
+        bytes += s.len()
+        if !s.is_empty() && !send(.Text(s)) { return }
+        if failed is .Some(kind) { let _ = send(.Stopped(.ReadError(kind))) }
+        if over { return }
+    }
+}
+
+/// What `read_capped` read, and why it stopped if that is not the whole pipe.
+@derive(Eq, Show)
+pub struct Capped { pub bytes: Vec<u8>, pub stop: Option<Stop> }
+
+/// Read to the end or to `limits` as bytes, for what prints a pipe and exits.
+/// Bytes, because whether they look binary is asked of them as they arrived.
+/// It stops exactly where `pump` does.
+///
+/// Fails only before the first byte: after it, what was read comes back with
+/// `.ReadError`.
+pub fn read_capped(read: () -> Result<Vec<u8>, carrel_state.Fault>, limits: Limits) -> Capped fails { carrel_state.Fault } {
+    let out: Vec<u8> = []
+    let lines = LineCount {}
+    loop {
+        let got = match read() {
+            .Ok(b) => b,
+            .Err(e) => {
+                if e.kind is .Interrupted { continue }
+                if out.is_empty() { fail e }
+                return Capped { bytes: out, stop: .Some(.ReadError(e.kind)) }
+            },
+        }
+        if got.is_empty() { return Capped { bytes: out, stop: .None } }
+        if cut_at(got, out.len(), mut lines, limits) is .Some(cut) {
+            out.push_bytes(got.view_of()[..cut.at])
+            // The character cut may have begun in the read before.
+            if cut.at == 0 && cut.stop is .Bytes(_) && is_continuation(got[0]) { drop_partial(mut out) }
+            return Capped { bytes: out, stop: .Some(cut.stop) }
+        }
+        out.push_bytes(got)
+    }
+}
+
+/// Take the start of an unfinished character off the end of `out`.
+priv fn drop_partial(mut out: Vec<u8>) {
+    let at = out.len()
+    while at > 0 && out.len() - at < 3 {
+        at -= 1
+        if is_continuation(out[at]) { continue }
+        // The held-back bytes are exactly the ones `Utf8Carry` would hold.
+        let carry = carrel_state.text.Utf8Carry.new()
+        if carry.push(out.view_of()[at..out.len()]).is_empty() { out.truncate(at) }
+        return
+    }
+}
+
+/// The next bytes of `fd`, none at its end. A standard input that was closed
+/// is an empty one.
+pub fn read_fd(fd: std.os.Fd) -> Vec<u8> needs { std.os.Libc } fails { carrel_state.Fault } {
+    let out: Vec<u8> = []
+    let _ = out.read_from_fd_upto(fd, CHUNK) catch {
+        std.os.Errno { code } => if code == 9 { 0u64 } else { fail carrel_state.os_fault(code) },
+    }
+    out
+}
+
+/// A pipe being read on a thread. The channel holds eight chunks, so a reader
+/// who is busy elsewhere holds the producer back and nothing is dropped.
+pub linear struct Piped {
+    priv chunks: std.sync.Channel<Chunk>,
+    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
+    priv worker: std.sys.Thread<()>,
+}
+
+priv linear struct Work {
+    priv fd: std.os.Fd,
+    priv chunks: std.sync.Sink<Chunk>,
+    priv left: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+priv fn Work.release(move w: Work) needs { std.os.Libc } {
+    let Work { fd, chunks, left } = move w
+    std.os.close_quiet(move fd)
+    chunks.release()
+    left.release()
+}
+
+/// Read `fd` on a thread, to its end or to `LIMITS`.
+pub fn spawn(move fd: std.os.Fd) -> Piped needs { std.os.Libc, std.sys.Threads } fails { carrel_state.Fault } {
+    let chunks = std.sync.Channel.new<Chunk>(8)
+    let left = std.sync.Shared.new(std.sync.Atomic.new(false))
+    let work = Work { fd: move fd, chunks: chunks.sink(), left: left.share() }
+    match std.sys.Thread.spawn(move work, { move w => report(move w) }) {
+        .Ok(worker) => Piped { chunks: move chunks, left: move left, worker: move worker },
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            arg.release()
+            left.release()
+            chunks.release()
+            fail carrel_state.fault(.Other, "could not read stdin: $error")
+        },
+    }
+}
+
+/// How long a reader that has left may be waited for, in milliseconds: a pipe
+/// whose producer says nothing would hold its thread, and the program, for good.
+priv const PATIENCE: i32 = 50
+
+/// The next bytes once there are some, or none when the reader has left.
+priv fn wait_and_read(w: Work) -> Result<Vec<u8>, carrel_state.Fault> needs { std.os.Libc } {
+    loop {
+        if w.left.with({ l => l.load(.Relaxed) }) { return .Ok(Vec.new()) }
+        let fds = std.os.poll_batch_fd(w.fd.borrow(), std.os.POLLIN)
+        let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), PATIENCE) ?? 1
+        if ready != 0 { return try read_fd(w.fd) }
+    }
+}
+
+priv fn report(move w: Work) needs { std.os.Libc } {
+    defer w.release()
+    pump({ => wait_and_read(w) }, LIMITS, { move c => w.chunks.send(c).is_ok() })
+}
+
+/// The next chunk if there is one yet.
+pub fn Piped.poll(p: Piped) -> Option<Chunk> { p.chunks.try_recv().ok() }
+/// The next chunk, waited for a while.
+pub fn Piped.next_within(p: Piped, ns: u64) -> Option<Chunk> { p.chunks.recv_timeout(ns).ok() }
+/// The next chunk, waited for; `None` at the end.
+pub fn Piped.next(p: Piped) -> Option<Chunk> { (try p.chunks.recv()).ok() }
+/// Is everything read and sent?
+pub fn Piped.is_over(p: Piped) -> bool { p.worker.is_finished() }
+/// Tell the reader to stop, without waiting.
+pub fn Piped.leave(p: Piped) { p.left.with({ l => l.store(true, .Relaxed) }) }
+/// Stop reading, wherever the pipe is.
+pub fn Piped.end(move p: Piped) {
+    p.leave()
+    let Piped { chunks, left, worker } = move p
+    chunks.close()
+    worker.join()
+    left.release()
+    chunks.release()
+}

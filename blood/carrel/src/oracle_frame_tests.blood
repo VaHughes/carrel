@@ -1,0 +1,138 @@
+/// What a finished frame looks like, spelled for tools/app-oracle to compare
+/// with the Rust: each row's cells with their style where it changes, then the
+/// links and the places to click.
+namespace carrel.oracle
+
+/// What the loop owns beside the `App` to draw with. A script that has a line
+/// `look PALETTE MONO KITTY` is drawn after every step.
+struct Look {
+    on: bool,
+    theme: carrel.theme.Theme,
+    tokens: carrel_core.Tokens,
+    parses: u64,
+    highlighter: carrel_core.highlight.Highlighter,
+    kitty: bool,
+    /// The frames are to be compared with the Rust's.
+    beside: bool,
+    painted: carrel.render.Painted,
+    /// The next frame's size, when that is not the app's.
+    size: Option<(u16, u16)>,
+    /// The last frame, for a test to look at.
+    frame: term.Buffer,
+}
+
+fn Look.new() -> Look {
+    Look {
+        on: false, theme: carrel.theme.Theme.new(), tokens: carrel_core.Tokens.new(), parses: 0,
+        highlighter: carrel_core.highlight.Highlighter.new(), kitty: false, beside: false, size: .None, painted: carrel.render.Painted.new(),
+        frame: term.Buffer.empty(term.Rect.new(0, 0, 0, 0)),
+    }
+}
+
+fn Look.paint(mut l: Look, palette: u64, mono: bool) {
+    let _ = l.theme.set(carrel.theme.shipped_name(palette % carrel.theme.shipped()))
+    l.theme.set_mono(mono)
+}
+
+fn Look.draw(mut l: Look, app: carrel.app.App, mut words: hyphen.Hyphenators, mut pictures: images.Pictures) needs { carrel_state.Disk } {
+    if l.parses != app.parses {
+        l.parses = app.parses
+        l.tokens = carrel_core.Tokens.new()
+    }
+    let (cols, rows) = std.Option.take(mut l.size) ?? (app.cols, app.rows)
+    let frame = term.Buffer.empty(term.Rect.new(0, 0, cols, rows))
+    carrel.render.draw(app, l.theme, mut words, mut l.tokens, mut l.highlighter, mut pictures, mut frame, mut l.painted)
+    term.declare_wide_cells(mut frame)
+    l.frame = move frame
+}
+
+/// A picture both sides make alike.
+fn made_picture(w: u32, h: u32, k: u32) -> images.Picture {
+    let data = Vec.with_capacity((w * h * 3).to_u64())
+    for y in 0..h {
+        for x in 0..w {
+            data.push(((x * 7 + k * 31) & 255).to_u8())
+            data.push(((y * 5) & 255).to_u8())
+            data.push(((x ^ y) & 255).to_u8())
+        }
+    }
+    images.Picture { color: .Rgb8, width: w, height: h, data }
+}
+
+priv fn push_ink(mut o: str, c: term.Color) {
+    match c {
+        .Reset => o.push("r"),
+        .Rgb { r, g, b } => {
+            o.push("#")
+            for x in [r, g, b] { o.push(std.text.fmt_hex_u64(x.to_u64(), 2)) }
+        },
+        .Indexed(i) => o.push("i$i"),
+        _ => o.push("$c".replace("Color.", "")),
+    }
+}
+
+/// One character is said as it is, and a cell that holds more in brackets.
+priv fn push_cell(mut o: str, s: str) {
+    if s.len() > 0 && std.text.decode_char(s, 0).len == s.len() { o.push(s) } else { o.push("⟦$s⟧") }
+}
+
+fn say_buffer(mut o: str, b: term.Buffer) {
+    let last: Option<(term.Color, term.Color, term.Color, u16)> = .None
+    for y in 0u16..b.area.height {
+        o.push("r$y ")
+        for x in 0u16..b.area.width {
+            let .Some(c) = b.cell(x, y) else { continue }
+            let look = (c.fg, c.bg, c.underline_color, c.modifier.bits)
+            if last != Option.Some(look) {
+                o.push("«")
+                push_ink(mut o, c.fg)
+                o.push(" ")
+                push_ink(mut o, c.bg)
+                o.push(" ")
+                push_ink(mut o, c.underline_color)
+                o.push(" ${c.modifier.bits}»")
+                last = .Some(look)
+            }
+            push_cell(mut o, c.symbol)
+            match c.diff {
+                .Compare => {},
+                .Skip => o.push("⟦skip⟧"),
+                .AlwaysUpdate => o.push("⟦always⟧"),
+                .ForcedWidth(n) => o.push("⟦w$n⟧"),
+            }
+        }
+        o.push("\n")
+    }
+}
+
+/// An action by its names and numbers, which is how both languages print one
+/// once the punctuation is gone.
+priv fn action_words(a: carrel.Action) -> str {
+    let out = ""
+    for word in std.text.split_whitespace("$a".replace("(", " ").replace(")", " ").replace(",", " ").replace("{", " ").replace("}", " ").replace("\"", " ")) {
+        // A field's name, and the name of a type before the name of a value.
+        if word.ends_with(":") { continue }
+        let from: u64 = 0
+        for i in 0..word.len() { if word.byte(i) == '.' { from = i + 1 } }
+        let w = word[from..]
+        if w is "Do" | "BlockIdx" | "NodeId" { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(w)
+    }
+    out
+}
+
+fn say_painted(mut o: str, p: carrel.render.Painted) {
+    for l in p.links {
+        o.push("link ${l.x},${l.y} ${l.w} ")
+        quoted(mut o, l.text)
+        o.push(" ")
+        quoted(mut o, l.url)
+        for c in [l.style.fg, l.style.bg, l.style.underline_color] {
+            o.push(" ")
+            if c is .Some(ink) { push_ink(mut o, ink) } else { o.push("-") }
+        }
+        o.push(" ${l.style.add_modifier.bits} ${l.style.sub_modifier.bits}\n")
+    }
+    for t in p.targets.as_slice() { o.push("target ${t.zone.x},${t.zone.y} ${t.zone.w}x${t.zone.h} z${t.z} ${action_words(t.action)}\n") }
+}

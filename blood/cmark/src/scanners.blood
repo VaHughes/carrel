@@ -1,0 +1,594 @@
+/// Scanners: each reads bytes from where it is given and says how far a
+/// construct reaches. None of them knows about the tree.
+namespace cmark
+
+/// The start of a line: how much indentation and how many container markers
+/// have been read. The bytes it reads are passed to each method, and must be
+/// the same slice each time, starting where this line does.
+@derive(Copy)
+struct LineStart {
+    /// Bytes read.
+    ix: u64 = 0,
+    /// Just past the last tab read; there is no tab between it and `ix`, so
+    /// it stands for a tab stop.
+    tab_start: u64 = 0,
+    /// Columns of a tab already read that nothing has used yet.
+    spaces: u64 = 0,
+    /// No thematic break starts before this offset, so none is looked for:
+    /// this keeps a line of list markers from being rescanned per marker.
+    min_rule: u64 = 0,
+}
+
+/// Reads `n` columns, or fewer if there are fewer. Returns what is missing.
+fn LineStart.take_space(mut s: LineStart, b: [u8], n: u64) -> u64 {
+    let used = std.num.min(s.spaces, n)
+    s.spaces -= used
+    let left = n - used
+    while left > 0 && s.ix < b.len() {
+        if b[s.ix] == ' ' {
+            s.ix += 1
+            left -= 1
+        } else if b[s.ix] == '\t' {
+            let wide = 4 - (s.ix - s.tab_start) % 4
+            s.ix += 1
+            s.tab_start = s.ix
+            let used = std.num.min(wide, left)
+            left -= used
+            s.spaces = wide - used
+        } else {
+            break
+        }
+    }
+    left
+}
+
+/// Are there `n` columns of space? Reads what there is either way.
+fn LineStart.scan_space(mut s: LineStart, b: [u8], n: u64) -> bool { s.take_space(b, n) == 0 }
+/// Reads up to `n` columns of space and returns how many.
+fn LineStart.scan_space_upto(mut s: LineStart, b: [u8], n: u64) -> u64 { n - s.take_space(b, n) }
+
+fn LineStart.scan_all_space(mut s: LineStart, b: [u8]) {
+    s.spaces = 0
+    while s.ix < b.len() && (b[s.ix] == ' ' || b[s.ix] == '\t') { s.ix += 1 }
+}
+
+/// At a line end, or the end of the text.
+fn LineStart.is_at_eol(s: LineStart, b: [u8]) -> bool { s.ix >= b.len() || is_eol(b[s.ix]) }
+
+fn LineStart.scan_ch(mut s: LineStart, b: [u8], c: u8) -> bool {
+    if s.ix < b.len() && b[s.ix] == c {
+        s.ix += 1
+        true
+    } else {
+        false
+    }
+}
+
+fn LineStart.scan_word(mut s: LineStart, b: [u8], word: [u8]) -> bool {
+    let ok = starts_ignoring_case(b[s.ix..], word)
+    if ok { s.ix += word.len() }
+    ok
+}
+
+/// `[!NOTE]` and its fellows, alone on the rest of the line.
+fn LineStart.scan_blockquote_tag(mut s: LineStart, b: [u8]) -> Option<BlockQuoteKind> {
+    let saved = s.ix
+    if s.scan_ch(b, '[') && s.scan_ch(b, '!') {
+        let kind: Option<BlockQuoteKind> = if s.scan_word(b, "note") {
+            .Some(.Note)
+        } else if s.scan_word(b, "tip") {
+            .Some(.Tip)
+        } else if s.scan_word(b, "important") {
+            .Some(.Important)
+        } else if s.scan_word(b, "warning") {
+            .Some(.Warning)
+        } else if s.scan_word(b, "caution") {
+            .Some(.Caution)
+        } else {
+            .None
+        }
+        if kind.is_some() && s.scan_ch(b, ']') {
+            if scan_blank_line(b[s.ix..]) is .Some(n) {
+                s.ix += n
+                return kind
+            }
+        }
+    }
+    s.ix = saved
+    .None
+}
+
+fn LineStart.scan_blockquote_marker(mut s: LineStart, b: [u8]) -> bool {
+    if !s.scan_ch(b, '>') { return false }
+    s.scan_space(b, 1)
+    true
+}
+
+/// A `:` and the space after it. Returns the indentation the definition's
+/// other lines need, the marker included.
+fn LineStart.scan_definition_marker(mut s: LineStart, b: [u8], indent: u64) -> Option<u64> {
+    if !s.scan_ch(b, ':') { return .None }
+    let after = s
+    let deep = s.scan_space(b, 5)
+    s = after
+    .Some(indent + 1 + s.scan_space_upto(b, if deep { 1 } else { 5 }))
+}
+
+/// A list marker: `.` or `)` for an ordered list, the bullet for others.
+@derive(Copy)
+priv struct ListMarker { ch: u8, start: u64, indent: u64 }
+
+fn LineStart.scan_list_marker(mut s: LineStart, b: [u8], indent: u64) -> Option<ListMarker> {
+    if s.ix >= b.len() { return .None }
+    let save = s
+    let c = b[s.ix]
+    if c == '-' || c == '+' || c == '*' {
+        if s.ix >= s.min_rule {
+            match scan_rule(b[s.ix..]) {
+                .Ok(_) => { return .None }
+                .Err(min) => { s.min_rule = min }
+            }
+        }
+        s.ix += 1
+        if s.scan_space(b, 1) || s.is_at_eol(b) { return .Some(s.end_list_marker(b, c, 0, indent + 2)) }
+    } else if is_digit(c) {
+        let from = s.ix
+        let ix = s.ix + 1
+        let value = (c - '0').to_u64()
+        while ix < b.len() && ix - from < 10 {
+            let c = b[ix]
+            ix += 1
+            if is_digit(c) {
+                value = value * 10 + (c - '0').to_u64()
+                continue
+            }
+            if c == ')' || c == '.' {
+                s.ix = ix
+                if s.scan_space(b, 1) || s.is_at_eol(b) {
+                    return .Some(s.end_list_marker(b, c, value, indent + 1 + ix - from))
+                }
+            }
+            break
+        }
+    }
+    s = save
+    .None
+}
+
+fn LineStart.end_list_marker(mut s: LineStart, b: [u8], ch: u8, start: u64, indent: u64) -> ListMarker {
+    let save = s
+    let more: u64 = 0
+    if scan_blank_line(b[s.ix..]).is_none() {
+        more = s.scan_space_upto(b, 4)
+        if more >= 4 {
+            more = 0
+            s = save
+        }
+    }
+    ListMarker { ch: ch, start: start, indent: indent + more }
+}
+
+/// `[ ]` or `[x]` and white space after it. Reads nothing if it is not one.
+fn LineStart.scan_task_marker(mut s: LineStart, b: [u8]) -> Option<bool> {
+    let save = s
+    s.scan_space_upto(b, 3)
+    if s.scan_ch(b, '[') && s.ix < b.len() {
+        let c = b[s.ix]
+        let checked = c == 'x' || c == 'X'
+        if checked || is_ascii_whitespace_no_nl(c) {
+            s.ix += 1
+            if s.scan_ch(b, ']') && s.ix < b.len() && is_ascii_whitespace(b[s.ix]) { return .Some(checked) }
+        }
+    }
+    s = save
+    .None
+}
+
+priv fn at(b: [u8], i: u64, c: u8) -> bool { i < b.len() && b[i] == c }
+
+priv fn starts_with(b: [u8], word: [u8]) -> bool {
+    if b.len() < word.len() { return false }
+    for i in 0..word.len() {
+        if b[i] != word[i] { return false }
+    }
+    true
+}
+
+/// `word` is in lower case.
+priv fn starts_ignoring_case(b: [u8], word: [u8]) -> bool {
+    if b.len() < word.len() { return false }
+    for i in 0..word.len() {
+        if std.text.ascii_lower(b[i]) != word[i] { return false }
+    }
+    true
+}
+
+/// How many times `c` is repeated from the start.
+priv fn count(b: [u8], c: u8) -> u64 {
+    let i: u64 = 0
+    while i < b.len() && b[i] == c { i += 1 }
+    i
+}
+/// ... and back from the end.
+priv fn count_back(b: [u8], c: u8) -> u64 {
+    let i = b.len()
+    while i > 0 && b[i - 1] == c { i -= 1 }
+    b.len() - i
+}
+priv fn count_space(b: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < b.len() && is_ascii_whitespace_no_nl(b[i]) { i += 1 }
+    i
+}
+priv fn count_space_back(b: [u8]) -> u64 {
+    let i = b.len()
+    while i > 0 && is_ascii_whitespace_no_nl(b[i - 1]) { i -= 1 }
+    b.len() - i
+}
+priv fn count_alnum(b: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < b.len() && is_alnum(b[i]) { i += 1 }
+    i
+}
+
+/// The length of a line end; zero at the end of the text.
+priv fn scan_eol(b: [u8]) -> Option<u64> {
+    if b.len() == 0 { return .Some(0) }
+    if b[0] == '\n' { return .Some(1) }
+    if b[0] == '\r' { return .Some(if at(b, 1, '\n') { 2 } else { 1 }) }
+    .None
+}
+
+priv fn scan_blank_line(b: [u8]) -> Option<u64> {
+    let i = count_space(b)
+    if scan_eol(b[i..]) is .Some(n) { .Some(i + n) } else { .None }
+}
+
+/// Bytes to the start of the next line. Only `\n` ends a line here.
+priv fn scan_next_line(b: [u8]) -> u64 {
+    if std.bytes.find_byte_opt(b, '\n') is .Some(i) { i + 1 } else { b.len() }
+}
+
+/// The bytes of a closing code fence, line end left out.
+priv fn scan_closing_fence(b: [u8], ch: u8, least: u64) -> Option<u64> {
+    if b.len() == 0 { return .Some(0) }
+    let i = count(b, ch)
+    if i < least { return .None }
+    i += count(b[i..], ' ')
+    if scan_eol(b[i..]).is_some() { .Some(i) } else { .None }
+}
+
+/// The bytes of a closing metadata fence, line end left out.
+priv fn scan_closing_metadata(b: [u8], ch: u8) -> Option<u64> {
+    // A YAML block may also end with `...`.
+    if count(b, ch) != 3 && !(ch == '-' && count(b, '.') == 3) { return .None }
+    let i = 3 + count(b[3..], ' ')
+    if scan_eol(b[i..]).is_some() { .Some(i) } else { .None }
+}
+
+@derive(Copy)
+priv struct Indent { bytes: u64, columns: u64 }
+
+/// Indentation up to `max` columns. The byte count stops one short when the
+/// text or `max` ends it, as the crate's does.
+priv fn calc_indent(b: [u8], max: u64) -> Indent {
+    let columns: u64 = 0
+    let bytes: u64 = 0
+    for i in 0..b.len() {
+        bytes = i
+        if b[i] == ' ' {
+            columns += 1
+            if columns == max { break }
+        } else if b[i] == '\t' {
+            let next = columns + 4 - columns % 4
+            if next > max { break }
+            columns = next
+        } else {
+            break
+        }
+    }
+    Indent { bytes: bytes, columns: columns }
+}
+
+/// A thematic break: `.Ok` with its bytes, line end included, or `.Err` with
+/// the offset before which there is none.
+priv fn scan_rule(b: [u8]) -> Result<u64, u64> {
+    if b.len() < 3 { return .Err(0) }
+    let c = b[0]
+    if c != '*' && c != '-' && c != '_' { return .Err(0) }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if is_eol(b[i]) {
+            i += scan_eol(b[i..]) ?? 0
+            break
+        }
+        if b[i] == c {
+            n += 1
+        } else if b[i] != ' ' && b[i] != '\t' {
+            return .Err(i)
+        }
+        i += 1
+    }
+    if n >= 3 { .Ok(i) } else { .Err(i) }
+}
+
+/// The level of an ATX heading.
+priv fn scan_atx_heading(b: [u8]) -> Option<u8> {
+    let level = count(b, '#')
+    if level < 1 || level > 6 { return .None }
+    if level == b.len() || is_ascii_whitespace(b[level]) { .Some(level.to_u8()) } else { .None }
+}
+
+@derive(Copy)
+priv struct Underline { bytes: u64, level: u8 }
+
+/// A setext heading's underline, line end included.
+priv fn scan_setext_heading(b: [u8]) -> Option<Underline> {
+    if b.len() == 0 || b[0] != '=' && b[0] != '-' { return .None }
+    let i = count(b, b[0])
+    let .Some(n) = scan_blank_line(b[i..]) else { return .None }
+    .Some(Underline { bytes: i + n, level: if b[0] == '=' { 1 } else { 2 } })
+}
+
+/// The `|---|---|` line of a table, line end included.
+priv struct TableHead { bytes: u64, columns: Vec<Alignment> }
+
+priv fn scan_table_head(b: [u8]) -> Option<TableHead> {
+    let indent = calc_indent(b, 4)
+    let i = indent.bytes
+    if indent.columns > 3 || i == b.len() { return .None }
+    let columns: Vec<Alignment> = []
+    let column: Alignment = .None
+    let fresh = true
+    let pipe = false
+    let hyphen = false
+    let hyphen_here = false
+    if b[i] == '|' {
+        i += 1
+        pipe = true
+    }
+    while i < b.len() {
+        let c = b[i]
+        if is_eol(c) {
+            i += scan_eol(b[i..]) ?? 0
+            break
+        }
+        if c == ':' {
+            if fresh {
+                column = .Left
+            } else if column is .Left {
+                column = .Center
+            } else if column is .None {
+                column = .Right
+            }
+            fresh = false
+        } else if c == '-' {
+            fresh = false
+            hyphen = true
+            hyphen_here = true
+        } else if c == '|' {
+            // Two pipes with nothing between them are not a table's.
+            if !hyphen_here { return .None }
+            fresh = true
+            pipe = true
+            columns.push(column)
+            column = .None
+            hyphen_here = false
+        } else if c != ' ' {
+            return .None
+        }
+        i += 1
+    }
+    if !fresh { columns.push(column) }
+    // Without a pipe it is a list, a heading or a thematic break.
+    if !pipe || !hyphen { return .None }
+    .Some(TableHead { bytes: i, columns: columns })
+}
+
+/// The length of a code fence.
+priv fn scan_code_fence(b: [u8]) -> Option<u64> {
+    if b.len() == 0 || b[0] != '`' && b[0] != '~' { return .None }
+    let i = count(b, b[0])
+    if i < 3 { return .None }
+    // An info string after backticks holds none.
+    if b[0] == '`' {
+        for j in i..i + scan_next_line(b[i..]) {
+            if b[j] == '`' { return .None }
+        }
+    }
+    .Some(i)
+}
+
+/// The fence character of a metadata block that starts here. It has to be
+/// closed, and its first line has to hold something.
+priv fn scan_metadata_block(b: [u8], options: Options) -> Option<u8> {
+    if b.len() == 0 { return .None }
+    let c = b[0]
+    if !(c == '-' && options.yaml_metadata || c == '+' && options.pluses_metadata) { return .None }
+    let i = count(b, c)
+    if i != 3 { return .None }
+    let j = i + scan_next_line(b[i..])
+    for k in i..j {
+        // Rust's `is_ascii_whitespace` leaves the vertical tab out.
+        if !is_ascii_whitespace(b[k]) || b[k] == 11 { return .None }
+    }
+    let first = true
+    while true {
+        let closed = scan_closing_metadata(b[j..], c).is_some()
+        if first && (closed || scan_blank_line(b[j..]).is_some()) { return .None }
+        if closed { return .Some(c) }
+        first = false
+        if j >= b.len() { return .None }
+        j += scan_next_line(b[j..])
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct ListItem { bytes: u64, ch: u8, start: u64 }
+
+/// A list item's marker, for asking whether one interrupts a paragraph.
+priv fn scan_list_item(b: [u8]) -> Option<ListItem> {
+    if b.len() == 0 { return .None }
+    let c = b[0]
+    let w: u64 = 1
+    let start: u64 = 0
+    if is_digit(c) {
+        let n = parse_decimal(b, 9)
+        if n.digits >= b.len() { return .None }
+        c = b[n.digits]
+        if c != '.' && c != ')' { return .None }
+        w = n.digits + 1
+        start = n.value
+    } else if c != '-' && c != '+' && c != '*' {
+        return .None
+    }
+    let indent = calc_indent(b[w..], 5)
+    let bytes = indent.bytes
+    if indent.columns == 0 {
+        if scan_eol(b[w..]).is_none() { return .None }
+    } else if indent.columns > 4 {
+        bytes = 1
+    }
+    if scan_blank_line(b[w..]).is_some() { bytes = 0 }
+    .Some(ListItem { bytes: w + bytes, ch: c, start: start })
+}
+
+@derive(Copy)
+priv struct Number { digits: u64, value: u64 }
+
+priv fn parse_decimal(b: [u8], limit: u64) -> Number {
+    let n = Number { digits: 0, value: 0 }
+    while n.digits < limit && n.digits < b.len() && is_digit(b[n.digits]) {
+        n.value = n.value * 10 + (b[n.digits] - '0').to_u64()
+        n.digits += 1
+    }
+    n
+}
+
+priv fn parse_hex(b: [u8], limit: u64) -> Number {
+    let n = Number { digits: 0, value: 0 }
+    while n.digits < limit && n.digits < b.len() {
+        let c = b[n.digits]
+        let digit: u8 = 0
+        if is_digit(c) {
+            digit = c - '0'
+        } else {
+            c = c | 0x20
+            if c < 'a' || c > 'f' { break }
+            digit = c - 'a' + 10
+        }
+        n.value = n.value * 16 + digit.to_u64()
+        n.digits += 1
+    }
+    n
+}
+
+priv struct Entity { bytes: u64, value: str }
+
+/// The entity at a `&`.
+priv fn scan_entity(b: [u8]) -> Option<Entity> {
+    if at(b, 1, '#') {
+        let hex = 2 < b.len() && b[2] | 0x20 == 'x'
+        let from: u64 = if hex { 3 } else { 2 }
+        let n = if hex { parse_hex(b[from..], 6) } else { parse_decimal(b[from..], 7) }
+        let end = from + n.digits
+        if n.digits == 0 || !at(b, end, ';') { return .None }
+        let scalar = n.value > 0 && n.value <= 0x10FFFF && !(n.value >= 0xD800 && n.value <= 0xDFFF)
+        let c = if scalar { n.value.to_u32() } else { 0xFFFD }
+        return .Some(Entity { bytes: end + 1, value: std.text.from_scalar(c) })
+    }
+    let end = 1 + count_alnum(b[1..])
+    if !at(b, end, ';') { return .None }
+    let .Some(value) = entity(b[1..end]) else { return .None }
+    .Some(Entity { bytes: end + 1, value: value })
+}
+
+/// Found text: `bytes` read in all, `start..end` of it wanted.
+@derive(Copy)
+priv struct Found { bytes: u64, start: u64, end: u64 }
+
+/// A link destination at `from`, still escaped. `start..end` is absolute.
+priv fn scan_link_dest(all: [u8], from: u64) -> Option<Found> {
+    let b = all[from..]
+    let i: u64 = 0
+    if at(b, 0, '<') {
+        i = 1
+        while i < b.len() {
+            let c = b[i]
+            if is_eol(c) || c == '<' { return .None }
+            if c == '>' { return .Some(Found { bytes: i + 1, start: from + 1, end: from + i }) }
+            if c == '\\' && i + 1 < b.len() && is_ascii_punctuation(b[i + 1]) { i += 1 }
+            i += 1
+        }
+        return .None
+    }
+    let nest: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c <= ' ' { break }
+        if c == '(' {
+            // Unlimited nesting could be made to cost quadratic time.
+            if nest > LINK_MAX_NESTED_PARENS { return .None }
+            nest += 1
+        } else if c == ')' {
+            if nest == 0 { break }
+            nest -= 1
+        } else if c == '\\' && i + 1 < b.len() && is_ascii_punctuation(b[i + 1]) {
+            i += 1
+        }
+        i += 1
+    }
+    if nest != 0 { return .None }
+    .Some(Found { bytes: i, start: from, end: from + i })
+}
+
+const LINK_MAX_NESTED_PARENS: u64 = 32
+
+/// `s` with its backslash escapes and entities resolved, or `.None` if it
+/// has none, so that the caller can keep what it had.
+priv fn unescape(s: str, in_table: bool) -> Option<str> {
+    let b: [u8] = s
+    let out = ""
+    let mark: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '\\' {
+            // In a table `\|` was a `|` before anything else was read.
+            if in_table && at(b, i + 1, '\\') && at(b, i + 2, '|') {
+                out.push(s[mark..i])
+                mark = i + 2
+                i += 3
+                continue
+            }
+            if i + 1 < b.len() && is_ascii_punctuation(b[i + 1]) {
+                out.push(s[mark..i])
+                mark = i + 1
+                i += 2
+                continue
+            }
+        } else if c == '&' {
+            if scan_entity(b[i..]) is .Some(e) {
+                out.push(s[mark..i])
+                out.push(e.value)
+                i += e.bytes
+                mark = i
+                continue
+            }
+        } else if c == '\r' {
+            out.push(s[mark..i])
+            mark = i + 1
+        }
+        i += 1
+    }
+    if mark == 0 { return .None }
+    out.push(s[mark..])
+    .Some(out)
+}
+
+/// `text[start..end]`, unescaped.
+priv fn unescaped(text: str, start: u64, end: u64, in_table: bool) -> Piece {
+    if unescape(text[start..end], in_table) is .Some(s) { .Owned(s) } else { piece(start, end) }
+}

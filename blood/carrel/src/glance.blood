@@ -1,0 +1,111 @@
+/// What the file list shows of the files themselves: the head of the one that is
+/// highlighted, the titles of the rows on the screen, and how far each was read.
+namespace carrel.glance
+
+/// Reads the preview on a thread, so that a slow disk holds up no frame.
+///
+/// One at a time. The highlight may move on meanwhile; then the answer is
+/// dropped and the next turn asks for the one it is on. Holding `j` down costs
+/// one read after another, and not one for each row passed.
+pub linear struct Preview { priv job: carrel.errand.Errand<Option<str>>, priv of: Option<carrel_state.scan.Entry> }
+
+pub fn Preview.new() -> Preview { Preview { job: carrel.errand.Errand.new(), of: .None } }
+pub fn Preview.is_busy(p: Preview) -> bool { p.job.is_busy() }
+
+pub fn Preview.turn(mut p: Preview, mut app: carrel.app.App) needs { carrel_state.Disk, std.sys.Threads } {
+    let wanted: Option<carrel_state.scan.Entry> = if app.is_home() { app.home.preview_wanted(app.cols) } else { .None }
+    let .Some(want) = wanted else {
+        // Nothing is outstanding either: a read left here would keep the loop
+        // awake.
+        p.job.leave()
+        return
+    }
+    let .Some(split) = carrel.home.preview_split(app.cols, app.home.show_preview) else { return }
+    let width = carrel.layout.less16(split.2, 2)
+    if p.job.is_busy() {
+        let news: Vec<Option<str>> = []
+        let over = p.job.take(mut news)
+        if !over && news.is_empty() { return }
+        p.job.leave()
+        if p.of is .Some(of) && is_same(of, want) {
+            for text in news { show(mut app, want, text, width) }
+        }
+        return
+    }
+    if app.home.preview.clone() is .Some(have) && std.bytes.eq(have.path, want.path) && have.mtime == want.mtime {
+        // The window changed: the same text laid out again.
+        if have.width != width { show(mut app, want, have.text, width) }
+        return
+    }
+    if (try carrel_state.start_job(want.path.clone(), { move post => read(move post) })).ok() is .Some(job) {
+        p.job.begin(move job)
+        p.of = .Some(want)
+    }
+}
+
+priv fn is_same(a: carrel_state.scan.Entry, b: carrel_state.scan.Entry) -> bool { std.bytes.eq(a.path, b.path) && a.mtime == b.mtime }
+
+priv fn show(mut app: carrel.app.App, of: carrel_state.scan.Entry, text: Option<str>, width: u16) {
+    let lines: Vec<str> = match text { .Some(t) => carrel.home.preview_lines(t, width), .None => [] }
+    app.home.preview = .Some(carrel.home.Preview { path: of.path.clone(), mtime: of.mtime, text: text.clone(), lines, width })
+}
+
+priv fn read(move p: carrel_state.Post<Vec<u8>, Option<str>>) needs { carrel_state.Disk } {
+    let _ = p.send(carrel_state.scan.head_of(p.ask))
+    p.release()
+}
+
+pub fn Preview.stop(p: Preview) { p.job.stop() }
+pub fn Preview.is_over(p: Preview) -> bool { p.job.is_over() }
+pub fn Preview.end(move p: Preview) {
+    let Preview { job, .. } = move p
+    job.end()
+}
+
+/// Read the titles of the rows about to be painted. A screenful of file heads
+/// is nothing, and the whole list's is not; and done before painting, a title
+/// comes with its row and not a frame later.
+pub fn fill_titles(mut app: carrel.app.App) needs { carrel_state.Disk } {
+    if !app.is_home() { return }
+    let wanted = app.home.visible_entries(app.cols, app.rows, app.hints)
+    if wanted.is_empty() { return }
+    app.home.cache_titles([(e.clone(), carrel_state.scan.title_of(e.path)) for e in wanted])
+}
+
+/// The list is on the screen again: read once more what is remembered of where
+/// the reader is, for every row that says it. The band of files to go on with and
+/// the files' own rows must agree, so both are read or neither.
+///
+/// Never while the list is up: rows would move under the pointer.
+pub fn came_home(mut app: carrel.app.App) needs { carrel_state.Disk } {
+    let .Some(dir) = app.state_dir.clone() else { return }
+    let known = carrel_state.state.recent_in(dir)
+    let resume: Vec<carrel.home.Resume> = []
+    for e in known {
+        if carrel_state.is_file(e.path) && carrel.home.resume_from(e.path, e.permille, e.words) is .Some(r) { resume.push(r) }
+    }
+    app.home.resume = resume
+    read_progress(mut app, known)
+}
+
+/// How far each file under the list's folder was read.
+pub fn load_progress(mut app: carrel.app.App) needs { carrel_state.Disk } {
+    let .Some(dir) = app.state_dir.clone() else { return }
+    read_progress(mut app, carrel_state.state.recent_in(dir))
+}
+
+/// Files are remembered by their canonical path, and listed from the folder as
+/// it was given: each is spelled the list's way, for one look at the folder and
+/// none at the files.
+priv fn read_progress(mut app: carrel.app.App, known: [carrel_state.state.Entry]) needs { carrel_state.Disk } {
+    let root = app.home.root.clone()
+    let real = (try carrel_state.canonicalize(root)).ok() ?? root.clone()
+    let out: Vec<(Vec<u8>, carrel.home.Reading)> = []
+    for i in 0..known.len {
+        let e = known[i]
+        let .Some(permille) = e.permille else { continue }
+        let path = match carrel_state.path.strip_prefix(e.path, real) { .Some(rest) => carrel_state.path.join(root, rest), .None => e.path.clone() }
+        out.push((path, carrel.home.Reading { permille, rank: i.to_u32() }))
+    }
+    app.home.set_reading(out)
+}

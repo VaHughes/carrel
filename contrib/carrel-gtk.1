@@ -1,0 +1,68 @@
+.\" blood run -- stamp-version keeps the .TH line at the version in blood/VERSION.
+.TH CARREL\-GTK 1 "2027-01-01" "carrel 2027.1.1" "User Commands"
+.SH NAME
+carrel\-gtk \- a quiet place to read your markdown, in a window
+.SH SYNOPSIS
+.B carrel\-gtk
+.RI [ OPTION ]
+.RI [ FILE_OR_FOLDER " ...]"
+.SH DESCRIPTION
+Opens each file in a window of its own, and a folder on its home page. Without
+an argument it opens the home page of the folder read in last.
+Files may be named by path or by a
+.B file:
+address. It reads local text files up to 16 MiB.
+.PP
+.B F1
+lists the keys.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the usage and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.TP
+.B \-\-
+What follows is a file, whatever it begins with.
+.SH FILES
+The folder, the recent folders and the reading places are those of
+.BR carrel (1),
+so a document left in one reader opens at the same place in the other.
+.TP
+.I $XDG_CONFIG_HOME/carrel/config
+The keys
+.B gtk.lamp
+and
+.B gtk.zoom
+are this program's own.
+.TP
+.I $XDG_STATE_HOME/carrel/viewed
+The documents opened here last, 60 at most.
+.TP
+.I $XDG_CACHE_HOME/carrel
+A copy of the fonts and icons built into the program.
+.TP
+.I PREFIX/lib/carrel\-gtk
+Its side of the page, a library that WebKit loads. The program looks for that of
+its own version in
+.I ../lib/carrel\-gtk
+from its own folder, or in
+.I carrel\-gtk\-page
+beside itself. Without it documents are shown, but find, the outline and the
+reading places do not work.
+.SH ENVIRONMENT
+.TP
+.B CARREL_GTK_DEBUG
+When set, prints what the page reports on standard error.
+.SH SEE ALSO
+.BR carrel (1)
+.PP
+Project home:
+.UR https://github.com/VaHughes/carrel
+.UE
+.SH LICENSE
+Carrel's own code is MIT OR Apache\-2.0, at your option. The typefaces
+Caprasimo, Figtree and Literata are under the SIL Open Font License 1.1. The
+notices for these and for the ported code and data in the program are in the
+THIRD\-PARTY\-NOTICES file installed beside its license files.

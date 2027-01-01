@@ -1,0 +1,484 @@
+/// Per-width layout: how tall each block is, and which block owns a row.
+///
+/// Valid for exactly one width: built whole on a resize and never kept. Rows
+/// are not cached, because wrapping the ones on screen again costs next to
+/// nothing. A block past `CHUNK_BYTES` is the exception: it remembers where its
+/// chunks start and how many rows came before each, and paint, hit-testing and
+/// the anchor wrap only the chunks they touch. Wrapping all of a 50 MB
+/// paragraph on every frame cost seconds.
+namespace carrel.layout
+
+/// A block of more than one chunk: where each starts in the block's text, and
+/// how many rows the ones before it wrapped to.
+priv struct Chunked { starts: Vec<u32>, rows_before: Vec<u32> }
+
+/// One blank row between blocks. It belongs to the block before it.
+pub const BLOCK_GAP: u32 = 1
+
+/// Blank rows after the last block, which would otherwise sit on the status
+/// bar. They are a gap like any other.
+pub const BOTTOM_MARGIN: u32 = 2
+
+@derive(Copy, Eq, Show)
+pub enum RowKind {
+    Text {
+        first_in_block: bool,
+        continued: bool,
+        /// Ends with a hyphen the frontend draws; it is in no text.
+        hyphen: bool,
+        /// Ends with a continuation mark the frontend draws.
+        split: bool,
+    },
+    /// A row that holds no byte: a gap, a card's rule, a row of art. Its
+    /// `doc` is empty.
+    Decoration,
+}
+
+/// One visual row of a block.
+@derive(Copy, Eq, Show)
+pub struct Row {
+    pub block: carrel_core.BlockIdx,
+    pub doc: carrel_core.Span,
+    pub indent: u16,
+    pub kind: RowKind,
+}
+
+pub fn Row.is_decoration(r: Row) -> bool { r.kind is .Decoration }
+priv fn holds(r: Row, at: u32) -> bool { at >= r.doc.start && at < r.doc.end }
+
+priv fn text_row(r: carrel_core.layout.Row) -> Row {
+    Row {
+        block: r.block,
+        doc: r.doc,
+        indent: r.indent,
+        kind: .Text { first_in_block: r.first_in_block, continued: r.continued, hyphen: r.hyphen, split: r.split },
+    }
+}
+
+/// What a layout is made for.
+@derive(Copy)
+pub struct Page {
+    /// The **bleed** budget: the whole text area. A table wraps here; code,
+    /// math and images at what is left of it right of the prose column's left
+    /// edge. See `block_width`.
+    pub width: u16,
+    /// The **prose** budget: the reading measure. The same as `width` when it
+    /// is off or does not bind.
+    pub measure: u16,
+    /// `false` lays a table wider than `width` out as cards; `true` keeps its
+    /// aligned rows whole, to be scrolled sideways.
+    pub wrap_tables: bool = false,
+    /// Whose patterns divide the words of narrow rows.
+    pub language: hyphen.Hyphenation = .Off,
+    /// `.Fill` for the screen, the other two for linear output.
+    pub division: carrel_core.layout.Division = .Fill,
+}
+
+/// The page of linear output (`--plain`, `--render`): one width, and aligned
+/// tables, because a card's labels exist only in paint.
+pub fn Page.linear(width: u16, language: hyphen.Hyphenation, division: carrel_core.layout.Division) -> Page {
+    Page { width: width, measure: width, wrap_tables: true, language: language, division: division }
+}
+
+/// Block heights on one page, as a prefix sum.
+///
+/// It keeps the page it was built for, because the pass that makes heights and
+/// the one that makes rows must wrap alike: whoever holds a layout asks it, and
+/// cannot ask it two ways. The patterns it was built with are the caller's, and
+/// it takes the right ones from `words` itself.
+pub struct Layout {
+    pub page: Page,
+    /// One more than there are blocks. A height is the difference of two
+    /// neighbors, so there is one source of truth for it.
+    priv row_start: Vec<u32>,
+    /// Heights that are no function of wrapped text: images whose pixels are
+    /// here, and diagrams and formulas drawn as art.
+    priv overrides: Map<carrel_core.BlockIdx, u32>,
+    priv chunked: Map<carrel_core.BlockIdx, Chunked>,
+}
+
+priv fn plus(a: u32, b: u32) -> u32 { if a > std.u32.MAX - b { std.u32.MAX } else { a + b } }
+priv fn less(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
+fn plus16(a: u16, b: u16) -> u16 { if a > std.u16.MAX - b { std.u16.MAX } else { a + b } }
+fn less16(a: u16, b: u16) -> u16 { if a > b { a - b } else { 0 } }
+
+/// Lay every block out at `width`, with nothing folded, drawn or divided.
+pub fn Layout.new(doc: carrel_core.Document, mut words: hyphen.Hyphenators, width: u16) -> Layout {
+    Layout.build(doc, mut words, Page { width: width, measure: width }, Map.new(), Set.new())
+}
+
+/// Lay a document out.
+///
+/// `overrides` are the heights of blocks that are drawn, not written: an image
+/// whose size is not known yet is not among them, and shows its alt text.
+/// `hidden` are the blocks folded away; each has no rows and no gap. Both are
+/// the caller's to derive.
+pub fn Layout.build(
+    doc: carrel_core.Document,
+    mut words: hyphen.Hyphenators,
+    page: Page,
+    move overrides: Map<carrel_core.BlockIdx, u32>,
+    hidden: Set<carrel_core.BlockIdx>,
+) -> Layout {
+    let n = doc.block_count()
+    let starts: Vec<u32> = Vec.with_capacity(n + 1)
+    let chunked: Map<carrel_core.BlockIdx, Chunked> = Map.new()
+    let at: u32 = 0
+    starts.push(0)
+    let h = words.get(page.language)
+    for i in 0..n {
+        let b = carrel_core.BlockIdx { raw: i.to_u32() }
+        if hidden.is_empty() || !hidden.contains(b) {
+            let rows = if overrides.lookup(b) is .Some(rows) { std.num.max(rows, 1) } else { block_rows(doc, h, page, b, mut chunked) }
+            at = plus(plus(at, rows), gap_after(doc, b))
+        }
+        starts.push(at)
+    }
+    Layout { page: page, row_start: move starts, overrides: move overrides, chunked: move chunked }
+}
+
+/// The rows of one block, by the functions that make its rows, so the two
+/// cannot disagree.
+priv fn block_rows(
+    doc: carrel_core.Document,
+    h: hyphen.Hyphenator,
+    page: Page,
+    b: carrel_core.BlockIdx,
+    mut chunked: Map<carrel_core.BlockIdx, Chunked>,
+) -> u32 {
+    let node = doc.node_for_block(b)
+    if table_rows(doc, page, b) is .Some(rows) { return rows.len().to_u32() }
+    let width = wrap_width(node, page)
+    if doc.block_text(b).len() > carrel_core.layout.CHUNK_BYTES {
+        let starts = carrel_core.layout.chunk_offsets(doc, b)
+        if starts.len() > 1 {
+            // Chunk by chunk, as `wrap_divided` does it, noting the count at
+            // each boundary.
+            let before: Vec<u32> = Vec.with_capacity(starts.len())
+            let first = true
+            let total: u32 = 0
+            for chunk in 0..starts.len() {
+                before.push(total)
+                total = plus(total, wrap_chunk(doc, h, page, b, starts, chunk, width, mut first, { _ => () }))
+            }
+            chunked.insert(b, Chunked { starts: move starts, rows_before: move before })
+            return total
+        }
+    }
+    carrel_core.layout.wrap_divided(
+        doc, b, width, { g => carrel_core.layout.cluster_width(g) }, .Some(h), page.division, { _ => () },
+    )
+}
+
+priv fn wrap_chunk(
+    doc: carrel_core.Document,
+    h: hyphen.Hyphenator,
+    page: Page,
+    b: carrel_core.BlockIdx,
+    starts: [u32],
+    chunk: u64,
+    width: u16,
+    mut first: bool,
+    sink: carrel_core.layout.Row -> (),
+) -> u32 {
+    carrel_core.layout.wrap_chunk_in(
+        doc, b, starts, chunk, width, { g => carrel_core.layout.cluster_width(g) }, .Some(h), page.division, mut first, sink,
+    )
+}
+
+/// A table's rows where it has rows of its own: whole ones when tables wrap,
+/// cards when it is too wide. Otherwise it wraps like any block.
+///
+/// The bleed decides on cards, not the measure: a table that fits the terminal
+/// does not turn into cards because the prose beside it got narrower.
+priv fn table_rows(doc: carrel_core.Document, page: Page, b: carrel_core.BlockIdx) -> Option<Vec<Row>> {
+    let node = doc.node_for_block(b)
+    if !(node.kind is .Table { .. }) { return .None }
+    let out: Vec<Row> = []
+    if page.wrap_tables {
+        column_rows(doc, b, mut out)
+    } else if table_overflows(node, page.width) {
+        card_rows(doc, b, page.width, mut out)
+    } else {
+        return .None
+    }
+    .Some(out)
+}
+
+/// The rows of a block in a box `width` wide, without a gap: cards for a table
+/// that is too wide, as on a page of that width.
+fn rows_in_box(
+    doc: carrel_core.Document,
+    h: hyphen.Hyphenator,
+    b: carrel_core.BlockIdx,
+    width: u16,
+    mut out: Vec<Row>,
+) {
+    if table_overflows(doc.node_for_block(b), width) {
+        card_rows(doc, b, width, mut out)
+        return
+    }
+    let _ = carrel_core.layout.wrap_with(
+        doc, b, width, { g => carrel_core.layout.cluster_width(g) }, .Some(h), { r => out.push(text_row(r)) },
+    )
+}
+
+/// The width a block is wrapped at. Nesting deeper than the column allows is
+/// drawn in from the left (`nest_shift`): wrapped as if the column were wide
+/// enough, then moved over.
+priv fn wrap_width(node: carrel_core.Node, page: Page) -> u16 {
+    let width = block_width(node.kind, page.width, page.measure)
+    plus16(width, nest_shift(node.indent, width))
+}
+
+/// The wrap budget of a block of this kind.
+pub fn Layout.block_width(l: Layout, kind: carrel_core.NodeKind) -> u16 { block_width(kind, l.page.width, l.page.measure) }
+
+pub fn Layout.total_rows(l: Layout) -> u32 { l.row_start[l.row_start.len() - 1] }
+
+/// The first row of block `b`; 0 for one that is not there.
+pub fn Layout.row_start(l: Layout, b: carrel_core.BlockIdx) -> u32 {
+    let i = b.raw.to_u64()
+    if i < l.row_start.len() { l.row_start[i] } else { 0 }
+}
+
+/// The rows of block `b`, its gap included.
+pub fn Layout.height(l: Layout, b: carrel_core.BlockIdx) -> u32 {
+    let i = b.raw.to_u64() + 1
+    if i < l.row_start.len() { less(l.row_start[i], l.row_start(b)) } else { 0 }
+}
+
+/// Which block owns a row. A folded block starts where the next one does, so
+/// it is never the answer. Past the last row it is one past the last block.
+pub fn Layout.block_at_row(l: Layout, row: u32) -> carrel_core.BlockIdx {
+    let i = l.row_start[..].partition_point({ s => s <= row })
+    carrel_core.BlockIdx { raw: (i - 1).to_u32() }
+}
+
+/// Every row of block `b`, gap and all, into `out`, which is cleared first.
+pub fn Layout.rows_for(
+    l: Layout,
+    doc: carrel_core.Document,
+    mut words: hyphen.Hyphenators,
+    b: carrel_core.BlockIdx,
+    mut out: Vec<Row>,
+) {
+    out.clear()
+    if b.raw >= doc.block_count() { return }
+    let node = doc.node_for_block(b)
+    if l.overrides.lookup(b) is .Some(rows) {
+        // Rows of art hold no byte: each is empty at the block's start.
+        assert node.kind is .Image(_) | .CodeBlock(_) | .Math
+        for _ in 0..std.num.max(rows, 1) { out.push(blank_row(node, b)) }
+    } else if table_rows(doc, l.page, b) is .Some(rows) {
+        for r in rows { out.push(r) }
+    } else {
+        let h = words.get(l.page.language)
+        let _ = carrel_core.layout.wrap_divided(
+            doc, b, wrap_width(node, l.page), { g => carrel_core.layout.cluster_width(g) }, .Some(h), l.page.division,
+            { r => out.push(text_row(r)) },
+        )
+        shift_in(node, l.page, mut out)
+    }
+    push_gap(doc, b, mut out)
+}
+
+/// Everything that reads a row reads its indent from here, so paint, clicks
+/// and highlights agree on where a deeply nested block is.
+priv fn shift_in(node: carrel_core.Node, page: Page, mut rows: Vec<Row>) {
+    let by = nest_shift(node.indent, block_width(node.kind, page.width, page.measure))
+    if by == 0 { return }
+    for r in mut rows { r.indent = less16(r.indent, by) }
+}
+
+/// Some of block `b`'s rows: at least `want` from row `from` on, fewer only
+/// where the block ends. Returns the row that `out[0]` is, so `out[i]` is row
+/// `base + i`. A small block comes whole.
+pub fn Layout.rows_window(
+    l: Layout,
+    doc: carrel_core.Document,
+    mut words: hyphen.Hyphenators,
+    b: carrel_core.BlockIdx,
+    from: u32,
+    want: u32,
+    mut out: Vec<Row>,
+) -> u32 {
+    let .Some(c) = l.chunked.get_view(b) else {
+        l.rows_for(doc, mut words, b, mut out)
+        return 0
+    }
+    let k = c.rows_before[..].partition_point({ r => r <= from }) - 1
+    let base = c.rows_before[k]
+    l.wrap_chunks(doc, mut words, b, k, plus(from - base, want), mut out)
+    base
+}
+
+/// Wrap the chunks of `b` from chunk `k` on until there are `need` rows,
+/// adding the gap where the block ends.
+priv fn Layout.wrap_chunks(
+    l: Layout,
+    doc: carrel_core.Document,
+    mut words: hyphen.Hyphenators,
+    b: carrel_core.BlockIdx,
+    k: u64,
+    need: u32,
+    mut out: Vec<Row>,
+) {
+    out.clear()
+    let .Some(c) = l.chunked.get_view(b) else { return }
+    let node = doc.node_for_block(b)
+    let width = wrap_width(node, l.page)
+    let h = words.get(l.page.language)
+    // A chunk boundary is no block boundary: only chunk 0 has the first row.
+    let first = k == 0
+    let chunk = k
+    while chunk < c.starts.len() && out.len() < need {
+        let _ = wrap_chunk(doc, h, l.page, b, c.starts, chunk, width, mut first, { r => out.push(text_row(r)) })
+        chunk += 1
+    }
+    shift_in(node, l.page, mut out)
+    if chunk == c.starts.len() { push_gap(doc, b, mut out) }
+}
+
+/// Which row of block `b` the byte `anchor` is on.
+pub fn Layout.visual_row_of(
+    l: Layout,
+    doc: carrel_core.Document,
+    mut words: hyphen.Hyphenators,
+    b: carrel_core.BlockIdx,
+    anchor: u32,
+    aff: carrel_core.Affinity,
+) -> u32 {
+    if b.raw >= doc.block_count() { return 0 }
+    let node = doc.node_for_block(b)
+    let rows: Vec<Row> = []
+    let base: u32 = 0
+    if l.chunked.get_view(b) is .Some(c) {
+        // The chunk holding the anchor and the first row after it: every
+        // earlier row ends at or before that chunk's start.
+        let rel = less(anchor, node.doc.start)
+        let k = c.starts[..].partition_point({ s => s <= rel }) - 1
+        let next = std.num.min(k + 1, c.starts.len() - 1)
+        base = c.rows_before[k]
+        l.wrap_chunks(doc, mut words, b, k, plus(c.rows_before[next] - base, 1), mut rows)
+    } else {
+        l.rows_for(doc, mut words, b, mut rows)
+    }
+    // Every row of an empty block is empty, and the search would end on its
+    // gap.
+    if rows.is_empty() || node.doc.is_empty() { return 0 }
+    // No byte tells one row of art from another: they all name the first.
+    if l.overrides.contains(b) && anchor < node.doc.end { return 0 }
+    let table = node.kind is .Table { .. }
+    if table && anchor != node.doc.start && !any_holds(rows, anchor) {
+        // A card's rule is found by its exact byte, and first: after an empty
+        // last cell that byte is before the cell's blank row. The gap is the
+        // decoration at the table's start.
+        for i in 0..rows.len() {
+            if rows[i].is_decoration() && rows[i].doc.start == anchor { return base + i.to_u32() }
+        }
+    }
+    let i = std.num.min(row_at(rows, anchor), rows.len() - 1)
+    if table { i = above_break(doc, node, rows, i, anchor, gap_after(doc, b).to_u64()) }
+    // An anchor exactly on a wrap point, kept as an END, is the row before's.
+    let row = base + i.to_u32()
+    if aff == .Left && row > 0 && anchor <= rows[i].doc.start { row - 1 } else { row }
+}
+
+priv fn any_holds(rows: [Row], at: u32) -> bool {
+    for r in rows { if holds(r, at) { return true } }
+    false
+}
+
+/// The first row that ends after `anchor`. An empty row of TEXT, such as the
+/// blank first line of a formula's source, is the row its own byte names; a
+/// gap names the row its byte is already in.
+priv fn row_at(rows: [Row], anchor: u32) -> u64 {
+    for i in 0..rows.len {
+        let r = rows[i]
+        if anchor < r.doc.end || (r.doc.is_empty() && anchor == r.doc.start && !r.is_decoration()) { return i }
+    }
+    rows.len
+}
+
+/// A table byte that no row holds, before the line break that ends its line,
+/// is the row of the line it ends: a card's rule is named by such a break, and
+/// among aligned rows it must come back as the line before that card. A space
+/// left out where a card's row wrapped has no break after it and stays the
+/// next row's.
+priv fn above_break(doc: carrel_core.Document, node: carrel_core.Node, rows: [Row], i: u64, anchor: u32, gap: u64) -> u64 {
+    let content = if rows.len > gap { rows.len - gap } else { 0 }
+    if i < content && (holds(rows[i], anchor) || (rows[i].doc.is_empty() && rows[i].doc.start == anchor)) { return i }
+    let last = std.num.min(i, content)
+    if last == 0 { return i }
+    let next = if i < content { rows[i].doc.start } else { node.doc.end }
+    let to = std.num.max(next, anchor).to_u64()
+    // An anchor inside a character has no row but the one it falls in.
+    if to > doc.text.len() || !doc.text.is_char_boundary(anchor.to_u64()) { return i }
+    if std.text.find_byte_in(doc.text, anchor.to_u64(), to, '\n') < to { last - 1 } else { i }
+}
+
+/// The rows of block `b` without its gap: how tall a picture is.
+pub fn Layout.content_height(l: Layout, doc: carrel_core.Document, b: carrel_core.BlockIdx) -> u32 {
+    less(l.height(b), gap_after(doc, b))
+}
+
+/// The last scroll position that still fills the viewport.
+pub fn Layout.max_scroll(l: Layout, viewport_h: u16) -> u32 { less(l.total_rows(), viewport_h.to_u32()) }
+
+/// An empty row at the block's START, so that the anchor's fallback and the
+/// gap agree on where the reader is.
+priv fn blank_row(node: carrel_core.Node, b: carrel_core.BlockIdx) -> Row { rule_row(b, node.doc.start, node.indent) }
+priv fn rule_row(b: carrel_core.BlockIdx, at: u32, indent: u16) -> Row {
+    Row { block: b, doc: carrel_core.Span { start: at, end: at }, indent: indent, kind: .Decoration }
+}
+
+priv fn push_gap(doc: carrel_core.Document, b: carrel_core.BlockIdx, mut out: Vec<Row>) {
+    for _ in 0..gap_after(doc, b) { out.push(blank_row(doc.node_for_block(b), b)) }
+}
+
+pub fn gap_after(doc: carrel_core.Document, b: carrel_core.BlockIdx) -> u32 {
+    if b.raw.to_u64() + 1 < doc.block_count() { BLOCK_GAP } else { BOTTOM_MARGIN }
+}
+
+/// How far the centered measure sits in from the bleed area's left edge. The
+/// one statement of where the prose column starts.
+pub fn measure_inset(bleed: u16, measure: u16) -> u16 { less16(bleed, measure) / 2 }
+
+/// The wrap budget of a block: the measure for prose, more for what has a
+/// width of its own. For all but a table it is also the PAINTED width. There
+/// is no catch-all arm on purpose: a new kind must be classed.
+pub fn block_width(kind: carrel_core.NodeKind, bleed: u16, measure: u16) -> u16 {
+    match kind {
+        // Centered by its own aligned width, so it may have all of it.
+        .Table { .. } => bleed,
+        // From the prose column's left edge to the end of the text area.
+        // Centering each by its own width would make neighbors jitter.
+        .CodeBlock(_) | .Math | .Image(_) => bleed - measure_inset(bleed, measure),
+        .Root | .List { .. } | .BlockQuote | .Item | .Paragraph | .Heading(_) => measure,
+        .AlertLabel(_) | .DefTerm | .DefDetails | .Metadata { .. } | .Rule => measure,
+    }
+}
+
+/// The fewest cells of text a block keeps however deep it is nested.
+pub fn min_text(width: u16) -> u16 { std.num.max(std.num.min(20u16, width / 2), 1) }
+
+/// How far a block nested `indent` deep is drawn in from the left in a column
+/// of `width`, so that its text keeps `min_text` cells. Three hundred nested
+/// items once wrapped to one letter a row and then ran off the column.
+pub fn nest_shift(indent: u16, width: u16) -> u16 { less16(plus16(indent, min_text(width)), width) }
+
+/// The cells of a table's aligned columns with their separators; 0 for one
+/// without columns.
+pub fn aligned_width(cols: [u16]) -> u32 {
+    if cols.len == 0 { return 0 }
+    let sum = 3 * (cols.len.to_u32() - 1)
+    for c in cols { sum += c.to_u32() }
+    sum
+}
+
+/// Is this a table whose aligned form is wider than `width`?
+pub fn table_overflows(node: carrel_core.Node, width: u16) -> bool {
+    let .Table { cols, .. } = node.kind else { return false }
+    !cols.is_empty() && aligned_width(cols) + node.indent.to_u32() > width
+}

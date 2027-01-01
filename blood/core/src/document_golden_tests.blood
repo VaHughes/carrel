@@ -1,0 +1,2728 @@
+/// Made by blood/core/tools/document-oracle/golden.py in the tag rust-final.
+/// Do not edit.
+///
+/// Each case is a source, the hash of all `describe_tests.blood` says of it
+/// (every offset, there and back, included), the hashes of its rows and of what
+/// a search finds in it, and the readable part of the first.
+namespace carrel_core.describe
+
+priv fn agree(src: str, all: str, laid_out: str, found: str, want: str) {
+    let got = ""
+    parsed(mut got, carrel_core.Document.parse(src), src)
+    assert got == "$want\n"
+    let h = carrel_core.highlight.Highlighter.new()
+    assert "$src: ${hex(hash(said("doc", src, mut h)))}" == "$src: $all"
+    assert "$src: ${hex(hash(said("rows", src, mut h)))}" == "$src: $laid_out"
+    assert "$src: ${hex(hash(said("find", src, mut h)))}" == "$src: $found"
+}
+
+test "paragraphs and breaks match the Rust" {
+    agree("", "200b6ad59d2f7c12", "4baf37a986e06641", "be6747319f674021", r######"T """######)
+    agree("\n\n", "c8e54ca8622c0ad6", "4baf37a986e06641", "be6747319f674021", r######"T """######)
+    agree("one\ntwo\n\nthree\n", "60304c8ceb13805", "3e5d48f082c912a0", "60e24f482f12916", r######"T "one two\x0athree\x0a"
+N 0 par 0-7 0-8 i0 d0 b0
+N 1 par 8-13 9-15 i0 d0 b1
+P 0-3 0-3 v
+P 3-4 3-4 s
+P 4-7 4-7 v
+P 7-8 8-8 -
+P 8-13 9-14 v
+P 13-14 15-15 -"######)
+    agree("a  \nb\\\nc<br>d\n", "215ad2b0162e4b99", "5df195d85c27bb60", "e229ae7e86798f26", r######"T "a\x0ab\x0ac\x0ad\x0a"
+N 0 par 0-7 0-14 i0 d0 b0
+P 0-1 0-1 v
+P 1-2 1-4 s
+P 2-3 4-5 v
+P 3-4 5-7 s
+P 4-5 7-8 v
+P 5-6 8-12 s
+P 6-7 12-13 v
+P 7-8 14-14 -"######)
+    agree("a\r\nb\r\rc\r\n", "7d94fb1fa01a1b9c", "7474206102b1436b", "d01731e877d03d89", r######"T "a b\x0ac\x0a"
+N 0 par 0-3 0-5 i0 d0 b0
+N 1 par 4-5 6-9 i0 d0 b1
+P 0-1 0-1 v
+P 1-2 1-3 s
+P 2-3 3-4 v
+P 3-4 5-5 -
+P 4-5 6-7 v
+P 5-6 9-9 -"######)
+    agree("a\tb\tc\n\td\n", "91d838555eaaf0de", "f85915838e10146d", "188672f734b34773", r######"T "a   b   c d\x0a"
+N 0 par 0-11 0-9 i0 d0 b0
+P 0-9 0-5 s
+P 9-10 5-6 s
+P 10-11 7-8 v
+P 11-12 9-9 -"######)
+    agree("\u{feff}x\n", "7e8338d9654fdb56", "b5d8714e6ca88d0b", "d7ae4c45aa408ed1", r######"T "x\x0a"
+N 0 par 0-1 3-5 i0 d0 b0
+P 0-1 3-4 v
+P 1-2 5-5 -"######)
+    agree("caf\u{e9} \u{4e2d}\u{6587} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} e\u{301}\n", "9ab36eae556575c3", "6628ab1c17521af8", "9da21e39653ec590", r######"T "caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87 \xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7 e\xcc\x81\x0a"
+N 0 par 0-35 0-36 i0 d0 b0
+P 0-35 0-35 v
+P 35-36 36-36 -"######)
+    agree("a\u{0}b\n", "f6e45abe25af7194", "a0054ca58afd5d85", "870869d29268e742", r######"T "a\x00b\x0a"
+N 0 par 0-3 0-4 i0 d0 b0
+P 0-3 0-3 v
+P 3-4 4-4 -"######)
+    agree("a\u{200b}b \u{ad}c\u{2028}d\u{fff9}e\n", "625bdc3d19e46e3f", "cc2b5b8b56d9fb14", "73acd3129c25c342", r######"T "a\xe2\x80\x8bb \xc2\xadc\xe2\x80\xa8de\x0a"
+N 0 par 0-14 0-18 i0 d0 b0
+P 0-13 0-13 v
+P 13-14 16-17 v
+P 14-15 18-18 -"######)
+}
+
+test "headings match the Rust" {
+    agree("# A\n\ntext\n\n## B\n\n### B\n\n# A\n", "584159caadba83d1", "a09c0c00cd7c49d9", "ffc84d2bc17092c2", r######"T "A\x0atext\x0aB\x0aB\x0aA\x0a"
+N 0 h1 0-1 0-4 i0 d0 b0
+N 1 par 2-6 5-10 i0 d0 b1
+N 2 h2 7-8 11-16 i0 d0 b2
+N 3 h3 9-10 17-23 i0 d0 b3
+N 4 h1 11-12 24-28 i0 d0 b4
+P 0-1 2-3 v
+P 1-2 4-4 -
+P 2-6 5-9 v
+P 6-7 10-10 -
+P 7-8 14-15 v
+P 8-9 16-16 -
+P 9-10 21-22 v
+P 10-11 23-23 -
+P 11-12 26-27 v
+P 12-13 28-28 -
+S 0 "a"
+S 2 "b"
+S 3 "b-1"
+S 4 "a-1"
+E 0 11
+E 2 11
+E 3 11
+E 4 13"######)
+    agree("Setext\n===\n\nTwo\n---\n", "42c80e218d3cbcc", "1b772f36535c0801", "93a5f7c3215cf0e4", r######"T "Setext\x0aTwo\x0a"
+N 0 h1 0-6 0-11 i0 d0 b0
+N 1 h2 7-10 12-20 i0 d0 b1
+P 0-6 0-6 v
+P 6-7 11-11 -
+P 7-10 12-15 v
+P 10-11 20-20 -
+S 0 "setext"
+S 1 "two"
+E 0 11
+E 1 11"######)
+    agree("# \n", "d59c9b61379516ff", "6f2dc887706a24fa", "689e551cdb90ffcf", r######"T "\x0a"
+N 0 h1 0-0 0-3 i0 d0 b0
+P 0-1 3-3 -
+S 0 ""
+E 0 1"######)
+    agree("#\n\n###### six ######\n", "b6e0b3d4c0683ce8", "b9ca508038aa3832", "227e0f1fe2778b4b", r######"T "\x0asix\x0a"
+N 0 h1 0-0 0-2 i0 d0 b0
+N 1 h6 1-4 3-21 i0 d0 b1
+P 0-1 2-2 -
+P 1-4 10-13 v
+P 4-5 21-21 -
+S 0 ""
+S 1 "six"
+E 0 5
+E 1 5"######)
+    agree("# `c` *e* [l](u) $$x^2$$\n", "d38cd386e72802f0", "6c26ef6db6c7445", "1b9752dced1881fd", r######"T "c e l x\xc2\xb2\x0a"
+N 0 h1 0-9 0-23 i0 d0 b0 0-1:4 2-3:1 4-5:16:0 6-9:128
+L "u"
+P 0-1 2-5 s
+P 1-2 5-6 v
+P 2-3 7-8 v
+P 3-4 9-10 v
+P 4-5 11-12 v
+P 5-6 16-17 v
+P 6-9 17-22 s
+P 9-10 23-23 -
+S 0 "c-e-l-x\xc2\xb2"
+E 0 10
+M "# `c` *e* [l](u) x\xc2\xb2\x0a""######)
+    agree("# 1.2 Caf\u{e9} & Co. -- _x_\n\n[go](#12-caf\u{e9}--co----x)\n", "329501fb2dbdcce0", "5a6b4da512ec973f", "1dd344c5dd0cff17", r######"T "1.2 Caf\xc3\xa9 & Co. \xe2\x80\x93 x\x0ago\x0a"
+N 0 h1 0-21 0-25 i0 d0 b0 20-21:1
+N 1 par 22-24 26-51 i0 d0 b1 22-24:16:0
+L "#12-caf\xc3\xa9--co----x"
+P 0-20 2-21 s
+P 20-21 22-23 v
+P 21-22 25-25 -
+P 22-24 27-29 v
+P 24-25 51-51 -
+S 0 "12-caf\xc3\xa9--co--x"
+E 0 25"######)
+    agree("> # quoted\n\n- # in an item\n", "6101a4fad0bc0210", "edc1b2b8cc477328", "c71fec9b870e735f", r######"T "quoted\x0a\x0ain an item\x0a"
+N 0 h1 0-6 2-11 i2 d1 b0 c0
+N 1 item 7-7 12-27 i2 d0 b1 p"- " 2 *
+N 2 h1 8-18 14-27 i2 d0 b2
+P 0-6 4-10 v
+P 6-7 11-11 -
+P 7-8 27-27 -
+P 8-18 16-26 v
+P 18-19 27-27 -
+S 0 "quoted"
+S 2 "in-an-item"
+E 0 8
+E 2 19"######)
+    agree("# a\n## b\n#### c\n## d\n# e\n", "1aae4f5a74845ec0", "c6f54e3a626afd7b", "53cf28f1da6ba840", r######"T "a\x0ab\x0ac\x0ad\x0ae\x0a"
+N 0 h1 0-1 0-4 i0 d0 b0
+N 1 h2 2-3 4-9 i0 d0 b1
+N 2 h4 4-5 9-16 i0 d0 b2
+N 3 h2 6-7 16-21 i0 d0 b3
+N 4 h1 8-9 21-25 i0 d0 b4
+P 0-1 2-3 v
+P 1-2 4-4 -
+P 2-3 7-8 v
+P 3-4 9-9 -
+P 4-5 14-15 v
+P 5-6 16-16 -
+P 6-7 19-20 v
+P 7-8 21-21 -
+P 8-9 23-24 v
+P 9-10 25-25 -
+S 0 "a"
+S 1 "b"
+S 2 "c"
+S 3 "d"
+S 4 "e"
+E 0 8
+E 1 6
+E 2 6
+E 3 8
+E 4 10"######)
+}
+
+test "inline styles match the Rust" {
+    agree("*a* **b** ***c*** ~~d~~ `e` _f_ __g__\n", "4549d234a0c26364", "438aa0c184cbf723", "be23fb29bd142f0c", r######"T "a b c d e f g\x0a"
+N 0 par 0-13 0-38 i0 d0 b0 0-1:1 2-3:2 4-5:3 6-7:8 8-9:4 10-11:1 12-13:2
+P 0-1 1-2 v
+P 1-2 3-4 v
+P 2-3 6-7 v
+P 3-4 9-10 v
+P 4-5 13-14 v
+P 5-6 17-18 v
+P 6-7 20-21 v
+P 7-8 23-24 v
+P 8-9 24-27 s
+P 9-10 27-28 v
+P 10-11 29-30 v
+P 11-12 31-32 v
+P 12-13 34-35 v
+P 13-14 38-38 -"######)
+    agree("**a *b* c** ~~*d*~~\n", "ccadacbf5432be46", "b2ae33d330b16600", "2e3464abcbb33ecf", r######"T "a b c d\x0a"
+N 0 par 0-7 0-20 i0 d0 b0 0-2:2 2-3:3 3-5:2 6-7:9
+P 0-2 2-4 v
+P 2-3 5-6 v
+P 3-5 7-9 v
+P 5-6 11-12 v
+P 6-7 15-16 v
+P 7-8 20-20 -"######)
+    agree("x^2^ H~2~O a^b c^ ~d\n", "6ebe81224edcba01", "f74122c0fa22396f", "de773b60851fe40c", r######"T "x2 H2O a^b c^ ~d\x0a"
+N 0 par 0-16 0-21 i0 d0 b0 1-2:32 4-5:64
+P 0-1 0-20 s
+P 1-2 0-20 s
+P 2-4 0-20 s
+P 4-5 0-20 s
+P 5-16 0-20 s
+P 16-17 21-21 -"######)
+    agree("`x^2^` ``a`b``\n", "b8f77d968230e859", "3cfcf1710da4fca4", "88c8413c32df7c48", r######"T "x^2^ a`b\x0a"
+N 0 par 0-8 0-15 i0 d0 b0 0-4:4 5-8:4
+P 0-4 0-6 s
+P 4-5 6-7 v
+P 5-8 7-14 s
+P 8-9 15-15 -"######)
+    agree("\"quoted\" 'it' don't -- --- ... \\-- \\\"\n", "2029a81b234f93c", "46bcecc24c6927cc", "3470beb98cfbbf3b", r######"T "\xe2\x80\x9cquoted\xe2\x80\x9d \xe2\x80\x98it\xe2\x80\x99 don\xe2\x80\x99t \xe2\x80\x93 \xe2\x80\x94 \xe2\x80\xa6 -- \x22\x0a"
+N 0 par 0-46 0-38 i0 d0 b0
+P 0-42 0-31 s
+P 42-45 32-35 v
+P 45-46 36-37 v
+P 46-47 38-38 -"######)
+    agree("&amp; &lt; &copy; &#35;x &#0; &NotEqualTilde;\n", "82ae6f8c94b41391", "deb3a70e0b94fa28", "df81925c352b65a8", r######"T "& < \xc2\xa9 #x \xef\xbf\xbd \xe2\x89\x82\xcc\xb8\x0a"
+N 0 par 0-19 0-46 i0 d0 b0
+P 0-19 0-45 s
+P 19-20 46-46 -"######)
+    agree("\\*a\\* \\# \\[x\\]\n", "743cf9aed85c6d88", "d05169ba4be3955", "ff31188df9bb8bd0", r######"T "*a* # [x]\x0a"
+N 0 par 0-9 0-15 i0 d0 b0
+P 0-2 1-3 v
+P 2-4 4-6 v
+P 4-6 7-9 v
+P 6-8 10-12 v
+P 8-9 13-14 v
+P 9-10 15-15 -"######)
+    agree("<kbd>Ctrl</kbd>+<b>C</b> x<sup>2</sup>\n", "b496f0b929a27297", "7eb00d92c24dd3cf", "10ee101c9ed3ac0c", r######"T "Ctrl+C x2\x0a"
+N 0 par 0-9 0-39 i0 d0 b0
+P 0-4 5-9 v
+P 4-5 15-16 v
+P 5-6 19-20 v
+P 6-8 24-26 v
+P 8-9 31-32 v
+P 9-10 39-39 -"######)
+}
+
+test "links and addresses match the Rust" {
+    agree("[a](u) [b](u \"t\") [c][r] [r] [r][]\n\n[r]: /x 'y'\n", "95e845e62a6c8b18", "f0a9b6d3051c8edd", "59fba01ae2941cfe", r######"T "a b c r r\x0a"
+N 0 par 0-9 0-35 i0 d0 b0 0-1:16:0 2-3:16:1 4-5:16:2 6-7:16:3 8-9:16:4
+L "u"
+L "u"
+L "/x"
+L "/x"
+L "/x"
+P 0-1 1-2 v
+P 1-2 6-7 v
+P 2-3 8-9 v
+P 3-4 17-18 v
+P 4-5 19-20 v
+P 5-6 24-25 v
+P 6-7 26-27 v
+P 7-8 28-29 v
+P 8-9 30-31 v
+P 9-10 35-35 -
+B 36"######)
+    agree("<https://a.b/c> <me@x.org>\n", "654bf14d7ff1ff7c", "f2dc3432dbfd713c", "c2256d8c90ff52f3", r######"T "https://a.b/c me@x.org\x0a"
+N 0 par 0-22 0-27 i0 d0 b0 0-13:16:0 14-22:16:1
+L "https://a.b/c"
+L "mailto:me@x.org"
+P 0-13 1-14 v
+P 13-14 15-16 v
+P 14-22 17-25 v
+P 22-23 27-27 -"######)
+    agree("see https://x.example/a--b. and www.example.com/x_(y), ok\n", "279ec3403bbac4d3", "38f382cafb404b2", "4d70f90c7154fac8", r######"T "see https://x.example/a--b. and www.example.com/x_(y), ok\x0a"
+N 0 par 0-57 0-58 i0 d0 b0 4-26:16:0 32-53:16:1
+L "https://x.example/a--b"
+L "http://www.example.com/x_(y)"
+P 0-4 0-57 s
+P 4-26 0-57 s
+P 26-32 0-57 s
+P 32-53 0-57 s
+P 53-57 0-57 s
+P 57-58 58-58 -"######)
+    agree("https://a.b/c?d=e&amp;f=\"g\" (http://q.r/s)\n", "1ddaf53b95e68773", "3052762d18260997", "61789efb0b069a20", r######"T "https://a.b/c?d=e&f=\xe2\x80\x9cg\xe2\x80\x9d (http://q.r/s)\x0a"
+N 0 par 0-42 0-43 i0 d0 b0 0-24:16:0 29-41:16:1
+L "https://a.b/c?d=e&f=\x22g"
+L "http://q.r/s"
+P 0-24 0-42 s
+P 24-29 0-42 s
+P 29-41 0-42 s
+P 41-42 0-42 s
+P 42-43 43-43 -"######)
+    agree("**https://a.b/c** `https://a.b`\n", "2bcfe74a1d7a69c7", "1a58940a622a11b7", "3972da02c87dfb83", r######"T "https://a.b/c https://a.b\x0a"
+N 0 par 0-25 0-32 i0 d0 b0 0-13:18:0 14-25:4
+L "https://a.b/c"
+P 0-13 2-15 s
+P 13-14 17-18 v
+P 14-25 18-31 s
+P 25-26 32-32 -"######)
+    agree("[https://a.b](https://c.d)\n", "4ae28e80b17a7437", "7fcb898b6d4e8c14", "aa5c58a7760c6562", r######"T "https://a.b\x0a"
+N 0 par 0-11 0-27 i0 d0 b0 0-11:16:0
+L "https://c.d"
+P 0-11 1-12 v
+P 11-12 27-27 -"######)
+    agree("xhttps://a.b www. http:// www.a\n", "2d2a3231753bd61", "85435052c4667fa1", "adfff8b0b8845990", r######"T "xhttps://a.b www. http:// www.a\x0a"
+N 0 par 0-31 0-32 i0 d0 b0
+P 0-31 0-31 v
+P 31-32 32-32 -"######)
+    agree("[a [b](c) d](e)\n", "1a301962c703761a", "79ec03ad6f65d0ac", "380b3e7c05083e4b", r######"T "[a b d](e)\x0a"
+N 0 par 0-10 0-16 i0 d0 b0 3-4:16:0
+L "c"
+P 0-3 0-3 v
+P 3-4 4-5 v
+P 4-10 9-15 v
+P 10-11 16-16 -"######)
+    agree("[a](<b c>) [a](b(c)d) [a](javascript:x)\n", "65d0169149fb6798", "a7554e8a30996f5b", "757ae52dcfc2f432", r######"T "a a a\x0a"
+N 0 par 0-5 0-40 i0 d0 b0 0-1:16:0 2-3:16:1 4-5:16:2
+L "b c"
+L "b(c)d"
+L "javascript:x"
+P 0-1 1-2 v
+P 1-2 10-11 v
+P 2-3 12-13 v
+P 3-4 21-22 v
+P 4-5 23-24 v
+P 5-6 40-40 -"######)
+}
+
+test "wikilinks match the Rust" {
+    agree("[[Page]] [[Page|label]] [[a#b]] [[a b]]\n", "f244e9ab4d93d066", "54db1e7a29c0e473", "e122d695fde11d1c", r######"T "Page label a#b a b\x0a"
+N 0 par 0-18 0-40 i0 d0 b0 0-4:16:0 5-10:16:1 11-14:16:2 15-18:16:3
+L "Page" w
+L "Page" w
+L "a#b" w
+L "a b" w
+P 0-4 2-6 v
+P 4-5 8-9 v
+P 5-10 16-21 v
+P 10-11 23-24 v
+P 11-14 26-29 v
+P 14-15 31-32 v
+P 15-18 34-37 v
+P 18-19 40-40 -"######)
+    agree("[[x|]] abc\n", "22332aa0f38d29dc", "d4c0d96641c2eb49", "5a6880cb6c2ba1f4", r######"T "[[x|]] abc\x0a"
+N 0 par 0-10 0-11 i0 d0 b0
+P 0-10 0-10 v
+P 10-11 11-11 -"######)
+    agree("[[]] [[|]] [[a\n", "6d1671dafaf04969", "1ca2d0ebc0e1c591", "38839a7668f2b50", r######"T "[[]] [[|]] [[a\x0a"
+N 0 par 0-14 0-15 i0 d0 b0
+P 0-14 0-14 v
+P 14-15 15-15 -"######)
+    agree("`[[x]]` ![[pic.png]]\n", "8b728992b3941439", "b0cdc966f1268694", "4cfe4dfe8aa0c18b", r######"T "[[x]] pic.png\x0a"
+N 0 par 0-13 0-21 i0 d0 b0 0-5:4
+P 0-5 0-7 s
+P 5-6 7-8 v
+P 6-13 11-18 v
+P 13-14 21-21 -"######)
+    agree("| [[a\\|b]] | c |\n|---|---|\n", "8d3b8a2b93921e1b", "95141b93a51e4223", "f2400509f5be204f", r######"T "b   c\x0a\x0a"
+N 0 table 1 1 / 0 4 0-6 0-27 i0 d0 b0 0-1:16:0
+L "a\x5c" w
+P 0-1 7-8 v
+P 1-4 27-27 -
+P 4-5 13-14 v
+P 5-6 27-27 -
+P 6-7 27-27 -"######)
+    agree("[[x|]]\n[[x|]]\n[word#\n", "647921d5f30738d5", "6a755c1fac6be5e2", "3509fa49f9cb804d", r######"T "[[x|]] [[x|]] [word#\x0a"
+N 0 par 0-20 0-21 i0 d0 b0
+P 0-6 0-6 v
+P 6-7 6-7 s
+P 7-13 7-13 v
+P 13-14 13-14 s
+P 14-20 14-20 v
+P 20-21 21-21 -"######)
+    agree("*[[x|y]]* **[[z]]**\n", "e3184268f1c4afe0", "f5506fc030a36be9", "15d3ab7e19ecfcb3", r######"T "y z\x0a"
+N 0 par 0-3 0-20 i0 d0 b0 0-1:17:0 2-3:18:1
+L "x" w
+L "z" w
+P 0-1 5-6 v
+P 1-2 9-10 v
+P 2-3 14-15 v
+P 3-4 20-20 -"######)
+}
+
+test "tags match the Rust" {
+    agree("#tag and #a/b, not#this #1 #1a\n", "ea26434facfbde64", "6437b8cf6e1b10a", "e14ff644b95dee93", r######"T "#tag and #a/b, not#this #1 #1a\x0a"
+N 0 par 0-30 0-31 i0 d0 b0
+P 0-30 0-30 v
+P 30-31 31-31 -
+G 0-4 "tag"
+G 9-13 "a/b"
+G 27-30 "1a""######)
+    agree("# head #tag\n\n\\#no `#no` #yes.\n", "9d7b87ed94308c9a", "d3174d0257b4e0d2", "f822443f0ae6197e", r######"T "head #tag\x0a#no #no #yes.\x0a"
+N 0 h1 0-9 0-12 i0 d0 b0
+N 1 par 10-23 13-30 i0 d0 b1 14-17:4
+P 0-9 2-11 v
+P 9-10 12-12 -
+P 10-14 14-18 v
+P 14-17 18-23 s
+P 17-23 23-29 v
+P 23-24 30-30 -
+G 5-9 "tag"
+G 18-22 "yes"
+S 0 "head-tag"
+E 0 24"######)
+    agree("#caf\u{e9} #\u{4e2d}\u{6587} #e\u{301}x\n", "6dd0df285b481622", "65f3f6bb8f4b92d2", "214e68f20916c8ca", r######"T "#caf\xc3\xa9 #\xe4\xb8\xad\xe6\x96\x87 #e\xcc\x81x\x0a"
+N 0 par 0-20 0-21 i0 d0 b0
+P 0-20 0-20 v
+P 20-21 21-21 -
+G 0-6 "caf\xc3\xa9"
+G 7-14 "\xe4\xb8\xad\xe6\x96\x87"
+G 15-20 "e\xcc\x81x""######)
+    agree("(#a) [#b](u) #c-d_e #f#g\n", "e9f8cec250274f4c", "2ef4d4d562c4ff29", "a755c91b0e59947e", r######"T "(#a) #b #c-d_e #f#g\x0a"
+N 0 par 0-19 0-25 i0 d0 b0 5-7:16:0
+L "u"
+P 0-5 0-5 v
+P 5-7 6-8 v
+P 7-19 12-24 v
+P 19-20 25-25 -
+G 8-14 "c-d_e"
+G 15-17 "f""######)
+    agree("#1e1e2e #fff #ffg #-x #x-\n", "58d784a174dcb294", "e990fb5c24fc71e2", "d284abea6a9017d9", r######"T "#1e1e2e #fff #ffg #-x #x-\x0a"
+N 0 par 0-25 0-26 i0 d0 b0
+P 0-25 0-25 v
+P 25-26 26-26 -
+G 13-17 "ffg"
+G 18-21 "-x"
+G 22-25 "x-""######)
+    agree("https://a.b#c #d\n", "3bbef9ff84136b66", "911543a6f72dbc56", "2dbd5ddd366456cb", r######"T "https://a.b#c #d\x0a"
+N 0 par 0-16 0-17 i0 d0 b0 0-13:16:0
+L "https://a.b#c"
+P 0-13 0-16 s
+P 13-16 0-16 s
+P 16-17 17-17 -
+G 14-16 "d""######)
+}
+
+test "lists match the Rust" {
+    agree("- a\n- b\n  - c\n    1. d\n    2. e\n", "cb28fa425919ba0", "9e0a581848321aa9", "53cf28f1da6ba840", r######"T "a\x0ab\x0ac\x0ad\x0ae\x0a"
+N 0 item 0-1 0-4 i2 d0 b0 p"- " 2 *
+N 1 item 2-3 4-32 i2 d0 b1 p"- " 2 *
+N 2 item 4-5 10-23 i4 d0 b2 p"- " 2 *
+N 3 item 6-7 18-23 i7 d0 b3 p"1. " 3 #1
+N 4 item 8-9 27-32 i7 d0 b4 p"2. " 3 #2
+P 0-1 2-3 v
+P 1-2 4-4 -
+P 2-3 6-7 v
+P 3-4 32-32 -
+P 4-5 12-13 v
+P 5-6 23-23 -
+P 6-7 21-22 v
+P 7-8 23-23 -
+P 8-9 30-31 v
+P 9-10 32-32 -"######)
+    agree("9. a\n10. b\n11. c\n", "f8df922bfd276dbf", "98ea07b9d3b3c44c", "344abe3326c12fea", r######"T "a\x0ab\x0ac\x0a"
+N 0 item 0-1 0-5 i3 d0 b0 p"9. " 3 #9
+N 1 item 2-3 5-11 i4 d0 b1 p"10. " 4 #10
+N 2 item 4-5 11-17 i4 d0 b2 p"11. " 4 #11
+P 0-1 3-4 v
+P 1-2 5-5 -
+P 2-3 9-10 v
+P 3-4 11-11 -
+P 4-5 15-16 v
+P 5-6 17-17 -"######)
+    agree("- [ ] a\n- [x] b\n  - [X] c\n", "e2d32b314ba674ee", "c687b0cf1f7d31e4", "344abe3326c12fea", r######"T "a\x0ab\x0ac\x0a"
+N 0 item 0-1 0-8 i6 d0 b0 p"- [ ] " 6 * no
+N 1 item 2-3 8-26 i6 d0 b1 p"- [x] " 6 * yes
+N 2 item 4-5 18-26 i12 d0 b2 p"- [x] " 6 * yes
+P 0-1 6-7 v
+P 1-2 8-8 -
+P 2-3 14-15 v
+P 3-4 26-26 -
+P 4-5 24-25 v
+P 5-6 26-26 -
+K 0 0
+K 1 2
+K 1 4"######)
+    agree("- a\n\n  b\n\n- c\n", "cc1cb02c47378c8", "6c4bb38c8fa61211", "344abe3326c12fea", r######"T "a\x0ab\x0ac\x0a"
+N 0 item 0-1 0-9 i2 d0 b0 p"- " 2 *
+N 1 par 2-3 7-9 i2 d0 b1
+N 2 item 4-5 10-14 i2 d0 b2 p"- " 2 *
+P 0-1 2-3 v
+P 1-2 9-9 -
+P 2-3 7-8 v
+P 3-4 9-9 -
+P 4-5 12-13 v
+P 5-6 14-14 -"######)
+    agree("1) a\n1) b\n\n* c\n+ d\n", "ef8ef7f1dc277772", "4f5f099d5de7abc3", "e229ae7e86798f26", r######"T "a\x0ab\x0ac\x0ad\x0a"
+N 0 item 0-1 0-5 i3 d0 b0 p"1. " 3 #1
+N 1 item 2-3 5-11 i3 d0 b1 p"2. " 3 #2
+N 2 item 4-5 11-15 i2 d0 b2 p"- " 2 *
+N 3 item 6-7 15-19 i2 d0 b3 p"- " 2 *
+P 0-1 3-4 v
+P 1-2 5-5 -
+P 2-3 8-9 v
+P 3-4 11-11 -
+P 4-5 13-14 v
+P 5-6 15-15 -
+P 6-7 17-18 v
+P 7-8 19-19 -"######)
+    agree("- ```sh\n  ls\n  ```\n- > q\n- # h\n", "e08b50f95c2cb650", "7399d328c4d967bf", "c1064fa4da59c427", r######"T "\x0als\x0a\x0aq\x0a\x0ah\x0a"
+N 0 item 0-0 0-18 i2 d0 b0 p"- " 2 *
+N 1 code "sh" 1-4 2-18 i2 d0 b1
+N 2 item 5-6 19-25 i4 d1 b2 c2 p"- " 2 *
+N 3 item 7-7 25-31 i2 d0 b3 p"- " 2 *
+N 4 h1 8-9 27-31 i2 d0 b4
+P 0-1 18-18 -
+P 1-4 10-13 v
+P 4-5 18-18 -
+P 5-6 23-24 v
+P 6-7 25-25 -
+P 7-8 31-31 -
+P 8-9 29-30 v
+P 9-10 31-31 -
+S 4 "h"
+E 4 10"######)
+    agree("-\n- \n- x\n", "cb4a554bb43ad151", "e28932bebd811ae3", "95eaf82c9acc9a9a", r######"T "\x0a\x0ax\x0a"
+N 0 item 0-0 0-2 i2 d0 b0 p"- " 2 *
+N 1 item 1-1 2-5 i2 d0 b1 p"- " 2 *
+N 2 item 2-3 5-9 i2 d0 b2 p"- " 2 *
+P 0-1 2-2 -
+P 1-2 5-5 -
+P 2-3 7-8 v
+P 3-4 9-9 -"######)
+    agree("- a\n\n      code\n", "b08ec0f60c28b8b2", "869df17da1b39fcd", "1f17b2884385d06", r######"T "a\x0acode\x0a\x0a"
+N 0 item 0-1 0-16 i2 d0 b0 p"- " 2 *
+N 1 code 2-7 11-16 i2 d0 b1
+P 0-1 2-3 v
+P 1-2 16-16 -
+P 2-7 11-16 v
+P 7-8 16-16 -"######)
+    agree("0. a\n", "db49d50b604cd567", "46c447e2de2f74e8", "9d8ec003b29408a2", r######"T "a\x0a"
+N 0 item 0-1 0-5 i3 d0 b0 p"0. " 3 #0
+P 0-1 3-4 v
+P 1-2 5-5 -"######)
+    agree("999999999. a\n", "529316f8be10a2b8", "e73467e2beab6883", "9d8ec003b29408a2", r######"T "a\x0a"
+N 0 item 0-1 0-13 i11 d0 b0 p"999999999. " 11 #999999999
+P 0-1 11-12 v
+P 1-2 13-13 -"######)
+}
+
+test "quotes and alerts match the Rust" {
+    agree("> a\n> b\n>\n> c\n", "95c76d67a1766423", "14857efff52306c9", "d01731e877d03d89", r######"T "a b\x0ac\x0a"
+N 0 par 0-3 2-8 i2 d1 b0 c0
+N 1 par 4-5 12-14 i2 d1 b1 c0
+P 0-1 2-3 v
+P 1-2 3-4 s
+P 2-3 6-7 v
+P 3-4 8-8 -
+P 4-5 12-13 v
+P 5-6 14-14 -"######)
+    agree("> > a\n> b\n\nc\n", "62c1e1137a7b9e1f", "4058d8b37efa3b93", "d01731e877d03d89", r######"T "a b\x0ac\x0a"
+N 0 par 0-3 4-10 i4 d2 b0 c0 c2
+N 1 par 4-5 11-13 i0 d0 b1
+P 0-1 4-5 v
+P 1-2 5-6 s
+P 2-3 8-9 v
+P 3-4 10-10 -
+P 4-5 11-12 v
+P 5-6 13-13 -"######)
+    agree("> [!NOTE]\n> text\n", "b2d62d60582c852", "495b9147ee74f813", "f6570f76f798e2e3", r######"T "Note\x0atext\x0a"
+N 0 alert0 0-4 0-0 i2 d1 b0 a0 c0
+N 1 par 5-9 12-17 i2 d1 b1 a0 c0
+P 0-4 0-0 -
+P 4-5 0-0 -
+P 5-9 12-16 v
+P 9-10 17-17 -"######)
+    agree("> [!warning]\n> - a\n>   b\n", "3559d0f668912118", "4ab69e758184625b", "df79a810ec48f82d", r######"T "Warning\x0aa b\x0a"
+N 0 alert3 0-7 0-0 i2 d1 b0 a3 c0
+N 1 item 8-11 15-25 i4 d1 b1 a3 c0 p"- " 2 *
+P 0-7 0-0 -
+P 7-8 0-0 -
+P 8-9 17-18 v
+P 9-10 18-19 s
+P 10-11 23-24 v
+P 11-12 25-25 -"######)
+    agree("> [!TIP]\n", "4850d11106e06b26", "1709898091f33b87", "6e2eebee5216b678", r######"T "Tip\x0a"
+N 0 alert1 0-3 0-0 i2 d1 b0 a1 c0
+P 0-3 0-0 -
+P 3-4 0-0 -"######)
+    agree("> - > a\n>   > b\n", "628791996c04899c", "894d7461a8528bcb", "aa22f69f607cbec2", r######"T "a b\x0a"
+N 0 item 0-3 2-16 i6 d2 b0 c0 c4 p"- " 2 *
+P 0-1 6-7 v
+P 1-2 7-8 s
+P 2-3 14-15 v
+P 3-4 16-16 -"######)
+    agree("> [!IMPORTANT]\n> > [!CAUTION]\n> > x\n", "ff413518dd70da4f", "88d34c2965fbf01", "72237bb27dba2313", r######"T "Important\x0aCaution\x0ax\x0a"
+N 0 alert2 0-9 0-0 i2 d1 b0 a2 c0
+N 1 alert4 10-17 17-17 i4 d2 b1 a4 c0 c2
+N 2 par 18-19 34-36 i4 d2 b2 a4 c0 c2
+P 0-9 0-0 -
+P 9-10 0-0 -
+P 10-17 17-17 -
+P 17-18 17-17 -
+P 18-19 34-35 v
+P 19-20 36-36 -"######)
+}
+
+test "code match the Rust" {
+    agree("```rust\nfn main() {}\n```\n", "f3fe01ae0ba53e1", "fa1b7e4c5e43e908", "91da718d55d07430", r######"T "fn main() {}\x0a\x0a"
+N 0 code "rust" 0-13 0-24 i0 d0 b0
+P 0-13 8-21 v
+P 13-14 24-24 -"######)
+    agree("```\n\na\n\n```\n", "26f78333dcea7bd", "a1a3d299c615769", "2ebf440ef3b93adb", r######"T "\x0aa\x0a\x0a\x0a"
+N 0 code 0-4 0-11 i0 d0 b0
+P 0-4 4-8 v
+P 4-5 11-11 -"######)
+    agree("    a\n\tb\n", "950a3df6ff39bca2", "6d308159fe29b532", "e9f474e4cace9dd0", r######"T "a\x0ab\x0a\x0a"
+N 0 code 0-4 4-9 i0 d0 b0
+P 0-2 4-6 v
+P 2-4 7-9 v
+P 4-5 9-9 -"######)
+    agree("```diff extra\n+a\n-b\n```\n", "69d07ddd3a45bbe", "bd6c22e9b346f8e2", "36db38f32c1e5eb0", r######"T "+a\x0a-b\x0a\x0a"
+N 0 code "diff extra" 0-6 0-23 i0 d0 b0
+P 0-6 14-20 v
+P 6-7 23-23 -"######)
+    agree("~~~\n```\n~~~\n", "e139d59babb4b47c", "e2d9f28150d76335", "85fdbc68ddeeece5", r######"T "```\x0a\x0a"
+N 0 code 0-4 0-11 i0 d0 b0
+P 0-4 4-8 v
+P 4-5 11-11 -"######)
+    agree("```x\nnever closed\n", "1d4ff85cd29022b3", "5a6553364f525ea", "4592d6d36d29fae0", r######"T "never closed\x0a\x0a"
+N 0 code "x" 0-13 0-18 i0 d0 b0
+P 0-13 5-18 v
+P 13-14 18-18 -"######)
+    agree("```\n```\n", "8f7bb150193a61e1", "6f2dc887706a24fa", "689e551cdb90ffcf", r######"T "\x0a"
+N 0 code 0-0 0-7 i0 d0 b0
+P 0-1 7-7 -"######)
+    agree("```c++ {.a}\nx\ty\n```\n", "8b51eea601e0b97", "95141b93a51e4223", "5dd1cf6505453657", r######"T "x   y\x0a\x0a"
+N 0 code "c++ {.a}" 0-6 0-19 i0 d0 b0
+P 0-6 12-16 s
+P 6-7 19-19 -"######)
+}
+
+test "tables match the Rust" {
+    agree("| a | b |\n|---|--:|\n| 1 | 22 |\n| 333 | 4 |\n", "babab92d8aed098f", "b901e7ba85f07089", "56392ad38745827f", r######"T "a     b\x0a1     22\x0a333   4\x0a\x0a"
+N 0 table 3 2 / 0 6 8 14 17 23 0-25 0-43 i0 d0 b0
+P 0-1 2-3 v
+P 1-6 43-43 -
+P 6-7 6-7 v
+P 7-8 43-43 -
+P 8-9 22-23 v
+P 9-14 43-43 -
+P 14-16 26-28 v
+P 16-17 43-43 -
+P 17-20 33-36 v
+P 20-23 43-43 -
+P 23-24 39-40 v
+P 24-25 43-43 -
+P 25-26 43-43 -"######)
+    agree("|a|b|\n|:-:|-|\n|\u{4e2d}|x|y|\n|z|\n", "89ff217274c70e80", "457ee35390a53d80", "90e8c44143d2021e", r######"T "a    b\x0a\xe4\xb8\xad   x\x0az    \x0a\x0a"
+N 0 table 2 1 / 0 5 7 13 15 20 0-21 0-28 i0 d0 b0
+P 0-1 1-2 v
+P 1-5 28-28 -
+P 5-6 3-4 v
+P 6-7 28-28 -
+P 7-10 15-18 v
+P 10-13 28-28 -
+P 13-14 19-20 v
+P 14-15 28-28 -
+P 15-16 25-26 v
+P 16-20 28-28 -
+P 20-21 28-28 -
+P 21-22 28-28 -"######)
+    agree("|a|\n|-|\n|`x\\|y`|\n|**b** [l](u)|\n", "e8624279bf68564", "5baf1dba094386a8", "fa2413c95699ac29", r######"T "a\x0ax|y\x0ab l\x0a\x0a"
+N 0 table 3 / 0 2 6 0-10 0-32 i0 d0 b0 2-5:4 6-7:2 8-9:16:0
+L "u"
+P 0-1 1-2 v
+P 1-2 32-32 -
+P 2-5 9-15 s
+P 5-6 32-32 -
+P 6-7 20-21 v
+P 7-8 23-24 v
+P 8-9 25-26 v
+P 9-10 32-32 -
+P 10-11 32-32 -"######)
+    agree("> |a|b|\n> |-|-|\n> |c|d|\n", "cfeb0329ba2a7058", "7590cc90abeb24aa", "f34a56fee987a0a9", r######"T "a   b\x0ac   d\x0a\x0a"
+N 0 table 1 1 / 0 4 6 10 0-12 2-24 i2 d1 b0 c0
+P 0-1 3-4 v
+P 1-4 24-24 -
+P 4-5 5-6 v
+P 5-6 24-24 -
+P 6-7 19-20 v
+P 7-10 24-24 -
+P 10-11 21-22 v
+P 11-12 24-24 -
+P 12-13 24-24 -"######)
+    agree("|a|b|\n|-|-|\n||\n", "5f32b6be55157316", "1ea12029ce7ad851", "d4b348b2cca83597", r######"T "a   b\x0a    \x0a\x0a"
+N 0 table 1 1 / 0 4 6 10 0-11 0-15 i0 d0 b0
+P 0-1 1-2 v
+P 1-4 15-15 -
+P 4-5 3-4 v
+P 5-6 15-15 -
+P 6-10 15-15 -
+P 10-11 15-15 -
+P 11-12 15-15 -"######)
+    agree("|a<br>b|\n|-|\n|$$x^2$$ x^2^|\n", "80011af34b892de1", "687099813717cc92", "fd74ec8699dae182", r######"T "a b\x0ax\xc2\xb2 x2\x0a\x0a"
+N 0 table 5 / 0 4 0-11 0-26 i0 d0 b0 4-7:128 9-10:32
+P 0-1 1-2 v
+P 1-2 2-6 s
+P 2-3 6-7 v
+P 3-4 26-26 -
+P 4-7 14-19 s
+P 7-9 19-24 s
+P 9-10 19-24 s
+P 10-11 26-26 -
+P 11-12 26-26 -
+M "|a<br>b|\x0a|-|\x0a|x\xc2\xb2 x^2^|\x0a""######)
+    agree("a|b\n-|-\n\u{200b}c|\u{301}d\n", "ed53e37a1aae474e", "84a0631ef6315f78", "486c2e1ff1433745", r######"T "a   b\x0a\xe2\x80\x8bc   \xcc\x81d\x0a\x0a"
+N 0 table 1 1 / 0 4 6 13 0-17 0-17 i0 d0 b0
+P 0-1 0-1 v
+P 1-4 17-17 -
+P 4-5 2-3 v
+P 5-6 17-17 -
+P 6-10 8-12 v
+P 10-13 17-17 -
+P 13-16 13-16 v
+P 16-17 17-17 -
+P 17-18 17-17 -"######)
+}
+
+test "footnotes match the Rust" {
+    agree("a[^1] b[^n]\n\n[^1]: one\n[^n]: two\n\n    more\n", "2b07a712544058c1", "ece8142c6fcfbbb7", "8d722b49a347b92a", r######"T "a[^1] b[^n]\x0aone\x0atwo\x0amore\x0a"
+N 0 par 0-11 0-12 i0 d0 b0
+N 1 par 12-15 19-23 i6 d0 b1 p"[^1]: " 6 *
+N 2 par 16-19 29-33 i6 d0 b2 p"[^n]: " 6 *
+N 3 par 20-24 38-43 i6 d0 b3
+P 0-1 0-1 v
+P 1-5 1-5 s
+P 5-7 5-7 v
+P 7-11 7-11 s
+P 11-12 12-12 -
+P 12-15 19-22 v
+P 15-16 23-23 -
+P 16-19 29-32 v
+P 19-20 33-33 -
+P 20-24 38-42 v
+P 24-25 43-43 -
+F 12-15
+F 16-24
+R "1" 1
+R "n" 7
+Q "1" 12 12-15
+Q "n" 16 16-24"######)
+    agree("a[^x]\n", "71eda8165e9b9bf4", "c160e6b2c2c02aef", "596b6868e6c2bbb3", r######"T "a[^x]\x0a"
+N 0 par 0-5 0-6 i0 d0 b0
+P 0-5 0-5 v
+P 5-6 6-6 -
+R "x" 1"######)
+    agree("[^1]: only\n", "fef5e839d7022162", "d0a40665d4d78560", "7545bd6d6a508b75", r######"T "only\x0a"
+N 0 par 0-4 6-11 i6 d0 b0 p"[^1]: " 6 *
+P 0-4 6-10 v
+P 4-5 11-11 -
+F 0-4
+Q "1" 0 0-4"######)
+    agree("a[^1]`[^1]`\n\n[^1]: b[^1]\n", "6fbbe69d66edab2b", "1db047126613c5ea", "ed7e15b14d398da5", r######"T "a[^1][^1]\x0ab[^1]\x0a"
+N 0 par 0-9 0-12 i0 d0 b0 5-9:4
+N 1 par 10-15 19-25 i6 d0 b1 p"[^1]: " 6 *
+P 0-1 0-1 v
+P 1-5 1-5 s
+P 5-9 5-11 s
+P 9-10 12-12 -
+P 10-11 19-20 v
+P 11-15 20-24 s
+P 15-16 25-25 -
+F 10-15
+R "1" 1
+R "1" 11
+Q "1" 10 10-15"######)
+    agree("- a[^q]\n\n[^q]: - x\n    - y\n", "87a7bcc368a57daa", "1b3823aa63a10969", "9cc428cb88ce1dc8", r######"T "a[^q]\x0ax\x0ay\x0a"
+N 0 item 0-5 0-9 i2 d0 b0 p"- " 2 *
+N 1 item 6-7 15-19 i8 d0 b1 p"- " 2 *
+N 2 item 8-9 23-27 i8 d0 b2 p"- " 2 *
+P 0-1 2-3 v
+P 1-5 3-7 s
+P 5-6 9-9 -
+P 6-7 17-18 v
+P 7-8 19-19 -
+P 8-9 25-26 v
+P 9-10 27-27 -
+F 6-9
+R "q" 1"######)
+}
+
+test "frontmatter match the Rust" {
+    agree("---\ntitle: x\ntags: [a, b]\n---\n\n# H\n", "89d8c4c51ffe3ada", "8ae38e477930a1d4", "2e94f9596fedf567", r######"T "title: x\x0atags:  [a, b]\x0a\x0aH\x0a"
+N 0 meta 7 y 0-23 0-29 i2 d0 b0
+N 1 h1 24-25 31-35 i0 d0 b1
+P 0-6 4-10 v
+P 6-7 10-11 v
+P 7-9 11-13 v
+P 9-14 13-18 v
+P 14-16 18-19 s
+P 16-23 19-26 v
+P 23-24 29-29 -
+P 24-25 33-34 v
+P 25-26 35-35 -
+S 1 "h"
+E 1 26
+Y y 4-26 29"######)
+    agree("+++\na = 1\n+++\nb\n", "ff6e6e68a8774f6e", "ca7cfb25adde6872", "f7fcb88c2d53fce1", r######"T "a = 1\x0a\x0ab\x0a"
+N 0 meta 4 t 0-6 0-13 i2 d0 b0
+N 1 par 7-8 14-16 i0 d0 b1
+P 0-3 4-7 v
+P 3-4 7-8 v
+P 4-6 8-10 v
+P 6-7 13-13 -
+P 7-8 14-15 v
+P 8-9 16-16 -
+Y t 4-10 13"######)
+    agree("---\na: b\nlonger_key: c\n  - d\n---\n", "8538aaeab5052950", "6c5617fbd26fd3fe", "e6b11ab12793d3da", r######"T "a:          b\x0alonger_key: c\x0a  - d\x0a\x0a"
+N 0 meta 12 y 0-34 0-32 i2 d0 b0
+P 0-2 4-6 v
+P 2-12 6-7 s
+P 12-14 7-9 v
+P 14-25 9-20 v
+P 25-26 20-21 v
+P 26-28 21-23 v
+P 28-34 23-29 v
+P 34-35 32-32 -
+Y y 4-29 32"######)
+    agree("---\nnot closed\n", "dc04aff870198858", "78fb7c2148618816", "d6a9995a2fe809b7", r######"T "\x0anot closed\x0a"
+N 0 rule 0-0 0-4 i0 d0 b0
+N 1 par 1-11 4-15 i0 d0 b1
+P 0-1 4-4 -
+P 1-11 4-14 v
+P 11-12 15-15 -"######)
+    agree("---\n---\nx\n", "70cec5f388057a96", "398264099566da55", "95eaf82c9acc9a9a", r######"T "\x0a\x0ax\x0a"
+N 0 rule 0-0 0-4 i0 d0 b0
+N 1 rule 1-1 4-8 i0 d0 b1
+N 2 par 2-3 8-10 i0 d0 b2
+P 0-1 4-4 -
+P 1-2 8-8 -
+P 2-3 8-9 v
+P 3-4 10-10 -"######)
+    agree("---\nkey:\tv\nwww.a.b: c #t\n---\n", "26c501163ab6fd88", "7a603381430e4e53", "74ef7ee4af762ed4", r######"T "key:     v\x0awww.a.b: c #t\x0a\x0a"
+N 0 meta 9 y 0-25 0-28 i2 d0 b0 11-18:16:0
+L "http://www.a.b"
+P 0-4 4-8 v
+P 4-9 8-9 s
+P 9-11 9-11 v
+P 11-18 11-18 v
+P 18-19 18-19 v
+P 19-20 19-20 v
+P 20-25 20-25 v
+P 25-26 28-28 -
+Y y 4-25 28"######)
+    agree("\u{feff}---\na: b\n---\n", "216e200f7393a370", "5f0ee1c6b373d0c6", "8c858d8e6cb671ea", r######"T "a: b\x0a\x0a"
+N 0 meta 3 y 0-5 3-15 i2 d0 b0
+P 0-2 7-9 v
+P 2-3 9-10 v
+P 3-5 10-12 v
+P 5-6 15-15 -
+Y y 7-12 15"######)
+    agree("---\na: b\n...\nc\n", "ba665e99628c991d", "5e299b31be9dec7a", "9679e48c718a34b2", r######"T "a: b\x0a\x0ac\x0a"
+N 0 meta 3 y 0-5 0-12 i2 d0 b0
+N 1 par 6-7 13-15 i0 d0 b1
+P 0-2 4-6 v
+P 2-3 6-7 v
+P 3-5 7-9 v
+P 5-6 12-12 -
+P 6-7 13-14 v
+P 7-8 15-15 -
+Y y 4-9 12"######)
+    agree("x\n\n---\na: b\n---\n", "cb0966c6155441c0", "85ad13adafd14985", "86f256bb1e640c8e", r######"T "x\x0a\x0aa: b\x0a"
+N 0 par 0-1 0-2 i0 d0 b0
+N 1 rule 2-2 3-7 i0 d0 b1
+N 2 h2 3-7 7-16 i0 d0 b2
+P 0-1 0-1 v
+P 1-2 2-2 -
+P 2-3 7-7 -
+P 3-7 7-11 v
+P 7-8 16-16 -
+S 2 "a-b"
+E 2 8"######)
+}
+
+test "HTML and details match the Rust" {
+    agree("<div>\na *b*\n</div>\n", "e05b2afc91b7f32e", "be5161f08ad30adb", "c75acddfdb663c7b", r######"T "a *b*\x0a\x0a\x0a"
+N 0 par 0-7 0-19 i0 d0 b0
+P 0-6 6-12 s
+P 6-7 12-19 s
+P 7-8 19-19 -"######)
+    agree("<div>\n\na *b*\n\n</div>\n", "306eef13f73643f3", "f5506fc030a36be9", "aa22f69f607cbec2", r######"T "a b\x0a"
+N 0 par 0-3 7-13 i0 d0 b0 2-3:1
+P 0-2 7-9 v
+P 2-3 10-11 v
+P 3-4 13-13 -"######)
+    agree("<details>\n<summary>S</summary>\n\nbody\n\n</details>\n\nafter\n", "82fedab39d1e0980", "f60179b5b3ad7f0d", "545ae927662ea61b", r######"T "S\x0a\x0abody\x0aafter\x0a"
+N 0 par 0-2 0-31 i0 d0 b0
+N 1 par 3-7 32-37 i0 d0 b1
+N 2 par 8-13 50-56 i0 d0 b2
+P 0-2 10-31 s
+P 2-3 31-31 -
+P 3-7 32-36 v
+P 7-8 37-37 -
+P 8-13 50-55 v
+P 13-14 56-56 -
+D 0-1 8"######)
+    agree("<details><summary>A *b*</summary>c</details>\n", "755ac918f8ddbb9", "20d399a15cdeb2a9", "3e8a26e434d66940", r######"T "A *b*c\x0a\x0a"
+N 0 par 0-7 0-45 i0 d0 b0
+P 0-7 0-45 s
+P 7-8 45-45 -
+D 0-5 6"######)
+    agree("<details>\n\n<details>\n<summary>in</summary>\n\nx\n\n</details>\n\n</details>\n", "9035601c4c138330", "ff8a8bb4a2a94590", "a6484e5d201862d5", r######"T "in\x0a\x0ax\x0a"
+N 0 par 0-3 11-43 i0 d0 b0
+N 1 par 4-5 44-46 i0 d0 b1
+P 0-3 21-43 s
+P 3-4 43-43 -
+P 4-5 44-45 v
+P 5-6 46-46 -
+D 0-2 6"######)
+    agree("<!-- a -->\nb <!-- c --> d\n", "78df5693aa907b82", "b3df93a322fa08b7", "f5b1664c2558d868", r######"T "b  d\x0a"
+N 0 par 0-4 11-26 i0 d0 b0
+P 0-2 11-13 v
+P 2-4 23-25 v
+P 4-5 26-26 -"######)
+    agree("<script>\nx\n</script>\ny\n", "987edb94d3d8e8cc", "b5d8714e6ca88d0b", "a98a282610ada129", r######"T "y\x0a"
+N 0 par 0-1 21-23 i0 d0 b0
+P 0-1 21-22 v
+P 1-2 23-23 -"######)
+    agree("<img alt=\"A b\" src=\"c\"> <img src=x>\n", "5409afe39f620071", "cb0cadb794d5b0dd", "6891814d980c8020", r######"T "A b \x0a"
+N 0 par 0-4 0-36 i0 d0 b0
+P 0-3 0-23 s
+P 3-4 23-24 v
+P 4-5 36-36 -"######)
+    agree("<a id=\"q\"></a>\n\nx <a name='r'>s</a>\n", "31786eac05a8579f", "f5506fc030a36be9", "7da66b6d4b1a94d", r######"T "x s\x0a"
+N 0 par 0-3 16-36 i0 d0 b0
+P 0-2 16-18 v
+P 2-3 30-31 v
+P 3-4 36-36 -
+A "q" 0
+A "r" 2"######)
+    agree("<p align=\"center\">\n  <b>x</b><br>\n  y\n</p>\n", "bd7333e9bce2eccd", "377e5fbd5a8c3f3a", "39028927b9cd6ea1", r######"T "  x\x0a  y\x0a\x0a\x0a"
+N 0 par 0-9 0-43 i0 d0 b0
+P 0-4 19-34 s
+P 4-8 34-38 s
+P 8-9 38-43 s
+P 9-10 43-43 -"######)
+    agree("a < b > c <1>\n", "c0e7153832f6ad71", "e3b560d1d5fad45b", "ea430f1de9f236bd", r######"T "a < b > c <1>\x0a"
+N 0 par 0-13 0-14 i0 d0 b0
+P 0-13 0-13 v
+P 13-14 14-14 -"######)
+}
+
+test "math match the Rust" {
+    agree("$$x^2$$ and $$\\frac{a}{b}$$\n", "7b47fcf143b06946", "a87ef11cfdfc6ff4", "4d73c7da71b5f0ab", r######"T "x\xc2\xb2 and a/b\x0a"
+N 0 par 0-11 0-24 i0 d0 b0 0-3:128 8-11:128
+P 0-3 0-5 s
+P 3-8 5-10 v
+P 8-11 10-23 s
+P 11-12 24-24 -
+M "x\xc2\xb2 and a/b\x0a""######)
+    agree("$$$$\n\\sum_{i=1}^n i\n$$$$\n", "28051b27e1b883c9", "38e4a641bffa8dc6", "e8db6a3774f7a63d", r######"T "\x0a\x5csum_{i=1}^n i\x0a\x0a"
+N 0 math 0-16 0-20 i0 d0 b0 0-16:128
+P 0-16 0-20 s
+P 16-17 20-20 -"######)
+    agree("$$5 and $$6\n", "b1124ee68c5c9f62", "4b48a674b79a240a", "83dd4907121d2ad8", r######"T "$5 and $6\x0a"
+N 0 par 0-9 0-10 i0 d0 b0
+P 0-9 0-9 v
+P 9-10 10-10 -"######)
+    agree("$$$$x$$$$ in $$$$y$$$$ text\n", "a52ff1cfc2632dd3", "b8f5a569fd070eca", "30874087069be8c5", r######"T "x\x0ain \x0ay\x0atext\x0a"
+N 0 math 0-1 0-5 i0 d0 b0 0-1:128
+N 1 par 2-5 6-14 i0 d0 b1
+N 2 math 6-7 9-14 i0 d0 b2 6-7:128
+N 3 par 8-12 15-20 i0 d0 b3
+P 0-1 0-5 s
+P 1-2 5-5 -
+P 2-5 6-9 v
+P 5-6 14-14 -
+P 6-7 9-14 s
+P 7-8 14-14 -
+P 8-12 15-19 v
+P 12-13 20-20 -"######)
+    agree("$$\\bad{$$ `$$x$$`\n", "87bf94730338e7bd", "42a08b5b874f480d", "6fdef8255425c3af", r######"T "$\x5cbad{$ $x$\x0a"
+N 0 par 0-11 0-14 i0 d0 b0 8-11:4
+P 0-8 0-8 v
+P 8-11 8-13 s
+P 11-12 14-14 -"######)
+    agree("- $$$$a+b$$$$\n", "2724df8fb4553784", "5e224e39daeec3d2", "6bd8631990256ca5", r######"T "\x0aa+b\x0a"
+N 0 item 0-0 0-9 i2 d0 b0 p"- " 2 *
+N 1 math 1-4 2-9 i2 d0 b1 1-4:128
+P 0-1 9-9 -
+P 1-4 2-9 s
+P 4-5 9-9 -"######)
+    agree("$$\\alpha$$\u{301}\n&Tab;x\n", "32111d9a30fbf4ac", "df2194444e39048c", "5ba257d9f83b65ba", r######"T "\xce\xb1\xcc\x81   x\x0a"
+N 0 par 0-8 0-18 i0 d0 b0 0-2:128
+P 0-2 0-8 s
+P 2-4 8-10 v
+P 4-5 10-11 s
+P 5-8 11-17 s
+P 8-9 18-18 -
+M "\xce\xb1\xcc\x81\x0a&Tab;x\x0a""######)
+}
+
+test "images, rules and definitions match the Rust" {
+    agree("![alt](u.png)\n", "13d678826b673506", "d6c455d83a4e9d1", "d45908824f6411de", r######"T "alt\x0a"
+N 0 image "u.png" 0-3 0-14 i0 d0 b0
+P 0-3 2-5 v
+P 3-4 14-14 -"######)
+    agree("a ![b *c*](d) e\n", "71cc8c3dbc0a0147", "b2ae33d330b16600", "2b79a6d52e6bc370", r######"T "a b c e\x0a"
+N 0 par 0-7 0-16 i0 d0 b0 4-5:1
+P 0-2 0-2 v
+P 2-4 4-6 v
+P 4-5 7-8 v
+P 5-7 13-15 v
+P 7-8 16-16 -"######)
+    agree("![](u)\n", "36bb3778e6a65f6", "6f2dc887706a24fa", "689e551cdb90ffcf", r######"T "\x0a"
+N 0 image "u" 0-0 0-7 i0 d0 b0
+P 0-1 7-7 -"######)
+    agree("[![a](b)](c)\n", "f0226d8395521d38", "b5d8714e6ca88d0b", "9d8ec003b29408a2", r######"T "a\x0a"
+N 0 image "b" 0-1 0-13 i0 d0 b0 0-1:16:0
+L "c"
+P 0-1 3-4 v
+P 1-2 13-13 -"######)
+    agree("***\n---\n- - -\n", "dcb37364b49f645", "14184559735e205c", "184c3730292e7807", r######"T "\x0a\x0a\x0a"
+N 0 rule 0-0 0-4 i0 d0 b0
+N 1 rule 1-1 4-8 i0 d0 b1
+N 2 rule 2-2 8-14 i0 d0 b2
+P 0-1 4-4 -
+P 1-2 8-8 -
+P 2-3 14-14 -"######)
+    agree("T\n: D\n: E\n\nU\n\n: F\n\n  G\n", "19c74d7ff5aa41ec", "ba3340afc726350e", "d9eccb45685742ff", r######"T "T\x0a\x0aD\x0a\x0aE\x0aU\x0a\x0aF\x0aG\x0a"
+N 0 term 0-1 0-2 i0 d0 b0
+N 1 def 2-2 2-6 i2 d0 b1
+N 2 par 3-4 4-6 i2 d0 b2
+N 3 def 5-5 6-10 i2 d0 b3
+N 4 par 6-7 8-10 i2 d0 b4
+N 5 term 8-9 11-13 i0 d0 b5
+N 6 def 10-10 14-18 i2 d0 b6
+N 7 par 11-12 16-18 i2 d0 b7
+N 8 par 13-14 21-23 i2 d0 b8
+P 0-1 0-1 v
+P 1-2 2-2 -
+P 2-3 6-6 -
+P 3-4 4-5 v
+P 4-5 6-6 -
+P 5-6 10-10 -
+P 6-7 8-9 v
+P 7-8 10-10 -
+P 8-9 11-12 v
+P 9-10 13-13 -
+P 10-11 18-18 -
+P 11-12 16-17 v
+P 12-13 18-18 -
+P 13-14 21-22 v
+P 14-15 23-23 -"######)
+    agree("![a](b) ![c](d)\n", "345dc71ddcb03c76", "f5506fc030a36be9", "8674012fead4e64", r######"T "a c\x0a"
+N 0 par 0-3 0-16 i0 d0 b0
+P 0-1 2-3 v
+P 1-2 7-8 v
+P 2-3 10-11 v
+P 3-4 16-16 -"######)
+    agree("> ---\n", "58f74b7c4966c875", "a7cb59000bc6f22c", "689e551cdb90ffcf", r######"T "\x0a"
+N 0 rule 0-0 2-6 i2 d1 b0 c0
+P 0-1 6-6 -"######)
+}
+
+test "random documents, 1 on match the Rust" {
+    agree("  \n<br>[[<STYLE><STYLE>", "b8fcbf506bfa4765", "2b2802f2d61c1538", "8c12ea9452a7e610", r######"T "[[\x0a"
+N 0 par 0-2 3-23 i0 d0 b0
+P 0-2 7-9 v
+P 2-3 23-23 -"######)
+    agree("    \tb\t>   ![a](u)b$$$$x$$$$    : <p>\n> [!TIP]\n[^n]: ", "bcb8201fe1a07376", "aa21cfdb2abc4985", "7d1d461377a142e6", r######"T "    b   >   ![a](u)b$$x$$    : <p>\x0a\x0aTip\x0a"
+N 0 code 0-35 4-34 i0 d0 b0
+N 1 alert1 36-39 34-34 i2 d1 b1 a1 c0
+P 0-35 4-34 s
+P 35-36 34-34 -
+P 36-39 34-34 -
+P 39-40 34-34 -"######)
+    agree(" bhttps://|\u{2018}\n\"\\|[\\\u{e9}&amp;bhttps://", "d2fe7e1e75a6fb3d", "e961a4f7c4377b0d", "9559eb19ba9abed5", r######"T "bhttps://|\xe2\x80\x98 \xe2\x80\x9c|[\x5c\xc3\xa9&bhttps://\x0a"
+N 0 par 0-32 1-36 i0 d0 b0
+P 0-13 1-14 v
+P 13-14 14-15 s
+P 14-17 15-16 s
+P 17-32 17-36 s
+P 32-33 36-36 -"######)
+    agree("http://localhost:8080/", "be33fac2e6d0a4f1", "da65dda80af34a1c", "b1ad3783ae4db0a6", r######"T "http://localhost:8080/\x0a"
+N 0 par 0-22 0-22 i0 d0 b0 0-22:16:0
+L "http://localhost:8080/"
+P 0-22 0-22 s
+P 22-23 22-22 -"######)
+    agree("https://a.b#cx^2^&num;", "eca2dbc759bd6594", "afdb87b122c7ab32", "6f3d3b7f0228c550", r######"T "https://a.b#cx^2^#\x0a"
+N 0 par 0-18 0-22 i0 d0 b0 0-18:16:0
+L "https://a.b#cx^2^#"
+P 0-18 0-22 s
+P 18-19 22-22 -"######)
+    agree("key:\tvalue\na\u{a0}: b\n x: y\na:\u{3000}\n", "665e84c3e39f9a82", "da3e1633531a411f", "86b60cf5a82f9344", r######"T "key:    value a\xc2\xa0: b x: y a:\xe3\x80\x80\x0a"
+N 0 par 0-31 0-30 i0 d0 b0
+P 0-13 0-10 s
+P 13-14 10-11 s
+P 14-20 11-17 v
+P 20-21 17-18 s
+P 21-25 19-23 v
+P 25-26 23-24 s
+P 26-31 24-29 v
+P 31-32 30-30 -"######)
+    agree("-- [a]: `$$`", "719e29b4b6a19c91", "bda04f26f613fdfc", "bac68b039ffc42b4", r######"T "\xe2\x80\x93 [a]: $\x0a"
+N 0 par 0-10 0-11 i0 d0 b0 9-10:4
+P 0-9 0-8 s
+P 9-10 8-11 s
+P 10-11 11-11 -"######)
+    agree("\r#\u{e9}\u{301}x/##<b>`a`    code\n[[a|b]]</style>H~2~O```diff\n+a\n-b\n```\n&#65;", "22e8313b014f7be4", "cf9726d41ed87a74", "f9c321d6207748aa", r######"T "#\xc3\xa9\xcc\x81x/##a    code bH2O```diff +a -b\x0a&#65;\x0a"
+N 0 par 0-36 1-59 i0 d0 b0 9-10:4 19-20:16:0 21-22:64
+N 1 code 37-42 59-68 i0 d0 b1
+L "a" w
+P 0-9 1-10 v
+P 9-10 13-16 s
+P 10-18 16-24 v
+P 18-19 24-25 s
+P 19-20 29-30 v
+P 20-21 40-52 s
+P 21-22 40-52 s
+P 22-30 40-52 s
+P 30-31 52-53 s
+P 31-33 53-55 v
+P 33-34 55-56 s
+P 34-36 56-58 v
+P 36-37 59-59 -
+P 37-42 63-68 v
+P 42-43 68-68 -
+G 0-6 "\xc3\xa9\xcc\x81x""######)
+    agree(">       - [x]   - [x] > ", "3f3ff0542f8c4a4e", "724289763bdc6885", "3ae8933e5b329e7e", r######"T "  - [x]   - [x] > \x0a"
+N 0 code 0-18 6-24 i2 d1 b0 c0
+P 0-18 6-24 v
+P 18-19 24-24 -"######)
+    agree("\\|\\|\\|<br>|a|b|\n|-|-|\n`c`\t`c`[l](u)a\u{4e2d}\u{fff9}\t \u{fff9}\u{fff9}", "2fecefc06e5d47d2", "3e2bdb72e5b315eb", "32102c383315df31", r######"T "|||\x0a|a|b| |-|-| c   cla\xe4\xb8\xad    \x0a"
+N 0 par 0-30 0-50 i0 d0 b0 16-17:4 20-21:4 21-22:16:0
+L "u"
+P 0-1 1-2 v
+P 1-2 3-4 v
+P 2-3 5-6 v
+P 3-4 6-10 s
+P 4-9 10-15 v
+P 9-10 15-16 s
+P 10-15 16-21 v
+P 15-16 21-22 s
+P 16-17 22-25 s
+P 17-20 25-26 s
+P 20-21 26-29 s
+P 21-22 30-31 v
+P 22-26 35-39 v
+P 26-30 42-44 s
+P 30-31 50-50 -"######)
+    agree("www..../---\n!!", "7251972aa2465b54", "3f41eb579063c300", "c4a19b3f5a10a7d9", r######"T "www\xe2\x80\xa6./\xe2\x80\x94 !!\x0a"
+N 0 par 0-14 0-14 i0 d0 b0
+P 0-11 0-11 s
+P 11-12 11-12 s
+P 12-14 12-14 v
+P 14-15 14-14 -"######)
+    agree("<script>\n\n\n\n|<script>\n<script>|\n\n\n", "5a8a5c4349811d2e", "4baf37a986e06641", "be6747319f674021", r######"T """######)
+    agree("&#35;&#35;x^2^[[a\\|]] https://a.b&#35;&#35;", "81f7fd24864396f6", "adf15ce4740c29e1", "7b330bdfc3609b02", r######"T "##x2[[a|]] https://a.b##\x0a"
+N 0 par 0-24 0-43 i0 d0 b0 3-4:32 11-24:16:0
+L "https://a.b##"
+P 0-3 0-17 s
+P 3-4 0-17 s
+P 4-7 0-17 s
+P 7-11 18-43 s
+P 11-24 18-43 s
+P 24-25 43-43 -"######)
+    agree("</script><script><script><script><script><p><script><p>", "dcd120df8b77ee84", "4baf37a986e06641", "be6747319f674021", r######"T """######)
+    agree("key:\tvalue\n\u{fff9}# c\nkey:\tvalue\na: \u{a0}\n+++\n\t\ta :  b\n---\n\u{feff}k = 1\na: \u{a0}\n x: y\n+++\n", "c67d6d0c0193370", "4cd19480ed4e823c", "9125916321abb6bf", r######"T "key:    value # c key:  value a: \xc2\xa0 +++ a :  b\x0a\xef\xbb\xbfk = 1 a: \xc2\xa0 x: y +++\x0a"
+N 0 h2 0-46 0-52 i0 d0 b0
+N 1 par 47-70 52-77 i0 d0 b1
+P 0-13 0-10 s
+P 13-14 10-11 s
+P 14-17 14-17 v
+P 17-18 17-18 s
+P 18-29 18-28 s
+P 29-30 28-29 s
+P 30-35 29-34 v
+P 35-36 34-35 s
+P 36-39 35-38 v
+P 39-40 38-39 s
+P 40-46 41-47 v
+P 46-47 52-52 -
+P 47-55 52-60 v
+P 55-56 60-61 s
+P 56-61 61-66 v
+P 61-62 66-67 s
+P 62-66 68-72 v
+P 66-67 72-73 s
+P 67-70 73-76 v
+P 70-71 77-77 -
+S 0 "key----value--c-key--value-a---a---b"
+E 0 71"######)
+    agree("# </pre>&num;", "4aaadfa497ec7483", "b5d8714e6ca88d0b", "638640ca87a40e19", r######"T "#\x0a"
+N 0 h1 0-1 0-13 i0 d0 b0
+P 0-1 8-13 s
+P 1-2 13-13 -
+S 0 ""
+E 0 2"######)
+    agree("</details>", "e4b7f239cfe9407a", "4baf37a986e06641", "be6747319f674021", r######"T """######)
+    agree(" \t\u{fff9}[[a\\|b]]\t", "5273b7d46f183d01", "2abc0c0c6ba3c86d", "d7b63ddf278ff395", r######"T "[[a\x5c|b]]    \x0a"
+N 0 code 0-12 2-14 i0 d0 b0
+P 0-12 5-14 s
+P 12-13 14-14 -"######)
+    agree("|a|b|\n|-|-|\n", "3cb3c83a3e52718", "95141b93a51e4223", "d56b3fdd76df7f1a", r######"T "a   b\x0a\x0a"
+N 0 table 1 1 / 0 4 0-6 0-12 i0 d0 b0
+P 0-1 1-2 v
+P 1-4 12-12 -
+P 4-5 3-4 v
+P 5-6 12-12 -
+P 6-7 12-12 -"######)
+    agree("0.x^2^\\\\ \t", "a1e57d90a2f04ff7", "c160e6b2c2c02aef", "3638aeeb9bf38a5a", r######"T "0.x2\x5c\x0a"
+N 0 par 0-5 0-10 i0 d0 b0 3-4:32
+P 0-3 0-6 s
+P 3-4 0-6 s
+P 4-5 7-8 v
+P 5-6 10-10 -"######)
+    agree("\n\n/- ](u)1\u{e9} \n_www.x.yx^2^$$-[|\u{4e2d}](u)`\u{4e2d}bx^2^\u{4e2d}\\|\"*1\"\"\u{4e2d}*1_\u{301} &#35;", "a2dc396d5c09b8f3", "7e690b218c9cfbb4", "bddba1fdd6e9fda6", r######"T "/- ](u)1\xc3\xa9 _www.x.yx2$-|\xe4\xb8\xad`\xe4\xb8\xadbx2\xe4\xb8\xad|\xe2\x80\x9c1\xe2\x80\x9d\xe2\x80\x9c\xe4\xb8\xad1_\xcc\x81 #\x0a"
+N 0 par 0-57 2-70 i0 d0 b0 20-21:32 23-27:16:0 33-34:32 41-51:1
+L "u"
+P 0-10 2-12 v
+P 10-11 13-14 s
+P 11-20 14-28 s
+P 20-21 14-28 s
+P 21-23 14-28 s
+P 23-27 29-33 v
+P 27-33 37-49 s
+P 33-34 37-49 s
+P 34-37 37-49 s
+P 37-41 50-52 s
+P 41-51 53-59 s
+P 51-57 60-70 s
+P 57-58 70-70 -"######)
+    agree("\\)$$#t#t[[", "3cffd01be044d01", "2a627dbcd4182c04", "65b8ee8aaa791bdc", r######"T ")$#t#t[[\x0a"
+N 0 par 0-8 0-9 i0 d0 b0
+P 0-8 1-9 v
+P 8-9 9-9 -"######)
+    agree("......(...\u{e9}", "f942daf9fda7dabb", "154baa43aeec870f", "570eca4187d6cd1", r######"T "\xe2\x80\xa6\xe2\x80\xa6(\xe2\x80\xa6\xc3\xa9\x0a"
+N 0 par 0-12 0-12 i0 d0 b0
+P 0-12 0-12 s
+P 12-13 12-12 -"######)
+    agree("#t`--#tx[", "80b3600f3bf96d7", "b9f0840f1b45f226", "628ccb60e9adf67c", r######"T "#t`\xe2\x80\x93#tx[\x0a"
+N 0 par 0-10 0-9 i0 d0 b0
+P 0-10 0-9 s
+P 10-11 9-9 -
+G 0-2 "t""######)
+    agree("x^2^x^2^x^2^bbx^2^b*b**x^2^*bbb*bbb", "5c18be6ce556bbfb", "e689980f6b2fd273", "d006c49b40c7fadb", r######"T "x2x2x2bbx2b*b**x2bbbbbb\x0a"
+N 0 par 0-23 0-35 i0 d0 b0 1-2:32 3-4:32 5-6:32 9-10:32 16-17:32 17-20:1
+P 0-1 0-27 s
+P 1-2 0-27 s
+P 2-3 0-27 s
+P 3-4 0-27 s
+P 4-5 0-27 s
+P 5-6 0-27 s
+P 6-9 0-27 s
+P 9-10 0-27 s
+P 10-16 0-27 s
+P 16-17 0-27 s
+P 17-20 28-31 v
+P 20-23 32-35 v
+P 23-24 35-35 -"######)
+    agree("||/$$&#35;/&#35;|&#35;/$$ ", "975fad01eee394a1", "2c5b4e2146840744", "950eb101a0838665", r######"T "||/&#35;/&#35;|&#35;/\x0a"
+N 0 par 0-21 0-24 i0 d0 b0 3-21:128
+P 0-3 0-3 v
+P 3-21 3-23 s
+P 21-22 24-24 -
+M "||/&#35;/&#35;|&#35;/ ""######)
+    agree("<img alt=\"x\"><img alt=\"x\">> <summary>", "9b7f1c9f3450a85d", "bed2e862ccaecf05", "9712ca7832c9ad73", r######"T "xx> \x0a"
+N 0 par 0-4 0-37 i0 d0 b0
+P 0-1 0-13 s
+P 1-2 13-26 s
+P 2-4 26-28 v
+P 4-5 37-37 -"######)
+    agree("<br>&#35;|<details>\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}[[a\\|b]]", "5ad561a6eb50e318", "cf00ccf50564f86f", "853aea72536d39b0", r######"T "#|\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7 \xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7b\x0a"
+N 0 par 0-40 0-64 i0 d0 b0 39-40:16:0
+L "a\x5c" w
+P 0-2 4-10 s
+P 2-39 19-56 v
+P 39-40 61-62 v
+P 40-41 64-64 -"######)
+    agree("[^n]: - : > \t: - [ ] [^n][^n]- ```\n```\n>   T\n[^n]: ```\n    ", "f2b562bc71508290", "eb4316de31d9c633", "3e8cdc7dda07bebc", r######"T ": >     : - [ ] [^n][^n]- ```\x0a>   T\x0a[^n]: ```\x0a    \x0a"
+N 0 item 0-29 6-35 i8 d0 b0 p"- " 2 *
+N 1 code 30-50 35-59 i0 d0 b1
+P 0-16 8-21 s
+P 16-20 21-25 s
+P 20-24 25-29 s
+P 24-29 29-34 v
+P 29-30 35-35 -
+P 30-50 39-59 v
+P 50-51 59-59 -
+F 0-29
+R "n" 16
+R "n" 20"######)
+    agree("\\||-|-|\n**b**\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}x^2^![i](u)", "f019a07c45693798", "6cc7b90a0b9ab95d", "97400650e36711fd", r######"T "||-|-| b\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7x2i\x0a"
+N 0 par 0-29 0-42 i0 d0 b0 7-8:2 27-28:32
+P 0-6 1-7 v
+P 6-7 7-8 s
+P 7-8 10-11 v
+P 8-27 13-35 s
+P 27-28 13-35 s
+P 28-29 37-38 v
+P 29-30 42-42 -"######)
+}
+
+test "random documents, 31 on match the Rust" {
+    agree("\u{feff}\n\n\u{fff9}\u{feff}\n\n\n\n\u{fff9}\n\n\u{fff9}\n\n\n", "cb765b09b634cd89", "fbf567f7b342e5a9", "2d811f8595d80024", r######"T "\xef\xbb\xbf\x0a"
+N 0 par 0-3 5-12 i0 d0 b0
+P 0-3 8-11 v
+P 3-4 12-12 -"######)
+    agree("--$$\\bad{Setup\n===\n--$$\\bad{$$\\bad{Setup\n===\nSetup\n===\n", "be4abb2874b61cc7", "f97698aec93d0a71", "f158de81e879f605", r######"T "\xe2\x80\x93$\x5cbad{Setup\x0a\xe2\x80\x93$\x5cbad{$\x5cbad{Setup\x0aSetup\x0a"
+N 0 h1 0-14 0-18 i0 d0 b0
+N 1 h1 15-35 18-42 i0 d0 b1
+N 2 h1 36-41 42-52 i0 d0 b2
+P 0-14 0-13 s
+P 14-15 18-18 -
+P 15-35 18-37 s
+P 35-36 42-42 -
+P 36-41 42-47 v
+P 41-42 52-52 -
+S 0 "badsetup"
+S 1 "badbadsetup"
+S 2 "setup"
+E 0 15
+E 1 36
+E 2 42"######)
+    agree("_>)> \nhttp://\u{e9}>~)<~---**[ >------\n))|~)|<http://[]http://*_--->~http://http://", "d6c8a13d08e6ea82", "1b024017dce4fdea", "996756b99bd797bd", r######"T "_>)> http://\xc3\xa9>)<\xe2\x80\x94**[ >\xe2\x80\x94\xe2\x80\x94 ))|~)|http://[]http://*_---~http://http://\x0a"
+N 0 par 0-74 0-79 i0 d0 b0 15-17:64 38-59:16:0 60-74:16:1
+L "http://[]http://*_---"
+L "http://http://"
+P 0-4 0-4 v
+P 4-5 5-6 s
+P 5-15 6-16 v
+P 15-17 17-19 v
+P 17-31 20-34 s
+P 31-32 34-35 s
+P 32-38 35-41 v
+P 38-59 42-63 v
+P 59-60 64-79 s
+P 60-74 64-79 s
+P 74-75 79-79 -"######)
+    agree("[[a\\|]]\"|\"**b**![i](u)[l](u)\tx^2^$$x$$||-|-|\n#t", "cba65c67522275ce", "f46aa17fd26d362d", "8bad2c4bc49e44eb", r######"T "[[a|]]\xe2\x80\x9c|\xe2\x80\x9dbil    x2x||-|-| #t\x0a"
+N 0 par 0-32 0-45 i0 d0 b0 13-14:2 15-16:16:0 21-22:32 22-23:128
+L "u"
+P 0-3 0-3 v
+P 3-13 4-10 s
+P 13-14 12-13 v
+P 14-15 17-18 v
+P 15-16 23-24 v
+P 16-21 28-33 s
+P 21-22 28-33 s
+P 22-23 33-36 s
+P 23-29 36-42 v
+P 29-30 42-43 s
+P 30-32 43-45 v
+P 32-33 45-45 -
+G 30-32 "t"
+M "[[a\x5c|]]\x22|\x22**b**![i](u)[l](u)\x09x^2^x||-|-|\x0a#t""######)
+    agree("<&lt;~~~|]]", "5bbc4a8cbe93de1a", "2a627dbcd4182c04", "4595d942f934bc7b", r######"T "<<~~~|]]\x0a"
+N 0 par 0-8 0-11 i0 d0 b0
+P 0-8 0-11 s
+P 8-9 11-11 -"######)
+    agree("<img src=\"x\" ALT='q'>\u{ad}[^n]: note\n[^n]: note\n", "3b940c992cceb3cd", "4d8569c83522a221", "e876dcbfea72418c", r######"T "q\xc2\xad[^n]: note\x0anote\x0a"
+N 0 par 0-13 0-34 i0 d0 b0
+N 1 par 14-18 40-45 i6 d0 b1 p"[^n]: " 6 *
+P 0-1 0-21 s
+P 1-3 21-23 v
+P 3-7 23-27 s
+P 7-13 27-33 v
+P 13-14 34-34 -
+P 14-18 40-44 v
+P 18-19 45-45 -
+F 14-18
+R "n" 3
+Q "n" 14 14-18"######)
+    agree("&num;www.x.ywww.x.ywww.x.y\u{e9}&num;\u{e9}www.x.y&num;", "5e16a54d6e1c9f5d", "268178898acf030c", "6244c86e1e2cdc02", r######"T "#www.x.ywww.x.ywww.x.y\xc3\xa9#\xc3\xa9www.x.y#\x0a"
+N 0 par 0-35 0-47 i0 d0 b0
+P 0-35 0-47 s
+P 35-36 47-47 -"######)
+    agree("http://localhost:8080/\n: <h2 name=\"y z\">#foo\\_bar\\(word <a href=\"b\">[^n]<!--\\\n...^^", "c3db04ceb00ffd9a", "50724dfd32ccb527", "b84f330c9ae5bdeb", r######"T "http://localhost:8080/\x0a\x0a#foo\x5c_bar\x5c(word [^n]\x0a\xe2\x80\xa6^^\x0a"
+N 0 term 0-22 0-23 i0 d0 b0 0-22:16:0
+N 1 def 23-23 23-78 i2 d0 b1
+N 2 par 24-44 25-78 i2 d0 b2
+N 3 par 45-50 78-83 i0 d0 b3
+L "http://localhost:8080/"
+P 0-22 0-22 s
+P 22-23 23-23 -
+P 23-24 78-78 -
+P 24-44 25-78 s
+P 44-45 78-78 -
+P 45-50 78-83 s
+P 50-51 83-83 -
+A "y z" 24
+G 24-28 "foo"
+R "n" 40"######)
+    agree("-|#b#https://a.b#c\u{e9} [`a\u{4e2d}\n\\#[https://a.b#c`$$_www.x.y&num;_|&#35; ", "6273fb8443dbade1", "eaccf3bc794f6e6b", "48bd38e904939960", r######"T "-|#b#https://a.b#c\xc3\xa9 [a\xe4\xb8\xad \x5c#[https://a.b#c$www.x.y#|#\x0a"
+N 0 par 0-54 0-67 i0 d0 b0 5-20:16:0 22-43:4 44-52:17:1
+L "https://a.b#c\xc3\xa9"
+L "http://www.x.y#"
+P 0-5 0-22 s
+P 5-20 0-22 s
+P 20-22 0-22 s
+P 22-43 22-45 s
+P 43-44 45-46 v
+P 44-52 47-59 s
+P 52-54 60-66 s
+P 54-55 67-67 -"######)
+    agree("\\](%| |'$$#t$$*~", "179c0fd565234ea8", "b37d8cdfe583b339", "e9fac79d122d00f2", r######"T "](%| |\xe2\x80\x99#t*~\x0a"
+N 0 par 0-13 0-14 i0 d0 b0 9-11:128
+P 0-9 1-8 s
+P 9-11 8-12 s
+P 11-13 12-14 v
+P 13-14 14-14 -
+M "\x5c](%| |'#t*~""######)
+    agree("##$$\\alpha_i$$C#C#", "f054ee6ca3360e23", "15c85e430b9e882", "f021a77f02db31e9", r######"T "##\xce\xb1\xe1\xb5\xa2C#C#\x0a"
+N 0 par 0-11 0-16 i0 d0 b0 2-7:128
+P 0-2 0-2 v
+P 2-7 2-12 s
+P 7-11 12-16 v
+P 11-12 16-16 -
+M "##\xce\xb1\xe1\xb5\xa2C#C#""######)
+    agree("k = 1\n# c\n+++\n+++\n", "c152133a91d3cefd", "305dc144b46e77be", "c1b2d939493f5056", r######"T "k = 1\x0ac\x0a+++ +++\x0a"
+N 0 par 0-5 0-6 i0 d0 b0
+N 1 h1 6-7 6-10 i0 d0 b1
+N 2 par 8-15 10-18 i0 d0 b2
+P 0-5 0-5 v
+P 5-6 6-6 -
+P 6-7 8-9 v
+P 7-8 10-10 -
+P 8-11 10-13 v
+P 11-12 13-14 s
+P 12-15 14-17 v
+P 15-16 18-18 -
+S 1 "c"
+E 1 16"######)
+    agree("##&#x23;- [x] - [x] <!--\t---\ntitle: x\n---\n|a|\n|-|\n#tag$$$$x$$$$-->[[a|b]]$$x^2$$\r\n10) ", "3894404f97afa0a4", "8053d935b4c70eed", "9ce5b5351f2c68db", r######"T "###- [x] - [x] <!\xe2\x80\x93  \xe2\x80\x94 title: x\x0aa\x0a#tag\x0ax\x0a\xe2\x80\x93>[[a\x0a\x0a\x0a"
+N 0 h2 0-34 0-42 i0 d0 b0
+N 1 table / 35-35 42-59 i0 d0 b1
+N 2 math 35-35 54-59 i0 d0 b2
+N 3 table 12 / 35 37 35-52 43-76 i0 d0 b3 42-43:128
+N 4 item 53-53 76-80 i4 d0 b4 p"10. " 4 #10
+P 0-25 0-28 s
+P 25-26 28-29 s
+P 26-34 29-37 v
+P 34-35 42-42 -
+P 35-36 43-44 v
+P 36-37 76-76 -
+P 37-41 50-54 v
+P 41-42 59-59 -
+P 42-43 54-59 s
+P 43-44 59-59 -
+P 44-51 59-65 s
+P 51-52 76-76 -
+P 52-53 76-76 -
+P 53-54 80-80 -
+G 37-41 "tag"
+S 0 "--x---x----title-x"
+E 0 54"######)
+    agree("|a|\n|-|\n\u{fff9}![<STYLE>![a](b)><br>don't$$$$]]>\u{feff} #$$$$\\frac{a}{b}$$$$`#x`www.a.b+++\n[^n]``$$$$x$$$$", "44e0b1d1ebc4c47a", "8d9775efc6078927", "907473b8a7924e7f", r######"T "a\x0a![a>don\xe2\x80\x99t\x0a]]>\xef\xbb\xbf #\x0a\x5cfrac{a}{b}$$#xwww.a.b+++\x0a[^n]``x\x0a\x0a\x0a"
+N 0 table / 0-0 0-49 i0 d0 b0
+N 1 math 0-0 37-49 i0 d0 b1
+N 2 math 0-0 83-88 i0 d0 b2
+N 3 table 41 / 0 2 49 0-58 1-88 i0 d0 b3 14-22:128 36-38:4 38-48:16:0 55-56:128
+L "http://www.a.b+++"
+P 0-1 1-2 v
+P 1-2 88-88 -
+P 2-4 11-13 v
+P 4-5 22-23 v
+P 5-6 27-28 v
+P 6-13 32-37 s
+P 13-14 49-49 -
+P 14-22 37-49 s
+P 22-23 49-49 -
+P 23-36 49-62 v
+P 36-38 62-66 s
+P 38-48 66-76 s
+P 48-49 88-88 -
+P 49-55 77-83 v
+P 55-56 83-88 s
+P 56-57 88-88 -
+P 57-58 88-88 -
+P 58-59 88-88 -
+R "n" 49"######)
+    agree("<img alt=\"x\"><summary>- \n|<a id=\"q\">\t<div>|</details> ", "538c43e09645b702", "105c8654262be029", "96d1d821683f5b40", r######"T "x- |    |\x0a"
+N 0 par 0-9 0-54 i0 d0 b0
+P 0-1 0-13 s
+P 1-2 22-23 v
+P 2-3 24-25 s
+P 3-4 25-26 v
+P 4-8 36-37 s
+P 8-9 42-43 v
+P 9-10 54-54 -
+A "q" 4"######)
+    agree(",)\u{201c}<?)\u{201c}~?<)<?<?<?\u{201c}", "a6c0aa3ce62e34e7", "68ec5840a60a80e1", "201671bd3de552bb", r######"T ",)\xe2\x80\x9c<?)\xe2\x80\x9c~?<)<?<?<?\xe2\x80\x9c\x0a"
+N 0 par 0-24 0-24 i0 d0 b0
+P 0-24 0-24 v
+P 24-25 24-24 -"######)
+    agree("[l](u)<summary>", "ed2608e03bcf0f04", "b5d8714e6ca88d0b", "5f0286f2b5b786a2", r######"T "l\x0a"
+N 0 par 0-1 0-15 i0 d0 b0 0-1:16:0
+L "u"
+P 0-1 1-2 v
+P 1-2 15-15 -"######)
+    agree("b- [^n]- [^n]- ", "220441b93860ecf0", "3c2f8945abcfb08f", "838f351f688dff4", r######"T "b- [^n]- [^n]-\x0a"
+N 0 par 0-14 0-15 i0 d0 b0
+P 0-14 0-14 v
+P 14-15 15-15 -
+R "n" 3
+R "n" 9"######)
+    agree("1a\u{4e2d}&num;\u{4e2d}11#\u{4e2d}\u{301}[-*-\u{e9}\u{e9}a", "7c5d5ba878742d24", "cbf8a4357fbc7be2", "5887c53a505ee642", r######"T "1a\xe4\xb8\xad#\xe4\xb8\xad11#\xe4\xb8\xad\xcc\x81[-*-\xc3\xa9\xc3\xa9a\x0a"
+N 0 par 0-26 0-30 i0 d0 b0
+P 0-26 0-30 s
+P 26-27 30-30 -"######)
+    agree("https://x.com/a*[[x|]]*", "b69c3f961e17616b", "d3516ae5ed251ad2", "c603ea41425b8c22", r######"T "https://x.com/a*[[x|]]*\x0a"
+N 0 par 0-23 0-23 i0 d0 b0 0-22:16:0
+L "https://x.com/a*[[x|]]"
+P 0-22 0-23 s
+P 22-23 0-23 s
+P 23-24 23-23 -"######)
+    agree("_i_\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}\u{3a3}\t", "6ea91630a06ab8ca", "a0bc9d1106041644", "738bf5abe8572617", r######"T "i\xf0\x9f\x8f\xb4\xf3\xa0\x81\xa7\xf3\xa0\x81\xa2\xf3\xa0\x81\xa5\xf3\xa0\x81\xae\xf3\xa0\x81\xa7\xf3\xa0\x81\xbf\xce\xa3\x0a"
+N 0 par 0-31 0-34 i0 d0 b0 0-1:1
+P 0-1 1-2 v
+P 1-31 3-33 v
+P 31-32 34-34 -"######)
+    agree("https://www.!/\u{2018}\"[b~_https://", "c6ea7aa283bb7e41", "8c92f0d176593010", "efcd5aaef6897e45", r######"T "https://www.!/\xe2\x80\x98\xe2\x80\x9c[b~_https://\x0a"
+N 0 par 0-32 0-30 i0 d0 b0 0-32:16:0
+L "https://www.!/\xe2\x80\x98\x22[b~_https://"
+P 0-32 0-30 s
+P 32-33 30-30 -"######)
+    agree("\u{4e2d}\\|\\|x^2^\"[[a\\|b]]\\|$$$$x$$$$x^2^", "3772954aef395e5d", "6acee18ff42649eb", "3b35ac43986d9386", r######"T "\xe4\xb8\xad||x2\xe2\x80\x9cb|\x0ax\x0ax2\x0a"
+N 0 par 0-12 0-27 i0 d0 b0 6-7:32 10-11:16:0
+N 1 math 13-14 22-27 i0 d0 b1 13-14:128
+N 2 par 15-17 27-31 i0 d0 b2 16-17:32
+L "a\x5c" w
+P 0-3 0-3 v
+P 3-4 4-5 v
+P 4-6 6-12 s
+P 6-7 6-12 s
+P 7-10 6-12 s
+P 10-11 17-18 v
+P 11-12 21-22 v
+P 12-13 27-27 -
+P 13-14 22-27 s
+P 14-15 27-27 -
+P 15-16 27-31 s
+P 16-17 27-31 s
+P 17-18 31-31 -"######)
+    agree("&num;[\"\"1&num;//\"b[[\"\u{301}\u{301}1", "b4e34bf43cec680c", "7cfc20a2e21e5dae", "3d881b64e086b963", r######"T "#[\xe2\x80\x9c\xe2\x80\x9c1#//\xe2\x80\x9cb[[\xe2\x80\x9c\xcc\x81\xcc\x811\x0a"
+N 0 par 0-26 0-26 i0 d0 b0
+P 0-26 0-26 s
+P 26-27 26-26 -"######)
+    agree("**b**<!-- c -->- ", "8e8ca195f29d766f", "2b2802f2d61c1538", "5752215d6fb069c8", r######"T "b-\x0a"
+N 0 par 0-2 0-17 i0 d0 b0 0-1:2
+P 0-1 2-3 v
+P 1-2 15-16 v
+P 2-3 17-17 -"######)
+    agree("x^2^<script># H\nwww.a.b/x(y)a^1^b~2~#1e1e2e", "48f77bcdc82db406", "6cd2acbbe9194b34", "4b168c76359d9a22", r######"T "x2# H www.a.b/x(y)a^1^b~2~#1e1e2e\x0a"
+N 0 par 0-33 0-43 i0 d0 b0 1-2:32 6-33:16:0
+L "http://www.a.b/x(y)a^1^b~2~#1e1e2e"
+P 0-1 0-4 s
+P 1-2 0-4 s
+P 2-5 12-15 v
+P 5-6 15-16 s
+P 6-33 16-43 s
+P 33-34 43-43 -"######)
+    agree("--></p></p>--></p>-->--><!----><!--</p>", "71035dd0ee2a3bc6", "7115b4b004afee48", "fe9b89e8aa5d2b0a", r######"T "\xe2\x80\x93>\xe2\x80\x93>\xe2\x80\x93>\xe2\x80\x93><!\xe2\x80\x93\x0a"
+N 0 par 0-21 0-39 i0 d0 b0
+P 0-4 0-3 s
+P 4-8 11-14 s
+P 8-16 18-24 s
+P 16-21 31-35 s
+P 21-22 39-39 -"######)
+    agree("www.a.b\nk = 1\n\t", "f44ed872f70e650f", "d0af40d84fc47e63", "c3b6552a4eef0ea9", r######"T "www.a.b k = 1\x0a"
+N 0 par 0-13 0-14 i0 d0 b0 0-7:16:0
+L "http://www.a.b"
+P 0-7 0-7 s
+P 7-8 7-8 s
+P 8-13 8-13 v
+P 13-14 14-14 -"######)
+    agree("`c`\t`c`\"\"\t`c`\"\t\"`c`\"\"`c`\"`c`\t", "5b3e6c0cbaba79cc", "d3ff93283d906071", "1e4cc1dca7df6f4e", r######"T "c   c\xe2\x80\x9c\xe2\x80\x9d c\xe2\x80\x9c  \xe2\x80\x9cc\xe2\x80\x9d\xe2\x80\x9cc\xe2\x80\x9dc\x0a"
+N 0 par 0-33 0-29 i0 d0 b0 0-1:4 4-5:4 12-13:4 21-22:4 28-29:4 32-33:4
+P 0-1 0-3 s
+P 1-4 3-4 s
+P 4-5 4-7 s
+P 5-12 7-10 s
+P 12-13 10-13 s
+P 13-21 13-16 s
+P 21-22 16-19 s
+P 22-28 19-21 s
+P 28-29 21-24 s
+P 29-32 24-25 s
+P 32-33 25-28 s
+P 33-34 29-29 -"######)
+    agree("> > [^n][^n][^n][^n]> [^n]: [^n]> [^n]", "589efc0090f188f1", "161e32539b4dcbdb", "f1cbc0fa93840f32", r######"T "[^n][^n][^n][^n]> [^n]: [^n]> [^n]\x0a"
+N 0 par 0-34 4-38 i4 d2 b0 c0 c2
+P 0-34 4-38 v
+P 34-35 38-38 -
+R "n" 0
+R "n" 4
+R "n" 8
+R "n" 12
+R "n" 18
+R "n" 24
+R "n" 30"######)
+}
+
+test "random documents, 61 on match the Rust" {
+    agree("- [ ] - [x] : - [x]     ![a](u)- [ ] : - 1. $$$$x$$$$b\t    ![a](u)$$$$x$$$$", "d98a8f64884ed84d", "b307b9280b4fe3fa", "dd7ad547844195a0", r######"T "- [x] : - [x]     a- [ ] : - 1. \x0ax\x0ab       a\x0ax\x0a"
+N 0 item 0-32 0-49 i6 d0 b0 p"- [ ] " 6 * no
+N 1 math 33-34 44-49 i6 d0 b1 33-34:128
+N 2 par 35-44 49-67 i6 d0 b2
+N 3 math 45-46 62-67 i6 d0 b3 45-46:128
+P 0-18 6-24 v
+P 18-19 26-27 v
+P 19-32 31-44 v
+P 32-33 49-49 -
+P 33-34 44-49 s
+P 34-35 49-49 -
+P 35-43 49-55 s
+P 43-44 57-58 v
+P 44-45 67-67 -
+P 45-46 62-67 s
+P 46-47 67-67 -
+K 0 0"######)
+    agree("10) <!--*[[x|]]*\n[^n]: a\n\n    b\n  </script>#tag...", "7f9be2aa797d9693", "37d49b09d22d1f2f", "3fa555de0b953252", r######"T "\x0aa\x0ab #tag\xe2\x80\xa6\x0a"
+N 0 item 0-0 0-17 i4 d0 b0 p"10. " 4 #10
+N 1 par 1-2 23-25 i6 d0 b1 p"[^n]: " 6 *
+N 2 par 3-12 30-50 i6 d0 b2
+P 0-1 17-17 -
+P 1-2 23-24 v
+P 2-3 25-25 -
+P 3-4 30-31 v
+P 4-5 31-32 s
+P 5-12 43-50 s
+P 12-13 50-50 -
+F 1-12
+G 5-9 "tag"
+Q "n" 1 1-12"######)
+    agree("- [ ] [^n]: - [ ] - [ ] ", "3f1ebbf748e1959f", "5aac89a47dffd32c", "b3a5b243cbdc33a2", r######"T "[^n]: - [ ] - [ ]\x0a"
+N 0 item 0-17 0-24 i6 d0 b0 p"- [ ] " 6 * no
+P 0-17 6-23 v
+P 17-18 24-24 -
+R "n" 0
+K 0 0"######)
+    agree("```\n- [ ] ---\nT\n", "61393864e3bc18f2", "7ace4e08ce1e2dd6", "795c25be849cfc63", r######"T "- [ ] ---\x0aT\x0a\x0a"
+N 0 code 0-12 0-16 i0 d0 b0
+P 0-12 4-16 v
+P 12-13 16-16 -"######)
+    agree("://[a]#[[a]]\r\r://#", "447a707806c9ee2", "835b72642b21cf9d", "f975696e476cf593", r######"T "://[a]#a\x0a\x0a//#\x0a"
+N 0 term 0-8 0-13 i0 d0 b0 7-8:16:0
+N 1 def 9-9 14-18 i2 d0 b1
+N 2 par 10-13 15-18 i2 d0 b2
+L "a" w
+P 0-7 0-7 v
+P 7-8 9-10 v
+P 8-9 13-13 -
+P 9-10 18-18 -
+P 10-13 15-18 v
+P 13-14 18-18 -"######)
+    agree("<details>\\|", "c03ed55beb029f5d", "2b2802f2d61c1538", "72296e2e68bba07e", r######"T "\x5c|\x0a"
+N 0 par 0-2 0-11 i0 d0 b0
+P 0-2 0-11 s
+P 2-3 11-11 -"######)
+    agree("https://a.b", "c58873f87b47120f", "7fcb898b6d4e8c14", "aa5c58a7760c6562", r######"T "https://a.b\x0a"
+N 0 par 0-11 0-11 i0 d0 b0 0-11:16:0
+L "https://a.b"
+P 0-11 0-11 s
+P 11-12 11-11 -"######)
+    agree("$$$$\\frac{a}{b}$$$$[^n]: note\n", "507b88a1b3106a72", "452234725bb03be0", "f63ccb1cb8f370b9", r######"T "\x5cfrac{a}{b}\x0a[^n]: note\x0a"
+N 0 math 0-11 0-15 i0 d0 b0 0-11:128
+N 1 par 12-22 15-26 i0 d0 b1
+P 0-11 0-15 s
+P 11-12 15-15 -
+P 12-22 15-25 v
+P 22-23 26-26 -
+R "n" 12"######)
+    agree("[\"<<\"<<[<\"<<<<[<[\"", "60841c5189e969bc", "c3710188287dd09e", "139cee6b2bca8690", r######"T "[\xe2\x80\x9c<<\xe2\x80\x9d<<[<\xe2\x80\x9c<<<<[<[\xe2\x80\x9d\x0a"
+N 0 par 0-26 0-18 i0 d0 b0
+P 0-26 0-18 s
+P 26-27 18-18 -"######)
+    agree("|-|-|\n<br>|-|-|\n<br>\"|-|-|\n|-|-|\n<br>|-|-|\n<br>", "7fecb743b2953a82", "916f8e334625a4cb", "ef1252bd2f3c97d8", r######"T "|-|-| \x0a|-|-| \x0a\xe2\x80\x9c|-|-| |-|-| \x0a|-|-| \x0a\x0a"
+N 0 par 0-37 0-47 i0 d0 b0
+P 0-5 0-5 v
+P 5-6 5-6 s
+P 6-7 6-10 s
+P 7-12 10-15 v
+P 12-13 15-16 s
+P 13-14 16-20 s
+P 14-22 20-26 s
+P 22-23 26-27 s
+P 23-28 27-32 v
+P 28-29 32-33 s
+P 29-30 33-37 s
+P 30-35 37-42 v
+P 35-36 42-43 s
+P 36-37 43-47 s
+P 37-38 47-47 -"######)
+    agree("<a><a><a>^^<a>^\"^<a>\"<a>\"", "647782d1d58b2f25", "f47e20c4a8d74738", "d4f29eca3629f3f7", r######"T "^^\xe2\x80\x9c\xe2\x80\x9d\xe2\x80\x9c\x0a"
+N 0 par 0-11 0-25 i0 d0 b0 2-5:32
+P 0-2 9-11 v
+P 2-5 15-16 s
+P 5-8 20-21 s
+P 8-11 24-25 s
+P 11-12 25-25 -"######)
+    agree("- [ ] - [ ] + + ||- [ ] ||||+ + - [ ] - [ ] ||- [ ] + - [ ] + - [ ] ||+ ", "f567e4a7cb4c4b23", "e6c421cc29b5bb37", "eeaaaaf95e9e8d83", r######"T "- [ ] + + ||- [ ] ||||+ + - [ ] - [ ] ||- [ ] + - [ ] + - [ ] ||+\x0a"
+N 0 item 0-65 0-72 i6 d0 b0 p"- [ ] " 6 * no
+P 0-65 6-71 v
+P 65-66 72-72 -
+K 0 0"######)
+    agree("\u{301}www.x.y\\a`-1[/\u{301}https://a.b#c", "917d792cc6678b47", "911773d7f1bebd40", "344bb4e011160187", r######"T "\xcc\x81www.x.y\x5ca`-1[/\xcc\x81https://a.b#c\x0a"
+N 0 par 0-31 0-31 i0 d0 b0 18-31:16:0
+L "https://a.b#c"
+P 0-18 0-31 s
+P 18-31 0-31 s
+P 31-32 31-31 -"######)
+    agree("a: \u{a0}\nt: #x\n\r\n", "93a14e6759889868", "439706f61872336e", "bb7f5cd67c944e7a", r######"T "a: \xc2\xa0 t: #x\x0a"
+N 0 par 0-11 0-12 i0 d0 b0
+P 0-5 0-5 v
+P 5-6 5-6 s
+P 6-11 6-11 v
+P 11-12 12-12 -
+G 9-11 "x""######)
+    agree("[^a]x^2^1) x^2^", "c14f03aac65afb4b", "7f04aae795dc2a84", "c32ed7232efee2de", r######"T "[a]x21) x^2\x0a"
+N 0 par 0-11 0-15 i0 d0 b0 1-11:32
+P 0-1 0-1 v
+P 1-4 2-14 s
+P 4-5 2-14 s
+P 5-11 2-14 s
+P 11-12 15-15 -"######)
+    agree("a: \u{a0}\na:\u{3000}\n\u{fff9}www.a.b\na :  b\n\r\na\u{a0}: b\n\"q: r\": s\n", "9275651a34c21e03", "315207f089f06654", "e61af68887efb386", r######"T "a: \xc2\xa0 a:\xe3\x80\x80 www.a.b a :  b\x0aa\xc2\xa0: b \xe2\x80\x9cq: r\xe2\x80\x9d: s\x0a"
+N 0 par 0-26 0-30 i0 d0 b0
+N 1 par 27-47 32-49 i0 d0 b1
+P 0-5 0-5 v
+P 5-6 5-6 s
+P 6-11 6-11 v
+P 11-12 11-12 s
+P 12-19 15-22 v
+P 19-20 22-23 s
+P 20-26 23-29 v
+P 26-27 30-30 -
+P 27-33 32-38 v
+P 33-34 38-39 s
+P 34-47 39-48 s
+P 47-48 49-49 -"######)
+    agree("$$$$x$$$$$$$$x$$$$1. \t", "46c250871fed4d02", "979fa8541f4955a8", "8aa71ce68b40d36c", r######"T "x\x0ax\x0a1.\x0a"
+N 0 math 0-1 0-5 i0 d0 b0 0-1:128
+N 1 math 2-3 5-10 i0 d0 b1 2-3:128
+N 2 par 4-6 10-14 i0 d0 b2
+P 0-1 0-5 s
+P 1-2 5-5 -
+P 2-3 5-10 s
+P 3-4 10-10 -
+P 4-6 10-12 v
+P 6-7 14-14 -"######)
+    agree("</p>a</script>", "9971f3273da14001", "b5d8714e6ca88d0b", "9d8ec003b29408a2", r######"T "a\x0a"
+N 0 par 0-1 0-14 i0 d0 b0
+P 0-1 0-14 s
+P 1-2 14-14 -"######)
+    agree("a: \u{a0}\n# c\n", "e8c5ed0dabcc4596", "63c568b982f82c5b", "38c58c69620c4618", r######"T "a: \xc2\xa0\x0ac\x0a"
+N 0 par 0-5 0-6 i0 d0 b0
+N 1 h1 6-7 6-10 i0 d0 b1
+P 0-5 0-5 v
+P 5-6 6-6 -
+P 6-7 8-9 v
+P 7-8 10-10 -
+S 1 "c"
+E 1 8"######)
+    agree("|a|\n|-|\n1. \t|a|\n|-|\n[^n]: ", "2d44f45a42748a6d", "ee36119cad30c93f", "ee76d5ad01ac83be", r######"T "a\x0a\x0a|a| |-|\x0a"
+N 0 table 1 / 0 0-2 0-8 i0 d0 b0
+N 1 item 3-10 8-20 i3 d0 b1 p"1. " 3 #1
+P 0-1 1-2 v
+P 1-2 8-8 -
+P 2-3 8-8 -
+P 3-6 12-15 v
+P 6-7 15-16 s
+P 7-10 16-19 v
+P 10-11 20-20 -"######)
+    agree("#ta\t<details>\u{4e2d}&#35;\n\t|-|-|\n|-|-|\n |-|-|\n[[a\\|]]<details>\t\n ", "ab501b12b15d2a50", "eeba7230a62684a0", "ee0b91846b09ad42", r######"T "#ta \xe4\xb8\xad# |-|-|\x0a-        -\x0a[[a|]]   \x0a\x0a"
+N 0 par 0-14 0-29 i0 d0 b0
+N 1 table 6 1 / 15 24 26 35 15-36 29-60 i0 d0 b1
+P 0-4 0-4 s
+P 4-8 13-21 s
+P 8-9 21-22 s
+P 9-14 23-28 v
+P 14-15 29-29 -
+P 15-16 30-31 v
+P 16-24 60-60 -
+P 24-25 32-33 v
+P 25-26 60-60 -
+P 26-29 42-45 v
+P 29-32 46-49 v
+P 32-35 60-60 -
+P 35-36 60-60 -
+P 36-37 60-60 -
+G 0-3 "ta""######)
+    agree("\n\n- [x] ![alt](u.png)\u{3a3}\\]", "c28021ecbd1c7c23", "8c98e5d8897f4352", "468fcd90f51740e", r######"T "alt\xce\xa3]\x0a"
+N 0 item 0-6 2-25 i6 d0 b0 p"- [x] " 6 * yes
+P 0-3 10-13 v
+P 3-5 21-23 v
+P 5-6 24-25 v
+P 6-7 25-25 -
+K 1 0"######)
+    agree("\\|$$$$x$$$$|![i](u)", "8101c1608e11b7b2", "d0c9ce9e461ec237", "4075c97bad6fba8", r######"T "|\x0ax\x0a|i\x0a"
+N 0 par 0-1 0-7 i0 d0 b0
+N 1 math 2-3 2-7 i0 d0 b1 2-3:128
+N 2 par 4-6 7-15 i0 d0 b2
+P 0-1 1-2 v
+P 1-2 7-7 -
+P 2-3 2-7 s
+P 3-4 7-7 -
+P 4-5 7-8 v
+P 5-6 10-11 v
+P 6-7 15-15 -"######)
+    agree("- [x] - [x] ```\n1. a![a](u)- [x] > [!TIP]\n1. |a|\n|-|\n", "1377f379712d435b", "8e8d4b742df333cb", "cab152a5a1773a2e", r######"T "- [x] ```\x0aaa- [x] > [!TIP]\x0a|a| |-|\x0a"
+N 0 item 0-9 0-16 i6 d0 b0 p"- [x] " 6 * yes
+N 1 item 10-26 16-42 i3 d0 b1 p"1. " 3 #1
+N 2 item 27-34 42-53 i3 d0 b2 p"2. " 3 #2
+P 0-9 6-15 v
+P 9-10 16-16 -
+P 10-11 19-20 v
+P 11-12 22-23 v
+P 12-26 27-41 v
+P 26-27 42-42 -
+P 27-30 45-48 v
+P 30-31 48-49 s
+P 31-34 49-52 v
+P 34-35 53-53 -
+K 1 0"######)
+    agree("|]]`--<a>)[a]: ]( [- x|]]#t \\x[[\n^](#tx|[[#t\n*](]]- ", "4e14dbebdfb14ab1", "b3cdaa8582edae41", "ed3a41cdf566c6cf", r######"T "|]]`\xe2\x80\x93)[a]: ]( [- x|]]#t \x5cx[[ ^](#tx|#t\x0a*](-\x0a"
+N 0 par 0-45 0-52 i0 d0 b0 38-44:16:0
+L "#t\x0a*](" w
+P 0-7 0-6 s
+P 7-30 9-32 v
+P 30-31 32-33 s
+P 31-38 33-40 v
+P 38-44 42-48 v
+P 44-45 50-51 v
+P 45-46 52-52 -"######)
+    agree("b# h\n```\na> \n[^n]: a\n\n> [!TIP]\n", "d43e604f1bc71051", "ef7f6073985d705c", "3f1be84b1245d0b", r######"T "b# h\x0aa> \x0a[^n]: a\x0a\x0a> [!TIP]\x0a\x0a"
+N 0 par 0-4 0-5 i0 d0 b0
+N 1 code 5-27 5-31 i0 d0 b1
+P 0-4 0-4 v
+P 4-5 5-5 -
+P 5-27 9-31 v
+P 27-28 31-31 -"######)
+    agree("[l](u)|a|b|\n|-|-|\n`c`\u{fff9}\u{fff9}\u{fff9}\\|[l](u)|-|-|\n\u{fff9}`c`[l](u)[l](u)`c`|a|b|\n|-|-|\n\\||-|-|\n`c`", "985beebf64b729a6", "81df08fda5422bcf", "92586e7f0d9edadc", r######"T "l|a|b| |-|-| c|l|-|-| cllc|a|b| |-|-| ||-|-| c\x0a"
+N 0 par 0-46 0-88 i0 d0 b0 0-1:16:0 13-14:4 15-16:16:1 22-23:4 23-24:16:2 24-25:16:3 25-26:4 45-46:4
+L "u"
+L "u"
+L "u"
+L "u"
+P 0-1 1-2 v
+P 1-6 6-11 v
+P 6-7 11-12 s
+P 7-12 12-17 v
+P 12-13 17-18 s
+P 13-14 18-21 s
+P 14-15 31-32 v
+P 15-16 33-34 v
+P 16-21 38-43 v
+P 21-22 43-44 s
+P 22-23 47-50 s
+P 23-24 51-52 v
+P 24-25 57-58 v
+P 25-26 62-65 s
+P 26-31 65-70 v
+P 31-32 70-71 s
+P 32-37 71-76 v
+P 37-38 76-77 s
+P 38-44 78-84 v
+P 44-45 84-85 s
+P 45-46 85-88 s
+P 46-47 88-88 -"######)
+    agree("www.a.b\na: b\n", "a6bd9b1a2f2d3768", "2a7a26459beba689", "11e4f6cf23ac6ac1", r######"T "www.a.b a: b\x0a"
+N 0 par 0-12 0-13 i0 d0 b0 0-7:16:0
+L "http://www.a.b"
+P 0-7 0-7 s
+P 7-8 7-8 s
+P 8-12 8-12 v
+P 12-13 13-13 -"######)
+    agree("\\|\\|\\||a|b|\n|-|-|\n|a|b|\n|-|-|\n||a|b|\n|-|-|\n|", "bbc37a63bc069967", "7e698fb34c9d69d0", "25da5b78c8a7da0c", r######"T "||||a|b| |-|-|\x0aa   b\x0a    a\x0a-   -\x0a\x0a|\x0a"
+N 0 par 0-14 0-18 i0 d0 b0
+N 1 table 1 1 / 15 19 21 25 27 31 15-33 18-43 i0 d0 b1
+N 2 par 34-35 43-44 i0 d0 b2
+P 0-1 1-2 v
+P 1-2 3-4 v
+P 2-8 5-11 v
+P 8-9 11-12 s
+P 9-14 12-17 v
+P 14-15 18-18 -
+P 15-16 19-20 v
+P 16-19 43-43 -
+P 19-20 21-22 v
+P 20-21 43-43 -
+P 21-25 43-43 -
+P 25-26 32-33 v
+P 26-27 43-43 -
+P 27-28 38-39 v
+P 28-31 43-43 -
+P 31-32 40-41 v
+P 32-33 43-43 -
+P 33-34 43-43 -
+P 34-35 43-44 v
+P 35-36 44-44 -"######)
+    agree("^'[*](-  ", "6818fe8ec056c461", "1313ed1e7dc00d9f", "ee05ed8805fec171", r######"T "^\xe2\x80\x99[*](-\x0a"
+N 0 par 0-9 0-9 i0 d0 b0
+P 0-9 0-7 s
+P 9-10 9-9 -"######)
+}
+
+test "random documents, 91 on match the Rust" {
+    agree("](]( ](|% %|]]]][[%]] ](|]]]]](](]]]]]( [[|[[[[ ](", "3ba8b24e20e09bf4", "733f06e56713c0c6", "6f78800b9b02a373", r######"T "](]( ](|% %|]]]]% ](|]]]]](](]]]]]( [[|[[[[ ](\x0a"
+N 0 par 0-46 0-50 i0 d0 b0 16-17:16:0
+L "%" w
+P 0-16 0-16 v
+P 16-17 18-19 v
+P 17-46 21-50 v
+P 46-47 50-50 -"######)
+    agree("|\n<details><a id=\"q\">", "17efe19488f7402f", "b5d8714e6ca88d0b", "d09cd09d6bc541e9", r######"T "|\x0a"
+N 0 par 0-1 0-2 i0 d0 b0
+P 0-1 0-1 v
+P 1-2 2-2 -
+A "q" 2"######)
+    agree("[](u) \u{e9}\u{4e2d}`", "6dd82373eb02916d", "27145a1720089ab9", "b792bbf23ca5ddc7", r######"T " \xc3\xa9\xe4\xb8\xad`\x0a"
+N 0 par 0-7 0-12 i0 d0 b0
+L "u"
+P 0-7 5-12 v
+P 7-8 12-12 -"######)
+    agree("...\n# c\nlonger_key_than_sixteen: z\nlonger_key_than_sixteen: z\n\"q: r\": s\n\r\n", "9ecc4825997c3e68", "d27990b089b02758", "b4d1b116e3a458ae", r######"T "\xe2\x80\xa6\x0ac\x0alonger_key_than_sixteen: z longer_key_than_sixteen: z \xe2\x80\x9cq: r\xe2\x80\x9d: s\x0a"
+N 0 par 0-3 0-4 i0 d0 b0
+N 1 h1 4-5 4-8 i0 d0 b1
+N 2 par 6-73 8-72 i0 d0 b2
+P 0-3 0-3 s
+P 3-4 4-4 -
+P 4-5 6-7 v
+P 5-6 8-8 -
+P 6-32 8-34 v
+P 32-33 34-35 s
+P 33-59 35-61 v
+P 59-60 61-62 s
+P 60-73 62-71 s
+P 73-74 72-72 -
+S 1 "c"
+E 1 74"######)
+    agree("|''(https://))https://https://)'()'''>>)https://", "564a8bfd6655e644", "531663e4100b9227", "f9532890b766bc73", r######"T "|\xe2\x80\x98\xe2\x80\x99(https://))https://https://)\xe2\x80\x99()\xe2\x80\x99\xe2\x80\x98\xe2\x80\x99>>)https://\x0a"
+N 0 par 0-60 0-48 i0 d0 b0 18-60:16:0
+L "https://https://)'()'''>>)https://"
+P 0-18 0-48 s
+P 18-60 0-48 s
+P 60-61 48-48 -"######)
+    agree("<!--<a id=\"q\">a--><details></summary>", "b614438a7cb2272d", "4baf37a986e06641", "be6747319f674021", r######"T ""
+A "q" 0"######)
+    agree("\n|]][a]: \n|]]|]]\n[a]: \n|]]\n\n[a]: \n[a]: |]]\n\n[a]: [a]: \n", "cb0b0c6227b14901", "be6e7c3a39d10737", "ac63b0bb0eee6039", r######"T "|]]a: |]]|]] a: |]]\x0aa: a: |]]\x0a"
+N 0 par 0-19 1-27 i0 d0 b0 3-4:16:0 13-14:16:1
+N 1 par 20-29 28-43 i0 d0 b1 20-21:16:2 23-24:16:3
+L "[a]:"
+L "[a]:"
+L "[a]:"
+L "[a]:"
+P 0-3 1-4 v
+P 3-4 5-6 v
+P 4-5 7-8 v
+P 5-6 9-10 s
+P 6-12 10-16 v
+P 12-13 16-17 s
+P 13-14 18-19 v
+P 14-15 20-21 v
+P 15-16 22-23 s
+P 16-19 23-26 v
+P 19-20 27-27 -
+P 20-21 29-30 v
+P 21-22 31-32 v
+P 22-23 33-34 s
+P 23-24 35-36 v
+P 24-29 37-42 v
+P 29-30 43-43 -
+B 44"######)
+    agree("&amp;</script>[^n]: note\n<img src=\"x\" ALT='q'>10) `a`*[[x|]]*", "e18c187b75f488e3", "e7fc73b4e57550f6", "ed74cf6a0fd346b4", r######"T "&[^n]: note q10) a[[x|]]\x0a"
+N 0 par 0-24 0-61 i0 d0 b0 17-18:4 18-24:1
+P 0-1 0-5 s
+P 1-11 14-24 v
+P 11-12 24-25 s
+P 12-13 25-46 s
+P 13-17 46-50 v
+P 17-18 50-53 s
+P 18-24 54-60 v
+P 24-25 61-61 -
+R "n" 1"######)
+    agree(")a~/\">...https://", "236628a93046b252", "b0fe41513083368d", "3bd880032a952e5", r######"T ")a~/\xe2\x80\x9c>\xe2\x80\xa6https://\x0a"
+N 0 par 0-19 0-17 i0 d0 b0
+P 0-19 0-17 s
+P 19-20 17-17 -"######)
+    agree("b\n*--_)!(!a\n((x<a a* /\u{2018}\n!!<<)/a_--]]ax*--x!<<\u{2018}/", "64f9fc260c404b94", "523e8cea1ac496af", "256de6e7bb6f3ae6", r######"T "b \xe2\x80\x93_)!(!a ((x<a a /\xe2\x80\x98 !!<<)/a_\xe2\x80\x93]]ax*\xe2\x80\x93x!<<\xe2\x80\x98/\x0a"
+N 0 par 0-52 0-51 i0 d0 b0 2-19:1
+P 0-1 0-1 v
+P 1-2 1-2 s
+P 2-11 3-11 s
+P 11-12 11-12 s
+P 12-19 12-19 v
+P 19-24 20-25 v
+P 24-25 25-26 s
+P 25-52 26-51 s
+P 52-53 51-51 -"######)
+    agree("](<a>$$`](% $$'- #t**|]]'[[\n\\|]][a]: `%#t**)[[|]][]]--$$ \"](\\", "57cdae0cfcd1a697", "6cd4a79bbf7acbca", "535b065ffb77fba2", r######"T "]($](% $'- #t**|]]'[[ \x5c|]][a]: %#t**)[[|]][]]\xe2\x80\x93$ \xe2\x80\x9c](\x5c\x0a"
+N 0 par 0-56 0-58 i0 d0 b0 3-31:4
+P 0-2 0-2 v
+P 2-3 5-6 v
+P 3-31 6-36 s
+P 31-56 36-58 s
+P 56-57 58-58 -"######)
+    agree("|]]`#x`<STYLE><script>[[a|]]'s\t&#x23;", "5be4a718351280c2", "7fdaff7aac49422a", "2a37585273a00654", r######"T "|]]#x[[a|]]\xe2\x80\x99s   #\x0a"
+N 0 par 0-19 0-37 i0 d0 b0 3-5:4
+P 0-3 0-3 v
+P 3-5 3-7 s
+P 5-19 22-37 s
+P 19-20 37-37 -"######)
+    agree("\u{4e2d}>[!NOTE]\n", "b488833166ddf586", "9f04d6021f33b48", "74486ce4c302b50c", r######"T "\xe4\xb8\xad>[!NOTE]\x0a"
+N 0 par 0-11 0-12 i0 d0 b0
+P 0-11 0-11 v
+P 11-12 12-12 -"######)
+    agree("\u{4e2d}](u)](u)\u{4e2d}\\#\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}*\\#`$$\u{4e2d}`**](u)\u{4e2d}](u)](u)\u{4e2d}\u{4e2d}$$`](u)``*`\u{4e2d}*$$`$$$$*$$*\\#\\#\u{4e2d}`*](u)", "ac5931ff3aff895d", "ddec93f43c5b0a69", "93ba896b954d9353", r######"T "\xe4\xb8\xad](u)](u)\xe4\xb8\xad#\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad*#$\xe4\xb8\xad**](u)\xe4\xb8\xad](u)](u)\xe4\xb8\xad\xe4\xb8\xad`](u)`` \xe2\x88\x97 `\xe4\xb8\xad \xe2\x88\x97 $$*$*\x5c#\x5c#\xe4\xb8\xad*](u)\x0a"
+N 0 par 0-97 0-97 i0 d0 b0 32-36:4 59-80:128 80-92:4
+P 0-14 0-14 v
+P 14-31 15-32 v
+P 31-32 33-34 v
+P 32-36 34-40 s
+P 36-59 40-63 v
+P 59-80 63-78 s
+P 80-92 78-92 s
+P 92-97 92-97 v
+P 97-98 97-97 -
+M "\xe4\xb8\xad](u)](u)\xe4\xb8\xad\x5c#\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad\xe4\xb8\xad*\x5c#`$\xe4\xb8\xad`**](u)\xe4\xb8\xad](u)](u)\xe4\xb8\xad\xe4\xb8\xad`](u)`` \xe2\x88\x97 `\xe4\xb8\xad \xe2\x88\x97 `$$*$*\x5c#\x5c#\xe4\xb8\xad`*](u)""######)
+    agree("www.\u{e9}\n\u{201c}x]\"\"(\u{201c}\u{e9}>\n", "a828f689ae65602b", "b840b2efb7b9b39e", "92a4964cb6964b6a", r######"T "www.\xc3\xa9 \xe2\x80\x9cx]\xe2\x80\x9c\xe2\x80\x9d(\xe2\x80\x9c\xc3\xa9>\x0a"
+N 0 par 0-25 0-22 i0 d0 b0
+P 0-6 0-6 v
+P 6-7 6-7 s
+P 7-25 7-21 s
+P 25-26 22-22 -"######)
+    agree("~http://!~", "129601e760146db7", "2a627dbcd4182c04", "aa36992ef671423a", r######"T "http://!\x0a"
+N 0 par 0-8 0-10 i0 d0 b0 0-8:64
+P 0-8 1-9 v
+P 8-9 10-10 -"######)
+    agree("\n\n    \n\n$$$$x$$$$    $$$$x$$$$\n\n```\n    $$$$x$$$$\n\n    \n\n$$$$x$$$$```\n              T\n  \n\nT\n    \n\n  T\n", "535d3277750791a9", "3b93c023ceb9a991", "ad37c56ae2d747f0", r######"T "x\x0ax\x0a    $$x$$\x0a\x0a    \x0a\x0a$$x$$```\x0a              T\x0a  \x0a\x0aT\x0a    \x0a\x0a  T\x0a\x0a"
+N 0 math 0-1 8-13 i0 d0 b0 0-1:128
+N 1 math 2-3 17-22 i0 d0 b1 2-3:128
+N 2 code 4-62 24-86 i0 d0 b2
+P 0-1 8-13 s
+P 1-2 13-13 -
+P 2-3 17-22 s
+P 3-4 22-22 -
+P 4-62 28-86 v
+P 62-63 86-86 -"######)
+    agree("- </details><div><br><br>", "30b38e9b32f33529", "a7cb59000bc6f22c", "689e551cdb90ffcf", r######"T "\x0a"
+N 0 item 0-0 0-25 i2 d0 b0 p"- " 2 *
+P 0-1 25-25 -"######)
+    agree("a#thttps://a.bhttps://a.b**b**\\|a#t\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}**b**\\|#t\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}https://a.b\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}#t**b**a#t\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}#t\\|", "f20c1a5f1a575aa", "4c749a035a14bae2", "ee8e6ff662b77a4f", r######"T "a#thttps://a.bhttps://a.bb|a#t\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7b|#t\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7https://a.b\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7#tba#t\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7#t|\x0a"
+N 0 par 0-126 0-141 i0 d0 b0 25-26:2 48-49:2 101-102:2
+P 0-25 0-25 v
+P 25-26 27-28 v
+P 26-48 31-53 v
+P 48-49 55-56 v
+P 49-101 59-111 v
+P 101-102 113-114 v
+P 102-125 116-139 v
+P 125-126 140-141 v
+P 126-127 141-141 -"######)
+    agree("http://'www.", "a4489ed61a35876e", "1b0789452e6f4ac7", "85b4eba593f0f4f2", r######"T "http://\xe2\x80\x99www.\x0a"
+N 0 par 0-14 0-12 i0 d0 b0
+P 0-14 0-12 s
+P 14-15 12-12 -"######)
+    agree("![a](u)|a|\n|-|\n[^n]: ", "47ed715352c5a467", "adb7b4fa0063d8c3", "e7d7212f6bd1344e", r######"T "a|a| |-|\x0a"
+N 0 par 0-8 0-15 i0 d0 b0
+P 0-1 2-3 v
+P 1-4 7-10 v
+P 4-5 10-11 s
+P 5-8 11-14 v
+P 8-9 15-15 -"######)
+    agree("...+++\na = 1\n+++\n\u{ad}", "651e8235dbeac571", "b5c16fb5b4a93575", "e709e4282b39da8f", r######"T "\xe2\x80\xa6+++ a = 1 +++ \xc2\xad\x0a"
+N 0 par 0-19 0-19 i0 d0 b0
+P 0-6 0-6 s
+P 6-7 6-7 s
+P 7-12 7-12 v
+P 12-13 12-13 s
+P 13-16 13-16 v
+P 16-17 16-17 s
+P 17-19 17-19 v
+P 19-20 19-19 -"######)
+    agree("*^- [[\n$$'^)\u{e9}~|\"$$\"'****||'--\\#t \u{e9}||**^|]]--[$$)^$$ %\u{e9}", "c1171b78196ab6db", "6803367d3bbd2290", "43fed3db837d8474", r######"T "*^- \xe2\x80\xb2^)\xc3\xa9 |\x22\xe2\x80\x9c\xe2\x80\x98****||\xe2\x80\x99\xe2\x80\x93#t \xc3\xa9||**^|\xe2\x80\x93[)^ %\xc3\xa9\x0a"
+N 0 par 0-53 0-53 i0 d0 b0 4-14:144:0 14-43:16:0 47-49:128
+L "\x0a$'^)\xc3\xa9~" w
+P 0-4 0-4 v
+P 4-14 15-17 s
+P 14-32 17-28 s
+P 32-43 29-40 v
+P 43-47 42-45 s
+P 47-49 45-49 s
+P 49-53 49-53 v
+P 53-54 53-53 -
+M "*^- [[\x0a$'^)\xc3\xa9~|\xe2\x80\xb2^)\xc3\xa9 |\x22\x22'****||'--\x5c#t \xc3\xa9||**^|]]--[)^ %\xc3\xa9""######)
+    agree("https://a.b#c\u{301}|$$/x^2^](u)www.x.y-#", "661c921f882a0639", "7e18ae8794c69ac1", "d6a190c765e996ea", r######"T "https://a.b#c\xcc\x81|$/x^2^](u)www.x.y-#\x0a"
+N 0 par 0-35 0-35 i0 d0 b0 0-35:16:0
+L "https://a.b#c\xcc\x81|$/x^2^](u)www.x.y-#"
+P 0-35 0-35 s
+P 35-36 35-35 -"######)
+    agree("https://a.b#c#](u)_\"\u{e9}b#b1](u)_\u{e9}\u{4e2d}https://a.b#c\u{4e2d}_](u)\u{e9}https://a.b#c\nba\u{4e2d}/\u{e9}a1", "6701c4b7e690189e", "b7109ee9d6c398a8", "acbf6da3714eb106", r######"T "https://a.b#c#](u)_\xe2\x80\x9c\xc3\xa9b#b1](u)\xc3\xa9\xe4\xb8\xadhttps://a.b#c\xe4\xb8\xad](u)\xc3\xa9https://a.b#c ba\xe4\xb8\xad/\xc3\xa9a1\x0a"
+N 0 par 0-83 0-83 i0 d0 b0 32-53:1
+P 0-32 0-30 s
+P 32-53 31-52 v
+P 53-72 53-72 v
+P 72-73 72-73 s
+P 73-83 73-83 v
+P 83-84 83-83 -"######)
+    agree("[[a|b]]#foo\\_bar\u{1e9e}", "d0bae6f1accd1f4c", "f3abf2437c93d4c5", "21e716139f466696", r######"T "b#foo_bar\xe1\xba\x9e\x0a"
+N 0 par 0-12 0-19 i0 d0 b0 0-1:16:0
+L "a" w
+P 0-1 4-5 v
+P 1-5 7-11 v
+P 5-12 12-19 v
+P 12-13 19-19 -"######)
+    agree("\u{201c}https://_", "e820d5b89a9f8b98", "ad0a03d4c8eb8f15", "f9d3c4be56a1b185", r######"T "\xe2\x80\x9chttps://_\x0a"
+N 0 par 0-12 0-12 i0 d0 b0
+P 0-12 0-12 v
+P 12-13 12-12 -"######)
+    agree("<details>", "d208dc545cdfe58e", "4baf37a986e06641", "be6747319f674021", r######"T """######)
+    agree("\t|a|\n|-|\n", "b9b21b6e710d0ef8", "aa495cebc09e6f69", "81fd9538c5d17551", r######"T "|a|\x0a\x0a|-|\x0a"
+N 0 code 0-4 1-5 i0 d0 b0
+N 1 par 5-8 5-9 i0 d0 b1
+P 0-4 1-5 v
+P 4-5 5-5 -
+P 5-8 5-8 v
+P 8-9 9-9 -"######)
+    agree("> \t  ![a](u)\n\n<p>\n\n\n# h\n", "1bcefdab791e2490", "4049968b50ffa0ce", "41007baae5a7ef6b", r######"T "![a](u)\x0a\x0ah\x0a"
+N 0 code 0-8 5-13 i2 d1 b0 c0
+N 1 h1 9-10 20-24 i0 d0 b1
+P 0-8 5-13 v
+P 8-9 13-13 -
+P 9-10 22-23 v
+P 10-11 24-24 -
+S 1 "h"
+E 1 11"######)
+}
+
+test "random documents, 121 on match the Rust" {
+    agree("Term\n: Def\na^1^b~2~9. > [!tip]\nTerm\n> [!tip]\n", "4d6633f746be59a7", "b93548506da0bc51", "2a54dbe7520de84a", r######"T "Term\x0aDef a1b29. > [!tip] Term\x0aTip\x0a"
+N 0 term 0-4 0-5 i0 d0 b0
+N 1 def 5-29 5-36 i2 d0 b1 10-11:32 12-13:64
+N 2 alert1 30-33 36-36 i2 d1 b2 a1 c0
+P 0-4 0-4 v
+P 4-5 5-5 -
+P 5-8 7-10 v
+P 8-9 10-11 s
+P 9-10 11-30 s
+P 10-11 11-30 s
+P 11-12 11-30 s
+P 12-13 11-30 s
+P 13-24 11-30 s
+P 24-25 30-31 s
+P 25-29 31-35 v
+P 29-30 36-36 -
+P 30-33 36-36 -
+P 33-34 36-36 -"######)
+    agree("&amp;\u{201c}>]!!_?,([www.!-----~\u{e9},_https://]...\u{201c}<,(b'--https:// x&amp;_x(&amp;!>", "8da5ecd5b809b49b", "796b7b1eca48e5b7", "d8f21af807557d75", r######"T "&\xe2\x80\x9c>]!!_?,([www.!\xe2\x80\x94\xe2\x80\x93~\xc3\xa9,_https://]\xe2\x80\xa6\xe2\x80\x9c<,(b\xe2\x80\x99\xe2\x80\x93https:// x&_x(&!>\x0a"
+N 0 par 0-71 0-79 i0 d0 b0
+P 0-71 0-79 s
+P 71-72 79-79 -"######)
+    agree("[[a\\|]]|`c`[[a\\|]]\n[l](u)<br>\n![i](u)\u{fff9}a\\|\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", "36de944b2d37c0d0", "b7c091c7e598c2c0", "fa59cb7e5ad6442", r######"T "[[a|]]|c[[a|]] l\x0a ia|\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\x0a"
+N 0 par 0-39 0-61 i0 d0 b0 7-8:4 15-16:16:0
+L "u"
+P 0-3 0-3 v
+P 3-7 4-8 v
+P 7-8 8-11 s
+P 8-11 11-14 v
+P 11-14 15-18 v
+P 14-15 18-19 s
+P 15-16 20-21 v
+P 16-17 25-29 s
+P 17-18 29-30 s
+P 18-19 32-33 v
+P 19-20 40-41 v
+P 20-39 42-61 v
+P 39-40 61-61 -"######)
+    agree("\"[a]: ^'^\u{e9}](\u{e9}\u{e9}\n[a]: )\n\n~", "b8f4210e14f5be81", "78980e014338eecf", "d9ccf165c0a2e1ea", r######"T "\xe2\x80\x9c[a]: ^\xe2\x80\x99^\xc3\xa9](\xc3\xa9\xc3\xa9 [a]: )\x0a~\x0a"
+N 0 par 0-28 0-25 i0 d0 b0
+N 1 par 29-30 26-27 i0 d0 b1
+P 0-21 0-17 s
+P 21-22 17-18 s
+P 22-28 18-24 v
+P 28-29 25-25 -
+P 29-30 26-27 v
+P 30-31 27-27 -"######)
+    agree("https://a.b#c|\u{301}&num;", "4f79160362c6dc06", "a1ac350b5e94dae2", "a499ac20a948fba5", r######"T "https://a.b#c|\xcc\x81#\x0a"
+N 0 par 0-17 0-21 i0 d0 b0 0-17:16:0
+L "https://a.b#c|\xcc\x81#"
+P 0-17 0-21 s
+P 17-18 21-21 -"######)
+    agree("\"$$x$$\u{4e2d}\n$$$$x$$$$\\|[[a\\|b]]**b****b**https://a.b\n&#35;&#35;https://a.b\n&#35;\u{fff9}", "cf3746d93977826f", "73c3bb15f9f0a4cb", "95b0597888575f06", r######"T "\xe2\x80\x9cx\xe4\xb8\xad \x0ax\x0a|bb****bhttps://a.b ##https://a.b #\x0a"
+N 0 par 0-8 0-13 i0 d0 b0 3-4:128
+N 1 math 9-10 8-13 i0 d0 b1 9-10:128
+N 2 par 11-46 14-75 i0 d0 b2 12-13:16:0 13-19:2 19-30:16:1 33-44:16:2
+L "a\x5c" w
+L "https://a.b"
+L "https://a.b"
+P 0-3 0-1 s
+P 3-4 1-4 s
+P 4-7 4-7 v
+P 7-8 7-8 s
+P 8-9 13-13 -
+P 9-10 8-13 s
+P 10-11 13-13 -
+P 11-12 14-15 v
+P 12-13 20-21 v
+P 13-19 25-31 v
+P 19-30 33-44 s
+P 30-31 44-45 s
+P 31-33 45-66 s
+P 33-44 45-66 s
+P 44-45 66-67 s
+P 45-46 67-75 s
+P 46-47 75-75 -
+M "\x22x\xe4\xb8\xad\x0a$$x$$\x5c|[[a\x5c|b]]**b****b**https://a.b\x0a&#35;&#35;https://a.b\x0a&#35;\xef\xbf\xb9""######)
+    agree("a^1^b~2~****(*(", "76da8fa942fe3d6c", "4402825a7e69e15d", "b26058fea323d72d", r######"T "a1b2***((\x0a"
+N 0 par 0-9 0-15 i0 d0 b0 1-2:32 3-4:64 7-8:1
+P 0-1 0-11 s
+P 1-2 0-11 s
+P 2-3 0-11 s
+P 3-4 0-11 s
+P 4-7 0-11 s
+P 7-8 12-13 v
+P 8-9 14-15 v
+P 9-10 15-15 -"######)
+    agree("</summary>", "e4b7f239cfe9407a", "4baf37a986e06641", "be6747319f674021", r######"T """######)
+    agree("www.]]https://)---*------b**\\]?!\"---_\n/_a\u{2018}b*<_", "84c8e34aebb845bf", "706c9909c4436b76", "295e3f73f1509556", r######"T "www.]]https://)\xe2\x80\x94\xe2\x80\x94\xe2\x80\x94b**]?!\xe2\x80\x9c\xe2\x80\x94_ /_a\xe2\x80\x98b<_\x0a"
+N 0 par 0-47 0-48 i0 d0 b0 18-45:1
+P 0-18 0-18 s
+P 18-27 19-28 s
+P 27-37 29-37 s
+P 37-38 37-38 s
+P 38-45 38-45 v
+P 45-47 46-48 v
+P 47-48 48-48 -"######)
+    agree("www.x.y[\\\u{4e2d}", "d88fcac4450c5c93", "f3abf2437c93d4c5", "bfe0e11f5cc3f43e", r######"T "www.x.y[\x5c\xe4\xb8\xad\x0a"
+N 0 par 0-12 0-12 i0 d0 b0 0-12:16:0
+L "http://www.x.y[\x5c\xe4\xb8\xad"
+P 0-12 0-12 s
+P 12-13 12-12 -"######)
+    agree("|www.||&amp;www.)????)??||www.", "22217ece911d6883", "3fb183cd5807229b", "973bc2a44a59ebc4", r######"T "|www.||&www.)????)??||www.\x0a"
+N 0 par 0-26 0-30 i0 d0 b0
+P 0-26 0-30 s
+P 26-27 30-30 -"######)
+    agree("\u{e9}\u{e9}&#0;<```diff\n+a\n-b\n```\n```diff\n+a\n-b\n```\n\u{e9}  \n`#x`*[[x|]]*# H\n<\t\t", "94d3006c01a5a305", "ea69498a8b846c23", "59499881e3ae21fc", r######"T "\xc3\xa9\xc3\xa9\xef\xbf\xbd<```diff +a -b\x0a```diff\x0a+a\x0a-b\x0a\x0a\xc3\xa9\x0a#x[[x|]]# H <\x0a"
+N 0 par 0-21 0-23 i0 d0 b0
+N 1 code 22-36 23-44 i0 d0 b1
+N 2 par 37-53 45-69 i0 d0 b2 40-42:4 42-48:1
+P 0-15 0-16 s
+P 15-16 16-17 s
+P 16-18 17-19 v
+P 18-19 19-20 s
+P 19-21 20-22 v
+P 21-22 23-23 -
+P 22-36 27-41 v
+P 36-37 44-44 -
+P 37-39 45-47 v
+P 39-40 47-50 s
+P 40-42 50-54 s
+P 42-48 55-61 v
+P 48-51 62-65 v
+P 51-52 65-66 s
+P 52-53 66-67 v
+P 53-54 69-69 -"######)
+    agree(" \"t\"~~s~~--<&copy[a][]&copy;", "2ed06915d037b148", "ccc81786a58ee4bb", "dff0a9a505fcc3f2", r######"T "\xe2\x80\x9ct\xe2\x80\x9ds\xe2\x80\x93<&copy[a][]\xc2\xa9\x0a"
+N 0 par 0-24 1-28 i0 d0 b0 7-8:8
+P 0-7 1-4 s
+P 7-8 6-7 v
+P 8-24 9-28 s
+P 24-25 28-28 -"######)
+    agree("---\n\tT\n```\n\n[^n]: a", "9ee020d2970c43cf", "4b1f2bab4f1f31fb", "f220699d0686129d", r######"T "\x0aT\x0a\x0a\x0a[^n]: a\x0a"
+N 0 rule 0-0 0-4 i0 d0 b0
+N 1 code 1-3 5-7 i0 d0 b1
+N 2 code 4-12 7-19 i0 d0 b2
+P 0-1 4-4 -
+P 1-3 5-7 v
+P 3-4 7-7 -
+P 4-12 11-19 v
+P 12-13 19-19 -"######)
+    agree("|-|-|\n`c`![i](u)https://a.bhttps://a.b[[a\\|b]]<details>\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}$$$$x$$$$\n[[a\\|b]]\u{fff9}[[a\\|]]", "d09f0814edaf971e", "350939ec05399951", "91c436973a418697", r######"T "|-|-| cihttps://a.bhttps://a.bb\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\x0ax\x0ab[[a|]]\x0a"
+N 0 par 0-49 0-78 i0 d0 b0 6-7:4 30-31:16:0
+N 1 math 50-51 73-78 i0 d0 b1 50-51:128
+N 2 par 52-59 84-97 i0 d0 b2 52-53:16:1
+L "a\x5c" w
+L "a\x5c" w
+P 0-5 0-5 v
+P 5-6 5-6 s
+P 6-7 6-9 s
+P 7-8 11-12 v
+P 8-30 16-38 v
+P 30-31 43-44 v
+P 31-49 55-73 v
+P 49-50 78-78 -
+P 50-51 73-78 s
+P 51-52 78-78 -
+P 52-53 84-85 v
+P 53-56 90-93 v
+P 56-59 94-97 v
+P 59-60 97-97 -"######)
+    agree("  # h\n1. - [x] # h\n- [x] - [x] \n\n\n\n1. # h\n1. \n# h\n  \n1.   # h\n\n- [x]   ", "10c3f455846ae909", "1934ec95f2f182d6", "824501142dfce22b", r######"T "h\x0a\x0a# h\x0a- [x]\x0a\x0ah\x0a\x0ah\x0a\x0ah\x0a\x0a"
+N 0 h1 0-1 2-6 i0 d0 b0
+N 1 item 2-2 6-19 i3 d0 b1 p"1. " 3 #1
+N 2 item 3-6 9-19 i9 d0 b2 p"- [x] " 6 * yes
+N 3 item 7-12 19-35 i6 d0 b3 p"- [x] " 6 * yes
+N 4 item 13-13 35-42 i3 d0 b4 p"1. " 3 #1
+N 5 h1 14-15 38-42 i3 d0 b5
+N 6 item 16-16 42-46 i3 d0 b6 p"2. " 3 #2
+N 7 h1 17-18 46-50 i0 d0 b7
+N 8 item 19-19 53-62 i3 d0 b8 p"1. " 3 #1
+N 9 h1 20-21 58-62 i3 d0 b9
+N 10 item 22-22 63-71 i6 d0 b10 p"- [x] " 6 * yes
+P 0-1 4-5 v
+P 1-2 6-6 -
+P 2-3 19-19 -
+P 3-6 15-18 v
+P 6-7 19-19 -
+P 7-12 25-30 v
+P 12-13 35-35 -
+P 13-14 42-42 -
+P 14-15 40-41 v
+P 15-16 42-42 -
+P 16-17 46-46 -
+P 17-18 48-49 v
+P 18-19 50-50 -
+P 19-20 62-62 -
+P 20-21 60-61 v
+P 21-22 62-62 -
+P 22-23 71-71 -
+S 0 "h"
+S 5 "h-1"
+S 7 "h-2"
+S 9 "h-3"
+E 0 14
+E 5 17
+E 7 20
+E 9 23
+K 1 3
+K 1 7
+K 1 22"######)
+    agree("\"\"https://a.b#c/\"/https://a.b#c/https://a.b#c", "d34cafe407c8bc3b", "c6f17c2220e2bfaa", "caa6506f5e4612dd", r######"T "\xe2\x80\x9c\xe2\x80\x9chttps://a.b#c/\xe2\x80\x9d/https://a.b#c/https://a.b#c\x0a"
+N 0 par 0-51 0-45 i0 d0 b0 6-51:16:0
+L "https://a.b#c/\x22/https://a.b#c/https://a.b#c"
+P 0-6 0-45 s
+P 6-51 0-45 s
+P 51-52 45-45 -"######)
+    agree("...\n\u{fff9}key:\tvalue\nkey:\tvalue\n...\nkey:\tvalue\nkey:\tvalue\n...\n\u{fff9}key:\tvalue\n\u{fff9}...\n...\n", "2b0773e89ffd57a8", "52cc5f8693839cae", "4847815c599df08e", r######"T "\xe2\x80\xa6 key:  value key:  value \xe2\x80\xa6 key:    value key:  value \xe2\x80\xa6 key:    value \xe2\x80\xa6 \xe2\x80\xa6\x0a"
+N 0 par 0-83 0-84 i0 d0 b0
+P 0-3 0-3 s
+P 3-4 3-4 s
+P 4-15 7-17 s
+P 15-16 17-18 s
+P 16-27 18-28 s
+P 27-28 28-29 s
+P 28-31 29-32 s
+P 31-32 32-33 s
+P 32-45 33-43 s
+P 45-46 43-44 s
+P 46-57 44-54 s
+P 57-58 54-55 s
+P 58-61 55-58 s
+P 61-62 58-59 s
+P 62-75 62-72 s
+P 75-76 72-73 s
+P 76-79 73-79 s
+P 79-80 79-80 s
+P 80-83 80-83 s
+P 83-84 84-84 -"######)
+    agree("\n[a]: |]]", "ab2e75d3a3151f54", "4baf37a986e06641", "be6747319f674021", r######"T ""
+B 1"######)
+    agree("- [ ] > [!NOTE]\n# H\nwww.a.b/x(y)\u{df}\u{0}`a`&lt;---\n#foo\\_bar", "82020011a83f505e", "c17702d8f0a704f7", "61e37095fe15ed76", r######"T "> [!NOTE]\x0aH\x0awww.a.b/x(y)\xc3\x9f\x00a<\xe2\x80\x94 #foo_bar\x0a"
+N 0 item 0-9 0-16 i6 d0 b0 p"- [ ] " 6 * no
+N 1 h1 10-11 16-20 i0 d0 b1
+N 2 par 12-41 20-55 i0 d0 b2 27-28:4
+P 0-9 6-15 v
+P 9-10 16-16 -
+P 10-11 18-19 v
+P 11-12 20-20 -
+P 12-27 20-35 v
+P 27-28 35-38 s
+P 28-32 38-45 s
+P 32-33 45-46 s
+P 33-37 46-50 v
+P 37-41 51-55 v
+P 41-42 55-55 -
+G 33-41 "foo_bar"
+S 1 "h"
+E 1 42
+K 0 0"######)
+    agree("key:\tvalue\n\t\u{feff}~\n\r\n\ta\u{a0}: b\n\u{e9}: \u{4e2d}\n", "b788fd7df34ab381", "9aeb945fd259802f", "24a7e666b3093e4d", r######"T "key:    value \xef\xbb\xbf~\x0aa\xc2\xa0: b\x0a\x0a\xc3\xa9: \xe4\xb8\xad\x0a"
+N 0 par 0-18 0-17 i0 d0 b0
+N 1 code 19-26 20-27 i0 d0 b1
+N 2 par 27-34 27-35 i0 d0 b2
+P 0-13 0-10 s
+P 13-14 10-11 s
+P 14-18 12-16 v
+P 18-19 17-17 -
+P 19-26 20-27 v
+P 26-27 27-27 -
+P 27-34 27-34 v
+P 34-35 35-35 -"######)
+    agree("![i](u)\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\"\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} ", "36f13786aece8630", "1860220a1309687f", "478224f8efd3403d", r######"T "i\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\xe2\x80\x9c\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\x0a"
+N 0 par 0-40 0-45 i0 d0 b0
+P 0-1 2-3 v
+P 1-40 7-44 s
+P 40-41 45-45 -"######)
+    agree("T\n- [ ]   # h\nT\n", "ad2761e4ceae5a2f", "97f2992db98e96c3", "817dfc05e6a48208", r######"T "T\x0a# h T\x0a"
+N 0 par 0-1 0-2 i0 d0 b0
+N 1 item 2-7 2-16 i6 d0 b1 p"- [ ] " 6 * no
+P 0-1 0-1 v
+P 1-2 2-2 -
+P 2-5 10-13 v
+P 5-6 13-14 s
+P 6-7 14-15 v
+P 7-8 16-16 -
+K 0 2"######)
+    agree("\t![alt](u.png)\u{e007f}[^n]: note\n</div>", "5ce15d8a008b86b9", "98b4b98adcded817", "9e289e811e6118f5", r######"T "![alt](u.png)[^n]: note\x0a\x0a"
+N 0 code 0-24 1-29 i0 d0 b0
+P 0-13 1-14 v
+P 13-24 18-29 v
+P 24-25 29-29 -"######)
+    agree("\\--\"[a]: ](", "b1be74612fd884ea", "28335171fffe00d5", "fe4d0f439c74947a", r######"T "--\xe2\x80\x9c[a]: ](\x0a"
+N 0 par 0-12 0-11 i0 d0 b0
+P 0-12 1-11 s
+P 12-13 11-11 -"######)
+    agree(")<a>]][\\]] - ^***~\n\"#t|[[]]|x[[$$%|](", "61f316cd953ab09", "da31773a94f6ef97", "b6beb74469fdf2fe", r######"T ")]][]] - ^***~ \xe2\x80\x9c#t|[[]]|x[[$%|](\x0a"
+N 0 par 0-34 0-36 i0 d0 b0
+P 0-1 0-1 v
+P 1-4 4-7 v
+P 4-14 8-18 v
+P 14-15 18-19 s
+P 15-34 19-36 s
+P 34-35 36-36 -"######)
+    agree("10) </summary>", "7ffd803496b40af0", "cb942f05f366f296", "689e551cdb90ffcf", r######"T "\x0a"
+N 0 item 0-0 0-14 i4 d0 b0 p"10. " 4 #10
+P 0-1 14-14 -"######)
+    agree("> [!TIP]\n> [!TIP]\n", "ccad99eaafbf3b49", "7f3f5b72a231d220", "986a9a410ab6c92e", r######"T "Tip\x0a[!TIP]\x0a"
+N 0 alert1 0-3 0-0 i2 d1 b0 a1 c0
+N 1 par 4-10 11-18 i2 d1 b1 a1 c0
+P 0-3 0-0 -
+P 3-4 0-0 -
+P 4-10 11-17 v
+P 10-11 18-18 -"######)
+    agree("![a](u)- [ ]   # h\n![a](u)- [x] ", "178d787a64a99f46", "4d307b309a54f1cb", "a1761d302ce0c04f", r######"T "a- [ ]   # h a- [x]\x0a"
+N 0 par 0-19 0-32 i0 d0 b0
+P 0-1 2-3 v
+P 1-12 7-18 v
+P 12-13 18-19 s
+P 13-14 21-22 v
+P 14-19 26-31 v
+P 19-20 32-32 -"######)
+    agree("b- [ ] : <p>\n- [ ] - ", "331c4cf0df9ec32f", "730379aea3a2d5b", "f61c4858be03aa23", r######"T "b- [ ] : \x0a-\x0a"
+N 0 par 0-9 0-13 i0 d0 b0
+N 1 item 10-11 13-21 i6 d0 b1 p"- [ ] " 6 * no
+P 0-9 0-9 v
+P 9-10 13-13 -
+P 10-11 19-20 v
+P 11-12 21-21 -
+K 0 10"######)
+}
+
+test "random documents, 151 on match the Rust" {
+    agree("http://http://...x\"---\"'__\"", "274200fc910c55fd", "28357b3a12a1a02a", "1de611b4d524ecae", r######"T "http://http://\xe2\x80\xa6x\xe2\x80\x9c---\xe2\x80\x9c\xe2\x80\x99__\xe2\x80\x9d\x0a"
+N 0 par 0-35 0-27 i0 d0 b0 0-24:16:0
+L "http://http://...x\x22---"
+P 0-24 0-27 s
+P 24-35 0-27 s
+P 35-36 27-27 -"######)
+    agree("--](**<a>](''", "1c73e82f0f33095e", "3aa925d37e0bf59f", "d0d1fe8b3088cc4c", r######"T "\xe2\x80\x93](**](\xe2\x80\x98\xe2\x80\x99\x0a"
+N 0 par 0-15 0-13 i0 d0 b0
+P 0-7 0-6 s
+P 7-15 9-13 s
+P 15-16 13-13 -"######)
+    agree(" <img alt=\"x\"> - ", "f640403e93da2ddf", "f5506fc030a36be9", "cbfb0c5f3c268639", r######"T "x -\x0a"
+N 0 par 0-3 1-17 i0 d0 b0
+P 0-1 1-14 s
+P 1-3 14-16 v
+P 3-4 17-17 -"######)
+    agree("?bhttps://b", "2c47184af4189048", "7bd688c50c15b08a", "7c4f4db4baa7a7c6", r######"T "?bhttps://b\x0a"
+N 0 par 0-11 0-11 i0 d0 b0
+P 0-11 0-11 v
+P 11-12 11-11 -"######)
+    agree("\u{e9}** [a]: ) \"*^<a>%~[- \n#t]][a]: \n~\nx- )`~)", "42c0913b83e7e8dc", "548a6d4e3654112b", "f4ae9e756f9a535", r######"T "\xc3\xa9** [a]: ) \xe2\x80\x9c*^%[- #t]][a]: ~ x- )`)\x0a"
+N 0 par 0-38 0-43 i0 d0 b0 18-37:64
+P 0-17 0-15 s
+P 17-18 18-19 v
+P 18-20 20-22 v
+P 20-21 23-24 s
+P 21-29 24-32 v
+P 29-30 33-34 s
+P 30-31 34-35 v
+P 31-32 35-36 s
+P 32-37 36-41 v
+P 37-38 42-43 v
+P 38-39 43-43 -
+G 21-23 "t""######)
+    agree("<details>#t</script></p>", "8bd8f0e5dddf3688", "2b2802f2d61c1538", "57b63d41ba4b6711", r######"T "#t\x0a"
+N 0 par 0-2 0-24 i0 d0 b0
+P 0-2 0-24 s
+P 2-3 24-24 -
+G 0-2 "t""######)
+    agree("--#t [[^#t`)*||`%**\u{e9})%)% x#t<a>|%", "239768cea6b53b84", "8a8ca87e2b38543", "99f8aac3db7f59b4", r######"T "\xe2\x80\x93#t [[^#t)*||%**\xc3\xa9)%)% x#t|%\x0a"
+N 0 par 0-30 0-34 i0 d0 b0 11-15:4
+P 0-11 0-10 s
+P 11-15 10-16 s
+P 15-28 16-29 v
+P 28-30 32-34 v
+P 30-31 34-34 -"######)
+    agree("<p>\n<p>\n<p>\n", "72ef60127b18660b", "4baf37a986e06641", "be6747319f674021", r######"T """######)
+    agree("Term\n: Def\n    code\n\u{c}\\\n<script>\n}[[\\$$", "3018601c3f0c5082", "51c430ef4d47a53", "33d868de6d7dbeb0", r######"T "Term\x0aDef code \x0c\x5c\x0a"
+N 0 term 0-4 0-5 i0 d0 b0
+N 1 def 5-16 5-23 i2 d0 b1
+P 0-4 0-4 v
+P 4-5 5-5 -
+P 5-8 7-10 v
+P 8-9 10-11 s
+P 9-13 15-19 v
+P 13-14 19-20 s
+P 14-16 20-22 v
+P 16-17 23-23 -"######)
+    agree("\u{3000}\u{3000}|]]|]]\u{3000}|]]|]]Setup\n===\n", "aba26afd2824b5f6", "18a92cef2db58ae0", "308687b4229b9128", r######"T "\xe3\x80\x80\xe3\x80\x80|]]|]]\xe3\x80\x80|]]|]]Setup\x0a"
+N 0 h1 0-26 0-31 i0 d0 b0
+P 0-26 0-26 v
+P 26-27 31-31 -
+S 0 "setup"
+E 0 27"######)
+    agree("](u)](u)](u)111](u)_", "72d6a6047a60bfd", "2d7a0bba43ab521a", "9ce6d83c2635bcf7", r######"T "](u)](u)](u)111](u)_\x0a"
+N 0 par 0-20 0-20 i0 d0 b0
+P 0-20 0-20 v
+P 20-21 20-20 -"######)
+    agree("99999999. $$$$x$$$$\u{b}99999999. ", "d1013c4f18ea9160", "aa20cc627d0b3923", "8aefc1862484e2d0", r######"T "\x0ax\x0a\x0b99999999.\x0a"
+N 0 item 0-0 0-15 i10 d0 b0 p"99999999. " 10 #99999999
+N 1 math 1-2 10-15 i10 d0 b1 1-2:128
+N 2 par 3-13 15-26 i10 d0 b2
+P 0-1 15-15 -
+P 1-2 10-15 s
+P 2-3 15-15 -
+P 3-13 15-25 v
+P 13-14 26-26 -"######)
+    agree("))..).)\n\n", "14b29e817ad859e4", "d697954a5ed1baff", "7645e090f9f5b7d0", r######"T "))..).)\x0a"
+N 0 par 0-7 0-8 i0 d0 b0
+P 0-7 0-7 v
+P 7-8 8-8 -"######)
+    agree("longer_key_than_sixteen: z\nlonger_key_than_sixteen: z\na :  b\n# c\nkey:\tvalue\n---\n", "b2201a4cfff8e8fd", "9a8a7710df00242", "3705d39997c25687", r######"T "longer_key_than_sixteen: z longer_key_than_sixteen: z a :  b\x0ac\x0akey:    value\x0a"
+N 0 par 0-60 0-61 i0 d0 b0
+N 1 h1 61-62 61-65 i0 d0 b1
+N 2 h2 63-76 65-80 i0 d0 b2
+P 0-26 0-26 v
+P 26-27 26-27 s
+P 27-53 27-53 v
+P 53-54 53-54 s
+P 54-60 54-60 v
+P 60-61 61-61 -
+P 61-62 63-64 v
+P 62-63 65-65 -
+P 63-76 65-75 s
+P 76-77 80-80 -
+S 1 "c"
+S 2 "key----value"
+E 1 77
+E 2 77"######)
+    agree("|</script></script> |</script></script>|", "7a6a13cc46c4f0ff", "b0d22c00c127804a", "4a85a818abed77f9", r######"T "| ||\x0a"
+N 0 par 0-4 0-40 i0 d0 b0
+P 0-1 0-1 v
+P 1-3 19-21 v
+P 3-4 39-40 v
+P 4-5 40-40 -"######)
+    agree("))*&amp;][_))https://\")https://https://<_[])...https://\\*\\!<\"&amp;)\"", "f2e9850d3ef2c50f", "f20cc64fa2d6cd22", "a32784d590b136e5", r######"T "))*&][))https://\xe2\x80\x9c)https://https://<[])\xe2\x80\xa6https://*!<\xe2\x80\x9d&)\xe2\x80\x9c\x0a"
+N 0 par 0-62 0-68 i0 d0 b0 6-20:1 20-36:17:0 36-37:1
+L "https://https://"
+P 0-6 0-10 s
+P 6-20 11-40 s
+P 20-36 11-40 s
+P 36-37 11-40 s
+P 37-51 41-55 s
+P 51-52 56-57 v
+P 52-62 58-68 s
+P 62-63 68-68 -"######)
+    agree("!---bhttps://|\\a\u{201c}_bb\u{2018}---(\\", "e89707c9531c2b60", "8ca6bfe40e191dd4", "2c52f1aa39a36e72", r######"T "!\xe2\x80\x94bhttps://|\x5ca\xe2\x80\x9c_bb\xe2\x80\x98\xe2\x80\x94(\x5c\x0a"
+N 0 par 0-30 0-30 i0 d0 b0
+P 0-30 0-30 s
+P 30-31 30-30 -"######)
+    agree("- </summary><details>", "9cc887ae271585a9", "a7cb59000bc6f22c", "689e551cdb90ffcf", r######"T "\x0a"
+N 0 item 0-0 0-21 i2 d0 b0 p"- " 2 *
+P 0-1 21-21 -"######)
+    agree("www.don't", "f8ba664886f99cd", "3406b9b5a4f78312", "acccdb91c5dd23cc", r######"T "www.don\xe2\x80\x99t\x0a"
+N 0 par 0-11 0-9 i0 d0 b0
+P 0-11 0-9 s
+P 11-12 9-9 -"######)
+    agree("<br>&#35;![i](u)", "469eb96efc1c9780", "2b2802f2d61c1538", "5b7ae8d0018a5915", r######"T "#i\x0a"
+N 0 par 0-2 0-16 i0 d0 b0
+P 0-1 4-9 s
+P 1-2 11-12 v
+P 2-3 16-16 -"######)
+    agree("- i\na:\u{3000}\n\u{e9}: \u{4e2d}\nkey:\tvalue\n---\nwww.a.b\n# c\na: b\n+++\n x: y\n\u{e9}: \u{4e2d}\nk = 1\n\u{feff}...\n x: y\n", "3e2e754efe9ea39a", "b7577867bc078cc0", "3817e13e052cafc0", r######"T "i a:\xe3\x80\x80 \xc3\xa9: \xe4\xb8\xad key:   value\x0a\x0awww.a.b\x0ac\x0aa: b +++ x: y \xc3\xa9: \xe4\xb8\xad k = 1 \xef\xbb\xbf\xe2\x80\xa6 x: y\x0a"
+N 0 item 0-28 0-29 i2 d0 b0 p"- " 2 *
+N 1 rule 29-29 29-33 i0 d0 b1
+N 2 par 30-37 33-41 i0 d0 b2 30-37:16:0
+N 3 h1 38-39 41-45 i0 d0 b3
+N 4 par 40-79 45-87 i0 d0 b4
+L "http://www.a.b"
+P 0-1 2-3 v
+P 1-2 3-4 s
+P 2-7 4-9 v
+P 7-8 9-10 s
+P 8-15 10-17 v
+P 15-16 17-18 s
+P 16-28 18-28 s
+P 28-29 29-29 -
+P 29-30 33-33 -
+P 30-37 33-40 s
+P 37-38 41-41 -
+P 38-39 43-44 v
+P 39-40 45-45 -
+P 40-44 45-49 v
+P 44-45 49-50 s
+P 45-48 50-53 v
+P 48-49 53-54 s
+P 49-53 55-59 v
+P 53-54 59-60 s
+P 54-61 60-67 v
+P 61-62 67-68 s
+P 62-67 68-73 v
+P 67-68 73-74 s
+P 68-74 74-80 s
+P 74-75 80-81 s
+P 75-79 82-86 v
+P 79-80 87-87 -
+S 3 "c"
+E 3 80"######)
+    agree("> [!tip]\n\\\\", "fe7425439cc6a7bc", "808bfc269f11479f", "cad5f07a76e882d6", r######"T "Tip\x0a\x5c\x0a"
+N 0 alert1 0-3 0-0 i2 d1 b0 a1 c0
+N 1 par 4-5 9-11 i2 d1 b1 a1 c0
+P 0-3 0-0 -
+P 3-4 0-0 -
+P 4-5 10-11 v
+P 5-6 11-11 -"######)
+    agree("\u{e9}: \u{4e2d}\nt: #x\n", "ac01775b47fedab0", "233b5d0918186fe1", "d4ac68330b38d9ff", r######"T "\xc3\xa9: \xe4\xb8\xad t: #x\x0a"
+N 0 par 0-13 0-14 i0 d0 b0
+P 0-7 0-7 v
+P 7-8 7-8 s
+P 8-13 8-13 v
+P 13-14 14-14 -
+G 11-13 "x""######)
+    agree("|a|\n|-|\n|a|\n|-|\n|a|\n|-|\n<p>\n|a|\n|-|\n|a|\n|-|\n|a|\n|-|\n<p>\n<p>\n", "31ade4f4c729db2c", "a6e825a238535dc6", "31cd687b525c5c3e", r######"T "a\x0aa\x0a-\x0aa\x0a-\x0a\x0a|a|\x0a|-|\x0a|a|\x0a|-|\x0a|a|\x0a|-|\x0a\x0a\x0a\x0a"
+N 0 table 1 / 0 2 4 6 8 0-10 0-24 i0 d0 b0
+N 1 par 11-37 24-60 i0 d0 b1
+P 0-1 1-2 v
+P 1-2 24-24 -
+P 2-3 9-10 v
+P 3-4 24-24 -
+P 4-5 13-14 v
+P 5-6 24-24 -
+P 6-7 17-18 v
+P 7-8 24-24 -
+P 8-9 21-22 v
+P 9-10 24-24 -
+P 10-11 24-24 -
+P 11-15 28-32 s
+P 15-19 32-36 s
+P 19-23 36-40 s
+P 23-27 40-44 s
+P 27-31 44-48 s
+P 31-35 48-52 s
+P 35-36 52-56 s
+P 36-37 56-60 s
+P 37-38 60-60 -"######)
+    agree("`~~[|]]\u{e9}x- '$$]]<a>#t[a]: ')\u{e9})", "31a9aac95bb4eebd", "23d17c40a9b80ea5", "e5464b8db6fb0139", r######"T "`~~[|]]\xc3\xa9x- \xe2\x80\x99$]]#t[a]: \xe2\x80\x99)\xc3\xa9)\x0a"
+N 0 par 0-32 0-31 i0 d0 b0
+P 0-18 0-16 s
+P 18-32 19-31 s
+P 32-33 31-31 -"######)
+    agree("\u{feff}a: \u{a0}\nkey:\tvalue\n", "829aa10185d4b3b0", "23195e7ff3dbee0d", "69fe7f844d2155cd", r######"T "a: \xc2\xa0 key:   value\x0a"
+N 0 par 0-18 3-20 i0 d0 b0
+P 0-5 3-8 v
+P 5-6 8-9 s
+P 6-18 9-19 s
+P 18-19 20-20 -"######)
+    agree("![a](u)![a](u)|a|\n|-|\n[^n]: : - [ ] # h\n", "db90acda184a2f0b", "a074a72a84d01f53", "5cb1d21f43a1cfb8", r######"T "aa|a| |-|\x0a: - [ ] # h\x0a"
+N 0 par 0-9 0-22 i0 d0 b0
+N 1 par 10-21 28-40 i6 d0 b1 p"[^n]: " 6 *
+P 0-1 2-3 v
+P 1-2 9-10 v
+P 2-5 14-17 v
+P 5-6 17-18 s
+P 6-9 18-21 v
+P 9-10 22-22 -
+P 10-21 28-39 v
+P 21-22 40-40 -
+F 10-21
+Q "n" 10 10-21"######)
+    agree("1. - [ ] # h\n\n\n", "424a3c4c4cbdd14d", "b358d1f4d7a3d7a6", "447a19256f9cdfd7", r######"T "\x0a# h\x0a"
+N 0 item 0-0 0-15 i3 d0 b0 p"1. " 3 #1
+N 1 item 1-4 3-15 i9 d0 b1 p"- [ ] " 6 * no
+P 0-1 15-15 -
+P 1-4 9-12 v
+P 4-5 15-15 -
+K 0 1"######)
+    agree("~- <a>$$%[a]: ^~#t<a>\" % \"]]](|\n%|]][a]: x~[[\n)\"--\"](x'\u{e9}'", "9fa08cdef1a876bd", "8c0cac4ed0cb3786", "410c550e56a9ed9f", r######"T "- $%[a]: ^#t\xe2\x80\x9c % \xe2\x80\x9c]]](| %|]][a]: x~[[ )\xe2\x80\x9d\xe2\x80\x93\xe2\x80\x9c](x\xe2\x80\x99\xc3\xa9\xe2\x80\x99\x0a"
+N 0 par 0-62 0-57 i0 d0 b0 0-10:64
+P 0-2 1-3 v
+P 2-10 6-14 v
+P 10-12 15-17 v
+P 12-26 20-30 s
+P 26-27 30-31 s
+P 27-40 31-44 v
+P 40-41 44-45 s
+P 41-62 45-57 s
+P 62-63 57-57 -"######)
+    agree("a: \u{a0}\n...\na :  b\n\r\na: b\n\u{fff9}a :  b\n", "a7b766500c95f1e", "712c3fe8b39995c0", "8c6ccb434f579c84", r######"T "a: \xc2\xa0 \xe2\x80\xa6 a :  b\x0aa: b a :  b\x0a"
+N 0 par 0-16 0-17 i0 d0 b0
+N 1 par 17-28 19-34 i0 d0 b1
+P 0-5 0-5 v
+P 5-6 5-6 s
+P 6-9 6-9 s
+P 9-10 9-10 s
+P 10-16 10-16 v
+P 16-17 17-17 -
+P 17-21 19-23 v
+P 21-22 23-24 s
+P 22-28 27-33 v
+P 28-29 34-34 -"######)
+}

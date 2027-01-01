@@ -1,0 +1,224 @@
+/* The window's print. Inks are defined in look.blood, once for daylight and
+   once for lamplight. Everything here is under window.carrel, so dialogs and
+   tooltips stay the desktop's own.
+
+   The rule of the house: what can be pressed has a second plate behind it,
+   printed off register. The pointer slides it out; a press snaps it home. */
+
+window.carrel {
+  background: @room; color: @ink;
+  font-family: "Figtree", "Cantarell", sans-serif; font-size: 15px;
+}
+window.carrel .floor { background: @room; }
+window.carrel button, window.carrel entry { transition: none; }
+
+/* ---- the bar across the top ---- */
+window.carrel headerbar {
+  background: @deep; color: @cream; box-shadow: none; border: none;
+  border-bottom: 3px solid @line; min-height: 46px; padding: 0 8px;
+}
+window.carrel headerbar:backdrop { background: shade(@deep, 1.08); }
+window.carrel headerbar .where { font-weight: 700; }
+window.carrel headerbar .inside { font-size: 12px; opacity: .78; }
+window.carrel headerbar button {
+  background: none; border: none; box-shadow: none; outline: none; text-shadow: none;
+  color: @cream; border-radius: 9px; padding: 5px 10px; min-height: 24px; font-weight: 600;
+  transition: background-color 130ms ease, transform 180ms cubic-bezier(.3,1.9,.5,1);
+}
+window.carrel headerbar button:hover { background: alpha(@cream, .14); }
+window.carrel headerbar button:active { transform: scale(.94); }
+window.carrel headerbar button:checked { background: @cream; color: #17452f; }
+window.carrel headerbar button:disabled { opacity: .4; }
+window.carrel headerbar button.lit image { color: @sun; }
+window.carrel headerbar menubutton > button { padding: 5px 10px; }
+
+/* Focus is always the same ring. GTK says :focus-visible of everything
+   around the focused widget too, so :focus has to be asked for as well. */
+window.carrel *:focus:focus-visible { outline: 3px solid @focus; outline-offset: 2px; }
+window.carrel headerbar *:focus:focus-visible { outline-color: @sun; outline-offset: 0; }
+window.carrel row:focus:focus-visible { outline-offset: -3px; }
+/* A scrolling page takes the arrow keys, and needs no ring to say so. */
+window.carrel scrolledwindow:focus:focus-visible, window.carrel entry > text:focus:focus-visible { outline: none; }
+
+/* ---- printed buttons ---- */
+window.carrel button.print, window.carrel button.lamp, window.carrel button.entry-row,
+window.carrel button.quiet {
+  background: none; border: none; box-shadow: none; padding: 0; min-height: 0; min-width: 0;
+  color: @ink; border-radius: 12px; text-shadow: none; font-weight: inherit;
+}
+window.carrel button.print > .face {
+  background: @paper; color: @ink; border: 2px solid @line; border-radius: 11px;
+  padding: 9px 16px; margin: 0 5px 5px 0;
+  box-shadow: 3px 3px 0 0 @ochre;
+  transition: transform 260ms cubic-bezier(.25,1.8,.45,1), box-shadow 260ms cubic-bezier(.25,1.8,.45,1);
+}
+window.carrel button.print:hover > .face { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 0 @ochre; }
+window.carrel button.print:active > .face {
+  transform: translate(3px, 3px); box-shadow: 0 0 0 0 @ochre;
+  transition-duration: 70ms; transition-timing-function: ease-out;
+}
+window.carrel button.print.primary > .face { background: @green; color: @ongreen; font-weight: 700; }
+window.carrel button.print.tab > .face { padding: 6px 13px; font-weight: 600; }
+window.carrel button.quiet {
+  padding: 7px; border-radius: 9px; transition: background-color 130ms ease;
+}
+window.carrel button.quiet:hover { background: alpha(@ochre, .28); }
+
+/* ---- the drawer ---- */
+window.carrel .drawer {
+  background: @paper; border-right: 3px solid @line;
+}
+window.carrel .handle { background: none; transition: background-color 160ms ease; }
+window.carrel .handle:hover { background: alpha(@ochre, .55); }
+window.carrel .tabs { padding: 10px 12px 0 12px; border-bottom: 2px solid @line; }
+window.carrel .tabs button {
+  background: none; border: 2px solid transparent; border-bottom: none; box-shadow: none;
+  border-radius: 9px 9px 0 0; padding: 6px 14px; margin-bottom: -2px;
+  color: @dim; font-weight: 700; text-shadow: none;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+window.carrel .tabs button:hover { color: @ink; }
+window.carrel .tabs button:checked { color: @ink; background: @room; border-color: @line; }
+window.carrel .shelf-name { padding: 12px 12px 4px 12px; }
+window.carrel .shelf-name > button {
+  background: none; border: none; box-shadow: none; color: @ink; padding: 5px 8px; border-radius: 9px;
+  text-shadow: none; transition: background-color 130ms ease;
+}
+window.carrel .shelf-name > button:hover { background: alpha(@ochre, .28); }
+window.carrel .shelf-name .name { font-family: "Caprasimo", serif; font-size: 20px; font-weight: 400; }
+window.carrel .shelf-name .small { font-size: 12px; }
+window.carrel .tree-bar { padding: 6px 12px 10px 12px; }
+window.carrel entry {
+  background: @room; color: @ink; border: 2px solid @line; border-radius: 9px; box-shadow: none;
+  min-height: 32px; padding: 0 9px; outline: none; caret-color: @ink;
+}
+window.carrel entry:focus-within { box-shadow: 3px 3px 0 0 @ochre; outline: none; }
+window.carrel entry placeholder, window.carrel entry > text > placeholder { color: @dim; opacity: 1; }
+window.carrel entry image { color: @dim; }
+window.carrel .tree-empty { padding: 18px; color: @dim; }
+
+window.carrel listview, window.carrel list { background: none; color: @ink; }
+window.carrel listview.tree { padding: 0 8px 24px 8px; }
+window.carrel listview.tree > row { padding: 0; border-radius: 8px; background: none; min-height: 0; }
+window.carrel .row {
+  padding: 0 9px 0 6px; min-height: 31px; border-radius: 8px;
+  transition: background-color 110ms ease;
+}
+window.carrel .row > .chevron { color: @dim; margin-right: 3px; -gtk-icon-size: 11px; min-width: 18px; transition: transform 200ms cubic-bezier(.3,1.7,.5,1); }
+window.carrel .row > .chevron.open { transform: rotate(90deg); }
+window.carrel .row > .kind { color: @green; margin-right: 8px; -gtk-icon-size: 15px; transition: transform 220ms cubic-bezier(.3,2,.5,1); }
+window.carrel .row.folder > .kind { color: @ochre; }
+window.carrel .row.folder > .name { font-weight: 700; }
+window.carrel .row > .note { color: @dim; font-size: 12px; margin-left: 10px; }
+window.carrel .row.started > .note { color: @mark; font-weight: 700; }
+window.carrel listview.tree > row:hover > * > .row { background: alpha(@ochre, .24); }
+window.carrel listview.tree > row:hover > * > .row > .kind { transform: translate(2px, 0) scale(1.12); }
+window.carrel .row.current { background: @green; color: @ongreen; }
+window.carrel listview.tree > row:hover > * > .row.current { background: @green; }
+window.carrel .row.current > .kind, window.carrel .row.current > .note { color: @ongreen; }
+@keyframes flash { from { background: @sun; } 40% { background: @sun; } to { background: alpha(@sun, 0); } }
+window.carrel .row.flash { animation: flash 900ms ease-out; }
+
+window.carrel .outline { padding: 10px 8px 24px 8px; }
+window.carrel .outline row { border-radius: 8px; padding: 0; transition: background-color 130ms ease; }
+window.carrel .outline row:hover { background: alpha(@ochre, .24); }
+window.carrel .outline row:selected { background: @green; color: @ongreen; }
+window.carrel .outline .top { font-weight: 700; }
+
+/* ---- the home page ---- */
+window.carrel .desk { padding: 10px 34px 72px 34px; }
+window.carrel .greeting { font-family: "Caprasimo", serif; font-size: 44px; font-weight: 400; }
+window.carrel .standfirst { font-family: "Literata", serif; font-size: 17px; color: @dim; }
+window.carrel .mast { padding-bottom: 6px; border-bottom: 3px solid @line; }
+window.carrel button.lamp { transition: transform 260ms cubic-bezier(.3,1.9,.5,1); }
+window.carrel button.lamp:hover { transform: rotate(-1.5deg); }
+window.carrel .eyebrow { font-family: "Caprasimo", serif; font-size: 21px; font-weight: 400; margin: 30px 0 12px 0; }
+window.carrel .small { color: @dim; font-size: 13px; }
+window.carrel .call { padding-top: 26px; }
+window.carrel .call > label { font-family: "Literata", serif; font-size: 18px; margin-bottom: 20px; }
+
+window.carrel .title { font-family: "Caprasimo", serif; font-weight: 400; }
+window.carrel .excerpt { font-family: "Literata", serif; color: @ink; }
+window.carrel button.big > .face { padding: 0 26px 0 0; }
+window.carrel button.big > .face > box { padding: 24px 22px 20px 26px; }
+window.carrel button.big .title { font-size: 30px; }
+window.carrel button.big .excerpt { font-size: 16px; margin-top: 8px; }
+window.carrel button.big .foot { margin-top: 18px; }
+window.carrel .pill {
+  background: @green; color: @ongreen; font-weight: 700; border: 2px solid @line; border-radius: 99px; padding: 5px 15px;
+}
+window.carrel button.leaf > .face { padding: 0 12px 0 0; min-height: 204px; min-width: 170px; }
+window.carrel button.leaf > .face > box { padding: 14px 8px 12px 15px; }
+window.carrel button.leaf .title { font-size: 17px; }
+window.carrel button.leaf .excerpt { font-size: 12.5px; margin: 6px 0 8px 0; opacity: .85; }
+window.carrel button.leaf .small { font-size: 12px; }
+
+window.carrel flowboxchild { padding: 0; background: none; border-radius: 12px; }
+
+window.carrel .ledger { border-top: 2px solid @line; }
+window.carrel button.entry-row {
+  padding: 10px 8px; border-radius: 0; border-bottom: 1px solid @rule;
+  transition: background-color 120ms ease, padding 200ms cubic-bezier(.3,1.6,.5,1);
+}
+window.carrel button.entry-row:hover { background: alpha(@ochre, .22); padding-left: 16px; }
+window.carrel button.entry-row image { color: @green; }
+window.carrel button.entry-row .name { font-weight: 700; }
+
+window.carrel .figure { font-family: "Caprasimo", serif; font-size: 38px; font-weight: 400; color: @ink; }
+window.carrel .stats { margin-bottom: 8px; }
+window.carrel .shelf { margin-top: 10px; }
+window.carrel .books { padding: 14px 10px 0 10px; }
+window.carrel .plank { background: @ochre; min-height: 11px; border: 2px solid @line; border-radius: 3px; }
+@keyframes stand { from { transform: translate(0, 200px); } to { transform: none; } }
+window.carrel button.print.book { border-radius: 4px 4px 0 0; }
+window.carrel button.print.book > .face {
+  padding: 0; margin: 10px 0 0 0; border-radius: 4px 4px 0 0; border-bottom: none; box-shadow: none;
+  animation: stand 520ms cubic-bezier(.2,1.25,.4,1) backwards;
+}
+window.carrel button.print.book:hover > .face { transform: translate(0, -9px); box-shadow: 0 12px 0 0 @line; }
+window.carrel button.print.book:active > .face { transform: translate(0, -3px); box-shadow: 0 6px 0 0 @line; }
+window.carrel .books > button:nth-child(2) > .face { animation-delay: 30ms; }
+window.carrel .books > button:nth-child(3) > .face { animation-delay: 60ms; }
+window.carrel .books > button:nth-child(4) > .face { animation-delay: 90ms; }
+window.carrel .books > button:nth-child(5) > .face { animation-delay: 120ms; }
+window.carrel .books > button:nth-child(6) > .face { animation-delay: 150ms; }
+window.carrel .books > button:nth-child(7) > .face { animation-delay: 180ms; }
+window.carrel .books > button:nth-child(n+8) > .face { animation-delay: 210ms; }
+window.carrel button.print.book.b0 > .face { background: @green; color: @ongreen; }
+window.carrel button.print.book.b1 > .face { background: @ochre; color: #15251c; }
+window.carrel button.print.book.b2 > .face { background: @paper; color: @ink; }
+window.carrel button.print.book.b3 > .face { background: @tomato; color: @ontomato; }
+window.carrel button.print.book.b4 > .face { background: #17452f; color: #f6edd6; }
+
+/* ---- reading ---- */
+window.carrel .reader { background: @paper; }
+window.carrel searchbar > revealer > box { background: @room; border: none; border-bottom: 2px solid @line; padding: 8px 12px; box-shadow: none; }
+window.carrel searchbar button {
+  background: none; border: none; box-shadow: none; color: @ink; font-weight: 600; border-radius: 9px; text-shadow: none;
+}
+window.carrel searchbar button:hover { background: alpha(@ochre, .28); }
+window.carrel .status { background: @paper; border-top: 1px solid @rule; padding: 4px 14px; font-size: 13px; color: @dim; }
+
+window.carrel .slip {
+  background: @ink; color: @room; border-radius: 11px; padding: 11px 18px; margin: 0 24px 26px 24px;
+  font-weight: 600; box-shadow: 4px 4px 0 0 @ochre;
+}
+
+window.carrel popover > contents {
+  background: @paper; color: @ink; border: 2px solid @line; border-radius: 12px; padding: 8px;
+  box-shadow: 5px 5px 0 0 @ochre; margin: 0 6px 6px 0;
+  font-family: "Figtree", "Cantarell", sans-serif; font-size: 15px;
+}
+window.carrel popover > arrow { background: @paper; border: 2px solid @line; }
+window.carrel popover button {
+  background: none; border: none; box-shadow: none; color: @ink; border-radius: 8px; padding: 7px 11px;
+  font-weight: 600; text-shadow: none; transition: background-color 110ms ease;
+}
+window.carrel popover button:hover { background: alpha(@ochre, .28); }
+
+window.carrel scrollbar { background: none; border: none; }
+window.carrel scrollbar slider { background: alpha(@dim, .55); border-radius: 99px; min-width: 7px; min-height: 36px; border: none; }
+window.carrel scrollbar slider:hover { background: @ochre; }
+
+window.carrel .keys { padding: 22px 28px 26px 28px; }
+window.carrel .keys .key { font-weight: 700; }

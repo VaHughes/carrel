@@ -1,0 +1,338 @@
+/// A client of an X server, by its protocol: what a person's hands and eyes and
+/// another program's clipboard are to a window. Keys, clicks and moves go in by
+/// XTEST, so the window cannot tell them from real ones.
+///
+/// It speaks to the server on a socket and links no library, so that this package
+/// needs none. A request goes out, and only those that ask something are answered:
+/// X says what was wrong with another one later, and here nobody listens, as a
+/// window that has just gone is no failure.
+namespace program_tests
+
+struct X {
+    fd: i32,
+    /// The number of the last request, which its answer carries.
+    sent: u16,
+    held: std.bytes.Bytes,
+    /// How much of `held` has been taken.
+    at: u64,
+    events: Vec<Vec<u8>>,
+    /// The next name for a window of our own.
+    next: u32,
+    root: u32,
+    xtest: u8,
+    /// Which key bears a sign, by the sign's number.
+    keys: Vec<(u32, u8)>,
+}
+
+@derive(Copy, Eq)
+struct Area { x: i16, y: i16, w: u16, h: u16 }
+const DISPLAY: Area = Area { x: 0, y: 0, w: 1280, h: 900 }
+
+/// A window that can be seen.
+struct Shown { id: u32, title: str }
+
+const NOW: u32 = 0
+const ANY: u32 = 0
+
+/// Four-byte numbers one after another, as most of a request is.
+fn words(ns: [u32]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for n in ns { b.push_u32_le(n) }
+    b
+}
+fn pad(mut b: std.bytes.Bytes) { while b.len() % 4 != 0 { b.push_byte(0) } }
+fn u32_at(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+
+fn X.connect(socket: str, cookie: [u8]) -> X needs { Real } fails { Wrong, std.os.Errno } {
+    let x = X { fd: std.os.into_raw(std.os.unix_connect(socket)?), sent: 0, held: std.bytes.Bytes.new(), at: 0, events: [], next: 0, root: 0, xtest: 0, keys: [] }
+    let name = "MIT-MAGIC-COOKIE-1"
+    let hello = std.bytes.Bytes.new()
+    hello.push_bytes(['l', 0, 11, 0, 0, 0])
+    hello.push_u16_le(name.len().to_u16())
+    hello.push_u16_le(cookie.len.to_u16())
+    hello.push_u16_le(0)
+    hello.push_str(name)
+    pad(mut hello)
+    hello.push_bytes(cookie)
+    pad(mut hello)
+    x.write(hello.view_of())?
+    let head = x.take(8)?
+    let body = x.take(std.bytes.load_u16_le(head, 6).to_u64() * 4)?
+    check(head[0] == 1, "the display lets nobody in", std.text.from_utf8_lossy(body))?
+    // The first screen comes after the maker's name and the formats.
+    x.next = u32_at(body, 4)
+    let maker = std.bytes.load_u16_le(body, 16).to_u64()
+    x.root = u32_at(body, 32 + (maker + 3) / 4 * 4 + body[21].to_u64() * 8)
+    let (first, last) = (body[26], body[27])
+
+    let map = (x.ask(101, 0, [first, last - first + 1, 0, 0])?) ?? []
+    let each = map[1].to_u64()
+    for i in 0..(last - first).to_u64() + 1 { x.keys.push((u32_at(map, 32 + i * each * 4), first + i.to_u8())) }
+
+    let ext = std.bytes.Bytes.new()
+    ext.push_bytes([5, 0, 0, 0])
+    ext.push_str("XTEST")
+    pad(mut ext)
+    let found = (x.ask(98, 0, ext.view_of())?) ?? []
+    check(found[8] == 1, "the display has no XTEST", "")?
+    x.xtest = found[9]
+    x
+}
+
+fn X.write(mut x: X, bytes: [u8]) needs { Real } fails { Wrong } {
+    let sent: u64 = 0
+    while sent < bytes.len {
+        match try std.os.Libc.write(x.fd, bytes[sent..]) {
+            .Ok(n) => { sent += n.to_u64() }
+            .Err(e) => { if e.code != std.os.EINTR { fail wrong("the display is gone", "$e") } }
+        }
+    }
+}
+
+/// Take in what has come, waiting so long for it.
+fn X.listen(mut x: X, ms: i32) needs { Real } fails { Wrong } {
+    let fds = std.os.poll_batch(x.fd, std.os.POLLIN)
+    if ((try std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), ms)).ok() ?? 0) <= 0 { return }
+    if x.at == x.held.len() {
+        x.held.clear()
+        x.at = 0
+    }
+    if !read_some(x.fd, mut x.held) { fail wrong("the display is gone", "") }
+}
+fn X.take(mut x: X, n: u64) -> Vec<u8> needs { Real } fails { Wrong } {
+    let end = patience()
+    while x.held.len() - x.at < n {
+        if std.sys.Clock.now() > end { fail wrong("the display does not answer", "") }
+        x.listen(100)?
+    }
+    let got = x.held.view_of()[x.at..x.at + n].to_vec()
+    x.at += n
+    got
+}
+/// The next thing the server says, an answer or an event or what was wrong.
+fn X.heard(mut x: X) -> Vec<u8> needs { Real } fails { Wrong } {
+    let got = x.take(32)?
+    // An answer, and an event of the newer kind, say how much longer they are.
+    if got[0] == 1 || got[0] & 0x7F == 35 { got.push_bytes(x.take(u32_at(got, 4).to_u64() * 4)?) }
+    got
+}
+
+/// Send request `op`, whose body is `rest`.
+fn X.tell(mut x: X, op: u8, detail: u8, rest: [u8]) needs { Real } fails { Wrong } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([op, detail])
+    b.push_u16_le(((rest.len + 3) / 4 + 1).to_u16())
+    b.push_bytes(rest)
+    pad(mut b)
+    x.write(b.view_of())?
+    x.sent = x.sent.wrapping_add(1)
+}
+/// Send one that is answered, and give the answer; `None` if X would not.
+fn X.ask(mut x: X, op: u8, detail: u8, rest: [u8]) -> Option<Vec<u8>> needs { Real } fails { Wrong } {
+    x.tell(op, detail, rest)?
+    loop {
+        let got = x.heard()?
+        if got[0] > 1 { x.events.push(got) } else if std.bytes.load_u16_le(got, 2) == x.sent { return if got[0] == 1 { Option.Some(got) } else { .None } }
+    }
+}
+/// The next event there is, if one comes within a moment.
+fn X.event(mut x: X) -> Option<Vec<u8>> needs { Real } fails { Wrong } {
+    if x.events.is_empty() {
+        if x.held.len() == x.at { x.listen(20)? }
+        if x.held.len() == x.at { return .None }
+        let got = x.heard()?
+        return if got[0] > 1 { Option.Some(got) } else { .None }
+    }
+    .Some(x.events.remove(0) ?? [])
+}
+
+// --- windows ---
+
+fn X.atom(mut x: X, name: str) -> u32 needs { Real } fails { Wrong } {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_le(name.len().to_u16())
+    b.push_u16_le(0)
+    b.push_str(name)
+    u32_at(x.ask(16, 0, b.view_of())? ?? fail wrong("no atom $name", ""), 8)
+}
+/// What a window's property holds, whatever its type.
+fn X.property(mut x: X, w: u32, name: u32) -> Option<str> needs { Real } fails { Wrong } {
+    let .Some(got) = x.ask(20, 0, words([w, name, ANY, 0, 65536]).view_of())? else { return .None }
+    if u32_at(got, 8) == 0 { return .None }
+    .Some(std.text.from_utf8_lossy(got[32..32 + u32_at(got, 16).to_u64() * (got[1] / 8).to_u64()]))
+}
+/// The windows that can be seen, the lowest first.
+fn X.windows(mut x: X) -> Vec<Shown> needs { Real } fails { Wrong } {
+    let title = x.atom("_NET_WM_NAME")?
+    let tree = x.ask(15, 0, words([x.root]).view_of())? ?? []
+    let out: Vec<Shown> = []
+    for i in 0..std.bytes.load_u16_le(tree, 16).to_u64() {
+        let id = u32_at(tree, 32 + i * 4)
+        let name = x.property(id, title)?
+        let state = x.ask(3, 0, words([id]).view_of())?
+        if name is .Some(t) && state is .Some(s) && s[26] == 2 { out.push(Shown { id, title: t.clone() }) }
+    }
+    out
+}
+/// Give a window the keys and put it on top, as there is nobody else here to do it.
+fn X.focus(mut x: X, w: u32) needs { Real } fails { Wrong } {
+    x.tell(42, 2, words([w, NOW]).view_of())?
+    x.configure(w, [(0x40, 0)])?
+}
+/// Change what each bit names: 1 and 2 are the place, 4 and 8 the size, 0x40 the order.
+fn X.configure(mut x: X, w: u32, what: [(u16, u32)]) needs { Real } fails { Wrong } {
+    let mask: u16 = 0
+    for (bit, _) in what { mask |= bit }
+    let b = words([w])
+    b.push_u16_le(mask)
+    b.push_u16_le(0)
+    for (_, n) in what { b.push_u32_le(n) }
+    x.tell(12, 0, b.view_of())?
+}
+/// A window of our own, which nobody sees, for other programs to talk to.
+fn X.own_window(mut x: X) -> u32 needs { Real } fails { Wrong } {
+    x.next += 1
+    x.tell(1, 0, words([x.next, x.root, 0, 0x0001_0001, 0, 0, 0]).view_of())?
+    x.next
+}
+fn X.destroy(mut x: X, w: u32) needs { Real } fails { Wrong } { x.tell(4, 0, words([w]).view_of())? }
+
+// --- hands ---
+
+/// `kind` is 2 and 3 for a key down and up, 4 and 5 for a button, 6 for a move.
+fn X.fake(mut x: X, kind: u8, detail: u8, px: i16, py: i16) needs { Real } fails { Wrong } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([kind, detail, 0, 0])
+    for n in [NOW, 0, 0, 0] { b.push_u32_le(n) }
+    b.push_u16_le(px.to_u16())
+    b.push_u16_le(py.to_u16())
+    for n in [0u32, 0] { b.push_u32_le(n) }
+    x.tell(x.xtest, 2, b.view_of())?
+}
+
+fn sign(name: str) -> u32 {
+    match name {
+        "Escape" => 0xFF1B, "Return" => 0xFF0D, "Tab" => 0xFF09, "Next" => 0xFF56, "Home" => 0xFF50,
+        "Left" => 0xFF51, "Right" => 0xFF53, "Down" => 0xFF54, "F1" => 0xFFBE, "F9" => 0xFFC6,
+        "Shift" => 0xFFE1, "Control" => 0xFFE3, "Alt" => 0xFFE9,
+        // The rest are the character itself.
+        _ => name.byte(0).to_u32(),
+    }
+}
+/// Press these together, and let them go.
+fn X.keys(mut x: X, names: [str]) needs { Real } fails { Wrong } {
+    let codes: Vec<u8> = []
+    for n in names {
+        let s = sign(n)
+        codes.push(for (k, code) in x.keys { if k == s { break code } } else { fail wrong("no key bears “$n”", "") })
+    }
+    for c in codes { x.fake(2, c, 0, 0)? }
+    for i in 0..codes.len() { x.fake(3, codes[codes.len() - 1 - i], 0, 0)? }
+}
+fn X.word(mut x: X, text: str) needs { Real } fails { Wrong } { for i in 0..text.len() { x.keys([text[i..i + 1].clone()])? } }
+
+fn X.move_to(mut x: X, px: i16, py: i16) needs { Real } fails { Wrong } { x.fake(6, 0, px, py)? }
+fn X.click(mut x: X, at: (i16, i16), button: u8) needs { Real } fails { Wrong } {
+    x.move_to(at.0, at.1)?
+    x.fake(4, button, 0, 0)?
+    x.fake(5, button, 0, 0)?
+}
+/// From one place along the row to another, by steps, as a hand would.
+fn X.drag(mut x: X, from: (i16, i16), to: i16) needs { Real } fails { Wrong } {
+    x.move_to(from.0, from.1)?
+    x.fake(4, 1, 0, 0)?
+    for step in 1i16..9 {
+        x.move_to(from.0 + (to - from.0) * step / 8, from.1)?
+        x.listen(20)?
+    }
+    x.fake(5, 1, 0, 0)?
+}
+
+// --- eyes ---
+
+/// The colors there, four bytes a pixel: blue, green, red and nothing.
+fn X.look(mut x: X, a: Area) -> Vec<u8> needs { Real } fails { Wrong } {
+    let b = words([x.root])
+    for n in [a.x.to_u16(), a.y.to_u16(), a.w, a.h] { b.push_u16_le(n) }
+    b.push_u32_le(0xFFFF_FFFF)
+    let got = x.ask(73, 2, b.view_of())? ?? fail wrong("the display cannot be seen", "")
+    got[32..32 + a.w.to_u64() * a.h.to_u64() * 4].to_vec()
+}
+
+/// A PNG of the whole display.
+fn X.shot(mut x: X) -> Vec<u8> needs { Real } fails { Wrong } {
+    let seen = x.look(DISPLAY)?
+    let (w, h) = (DISPLAY.w.to_u64(), DISPLAY.h.to_u64())
+    let rows: Vec<u8> = Vec.with_capacity((w * 3 + 1) * h)
+    for y in 0..h {
+        rows.push(0)
+        for i in y * w..(y + 1) * w { rows.push_bytes([seen[i * 4 + 2], seen[i * 4 + 1], seen[i * 4]]) }
+    }
+    png(DISPLAY.w.to_u32(), DISPLAY.h.to_u32(), 2, [], rows)
+}
+
+// --- the clipboard, and a file dropped ---
+
+/// What another program would paste.
+fn X.clipboard(mut x: X) -> Option<str> needs { Real } fails { Wrong } {
+    let me = x.own_window()?
+    let put = x.atom("PUT")?
+    let from = x.atom("CLIPBOARD")?
+    let kind = x.atom("UTF8_STRING")?
+    x.tell(24, 0, words([me, from, kind, put, NOW]).view_of())?
+    let end = patience()
+    let got: Option<str> = .None
+    while std.sys.Clock.now() < end {
+        let .Some(e) = x.event()? else { continue }
+        // The holder says where it was put, or that it has no text.
+        if e[0] & 0x7F == 31 {
+            if u32_at(e, 20) != 0 { got = x.property(me, put)? }
+            break
+        }
+    }
+    x.destroy(me)?
+    got
+}
+
+/// An event of 32 bytes to a window: `kind`, then the four-byte numbers.
+fn X.send(mut x: X, w: u32, kind: u8, ns: [u32]) needs { Real } fails { Wrong } {
+    let b = words([w, 0])
+    b.push_bytes([kind, if kind == 33 { 32 } else { 0 }, 0, 0])
+    for n in ns { b.push_u32_le(n) }
+    while b.len() < 40 { b.push_byte(0) }
+    x.tell(25, 0, b.view_of())?
+}
+/// Offer the file while the window asks for it, until it says `word`; what it said then.
+fn X.offer(mut x: X, uri: str, kind: u32, word: str) -> u32 needs { Real } fails { Wrong } {
+    let until = x.atom(word)?
+    let end = patience()
+    while std.sys.Clock.now() < end {
+        let .Some(e) = x.event()? else { continue }
+        if e[0] & 0x7F == 30 {
+            let (time, asks, what, target, put) = (u32_at(e, 4), u32_at(e, 12), u32_at(e, 16), u32_at(e, 20), u32_at(e, 24))
+            if target == kind {
+                let text = "$uri\r\n"
+                let b = words([asks, put, kind, 8, text.len().to_u32()])
+                b.push_str(text)
+                x.tell(18, 0, b.view_of())?
+            }
+            x.send(asks, 31, [time, asks, what, target, if target == kind { put } else { 0 }])?
+        }
+        if e[0] & 0x7F == 33 && u32_at(e, 8) == until { return u32_at(e, 16) }
+    }
+    fail wrong("the window never said $word", "")
+}
+/// Drop a file on a window, as a file manager does (XDND, version 5).
+fn X.drop(mut x: X, w: u32, uri: str) needs { Real } fails { Wrong } {
+    let (px, py) = (400i16, 400i16)
+    let me = x.own_window()?
+    let kind = x.atom("text/uri-list")?
+    x.tell(22, 0, words([me, x.atom("XdndSelection")?, NOW]).view_of())?
+    x.move_to(px, py)?
+    x.send(w, 33, [w, x.atom("XdndEnter")?, me, 5 << 24, kind, 0, 0])?
+    x.send(w, 33, [w, x.atom("XdndPosition")?, me, 0, px.to_u32() << 16 | py.to_u32(), NOW, x.atom("XdndActionCopy")?])?
+    check(x.offer(uri, kind, "XdndStatus")? & 1 == 1, "the window would not take the file", uri)?
+    x.send(w, 33, [w, x.atom("XdndDrop")?, me, 0, NOW, 0, 0])?
+    let _ = x.offer(uri, kind, "XdndFinished")?
+    x.destroy(me)?
+}

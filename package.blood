@@ -1,0 +1,7 @@
+Package {
+    name: "scripts"
+    src: "scripts"
+    entry: "scripts.main"
+    deps: [Dep { name: "generate", source: .Path { path: "blood/generate" }, caps: [.Fs, .Env, .Stdio, .Process] }]
+    caps: [.Fs, .Env, .Stdio, .Process]
+}

@@ -1,0 +1,263 @@
+/// The panes: cards over the page or the file list, one at a time. Their rows
+/// are made anew for each frame, from the document and the state.
+namespace carrel.render
+
+/// The pane that is up, by the same answer the keys go by, so that the pane one
+/// sees is the pane one types into.
+fn draw_pane(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) needs { carrel_state.Disk } {
+    let .Some(pane) = app.pane() else { return }
+    // Between a resize and the action that tells the app, the frame can be
+    // smaller than what `App.blocked_pane` was asked about.
+    let area = pane_area(app, buf.area)
+    let small = area.width < 12 || area.height < (if pane == .Settings { 4u16 } else { 3u16 })
+    if small && !(pane is .Lightbox | .Menu | .Search | .Picker | .Notes) && app.pane_card() is .Some(c) {
+        small_panel(mut buf, theme, mut targets, c.name, c.close)
+        return
+    }
+    match pane {
+        .Help => draw_help(app, theme, mut words, mut buf, mut targets),
+        .Outline => draw_outline(app, theme, mut words, mut buf, mut targets),
+        .Backlinks => draw_backlinks(app, theme, mut words, mut buf, mut targets),
+        .Forward => draw_forward(app, theme, mut words, mut buf, mut targets),
+        .Marks => draw_marks(app, theme, mut words, mut buf, mut targets),
+        .Settings => draw_settings(app, theme, mut words, mut buf, mut targets),
+        .Info => draw_info(app, theme, mut words, mut buf, mut targets),
+        .Notes => draw_notes(app, theme, mut words, mut buf, mut targets),
+        // The image has the whole frame, the menu comes last, the prompt is in
+        // the status row, and the folder chooser is part of the file list.
+        .Lightbox | .Menu | .Search | .Picker => {},
+    }
+}
+
+priv fn inside(r: term.Rect) -> term.Rect { term.Rect.new(r.x + 1, r.y + 1, r.width - 2, r.height - 2) }
+
+priv fn draw_settings(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    let .Some(selected) = app.settings else { return }
+    let rows = carrel.app.settings_rows(app)
+    let r = panel_rect(pane_area(app, buf.area), 60, rows_and(rows.len(), 3))
+    // `App.pane_fits` counts the same rows: here the chosen one always fits.
+    let save_row: u16 = if r.height >= 10 { 1 } else { 0 }
+    let list = term.Rect { height: r.height - 2 - save_row, ..inside(r) }
+    card(mut buf, theme, mut targets, r, "┌ settings", .Do(.SettingsToggle))
+    if save_row > 0 {
+        // The end of a path says which file it is.
+        let place = if app.config_dir is .Some(d) {
+            std.text.from_utf8_lossy(carrel_state.path.join(d, std.bytes.of_str("config")))
+        } else { "nowhere to save" }
+        let shown = last_chars(place, carrel.layout.less16(r.width, 12).to_u64())
+        let says = if app.setting_unsaved { "  not saved: cannot write $shown" } else { "  saved in $shown" }
+        put(mut buf, r.x, r.bottom() - 2, says, r.width, theme.dim())
+    }
+    card_foot(mut buf, app, theme, mut words, mut targets, r, "")
+    let entries: Vec<Vec<str>> = []
+    for row in rows { entries.push(carrel.layout.setting_lines(row.label, row.value, list.width)) }
+    put_settings(mut buf, theme, mut targets, list, entries, selected)
+}
+
+/// The last characters of `text`, after `…` when that is not all.
+priv fn last_chars(text: str, room: u64) -> str {
+    let n: u64 = 0
+    for _c in text.chars() { n += 1 }
+    if n <= room || room <= 1 { return text.clone() }
+    let at: u64 = 0
+    for _i in 0..n - (room - 1) { at += std.text.decode_char(text, at).len }
+    "…${text[at..]}"
+}
+
+priv fn put_settings(
+    mut buf: term.Buffer, theme: carrel.theme.Theme, mut targets: carrel.Targets, area: term.Rect, entries: [Vec<str>],
+    selected: u64,
+) {
+    let first = selected
+    let used = entries[selected].len()
+    while first > 0 && used + entries[first - 1].len() <= area.height.to_u64() {
+        first -= 1
+        used += entries[first].len()
+    }
+    let y = area.y
+    for i in first..entries.len {
+        let height = cells(entries[i].len())
+        if height > carrel.layout.less16(area.bottom(), y) { break }
+        let style = if i == selected { theme.selected() } else { theme.status() }
+        buf.set_style(term.Rect.new(area.x, y, area.width, height), style)
+        for line in entries[i] {
+            put(mut buf, area.x, y, line, area.width, style)
+            y += 1
+        }
+        targets.push(.SettingsPickAt(i.to_u32()), carrel.Zone.new(area.x, y - height, area.width, height), Z_OVERLAY)
+    }
+}
+
+/// Every bookmark, by the paragraph it stands in.
+priv fn draw_marks(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    let .Some(selected) = app.mark_list else { return }
+    let n = app.marks.len()
+    let r = panel_rect(pane_area(app, buf.area), 64, std.num.max(rows_and(n, 2), 4))
+    card(mut buf, theme, mut targets, r, "┌ bookmarks", .Do(.MarkListToggle))
+    card_foot(mut buf, app, theme, mut words, mut targets, r, if n == 1 { "1 bookmark" } else { "$n bookmarks" })
+    let entries: Vec<Entry> = []
+    for i in 0..n {
+        let block = app.doc.block_at_doc(carrel_core.DocByte { raw: app.marks[i] })
+        entries.push(Entry { text: carrel.trim(app.doc.block_text(block)).to_owned(), action: .Do(.MarkListJumpAt(i.to_u32())) })
+    }
+    put_entries(mut buf, theme, mut targets, inside(r), entries, selected, .Start)
+}
+
+/// What links here.
+priv fn draw_backlinks(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    let .Some(found) = app.backlinks else { return }
+    let n = found.rows.len()
+    let r = panel_rect(pane_area(app, buf.area), 64, std.num.max(rows_and(n * 2, 2), 4))
+    card(mut buf, theme, mut targets, r, "┌ what links here", .Do(.BacklinksToggle))
+    // A search that stopped at its limit has files it did not read: no count.
+    let lead = if !found.done { "looking…" } else if found.capped { "first $n found" } else { "$n found" }
+    card_foot(mut buf, app, theme, mut words, mut targets, r, lead)
+    if n == 0 {
+        let says = if found.done { "Nothing links to this document." } else { "Looking…" }
+        put(mut buf, r.x + 2, r.y + 1, says, r.width - 2, theme.status())
+        return
+    }
+    let entries: Vec<Entry> = []
+    for i in 0..n {
+        let row: view carrel_state.links.Backlink = found.rows[i]
+        let short: Option<Vec<u8>> = if found.root is .Some(root) { carrel_state.path.strip_prefix(row.path, root) } else { .None }
+        let path = std.text.from_utf8_lossy(short ?? row.path.clone())
+        entries.push(Entry { text: "$path\n${row.line}", action: .Do(.BacklinksOpenAt(i.to_u32())) })
+    }
+    put_entries(mut buf, theme, mut targets, inside(r), entries, found.selected, .Name)
+}
+
+/// What this document links to.
+priv fn draw_forward(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    let .Some(pane) = app.forward else { return }
+    let n = pane.rows.len()
+    let r = panel_rect(pane_area(app, buf.area), 64, std.num.max(rows_and(n * 2, 2), 4))
+    card(mut buf, theme, mut targets, r, "┌ what this points at", .Do(.ForwardToggle))
+    card_foot(mut buf, app, theme, mut words, mut targets, r, "$n links")
+    if n == 0 {
+        put(mut buf, r.x + 2, r.y + 1, "This document has no links.", r.width - 2, theme.status())
+        return
+    }
+    let entries: Vec<Entry> = []
+    for i in 0..n {
+        let label = if pane.rows[i].target is .Some(_) { pane.rows[i].label ?? "" } else { "⌾ never opened" }
+        entries.push(Entry { text: "$label\n${pane.rows[i].dest}", action: .Do(.ForwardOpenAt(i.to_u32())) })
+    }
+    put_entries(mut buf, theme, mut targets, inside(r), entries, pane.selected, .End)
+}
+
+/// What kind of document this is.
+priv fn draw_info(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) needs { carrel_state.Disk } {
+    let lines = app.info_lines()
+    let area = pane_area(app, buf.area)
+    let size = app.info_size()
+    let r = term.Rect.new(area.x + carrel.layout.less16(area.width, size.cols) / 2, area.y + carrel.layout.less16(area.height, size.rows) / 2, size.cols, size.rows)
+    card(mut buf, theme, mut targets, r, "┌ document", .Do(.InfoToggle))
+    card_foot(mut buf, app, theme, mut words, mut targets, r, "")
+    let list = inside(r)
+    let first = std.num.min(app.info_scroll, lines.len().saturating_sub(list.height.to_u64()))
+    for i in 0..std.num.min(list.height.to_u64(), lines.len() - first) {
+        put(mut buf, list.x, list.y + i.to_u16(), lines[first + i], list.width, theme.body())
+    }
+}
+
+/// The headings, indented by level.
+priv fn draw_outline(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    let .Some(pane) = app.outline else { return }
+    let matches = app.outline_matches()
+    let full = std.num.max(rows_and(app.headings().len(), 2), 3)
+    let r = panel_rect_top(pane_area(app, buf.area), 52, full, std.num.max(rows_and(matches.len(), 2), 3))
+    let title = filter_title(pane.filter, "┌ outline", "┌ outline /", 15, r.width)
+    // The end of a long filter stands without a rule after it.
+    if title.starts_with("/") { title.push(std.text.repeat(" ", r.width.to_u64())) }
+    card(mut buf, theme, mut targets, r, title, .Do(.OutlineToggle))
+    card_foot(mut buf, app, theme, mut words, mut targets, r, "")
+    let entries: Vec<Entry> = []
+    for i in 0..matches.len() {
+        let level = if app.doc.node_for_block(matches[i]).kind is .Heading(l) { l } else { 1 }
+        let indent = if r.width < 32 { 0 } else { level.to_u64().saturating_sub(1) * 2 }
+        let text = "${std.text.repeat(" ", indent)}${app.doc.block_text(matches[i])}"
+        entries.push(Entry { text: text, action: .Do(.OutlineJumpAt(i.to_u32())) })
+    }
+    put_entries(mut buf, theme, mut targets, inside(r), entries, pane.selected, .Start)
+}
+
+/// A pane's title with what is typed into it: `named` before it when that
+/// leaves room, and the end of it alone when it does not. `around` is what the
+/// title has besides the filter.
+priv fn filter_title(filter: str, bare: str, named: str, around: u16, width: u16) -> str {
+    if filter.is_empty() { return bare.clone() }
+    if carrel.layout.plus16(carrel_core.layout.display_width(filter), around) <= width { return "$named$filter" }
+    "/${carrel.layout.tail_text(filter, carrel.layout.less16(width, 5))}"
+}
+
+/// A line of the sheet, and the row of the table whose key it names.
+priv struct HelpLine { text: str, title: bool, runs: Option<u32> }
+
+/// The sheet of keys. Its rows are `carrel.keymap`'s, which the tests hold to
+/// what the keys do.
+priv fn draw_help(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    let .Some(sheet) = app.help else { return }
+    let table = if app.is_home() { carrel.keymap.HOME_HELP[..] } else { carrel.keymap.READER_HELP[..] }
+    let rows = carrel.keymap.help_matching(table, sheet.filter)
+    let full = std.num.max(rows_and(table.len, 2), 3)
+    let r = panel_rect_top(pane_area(app, buf.area), 52, full, std.num.max(rows_and(rows.len(), 2), 3))
+    card(mut buf, theme, mut targets, r, filter_title(sheet.filter, "┌ carrel — help", "┌ help /", 12, r.width), .Do(.Dismiss))
+    card_foot(mut buf, app, theme, mut words, mut targets, r, "")
+    let list = inside(r)
+    let lines: Vec<HelpLine> = []
+    for i in rows {
+        let row: view carrel.keymap.HelpRow = table[i]
+        let title = row.keys == "§"
+        let runs: Option<u32> = if !title && row.runs is .Some(_) { .Some(i.to_u32()) } else { .None }
+        // A wide sheet has the keys in a column of their own: two cells before
+        // it, eighteen of it, one after. That leaves 29 for what a key does,
+        // which is what the table is written to.
+        let text = if title { row.what.clone() } else if r.width >= 52 { "  ${key_column(row.keys)} ${row.what}" } else { "${row.keys}  ${row.what}" }
+        if r.width >= 52 {
+            lines.push(HelpLine { text: text, title: title, runs: runs })
+        } else {
+            for l in carrel.layout.wrap_ui_text(text, list.width) { lines.push(HelpLine { text: l.clone(), title: title, runs: runs }) }
+        }
+    }
+    let first = std.num.min(sheet.scroll.to_u64(), lines.len().saturating_sub(list.height.to_u64()))
+    for i in 0..std.num.min(list.height.to_u64(), lines.len() - first) {
+        let line: view HelpLine = lines[first + i]
+        let y = list.y + i.to_u16()
+        // The sheet lists what carrel does, so a row with a key is a button.
+        if line.runs is .Some(at) { targets.push(.HelpRun(at), carrel.Zone.new(list.x, y, list.width, 1), Z_OVERLAY) }
+        put(mut buf, list.x, y, line.text, list.width, if line.title { theme.selected() } else { theme.status() })
+    }
+    if lines.is_empty() { put(mut buf, r.x, r.y + 1, " no key matches that", r.width, theme.dim()) }
+}
+
+/// `keys` in 18 characters.
+priv fn key_column(keys: str) -> str {
+    let n: u64 = 0
+    for _c in keys.chars() { n += 1 }
+    "$keys${std.text.repeat(" ", 18u64.saturating_sub(n))}"
+}

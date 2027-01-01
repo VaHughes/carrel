@@ -1,0 +1,313 @@
+/// Content search over many files, for the home screen.
+///
+/// `carrel_core.SourceFilter` passes over a file only when the reader, having
+/// opened it, would find nothing: nearly every file, and never one the reader
+/// matches. A file it lets by is parsed and counted over its display text by the
+/// reader's own search, so the count is the one the reader shows.
+///
+/// The files are read by a few workers and their hits sent in the order of the
+/// entries. A search nobody wants is left as every `Job` is: see `Job`, and
+/// `crew.blood` for how soon its workers end.
+namespace carrel_state.grep
+
+/// A larger file is a data dump, and is passed over.
+priv const MAX_BYTES: u64 = 4 * 1024 * 1024
+
+/// Stop after this many matching files: this is for finding a document, not for
+/// listing a library. A search that stops here says so.
+pub const MAX_HITS: u64 = 500
+
+/// How many matching lines travel with a hit. The count stays total.
+priv const MATCH_LINES: u64 = 8
+
+/// The longest line quoted, in characters.
+priv const LINE_CHARS: u64 = 120
+
+/// At most this many workers to a search.
+priv const WORKERS: u64 = 4
+
+/// One matching line inside a file.
+@derive(Eq, Show)
+pub struct HitLine {
+    /// The source line, from 1: what `42G` and a `#L12` link both mean.
+    pub lineno: u32,
+    /// The line itself, trimmed, for display.
+    pub line: str,
+}
+
+/// One matching file.
+@derive(Eq, Show)
+pub struct Hit {
+    pub path: Vec<u8>,
+    /// How many matches the file holds.
+    pub count: u64,
+    /// The first matching line, for the context row.
+    pub first_line: str,
+    /// The first few matching lines, for the results document.
+    pub matches: Vec<HitLine>,
+}
+
+/// What a search reports. Each message carries the `generation` it was started
+/// with, and the caller ignores a stale one.
+@derive(Eq, Show)
+pub enum Msg {
+    Found { hit: Hit, generation: u64 },
+    /// The search is over; `capped` when it stopped at `MAX_HITS` with files
+    /// left unread.
+    Done { capped: bool, generation: u64 },
+}
+
+/// A needle, compiled once for all the files.
+linear struct Query {
+    needle: carrel_core.Needle,
+    filter: carrel_core.SourceFilter,
+    views: Views,
+}
+
+/// `None` for a needle that is empty or blank, `views` then being let go.
+fn Query.new(needle: str, move views: Views) -> Option<Query> {
+    match (carrel_core.Needle.new(needle, true), carrel_core.SourceFilter.new(needle)) {
+        (.Some(compiled), .Some(filter)) => .Some(Query { needle: compiled, filter, views: move views }),
+        _ => {
+            views.release()
+            .None
+        },
+    }
+}
+
+/// The same query for another worker.
+fn Query.share(q: Query) -> Query {
+    Query { needle: q.needle.clone(), filter: q.filter.clone(), views: q.views.share() }
+}
+
+fn Query.release(move q: Query) {
+    let Query { views, .. } = move q
+    views.release()
+}
+
+/// What a search was asked.
+linear struct Ask {
+    entries: Vec<carrel_state.scan.Entry>,
+    needle: str,
+    generation: u64,
+    views: Views,
+}
+
+fn Ask.release(move a: Ask) {
+    let Ask { views, .. } = move a
+    views.release()
+}
+
+/// Search `entries` for `needle`. Hits arrive in the order of `entries`,
+/// whichever worker found them.
+///
+/// `views` are the program's own, kept from one search to the next.
+pub fn spawn(entries: Vec<carrel_state.scan.Entry>, needle: str, generation: u64, views: Views) -> carrel_state.Job<Msg>
+    needs { carrel_state.Disk, std.sys.Threads } fails { carrel_state.Fault } {
+    let ask = Ask { entries: entries.clone(), needle: needle.clone(), generation, views: views.share() }
+    carrel_state.start_job_with(move ask, { move p => search(move p) }, { move a => a.release() })?
+}
+
+priv fn search(move p: carrel_state.Post<Ask, Msg>) needs { carrel_state.Disk, std.sys.Threads } {
+    let generation = p.ask.generation
+    let ended: carrel_state.Ended = .Finished
+    if Query.new(p.ask.needle, p.ask.views.share()) is .Some(q) {
+        ended = grep_all(q, p.ask.entries, p.left, WORKERS, { move hit => p.send(.Found { hit, generation }) })
+        q.release()
+        // Not left: `entries` is the library as it stands, so the kept views
+        // can follow it. Once to a settled search, never to a keystroke.
+        if !(ended is .Gone) { p.ask.views.keep_only(p.ask.entries) }
+    }
+    if !(ended is .Gone) { let _ = p.send(.Done { capped: ended is .Capped, generation }) }
+    p.take().release()
+}
+
+/// `grep_file` over `entries` on `workers` threads. `deliver` is handed the hits
+/// in order and answers whether anyone listens.
+priv fn grep_all(
+    q: Query,
+    entries: Vec<carrel_state.scan.Entry>,
+    left: std.sync.Shared<std.sync.Atomic<bool>>,
+    workers: u64,
+    deliver: (move Hit) -> bool,
+) -> carrel_state.Ended needs { carrel_state.Disk, std.sys.Threads } {
+    carrel_state.in_order(entries, left, workers, MAX_HITS, { => q.share() }, { move w => work(move w) },
+        { move hit => deliver(move hit) }).0
+}
+
+/// One worker's life.
+priv fn work(move w: carrel_state.Worker<Query, Hit>) needs { carrel_state.Disk } {
+    let q = carrel_state.serve(move w, { q, e => grep_file(q, e.path) })
+    q.release()
+}
+
+/// The matches in one file; `None` when it is unreadable, too large, binary, or
+/// has none.
+priv fn grep_file(q: Query, path: [u8]) -> Option<Hit> needs { carrel_state.Disk } {
+    let .Ok(file) = try carrel_state.store.open_regular(path) else { return .None }
+    defer file.close()
+    if file.len > MAX_BYTES { return .None }
+    let .Ok(meta) = try carrel_state.stat_open(file.fd) else { return .None }
+    let .Ok(bytes) = try carrel_state.read_past(file.fd, MAX_BYTES) else { return .None }
+    if bytes.len() > MAX_BYTES { return .None }
+    let .Ok(decoded) = try carrel_state.text.decode_document(bytes) else { return .None }
+    let text = decoded.text
+    if !q.filter.passes(text) {
+        let view = q.views.of(path, Stamp { modified: meta.modified.ns, len: file.len }, text)
+        let .Some(v) = view else { return .None }
+        if !q.filter.passes(v) { return .None }
+    }
+    let doc = carrel_core.Document.parse(text)
+    let found = doc.find(q.needle)
+    let matches: Vec<HitLine> = []
+    for r in found {
+        if matches.len() == MATCH_LINES { break }
+        let lineno = doc.line_of(carrel_core.DocByte { raw: r.start })
+        matches.push(HitLine { lineno, line: source_line(text, lineno) })
+    }
+    if matches.is_empty() { return .None }
+    .Some(Hit { path: path.to_vec(), count: found.len(), first_line: matches[0].line.clone(), matches })
+}
+
+/// Line `lineno` of `text`, from 1, by the line endings that
+/// `Document.line_of` counts. Trimmed, and with no control characters.
+priv fn source_line(text: str, lineno: u32) -> str {
+    let at: u64 = 0
+    for _ in 1..lineno {
+        let .Some(next) = carrel_core.next_line_start(text, at) else { return "" }
+        at = next
+    }
+    let end = at
+    while end < text.len() && text.byte(end) != '\n' && text.byte(end) != '\r' { end += 1 }
+    let out = ""
+    let n: u64 = 0
+    for c: u32 in carrel_state.record.trim(text[at..end]).chars() {
+        if n == LINE_CHARS { break }
+        if carrel_state.clip.is_control(c) { continue }
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// A file's time and length: what says that a kept view is stale.
+@derive(Copy, Eq, Show)
+struct Stamp { modified: i64, len: u64 }
+
+/// A file's math view, and the stamp it was made under.
+@derive(Eq, Show)
+struct View { stamp: Stamp, text: Option<str> }
+
+/// The most text the views keep, and the most that one file may.
+priv const VIEWS_BUDGET: u64 = 32 * 1024 * 1024
+priv const VIEW_MAX: u64 = 1024 * 1024
+priv const VIEWS_MAX: u64 = 16_384
+
+struct Kept { files: Map<Vec<u8>, View>, bytes: u64 }
+
+/// `carrel_core.math_view` of each file, kept from one search to the next. To
+/// make one is the filter's dearest step and does not depend on the needle, so
+/// a file pays once to a change and not once to a keystroke.
+///
+/// The Rust keeps these for the whole program. Blood has no such place, so the
+/// program makes one, hands it to every search, and releases it.
+pub linear struct Views { priv kept: std.sync.Shared<std.sync.Mutex<Kept>> }
+
+pub fn Views.new() -> Views { Views { kept: std.sync.Shared.new_mutex(Kept { files: Map.new(), bytes: 0 }) } }
+
+/// Another handle to the same views.
+fn Views.share(v: Views) -> Views { Views { kept: v.kept.share() } }
+
+pub fn Views.release(move v: Views) {
+    let Views { kept } = move v
+    kept.release_mutex()
+}
+
+/// The view of the file at `path`, whose text is `text`.
+fn Views.of(v: Views, path: [u8], stamp: Stamp, text: str) -> Option<str> {
+    let known: Option<View> = .None
+    v.kept.with_mutex({ mut k => known = k.current(path, stamp) })
+    if known is .Some(old) { return old.text }
+    // Made outside the lock: another worker may be waiting for it.
+    let made = carrel_core.math_view(text)
+    v.kept.with_mutex({ mut k => k.insert(path.to_vec(), View { stamp, text: made.clone() }) })
+    made
+}
+
+/// The view kept of the file at `path`, unless the file has changed since.
+fn Kept.current(k: Kept, path: [u8], stamp: Stamp) -> Option<View> {
+    let .Some(i) = k.files.index_of_slice_opt(path) else { return .None }
+    let old = k.files.values_view()[i]
+    if old.stamp == stamp { .Some(old.clone()) } else { .None }
+}
+
+/// On overflow all are dropped, so that the accounting does not depend on how
+/// large a library is.
+fn Kept.insert(mut k: Kept, path: Vec<u8>, view: View) {
+    let size = size_of(view)
+    if k.files.remove(path) is .Some(old) { k.bytes -= size_of(old) }
+    if size > VIEW_MAX { return }
+    if k.bytes + size > VIEWS_BUDGET || k.files.len() >= VIEWS_MAX {
+        k.files.clear()
+        k.bytes = 0
+    }
+    k.bytes += size
+    k.files.insert(path.clone(), view.clone())
+}
+
+priv fn size_of(v: View) -> u64 { match v.text { .Some(s) => s.len(), .None => 0 } }
+
+/// Drop the view of every file that `entries` does not list: one deleted since,
+/// or under a root the list has left.
+fn Views.keep_only(v: Views, entries: Vec<carrel_state.scan.Entry>) {
+    v.kept.with_mutex({ mut k =>
+        // Which of the kept ones are listed: most often all, and then nothing is
+        // left to do, or to copy.
+        let listed: Vec<bool> = std.Vec.filled(k.files.len(), false)
+        let n: u64 = 0
+        for e in entries {
+            let .Some(i) = k.files.index_of_slice_opt(e.path) else { continue }
+            if !listed[i] { n += 1 }
+            listed[i] = true
+        }
+        if n < listed.len() {
+            let i: u64 = 0
+            for path in k.files.keys() {
+                if !listed[i] { if k.files.remove(path) is .Some(old) { k.bytes -= size_of(old) } }
+                i += 1
+            }
+        }
+    })
+}
+
+/// The hits as a Markdown document: a section to a file and a link to each
+/// match, so the outline, folding and search work on it as on any other.
+///
+/// Every link leads to its file at its line (`path#L12`), relative to `root`,
+/// where the opener resolves them.
+pub fn render_results(root: [u8], query: str, hits: [Hit], capped: bool) -> str {
+    let total: u64 = 0
+    for h in hits { total += h.count }
+    let files = carrel_state.plural(hits.len, "file", "files")
+    let out = "# $files match ${carrel_state.quoted.debug(query)}\n\n"
+    out.push("_${carrel_state.plural(total, "match", "matches")} in $files. Every line below is a link._\n\n")
+    if capped {
+        out.push("_The search stopped at the first $MAX_HITS matching files; more may match. A longer query narrows it._\n\n")
+    }
+    for h in hits {
+        let rel = carrel_state.relative(h.path, root)
+        out.push("## $rel — ${carrel_state.plural(h.count, "match", "matches")}\n")
+        // The path is read back as a URL, where a `#` of its own would open the
+        // fragment.
+        let target = carrel_state.links.encode_target(rel)
+        for m in h.matches {
+            // The line may hold Markdown, so it goes in a code span.
+            out.push("- [${m.lineno}](<$target#L${m.lineno}>): `${m.line.replace("`", "’")}`\n")
+        }
+        if h.count > h.matches.len() {
+            out.push("- […${h.count - h.matches.len()} more in $rel](<$target>)\n")
+        }
+        out.push("\n")
+    }
+    out
+}

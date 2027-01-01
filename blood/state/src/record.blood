@@ -1,0 +1,226 @@
+/// How a record is spelled on disk: lines, fields, numbers and escapes. One
+/// module, because two spellings of "a path in a line" is how a file comes to
+/// be corrupted, and because each rule here is Rust's to the byte: both builds
+/// read and write the same files.
+namespace carrel_state.record
+
+/// `str::lines`: split at `\n`, one `\r` before it dropped. A `\r` that ends
+/// the text with no `\n` after it is kept.
+pub fn text_lines(s: str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let from: u64 = 0
+    while from < s.len() {
+        let to = std.text.find_byte_in(s, from, s.len(), '\n')
+        let end = if to < s.len() && to > from && s.byte(to - 1) == '\r' { to - 1 } else { to }
+        let seg: view str = s[from..end]; out.push(seg)
+        from = to + 1
+    }
+    out
+}
+
+/// The lines of a state file that are not blank, as bytes: one that is not
+/// UTF-8 costs only itself, and is written back as it was. A `\r` at the end
+/// of a line goes, and blank is ASCII blank.
+pub fn byte_lines(b: [u8]) -> Vec<[u8]> {
+    let out: Vec<[u8]> = []
+    let from: u64 = 0
+    while from <= b.len {
+        let to = std.bytes.find_byte(b, from, b.len, '\n')
+        let end = if to > from && b[to - 1] == '\r' { to - 1 } else { to }
+        let seg: [u8] = b[from..end]
+        if !is_blank(seg) { out.push(seg) }
+        from = to + 1
+    }
+    out
+}
+
+priv fn is_blank(b: [u8]) -> bool {
+    for c in b { if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != 12 { return false } }
+    true
+}
+
+/// `char::is_whitespace`.
+pub fn is_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680
+        || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F
+        || c == 0x205F || c == 0x3000
+}
+
+/// `str::trim`: Unicode white space, which `std.text.trim` leaves.
+pub fn trim(s: str) -> view str {
+    let from: u64 = 0
+    while from < s.len() {
+        let d = std.text.decode_char(s, from)
+        if !is_space(d.c) { break }
+        from += d.len
+    }
+    let to = s.len()
+    while to > from {
+        let at = std.text.char_start_before(s, to)
+        if !is_space(std.text.decode_char(s, at).c) { break }
+        to = at
+    }
+    s[from..to]
+}
+
+/// The two sides of the first `sep`, a single ASCII byte.
+pub fn cut(s: str, sep: u8) -> Option<(view str, view str)> {
+    let at = std.text.find_byte_in(s, 0, s.len(), sep)
+    if at == s.len() { return .None }
+    .Some((s[0..at], s[at + 1..s.len()]))
+}
+
+/// The digits of `s` from `from` in `radix`, up to `max`. Empty is no number.
+priv fn digits(s: str, from: u64, radix: u64, max: u64) -> Option<u64> {
+    if from >= s.len() { return .None }
+    let n: u64 = 0
+    for i in from..s.len() {
+        let c = s.byte(i)
+        let d: u64 = if c >= '0' && c <= '9' {
+            (c - '0').to_u64()
+        } else if c >= 'a' && c <= 'z' {
+            (c - 'a').to_u64() + 10
+        } else if c >= 'A' && c <= 'Z' {
+            (c - 'A').to_u64() + 10
+        } else {
+            return .None
+        }
+        if d >= radix || n > (max - d) / radix { return .None }
+        n = n * radix + d
+    }
+    .Some(n)
+}
+
+/// Rust's `parse` for an unsigned number no larger than `max`: a leading `+`
+/// is allowed, a `-` is not.
+pub fn parse_unsigned(s: str, max: u64) -> Option<u64> {
+    digits(s, if s.starts_with("+") { 1 } else { 0 }, 10, max)
+}
+
+/// `u64::from_str_radix(s, 16)`, which allows a leading `+` too.
+pub fn parse_hex(s: str) -> Option<u64> {
+    digits(s, if s.starts_with("+") { 1 } else { 0 }, 16, std.u64.MAX)
+}
+
+/// Rust's `parse::<i32>`.
+pub fn parse_i32(s: str) -> Option<i32> {
+    if s.starts_with("-") {
+        let .Some(n) = digits(s, 1, 10, 2147483648) else { return .None }
+        return .Some((0 - n.to_i64()).to_i32())
+    }
+    let .Some(n) = parse_unsigned(s, 2147483647) else { return .None }
+    .Some(n.to_i32())
+}
+
+/// FNV-1a. Written out because it names files and is saved in them, so it may
+/// not change with a library.
+@overflow(wrap)
+pub fn fnv1a(b: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for x in b { h = (h ^ x.to_u64()) * 0x100000001b3 }
+    h
+}
+
+/// `n` as sixteen hex digits.
+pub fn hex16(n: u64) -> str { std.text.fmt_hex_u64(n, 16) }
+
+/// Escape text so it survives as one field of one TAB-separated line: `\\`,
+/// `\t`, `\n`, `\r`. Unix forbids only `/` and NUL in a name, so the others do
+/// turn up, and unescaped a crafted name could forge a second record.
+pub fn escape_field(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let code = match s.byte(i) { '\\' => "\\\\", '\t' => "\\t", '\n' => "\\n", '\r' => "\\r", _ => "" }
+        if !code.is_empty() {
+            out.push(s[from..i])
+            out.push(code)
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// The inverse of `escape_field`. An unknown escape keeps both characters, and
+/// a trailing backslash is itself.
+pub fn unescape_field(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '\\' {
+            i += 1
+            continue
+        }
+        let plain = if i + 1 == s.len() {
+            "\\"
+        } else {
+            match s.byte(i + 1) { 't' => "\t", 'n' => "\n", 'r' => "\r", '\\' => "\\", _ => "" }
+        }
+        if plain.is_empty() {
+            // Both characters stay, and the second starts no escape.
+            i += 2
+            continue
+        }
+        out.push(s[from..i])
+        out.push(plain)
+        i = std.num.min(i + 2, s.len())
+        from = i
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// `escape_field` for a path, losslessly: a byte that is not UTF-8 is `\xNN`.
+/// `escape_field` doubles every backslash, so no other line holds `\x`.
+pub fn escape_path(p: [u8]) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < p.len {
+        let to = carrel_state.text.valid_to(p, at)
+        out.push(escape_field(std.text.from_utf8_lossy(p[at..to])))
+        at = to
+        if at < p.len {
+            for _ in 0..carrel_state.text.bad_len(p, at) {
+                out.push("\\x")
+                std.text.push_hex_u64(mut out, p[at].to_u64(), 2)
+                at += 1
+            }
+        }
+    }
+    out
+}
+
+priv fn is_hex(c: u8) -> bool { std.text.is_ascii_hexdigit(c) }
+
+/// The inverse of `escape_path`. An escape it does not know keeps its
+/// backslash, and what follows is read as itself.
+pub fn unescape_path(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c != '\\' {
+            out.push(c)
+            i += 1
+            continue
+        }
+        let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        if next == 'x' && i + 3 < s.len() && is_hex(s.byte(i + 2)) && is_hex(s.byte(i + 3)) {
+            let pair = "${std.text.from_scalar(s.byte(i + 2).to_u32())}${std.text.from_scalar(s.byte(i + 3).to_u32())}"
+            out.push((parse_hex(pair) ?? 0).to_u8())
+            i += 4
+            continue
+        }
+        let plain: u8 = match next { 't' => '\t', 'n' => '\n', 'r' => '\r', '\\' => '\\', _ => 0 }
+        if plain == 0 {
+            out.push('\\')
+            i += 1
+        } else {
+            out.push(plain)
+            i += 2
+        }
+    }
+    out
+}

@@ -1,0 +1,83 @@
+/// Which images a document may show, and what is said of the ones it may not.
+///
+/// Nothing is decoded here. The loop asks `plan` for what to load whenever
+/// `sync_key` moves, has a thread load it, and puts the size of each image into
+/// `App.image_dims` and its picture where it keeps them, or the reason there is
+/// none into `App.image_errors`; then it calls `App.relayout`. When the length
+/// of `image_consent` alone has moved, `plan_consented` says what to add.
+///
+/// An image outside the folder that is read is not opened, as a link out of it
+/// is not followed, until the reader has seen its path and said yes. That holds
+/// for that one file, until carrel ends.
+namespace carrel.images
+
+/// What the plan of a document's images depends on: the file, the folder it is
+/// read within, and how many answers were given.
+@derive(Eq, Show)
+pub struct SyncKey { pub file: Option<Vec<u8>>, pub root: Option<Vec<u8>>, pub consents: u64 }
+
+pub fn sync_key(app: carrel.app.App) -> SyncKey {
+    SyncKey { file: app.file.clone(), root: app.root(), consents: app.image_consent.len() }
+}
+
+/// Forget every earlier verdict, refuse what is outside, and say what to load.
+/// Forgetting comes first because the folder may have changed under the same
+/// document.
+pub fn plan(mut app: carrel.app.App, mut words: hyphen.Hyphenators) -> Vec<images.Request> needs { carrel_state.Disk } {
+    let had = !app.image_dims.is_empty()
+    app.image_dims.clear()
+    app.image_errors.clear()
+    app.image_outside.clear()
+    app.image_plan = app.image_plan.wrapping_add(1)
+    if had { app.relayout(mut words) }
+    let base: Option<Vec<u8>> = if app.file is .Some(f) { carrel_state.path.parent(f) } else { .None }
+    let judged = images.judge(images.local_requests(app.doc, base), app.root())
+    let load: Vec<images.Request> = move judged.inside
+    let refused: u64 = 0
+    for r in judged.outside {
+        if app.image_consent.contains(r.path) {
+            // The path the reader saw, and not the document's way to spell it.
+            load.push(r.clone())
+        } else {
+            refused += 1
+            app.image_errors.insert(r.block, images.OUTSIDE_FOLDER.clone())
+            app.image_outside.insert(r.block, r.path.clone())
+        }
+    }
+    // In order, so that the budget for pictures goes to the first ones.
+    load.sort_by({ a, b => std.Ord.cmp(a.block, b.block) })
+    if app.note is .None {
+        if refused > 0 {
+            app.note = .Some(images.outside_note(refused))
+        } else if !judged.failed.is_empty() {
+            app.note = .Some(why_not(judged.failed[0]))
+        }
+    }
+    for f in judged.failed { app.image_errors.insert(f.block, why_not(f)) }
+    load
+}
+
+/// What to load for the answers just given. `plan` would forget the pictures
+/// that are there, and the page would collapse for a click on one.
+pub fn plan_consented(mut app: carrel.app.App) -> Vec<images.Request> {
+    let load: Vec<images.Request> = []
+    for (b, path) in app.image_outside.entries() {
+        if app.image_consent.contains(path) { load.push(images.Request { block: b, path: path.clone() }) }
+    }
+    load.sort_by({ a, b => std.Ord.cmp(a.block, b.block) })
+    for r in load {
+        app.image_outside.remove(r.block)
+        app.image_errors.remove(r.block)
+    }
+    // An answer offered under the old verdicts is out of date.
+    app.image_plan = app.image_plan.wrapping_add(1)
+    load
+}
+
+/// Why an image is not there, after its path where that is known.
+priv fn why_not(f: images.Unfound) -> str {
+    match f.path {
+        .Some(p) => "${carrel.plain.shown(p)}: ${f.why}",
+        .None => f.why.clone(),
+    }
+}

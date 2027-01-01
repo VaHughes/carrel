@@ -1,0 +1,85 @@
+/// A picture over the whole window owns the input while it is open and leaves
+/// the reader's place alone. From tests/lightbox.rs.
+namespace carrel.app
+
+priv fn two_pictures() -> carrel.fixture.Rig {
+    carrel.fixture.named("test.md", "![first](one.png)\n\ntext\n\n![second](https://example.com/two.png)\n", 100, 20)
+}
+
+test "viewer navigates in document order and restores reading position" {
+    provide { carrel_state.RealDisk } {
+        let (first, second) = (carrel.pointer.block(0), carrel.pointer.block(2))
+        let r = two_pictures()
+        let anchor = r.app.view.anchor
+        let _ = r.go(.LinkFollow)
+        assert r.app.lightbox == .Some(first)
+        let _ = r.go(.ImageStep(1))
+        assert r.app.lightbox == .Some(second)
+        let _ = r.go(.ImageStep(1))
+        assert r.app.lightbox == .Some(first)
+        let _ = r.go(.ImageStep(-1))
+        assert r.app.lightbox == .Some(second)
+        assert r.go(.Scroll(.Page, 1)) is .Idle
+        assert r.go(.GoHome) is .Idle
+        let _ = r.go(.Dismiss)
+        assert r.app.lightbox is .None
+        assert r.app.view.anchor == anchor
+    }
+}
+
+test "viewer reports failure and never exposes document links" {
+    provide { carrel_state.RealDisk } {
+        let first = carrel.pointer.block(0)
+        let r = two_pictures()
+        r.app.image_errors.insert(first, "missing file")
+        // One that failed opens all the same, to say why, and steps on.
+        let _ = r.go(.ImageOpen(.Some(first)))
+        assert r.app.lightbox == .Some(first)
+        let s = carrel.frames.shot(mut r)
+        assert s.text().contains("Cannot display image: missing file") && s.text().contains("[close]")
+        assert s.painted.links.is_empty()
+        assert s.click(1, 19) == .Some(.Do(.Dismiss))
+        assert s.click(80, 10) == .Some(.Absorb)
+        let _ = r.go(.ImageStep(1))
+        assert r.app.lightbox == .Some(carrel.pointer.block(2))
+        assert carrel.frames.shot(mut r).text().contains("remote images are never fetched")
+    }
+}
+
+test "viewer owns keys and survives a tiny resize" {
+    provide { carrel_state.RealDisk } {
+        assert carrel.keys.map_lightbox(carrel.keys.Press.plain(.Char(']'))) == .Some(.Do(.ImageStep(1)))
+        assert carrel.keys.map_lightbox(carrel.keys.Press.plain(.Char('j'))) is .None
+        let r = two_pictures()
+        let _ = r.go(.ImageOpen(.None))
+        r.app.on_resize(mut r.words, 1, 1)
+        let _ = carrel.frames.shot(mut r)
+        assert r.app.lightbox == .Some(carrel.pointer.block(0))
+        let _ = r.go(.CloseFile)
+        assert r.app.lightbox is .None
+    }
+}
+
+test "a decoded image fits above the controls and resizes" {
+    provide { carrel_state.RealDisk } {
+        let first = carrel.pointer.block(0)
+        let r = two_pictures()
+        let _ = r.go(.ImageOpen(.Some(first)))
+        let pictures = carrel.frames.no_pictures()
+        defer pictures.end()
+        let dots: Vec<u8> = []
+        for _ in 0..120 * 300u64 { dots.push_bytes([200u8, 40, 40][0..]) }
+        pictures.put(first, images.Picture { color: .Rgb8, width: 120, height: 300, data: dots }, pictures.picker())
+        for (width, height) in [(100u16, 20u16), (30, 10)] {
+            r.resize(width, height)
+            let s = carrel.frames.shot_with(mut r, carrel.theme.Theme.new(), mut pictures)
+            assert s.text().contains("Image 1/2") && s.text().contains("[close]")
+            assert !s.text().contains("Loading image")
+            // It has cells of its color, and none on the controls.
+            let painted: Vec<u16> = []
+            for y in 0..height { for x in 0..width { if s.style(x, y).bg == .Some(term.rgb(200, 40, 40)) { painted.push(y) } } }
+            assert !painted.is_empty()
+            for y in painted { assert y > 0 && y < height - 2 }
+        }
+    }
+}

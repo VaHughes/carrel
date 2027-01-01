@@ -1,0 +1,446 @@
+/// What the reader says and decides about a document, apart from any window.
+namespace carrel_gtk
+
+/// The largest document that is opened.
+pub const MAX_BYTES: u64 = 16 * 1024 * 1024
+/// More hits than this are counted but not painted, all but the current one:
+/// one letter in a large document is hundreds of thousands of ranges, and
+/// every one goes to the page in a single message.
+pub const MAX_PAINTED: u64 = 20_000
+
+/// A place in the page: how far into which text node, in the units
+/// a web page counts text in.
+@derive(Copy, Eq, Show)
+pub struct Point { pub seg: u32, pub off: u32 }
+/// A stretch of the page.
+@derive(Copy, Eq, Show)
+pub struct Reach { pub from: Point, pub to: Point }
+
+/// Where a character starts, in bytes and in UTF-16 units.
+@derive(Copy)
+priv struct Mark { byte: u64, units: u64 }
+
+/// One opened document: its model, its page and the page's text-node map.
+pub struct Opened {
+    pub path: Vec<u8>,
+    /// The folder links and images may reach without asking.
+    pub root: Vec<u8>,
+    pub doc: carrel_core.Document,
+    pub page: carrel_core.html.Page,
+    /// Each segment's length in UTF-16 units: what the page's text nodes
+    /// report, so the map can be checked before it is trusted.
+    pub utf16: Vec<u32>,
+    pub words: u32,
+    pub headings: Vec<Heading>,
+    /// About one every 256 bytes.
+    priv marks: Vec<Mark>,
+}
+
+/// Read `path` as a document: a regular file, at most `MAX_BYTES`, text.
+pub fn read(path: [u8]) -> str needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let file = carrel_state.store.open_regular(path)?
+    defer file.close()
+    if file.len > MAX_BYTES { fail too_large() }
+    let bytes = carrel_state.read_past(file.fd, MAX_BYTES)?
+    if bytes.len() > MAX_BYTES { fail too_large() }
+    match try carrel_state.text.decode_document_bounded(bytes, MAX_BYTES) {
+        .Ok(d) => d.text,
+        .Err(e) => fail if e.kind is .FileTooLarge { too_large() } else { e },
+    }
+}
+priv fn too_large() -> carrel_state.Fault {
+    carrel_state.fault(.Other, "the desktop reader opens documents up to ${MAX_BYTES >> 20} MiB")
+}
+
+/// Parse `src`, read from `path`, and build its page. Images load only from
+/// inside `root`: a document is untrusted, and where it points is not its to
+/// choose.
+pub fn open(path: [u8], src: str, root: [u8], mut pens: carrel_core.highlight.Highlighter) -> Opened needs { carrel_state.Disk } {
+    let doc = if is_patch(path) && carrel_core.diff.looks_like_diff(src) {
+        carrel_core.Document.parse(carrel_core.diff.to_markdown(src))
+    } else {
+        carrel_core.Document.parse(src)
+    }
+    let dir = carrel_state.path.parent_or_dot(path)
+    let page = carrel_core.html.page_with(doc, mut pens, { url => image_source(dir, root, url) })
+    let utf16: Vec<u32> = Vec.with_capacity(page.segments.len())
+    for s in page.segments { utf16.push(units_in(doc.text, s.start.to_u64(), s.end.to_u64()).to_u32()) }
+    let marks = marks_of(doc.text)
+    let words = words_in(doc.text)
+    let headings = outline(doc)
+    Opened { path: path.to_vec(), root: root.to_vec(), doc, page, utf16, words, headings, marks }
+}
+
+/// A `.diff` or `.patch` file reads as a diff; a `.md` never does.
+priv fn is_patch(path: [u8]) -> bool {
+    let .Some(e) = carrel_state.path.extension(path) else { return false }
+    let e = std.text.ascii_lower_str(std.text.from_utf8_lossy(e))
+    e == "diff" || e == "patch"
+}
+
+/// The words of `text`, parted by white space of any kind.
+priv fn words_in(text: str) -> u32 {
+    let n: u32 = 0
+    let within = false
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        let space = false
+        if b < 0x80 {
+            space = b == ' ' || b >= 9 && b <= 13
+            at += 1
+        } else {
+            let d = std.text.decode_char(text, at)
+            space = carrel_core.text.is_space(d.c)
+            at += d.len
+        }
+        if !space && !within { n += 1 }
+        within = !space
+    }
+    n
+}
+
+/// How many UTF-16 units the character has that starts with `b`; none for a
+/// byte within a character.
+priv fn units(b: u8) -> u64 { if b >= 0x80 && b < 0xC0 { 0 } else if b >= 0xF0 { 2 } else { 1 } }
+priv fn units_in(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to { n += units(text.byte(i)) }
+    n
+}
+priv fn marks_of(text: str) -> Vec<Mark> {
+    let out: Vec<Mark> = [Mark { byte: 0, units: 0 }]
+    let last: u64 = 0
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let u = units(text.byte(i))
+        if u > 0 && i - last >= 256 {
+            out.push(Mark { byte: i, units: n })
+            last = i
+        }
+        n += u
+    }
+    out
+}
+
+/// The address an image may load from, or nothing: a regular file inside
+/// `root`, links followed. A root that has gone lets nothing in.
+pub fn image_source(dir: [u8], root: [u8], url: str) -> Option<str> needs { carrel_state.Disk } {
+    let real_root = (try carrel_state.canonicalize(root)).ok()?
+    let named = carrel_state.links.local_image(.Some(dir.to_vec()), url)?
+    let path = (try carrel_state.canonicalize(named)).ok()?
+    if carrel_state.path.starts_with(path, real_root) && carrel_state.is_file(path) { .Some(file_uri(path)) } else { .None }
+}
+
+/// The folder a document opened from outside is read in: its git work tree
+/// when it is in one, else its own folder; in the home folder itself, the
+/// file alone.
+pub fn folder_of(path: [u8], home: Option<Vec<u8>>) -> Vec<u8> needs { carrel_state.Disk } {
+    let dir = carrel_state.path.parent_or_dot(path)
+    let dir = carrel_state.canonicalize(dir) ?? dir
+    let own = match home { .Some(h) => Option<Vec<u8>>.Some(carrel_state.canonicalize(h) ?? h.clone()), .None => Option<Vec<u8>>.None }
+    loop (up = Option<Vec<u8>>.Some(dir.clone())) {
+        let .Some(d) = up else { break }
+        if same(own, d) { break }
+        if carrel_state.exists(carrel_state.path.join(d, ".git")) { return d }
+        continue(carrel_state.path.parent(d))
+    }
+    if same(own, dir) { return carrel_state.path.join(dir, carrel_state.path.file_name(path) ?? []) }
+    dir
+}
+
+priv fn same(a: Option<Vec<u8>>, b: [u8]) -> bool {
+    match a { .Some(p) => carrel_state.path.eq(p, b), .None => false }
+}
+
+/// A `file://` URI for an absolute path, every byte outside the unreserved
+/// set and `/` percent-encoded.
+pub fn file_uri(path: [u8]) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = "file://"
+    for b in path {
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '/' || b == '-' || b == '.' || b == '_' || b == '~'
+        if plain && b < 128 { out.push_byte(b) } else {
+            out.push("%")
+            out.push(hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
+            out.push(hex[(b & 15).to_u64()..(b & 15).to_u64() + 1])
+        }
+    }
+    out
+}
+
+/// The whole HTML document: a policy that allows nothing to run or load but
+/// local images, fonts and this style sheet, then the page.
+pub fn document_html(o: Opened, faces: str, dark: bool) -> str {
+    let class = if dark { " class=\"dark\"" } else { "" }
+    // Said in a pseudo-element, so it is no text node: the page still matches
+    // its (empty) segment table, and nothing warns.
+    let body = if o.page.html.is_empty() { "<p class=\"empty\" data-empty=\"This document is empty.\"></p>" } else { o.page.html }
+    "<!doctype html><html$class><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src file:; font-src file:; style-src 'unsafe-inline'\"><style>$faces$PAGE_STYLE</style></head><body>$body</body></html>"
+}
+
+/// The byte `at` as a place in the page, forward to the next text the page
+/// shows: a byte in a gap, such as between two blocks, has no node.
+pub fn point_of(o: Opened, at: u32) -> Option<Point> {
+    let i = o.page.segments[..].partition_point({ r => r.end <= at })
+    if i >= o.page.segments.len() { return .None }
+    let start = o.page.segments[i].start
+    .Some(Point { seg: i.to_u32(), off: between(o, start, if at > start { at } else { start }) })
+}
+
+/// A place in the page back to its byte. One past a node's end, or inside a
+/// surrogate pair, lands on the nearest boundary before it.
+pub fn byte_of(o: Opened, p: Point) -> Option<u32> {
+    let seg = p.seg.to_u64()
+    if seg >= o.page.segments.len() { return .None }
+    let r = o.page.segments[seg]
+    let far = if p.off < o.utf16[seg] { p.off } else { o.utf16[seg] }
+    let target = absolute(o, r.start) + far.to_u64()
+    let m = o.marks[o.marks[..].partition_point({ m => m.units <= target }) - 1]
+    let n = m.units
+    let start = m.byte
+    for i in m.byte..r.end.to_u64() {
+        let u = units(o.doc.text.byte(i))
+        if u == 0 { continue }
+        start = i
+        if n + u > target { return .Some(start.to_u32()) }
+        n += u
+    }
+    .Some(r.end)
+}
+
+/// A search hit as a stretch of the page. The start goes forward and the end
+/// backward to text the page shows; a hit wholly in a gap is nothing.
+pub fn reach_of(o: Opened, hit: carrel_core.Span) -> Option<Reach> {
+    let first = o.page.segments[..].partition_point({ r => r.end <= hit.start })
+    let past = o.page.segments[..].partition_point({ r => r.start < hit.end })
+    if past == 0 || first > past - 1 { return .None }
+    let last = past - 1
+    let a = o.page.segments[first]
+    let z = o.page.segments[last]
+    let start = if hit.start > a.start { hit.start } else { a.start }
+    let end = if hit.end < z.end { hit.end } else { z.end }
+    .Some(Reach {
+        from: Point { seg: first.to_u32(), off: between(o, a.start, start) },
+        to: Point { seg: last.to_u32(), off: between(o, z.start, end) },
+    })
+}
+
+priv fn between(o: Opened, from: u32, to: u32) -> u32 { (absolute(o, to) - absolute(o, from)).to_u32() }
+/// The UTF-16 units before the character that `at` is in.
+priv fn absolute(o: Opened, at: u32) -> u64 {
+    let n = o.doc.text.len()
+    let byte = if at.to_u64() < n { at.to_u64() } else { n }
+    while byte > 0 && byte < n && units(o.doc.text.byte(byte)) == 0 { byte -= 1 }
+    let m = o.marks[o.marks[..].partition_point({ m => m.byte <= byte }) - 1]
+    m.units + units_in(o.doc.text, m.byte, byte)
+}
+
+/// A path for a message: one line, no control characters.
+pub fn shown(path: [u8]) -> str { carrel_state.clip.line(std.text.from_utf8_lossy(path)) }
+
+/// What a click on a link does. A reader does not spawn programs: a web
+/// address is copied, never opened.
+@derive(Eq, Show)
+pub enum LinkAction {
+    Copy(str),
+    /// Scroll to this byte of the document being read.
+    Jump(u32),
+    /// Open this file. `outside` says it lies outside the folder being read,
+    /// which asks first.
+    Open { path: Vec<u8>, fragment: Option<str>, outside: bool },
+    /// Nothing to go to; the reason.
+    Nowhere(str),
+}
+
+pub fn no_heading(name: str) -> str { "No heading #${carrel_state.clip.line(name)} in this document." }
+
+/// What the link `id` of `o` does.
+pub fn link_action(o: Opened, id: u32) -> LinkAction needs { carrel_state.Disk } {
+    if id.to_u64() >= o.doc.links.len() { return .Nowhere("That link is no longer in the document.") }
+    let dest = o.doc.links[id.to_u64()].dest.clone()
+    if carrel_state.links.has_scheme(dest) {
+        return match carrel_state.links.copyable_url(dest) {
+            .Some(url) => LinkAction.Copy(url),
+            .None => LinkAction.Nowhere("That link is too long to copy."),
+        }
+    }
+    let dir = carrel_state.path.parent_or_dot(o.path)
+    let at = std.text.find_byte_in(dest, 0, dest.len(), '#')
+    let bare = dest[..at].clone()
+    let fragment: Option<str> = if at + 1 < dest.len() { .Some(dest[at + 1..].clone()) } else { .None }
+    if bare.is_empty() {
+        let .Some(f) = fragment else { return .Nowhere("That link points nowhere.") }
+        return jump_to(o, f)
+    }
+    let path: Vec<u8> = []
+    if o.doc.is_wikilink(carrel_core.LinkId { raw: id }) {
+        // The terminal reader's rule: a note is looked for beside this
+        // document, or at the path its name spells when that stays inside the
+        // folder being read; a name that leads out of it is asked about before
+        // anything there is looked at.
+        let r = carrel_state.wiki.Resolver.new(dir, .Some(o.root.clone()))
+        match r.resolve(bare, []) {
+            .Some(p) => { path = p }
+            .None => {
+                return match carrel_state.wiki.outside_target(dir, .Some(o.root.clone()), bare) {
+                    .Some(path) => LinkAction.Open { path, fragment, outside: true },
+                    .None => LinkAction.Nowhere("No note named ${carrel_state.clip.line(bare)} beside this document."),
+                }
+            }
+        }
+    } else {
+        path = carrel_state.links.resolve_local(dir, bare)
+    }
+    if carrel_state.is_dir(path) { return .Nowhere("${shown(path)} is a folder; Carrel opens files.") }
+    if !carrel_state.is_file(path) { return .Nowhere("${shown(path)} does not exist.") }
+    // Resolved, so the question about an outside file names where it really
+    // is: not `repo/../notes.md`, and not a link's name for a file it sends
+    // elsewhere.
+    let real = carrel_state.canonicalize(path) ?? path
+    // A link back to this very page is a jump, not a reload onto Back.
+    if (try carrel_state.canonicalize(o.path)).ok() is .Some(me) && carrel_state.path.eq(me, real) {
+        let .Some(f) = fragment else { return .Jump(0) }
+        return jump_to(o, f)
+    }
+    let inside = match (try carrel_state.canonicalize(o.root)).ok() { .Some(root) => carrel_state.path.starts_with(real, root), .None => false }
+    .Open { path: real, fragment, outside: !inside }
+}
+priv fn jump_to(o: Opened, fragment: str) -> LinkAction {
+    match carrel_state.links.fragment_target(o.doc, fragment) { .Some(at) => .Jump(at), .None => .Nowhere(no_heading(fragment)) }
+}
+
+/// The status line after a link's address was copied. Only a web address is
+/// worth a browser: anything else is copied as it is, and the reader is not
+/// told to go and run it.
+pub fn copied_note(url: str) -> str {
+    let shown = carrel_state.clip.line(url)
+    let lower = std.text.ascii_lower_str(url.trim_start())
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        "Copied $shown — paste it into your browser to open it."
+    } else {
+        "Copied $shown."
+    }
+}
+
+/// Where link `id` goes, as the status line says it on hover.
+pub fn link_destination(o: Opened, id: u32) -> Option<str> {
+    if id.to_u64() >= o.doc.links.len() { return .None }
+    let dest = o.doc.links[id.to_u64()].dest.clone()
+    let shown = carrel_state.clip.line(dest)
+    .Some(if carrel_state.links.has_scheme(dest) { "$shown — click to copy" } else { shown })
+}
+
+/// The status line for a document that would not open: its name and why.
+pub fn cannot_open(path: [u8], e: carrel_state.Fault) -> str {
+    let why = carrel_state.text.open_failure_reason(e).replace("carrel reads", "Carrel reads")
+    "Could not open ${shown(carrel_state.path.file_name(path) ?? path.to_vec())}: $why."
+}
+
+/// One line of the outline: a heading's level, its text, and where it starts.
+@derive(Eq, Show)
+pub struct Heading { pub level: u8, pub title: str, pub at: u32 }
+
+/// The document's headings, in order.
+pub fn outline(doc: carrel_core.Document) -> Vec<Heading> {
+    let out: Vec<Heading> = []
+    for n in doc.nodes {
+        if n.kind is .Heading(level) {
+            out.push(Heading { level, title: carrel_state.clip.line(doc.text[n.doc.start.to_u64()..n.doc.end.to_u64()]), at: n.doc.start })
+        }
+    }
+    out
+}
+
+/// The outline row of the section `at` is in: the last heading at or before.
+pub fn section_row(headings: [Heading], at: u32) -> Option<u64> {
+    let n = headings.partition_point({ h => h.at <= at })
+    if n == 0 { .None } else { .Some(n - 1) }
+}
+
+/// The idle status line: how far, and how long is left.
+pub fn progress(words: u32, permille: u16) -> str {
+    let left = match carrel_state.text.minutes_left(words.to_u64(), permille.to_f64() / 1000.0) {
+        .Some(n) => " · $n min left",
+        .None => if permille >= 1000 { " · the end" } else { "" },
+    }
+    "${permille / 10}%$left"
+}
+
+/// The reading position after the page reports where its top is. A report
+/// with no text position keeps the one before: only a page scrolled to the
+/// very top means the start.
+pub fn top_after(previous: u32, reported: Option<u32>, permille: u16) -> u32 {
+    reported ?? if permille == 0 { 0 } else { previous }
+}
+
+/// Find `query` in `o`, and choose the match to stand on: the one stood on
+/// before (`keep`), as a reload should, else the first at or below `top`, and
+/// round to the first again.
+pub fn find(o: Opened, query: str, top: u32, keep: Option<carrel_core.Span>) -> carrel_core.Matches {
+    let m = o.doc.search(query, true)
+    let n = m.len()
+    if n == 0 { return m }
+    match keep {
+        .Some(old) => {
+            let at = m.ranges[..].partition_point({ r => r.start < old.start })
+            m.current = .Some(if at < n { at } else { n - 1 })
+        }
+        .None => { m.current = .Some(m.ranges[..].partition_point({ r => r.start < top }) % n) }
+    }
+    m
+}
+/// Which match is current and how many there are, in words.
+pub fn count_of(m: carrel_core.Matches) -> str {
+    match m.position() { .Some((i, n)) => "$i of $n", .None => "No matches" }
+}
+priv fn put_reach(mut out: Vec<u32>, r: Reach) { for n in [r.from.seg, r.from.off, r.to.seg, r.to.off] { out.push(n) } }
+/// The current match for the page: whether there is one, and where it is. One
+/// in no text node is none.
+pub fn mark_current(o: Opened, m: carrel_core.Matches) -> Vec<u32> {
+    let at: Option<Reach> = match m.current { .Some(i) => reach_of(o, m.ranges[i]), .None => .None }
+    match at {
+        .Some(r) => {
+            let out: Vec<u32> = [1]
+            put_reach(mut out, r)
+            out
+        }
+        .None => MARK_NONE.to_vec(),
+    }
+}
+/// No current match.
+pub const MARK_NONE: [u32; 5] = [0, 0, 0, 0, 0]
+/// What the page is told to paint: the current match, and then every one.
+/// Those in no text node are left out.
+pub fn marks(o: Opened, m: carrel_core.Matches, mapped: bool) -> Vec<u32> {
+    if !mapped { return MARK_NONE.to_vec() }
+    let out = mark_current(o, m)
+    if m.len() <= MAX_PAINTED {
+        for hit in m.ranges { if reach_of(o, hit) is .Some(r) { put_reach(mut out, r) } }
+    }
+    out
+}
+
+/// What the page's library says, and what it answers when asked for its place.
+@derive(Copy, Eq, Show)
+pub enum Report {
+    /// The place at the top of the view, if there is text there.
+    Top { at: Option<Point>, permille: u16 },
+    Far { permille: u16 },
+    Painted,
+}
+/// Read a report strictly; one of another page, or of no known shape, is
+/// nothing.
+pub fn report_of(name: str, body: [u32], page_id: u32) -> Option<Report> {
+    if body.len == 0 || body[0] != page_id { return .None }
+    match (name, body.len) {
+        ("painted", 1) => .Some(.Painted),
+        ("far", 2) => .Some(.Far { permille: permille_of(body[1]) }),
+        ("top", 5) => {
+            let at: Option<Point> = if body[1] == 1 { .Some(Point { seg: body[2], off: body[3] }) } else { .None }
+            .Some(.Top { at, permille: permille_of(body[4]) })
+        }
+        _ => .None,
+    }
+}
+priv fn permille_of(n: u32) -> u16 { if n >= 1000 { 1000 } else { n.to_u16() } }

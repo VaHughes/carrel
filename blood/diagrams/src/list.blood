@@ -1,0 +1,318 @@
+/// The diagrams that are drawn as a list of lines: what journeys, timelines,
+/// packets, trees, boards and mind maps share. From merman-core's `scan.rs`,
+/// `common_db.rs` and `langium_common.rs`, and merman-ascii's `text.rs`.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+namespace diagram_art
+
+/// The longest line that a list has.
+const LIST_WIDTH: i64 = 80
+
+/// The lines so far.
+pub struct Listing { priv lines: Vec<str> = [] }
+
+pub fn Listing.new() -> Listing { Listing {} }
+
+/// A list that opens with the diagram's title and descriptions, those it has.
+pub fn Listing.headed(title: view str, acc_title: view str, acc_descr: view str, config: Config) -> Listing {
+    let l = Listing {}
+    l.head(title, acc_title, acc_descr, config)
+    l
+}
+
+pub fn Listing.head(mut l: Listing, title: view str, acc_title: view str, acc_descr: view str, config: Config) {
+    let name = sanitized(title, config)
+    if !is_blank(name) { l.lines.push(trimmed(name).to_owned()) }
+    let short = sanitized(acc_title, config)
+    if !is_blank(short) { l.lines.push("accTitle: ${trimmed(short)}") }
+    let long = trimmed(sanitized(acc_descr, config)).to_owned()
+    if !long.is_empty() {
+        let parts = split_byte(long, '\n')
+        for i in 0..parts.len() {
+            // The space after a line feed goes, and so do the blank lines there.
+            let part = if i == 0 { parts[i].clone() } else { trim_front(parts[i]).to_owned() }
+            if i == 0 { l.lines.push("accDescr: $part") } else if !part.is_empty() { l.lines.push(move part) }
+        }
+    }
+}
+
+pub fn Listing.raw(mut l: Listing, move line: str) { l.lines.push(move line) }
+
+/// Adds `text` in as many lines as it takes: `first` opens the first of them
+/// and `rest` the others.
+pub fn Listing.say(mut l: Listing, first: str, rest: str, text: view str) {
+    let room = std.num.min(LIST_WIDTH - cells(first), LIST_WIDTH - cells(rest))
+    let rows = wrapped(text, std.num.max(room, 1))
+    if rows.is_empty() { l.lines.push(first.clone()) }
+    for i in 0..rows.len() {
+        l.lines.push(if i == 0 { "$first${rows[i]}" } else { "$rest${rows[i]}" })
+    }
+}
+
+/// `text` under a branch of a tree, and the prefix its own children take.
+pub fn Listing.branch(mut l: Listing, prefix: str, last: bool, text: view str) -> str {
+    let first = if last { "$prefix\\-- " } else { "$prefix|-- " }
+    let rest = std.text.repeat(" ", cells(first).to_u64())
+    l.say(first, rest, text)
+    if last { "$prefix    " } else { "$prefix|   " }
+}
+
+pub fn Listing.finished(move l: Listing) -> str {
+    while !l.lines.is_empty() && is_blank(l.lines[l.lines.len() - 1]) { l.lines.truncate(l.lines.len() - 1) }
+    joined(l.lines, "\n")
+}
+
+/// Does `s` open with `word`, in any case?
+pub fn opens(s: view str, word: str) -> bool { starts_folded(s, word) }
+
+/// How many characters of white space `s` opens with, and where they end.
+pub fn indent_of(s: view str) -> (u64, u64) {
+    let n: u64 = 0
+    for (at, c) in s.char_indices() {
+        if !is_space(c) { return (n, at) }
+        n += 1
+    }
+    (n, s.len())
+}
+
+/// `word value`: what follows the one white space after `word`.
+pub fn after_word(line: view str, word: str) -> Option<str> {
+    let t = trim_front(line)
+    if !opens(t, word) || t.len() == word.len() { return .None }
+    let d = std.text.decode_char(t, word.len())
+    if is_space(d.c) { .Some(t[word.len() + d.len..t.len()].clone()) } else { .None }
+}
+
+/// `word: value`.
+pub fn after_colon(line: view str, word: str) -> Option<str> {
+    let t = trim_front(line)
+    if !opens(t, word) { return .None }
+    let rest = trim_front(t[word.len()..t.len()])
+    if rest.starts_with(":") { .Some(rest[1..rest.len()].clone()) } else { .None }
+}
+
+/// `s` up to the first `#` or `;`.
+pub fn before_mark(s: view str) -> view str {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) != '#' && s.byte(i) != ';' { i += 1 }
+    s[0..i]
+}
+
+/// The `{ .. }` after `accDescr`, when the line at `from..to` opens one. `at`
+/// is the start of the next line; it is moved to just after the `}`.
+pub fn description_block(s: view str, from: u64, to: u64, mut at: u64) -> Option<str> fails { Refused } {
+    let line = s[from..to]
+    let t = trim_front(line)
+    if !opens(t, "accDescr") { return .None }
+    let rest = trim_front(t[8..t.len()])
+    if !rest.starts_with("{") { return .None }
+    let start = to - rest.len() + 1
+    let text = ""
+    if s.find_sub_in(start, to, "}") is .Some(close) {
+        at = close + 1
+        return .Some(trimmed(s[start..close]).to_owned())
+    }
+    text.push(s[start..to])
+    text.push("\n")
+    let .Some(close) = s.find_sub_in(at, s.len(), "}") else { fail .NotDrawable }
+    text.push(s[at..close])
+    at = close + 1
+    .Some(trimmed(text).to_owned())
+}
+
+/// `line` without its `%%` comment, which quotes and backticks hide.
+pub fn comment_cut(line: view str) -> view str {
+    let quoted = false
+    let ticked = false
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        let next: u8 = if i + 1 < line.len() { line.byte(i + 1) } else { 0 }
+        if ticked {
+            if b == '`' && next == '"' {
+                ticked = false
+                i += 1
+            }
+        } else if quoted {
+            if b == '"' { quoted = false }
+        } else if b == '"' {
+            if next == '`' {
+                ticked = true
+                i += 1
+            } else {
+                quoted = true
+            }
+        } else if b == '%' && next == '%' {
+            return line[0..i]
+        }
+        i += 1
+    }
+    line
+}
+
+/// The brackets that a node of a mind map or a board opens with, and what
+/// closes them.
+pub fn brackets_at(s: view str) -> Option<(str, str)> {
+    for p in [("(-", "-)"), ("-)", "(-"), ("((", "))"), ("))", "(("), ("{{", "}}"), ("[", "]"), (")", "("), ("(", ")")] {
+        if s.starts_with(p.0) { return .Some((p.0.clone(), p.1.clone())) }
+    }
+    .None
+}
+
+/// Where a node's name ends and its brackets begin.
+pub fn name_end(s: view str) -> u64 {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '(' || b == ')' || b == '[' || b == '{' || b == '}' { break }
+        i += 1
+    }
+    i
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommonField { Title, AccTitle, AccDescr }
+
+/// A title or description, and where the source goes on after it.
+pub struct Common { pub field: CommonField, pub value: str, pub end: u64 }
+
+priv fn is_blank_byte(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// Past the spaces and tabs at `from`.
+pub fn skip_blanks(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && is_blank_byte(s.byte(i)) { i += 1 }
+    i
+}
+
+/// Where a line's text ends: at the line feed or a `%%`.
+priv fn text_end(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) != '\n' && !s.matches_at(i, "%%") { i += 1 }
+    i
+}
+
+/// Past the line end that must follow, and the blank lines and comments after
+/// it. `None` when there is more on the line.
+priv fn past_line_end(s: view str, from: u64) -> Option<u64> {
+    let i = skip_blanks(s, from)
+    if s.matches_at(i, "%%") { i = text_end(s, i + 2) }
+    if i == s.len() { return .Some(i) }
+    if s.byte(i) != '\n' { return .None }
+    i += 1
+    loop {
+        let start = i
+        let next = skip_blanks(s, start)
+        if s.matches_at(next, "%%") { next = text_end(s, next + 2) }
+        if next == s.len() { return .Some(next) }
+        if s.byte(next) != '\n' { return .Some(start) }
+        i = next + 1
+    }
+}
+
+/// Two or more blanks as one space.
+priv fn blanks_joined(s: view str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let end = skip_blanks(s, i)
+        if end >= i + 2 {
+            out.push(s[from..i])
+            out.push(" ")
+            from = end
+        }
+        i = std.num.max(end, i + 1)
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// The title or description at `at`, as the grammars of packets and trees have
+/// them.
+pub fn common_at(s: view str, at: u64) -> Option<Common> fails { Refused } {
+    let start = skip_blanks(s, at)
+    if s.matches_at(start, "accDescr") {
+        let colon = skip_blanks(s, start + 8)
+        if colon < s.len() && s.byte(colon) == ':' { return common_line(s, colon + 1, .AccDescr) }
+        let open = start + 8
+        while open < s.len() {
+            let d = std.text.decode_char(s, open)
+            if !is_space(d.c) && d.c != '\u{feff}' { break }
+            open += d.len
+        }
+        if open >= s.len() || s.byte(open) != '{' { return .None }
+        let .Some(close) = s.find_sub_in(open + 1, s.len(), "}") else { fail .NotDrawable }
+        let .Some(end) = past_line_end(s, close + 1) else { return .None }
+        let kept: Vec<str> = []
+        for line in split_byte(s[open + 1..close], '\n') {
+            let t = blanks_joined(trimmed(line))
+            if !t.is_empty() { kept.push(move t) }
+        }
+        return .Some(Common { field: .AccDescr, value: joined(kept, "\n"), end: end })
+    }
+    if s.matches_at(start, "accTitle") {
+        let colon = skip_blanks(s, start + 8)
+        if colon >= s.len() || s.byte(colon) != ':' { return .None }
+        return common_line(s, colon + 1, .AccTitle)
+    }
+    if s.matches_at(start, "title") {
+        let after = start + 5
+        if after < s.len() && is_blank_byte(s.byte(after)) { return common_line(s, after, .Title) }
+        let .Some(end) = past_line_end(s, after) else { return .None }
+        return .Some(Common { field: .Title, value: "", end: end })
+    }
+    .None
+}
+
+priv fn common_line(s: view str, from: u64, field: CommonField) -> Option<Common> {
+    let to = text_end(s, from)
+    let .Some(end) = past_line_end(s, to) else { return .None }
+    .Some(Common { field: field, value: blanks_joined(trimmed(s[from..to])), end: end })
+}
+
+/// `line` without its `%%` comment, which quotes hide.
+pub fn quoted_comment_cut(line: view str) -> view str {
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if quote != 0 && b == '\\' {
+            i += 1
+        } else if b == '"' || b == '\'' {
+            if quote == 0 { quote = b } else if quote == b { quote = 0 }
+        } else if quote == 0 && line.matches_at(i, "%%") {
+            return line[0..i]
+        }
+        i += 1
+    }
+    line
+}
+
+/// A text in quotes, read, and where the source goes on after it.
+pub struct Quoted { pub text: str, pub end: u64 }
+
+/// The text in quotes at `from`. A `\\` stands before a character that is meant
+/// as it is.
+pub fn quoted_at(s: view str, from: u64) -> Option<Quoted> {
+    if from >= s.len() || (s.byte(from) != '"' && s.byte(from) != '\'') { return .None }
+    let quote = s.byte(from).to_u32()
+    let out = ""
+    let escaped = false
+    let i = from + 1
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        i += d.len
+        if escaped {
+            if d.c == '\n' || d.c == '\u{2028}' || d.c == '\u{2029}' { return .None }
+            escaped = false
+        } else if d.c == '\\' {
+            escaped = true
+            continue
+        } else if d.c == quote {
+            return .Some(Quoted { text: move out, end: i })
+        }
+        std.text.push_scalar(mut out, d.c)
+    }
+    .None
+}

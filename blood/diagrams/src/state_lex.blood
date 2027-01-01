@@ -1,0 +1,364 @@
+/// A state diagram's words: the lexer in merman-core's `state/mod.rs`.
+/// Copyright (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+namespace diagram_art.state
+
+@derive(Copy, Eq, Show)
+priv enum Sort { Plain, Fork, Join, Choice, Divider }
+
+@derive(Eq, Show)
+priv enum Tok {
+    Newline, Diagram, Arrow, Open, Close, As, Note, LeftOf, RightOf, Concurrent, Click, Href, Edge,
+    /// A line that changes nothing here.
+    Nothing,
+    Id(str), Styled(str, str), Descr(str), NoteText(str), Quoted(str),
+    /// The text after `state`, and the name there.
+    Long(str), State(str), Sorted(str, Sort),
+    ClassDef(str, str), Class(str, str), Style(str, str), Dir(str),
+    AccTitle(str), AccDescr(str),
+}
+
+@derive(Copy, Eq, Show)
+priv enum Mode { Top, Block, State, StateId }
+
+priv struct Lexer { at: u64 = 0, modes: Vec<Mode> = [.Top], toks: Vec<Tok> = [] }
+
+priv fn Lexer.mode(l: Lexer) -> Mode { l.modes[l.modes.len() - 1] }
+
+priv fn Lexer.leave(mut l: Lexer) { if l.modes.len() > 1 { l.modes.truncate(l.modes.len() - 1) } }
+
+priv fn gap(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == 12 }
+
+priv fn skip_spaces(s: view str, mut l: Lexer) {
+    while l.at < s.len() && (s.byte(l.at) == ' ' || s.byte(l.at) == '\t' || s.byte(l.at) == '\r') { l.at += 1 }
+}
+
+priv fn starts(s: view str, at: u64, word: str) -> bool {
+    at + word.len() <= s.len() && s.is_char_boundary(at + word.len()) && std.text.eq_ignore_ascii_case(s[at..at + word.len()], word)
+}
+
+priv fn starts_word(s: view str, at: u64, word: str) -> bool {
+    if !starts(s, at, word) { return false }
+    let end = at + word.len()
+    if end >= s.len() { return true }
+    let b = s.byte(end)
+    gap(b) || b == '{' || b == '}' || b == '[' || b == ']' || b == '"' || b == ':' || b == ';'
+}
+
+/// Skips `word` if it is next.
+priv fn take(s: view str, mut l: Lexer, word: str) -> bool {
+    if !starts_word(s, l.at, word) { return false }
+    l.at += word.len()
+    skip_spaces(s, mut l)
+    true
+}
+
+priv fn rest_of_line(s: view str, mut l: Lexer) -> str {
+    let from = l.at
+    l.at = diagram_art.line_end(s, from)
+    diagram_art.trimmed(s[from..l.at]).to_owned()
+}
+
+priv fn name(s: view str, mut l: Lexer) -> Option<str> {
+    let from = l.at
+    while l.at < s.len() {
+        let b = s.byte(l.at)
+        if b == ':' || b == '-' || b == '{' || gap(b) { break }
+        l.at += 1
+    }
+    if l.at == from { .None } else { .Some(s[from..l.at].clone()) }
+}
+
+/// The letters, digits and `_` next, and commas where `list` says so.
+priv fn plain_word(s: view str, mut l: Lexer, list: bool) -> str {
+    let from = l.at
+    while l.at < s.len() && (std.text.is_ascii_alnum(s.byte(l.at)) || s.byte(l.at) == '_' || (list && s.byte(l.at) == ',')) { l.at += 1 }
+    s[from..l.at].clone()
+}
+
+/// What stands between quotes, the first of which is next.
+priv fn quoted(s: view str, mut l: Lexer) -> str fails { diagram_art.Refused } {
+    let from = l.at + 1
+    let .Some(end) = s.find_sub_in(from, s.len(), "\"") else { fail .NotDrawable }
+    l.at = end + 1
+    s[from..end].clone()
+}
+
+priv fn read_words(s: view str) -> Vec<Tok> fails { diagram_art.Refused } {
+    let l = Lexer {}
+    loop {
+        skip_spaces(s, mut l)
+        if l.at >= s.len() { break }
+        let b = s.byte(l.at)
+        if b == '\n' {
+            while l.at < s.len() && s.byte(l.at) == '\n' { l.at += 1 }
+            if l.mode() is .State | .StateId { l.leave() }
+            l.toks.push(.Newline)
+            continue
+        }
+        if b == '#' || s.matches_at(l.at, "%%") {
+            l.at = diagram_art.line_end(s, l.at)
+            continue
+        }
+        if l.mode() == .StateId {
+            let from = l.at
+            while l.at < s.len() && s.byte(l.at) != '\n' && s.byte(l.at) != '{' { l.at += 1 }
+            l.toks.push(.Id(diagram_art.trimmed(s[from..l.at]).to_owned()))
+            l.leave()
+            l.leave()
+            continue
+        }
+        if starts(s, l.at, "stateDiagram") {
+            l.at += if starts(s, l.at, "stateDiagram-v2") { 15 } else { 12 }
+            l.toks.push(.Diagram)
+            continue
+        }
+        if take(s, mut l, "direction") {
+            let from = l.at
+            while l.at < s.len() && std.text.is_ascii_alpha(s.byte(l.at)) { l.at += 1 }
+            let dir = s[from..l.at].clone()
+            if !(dir == "TB" || dir == "BT" || dir == "RL" || dir == "LR") { fail .NotDrawable }
+            l.at = diagram_art.line_end(s, l.at)
+            l.toks.push(.Dir(move dir))
+            continue
+        }
+        if described(s, mut l) { continue }
+        if l.at >= s.len() { continue }
+        if !(l.mode() is .State) {
+            if statement(s, mut l)? { continue }
+        }
+        if l.mode() == .State {
+            state_word(s, mut l)?
+            continue
+        }
+        mark_or_name(s, mut l)?
+    }
+    l.toks.push(.Newline)
+    move l.toks
+}
+
+/// A title or a description for a screen reader. A keyword without either is
+/// skipped, and what follows it is read as usual.
+priv fn described(s: view str, mut l: Lexer) -> bool {
+    if take(s, mut l, "accTitle") {
+        if l.at >= s.len() || s.byte(l.at) != ':' { return false }
+        l.at += 1
+        l.toks.push(.AccTitle(rest_of_line(s, mut l)))
+        return true
+    }
+    if !take(s, mut l, "accDescr") || l.at >= s.len() { return false }
+    if s.byte(l.at) == ':' {
+        l.at += 1
+        l.toks.push(.AccDescr(rest_of_line(s, mut l)))
+        return true
+    }
+    if s.byte(l.at) != '{' { return false }
+    let from = l.at + 1
+    let .Some(end) = s.find_sub_in(from, s.len(), "}") else {
+        l.at = s.len()
+        return false
+    }
+    l.at = end + 1
+    l.toks.push(.AccDescr(s[from..end].clone()))
+    true
+}
+
+/// The statements with a keyword. `state` only changes how the rest is read.
+priv fn statement(s: view str, mut l: Lexer) -> bool fails { diagram_art.Refused } {
+    if starts(s, l.at, "hide empty description") {
+        l.at = diagram_art.line_end(s, l.at)
+        l.toks.push(.Nothing)
+        return true
+    }
+    if take(s, mut l, "scale") {
+        let from = l.at
+        while l.at < s.len() && std.text.is_ascii_digit(s.byte(l.at)) { l.at += 1 }
+        let _ = std.num.parse_u64(s[from..l.at]) catch { std.Malformed { .. } | std.Overflow { .. } => fail .NotDrawable }
+        skip_spaces(s, mut l)
+        if !starts_word(s, l.at, "width") { fail .NotDrawable }
+        l.at = diagram_art.line_end(s, l.at)
+        l.toks.push(.Nothing)
+        return true
+    }
+    if take(s, mut l, "click") {
+        l.toks.push(.Click)
+        return true
+    }
+    if take(s, mut l, "href") {
+        l.toks.push(.Href)
+        return true
+    }
+    if take(s, mut l, "note") {
+        note(s, mut l)?
+        return true
+    }
+    if take(s, mut l, "classDef") {
+        let id = plain_word(s, mut l, false)
+        l.toks.push(.ClassDef(move id, rest_of_line(s, mut l)))
+        return true
+    }
+    if take(s, mut l, "class") {
+        let from = l.at
+        let end = l.at
+        loop {
+            if plain_word(s, mut l, false).is_empty() { break }
+            end = l.at
+            skip_spaces(s, mut l)
+            if l.at < s.len() && s.byte(l.at) == ',' {
+                l.at += 1
+                skip_spaces(s, mut l)
+                continue
+            }
+            l.at = end
+            break
+        }
+        l.toks.push(.Class(s[from..end].clone(), rest_of_line(s, mut l)))
+        return true
+    }
+    if take(s, mut l, "style") {
+        let ids = plain_word(s, mut l, true)
+        l.toks.push(.Style(move ids, rest_of_line(s, mut l)))
+        return true
+    }
+    if take(s, mut l, "state") { l.modes.push(.State) }
+    false
+}
+
+priv fn note(s: view str, mut l: Lexer) fails { diagram_art.Refused } {
+    l.toks.push(.Note)
+    if l.at < s.len() && s.byte(l.at) == '"' {
+        l.toks.push(.NoteText(quoted(s, mut l)?))
+        skip_spaces(s, mut l)
+        if !take(s, mut l, "as") { fail .NotDrawable }
+        l.toks.push(.As)
+        l.toks.push(.Id(rest_of_line(s, mut l)))
+        return
+    }
+    if starts(s, l.at, "left of") {
+        l.at += 7
+        l.toks.push(.LeftOf)
+    } else if starts(s, l.at, "right of") {
+        l.at += 8
+        l.toks.push(.RightOf)
+    } else {
+        fail .NotDrawable
+    }
+    skip_spaces(s, mut l)
+    let from = l.at
+    while l.at < s.len() && s.byte(l.at) != ':' && s.byte(l.at) != '-' && !gap(s.byte(l.at)) { l.at += 1 }
+    l.toks.push(.Id(diagram_art.trimmed(s[from..l.at]).to_owned()))
+    skip_spaces(s, mut l)
+    if l.at < s.len() && s.byte(l.at) == ':' {
+        l.at += 1
+        l.toks.push(.NoteText(rest_of_line(s, mut l)))
+        return
+    }
+    // Lines, up to one that says `end note`.
+    let lines: Vec<str> = []
+    let first = true
+    loop {
+        if l.at >= s.len() { fail .NotDrawable }
+        let end = diagram_art.line_end(s, l.at)
+        let line = diagram_art.trimmed(s[l.at..end]).to_owned()
+        if !first && std.text.eq_ignore_ascii_case(line, "end note") {
+            while s.byte(l.at) != 'e' && s.byte(l.at) != 'E' { l.at += 1 }
+            l.at += 8
+            break
+        }
+        first = false
+        l.at = end + 1
+        if !line.is_empty() || !lines.is_empty() { lines.push(move line) }
+    }
+    while !lines.is_empty() && lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
+    l.toks.push(.NoteText(diagram_art.joined(lines, "\n")))
+}
+
+/// What follows `state`.
+priv fn state_word(s: view str, mut l: Lexer) fails { diagram_art.Refused } {
+    skip_spaces(s, mut l)
+    if l.at >= s.len() { fail .NotDrawable }
+    if s.byte(l.at) == '"' {
+        l.toks.push(.Long(quoted(s, mut l)?))
+        return
+    }
+    if take(s, mut l, "as") {
+        l.modes.push(.StateId)
+        l.toks.push(.As)
+        return
+    }
+    let end = diagram_art.line_end(s, l.at)
+    let line = diagram_art.trimmed(s[l.at..end]).to_owned()
+    let lower = std.text.lower(line)
+    let sort: Sort = .Plain
+    let mark: u64 = 8
+    if lower.ends_with("<<fork>>") || lower.ends_with("[[fork]]") {
+        sort = .Fork
+    } else if lower.ends_with("<<join>>") || lower.ends_with("[[join]]") {
+        sort = .Join
+    } else if lower.ends_with("<<choice>>") || lower.ends_with("[[choice]]") {
+        sort = .Choice
+        mark = 10
+    }
+    if sort != .Plain {
+        l.toks.push(.Sorted(diagram_art.trimmed(line[0..line.len() - mark]).to_owned(), sort))
+        l.at = end
+        l.leave()
+        return
+    }
+    let .Some(id) = name(s, mut l) else { fail .NotDrawable }
+    l.leave()
+    let tail = diagram_art.trimmed(s[l.at..end]).to_owned()
+    if !tail.starts_with("{") && tail.contains("{") { fail .NotDrawable }
+    // The block may open on a later line.
+    let next = l.at
+    skip_spaces(s, mut l)
+    if l.at < s.len() && s.byte(l.at) == '\n' {
+        while l.at < s.len() && gap(s.byte(l.at)) && s.byte(l.at) != 12 { l.at += 1 }
+        if l.at >= s.len() || s.byte(l.at) != '{' { l.at = next }
+    }
+    l.toks.push(.State(move id))
+}
+
+priv fn mark_or_name(s: view str, mut l: Lexer) fails { diagram_art.Refused } {
+    let b = s.byte(l.at)
+    if s.matches_at(l.at, "-->") {
+        l.at += 3
+        l.toks.push(.Arrow)
+    } else if l.mode() == .Block && s.matches_at(l.at, "--") {
+        l.at += 2
+        l.toks.push(.Concurrent)
+    } else if s.matches_at(l.at, "[*]:::") {
+        l.at += 6
+        let .Some(class) = name(s, mut l) else { fail .NotDrawable }
+        l.toks.push(.Styled("[*]", move class))
+    } else if s.matches_at(l.at, "[*]") {
+        l.at += 3
+        l.toks.push(.Edge)
+    } else if b == '{' {
+        l.at += 1
+        l.modes.push(.Block)
+        l.toks.push(.Open)
+    } else if b == '}' {
+        l.at += 1
+        if l.mode() == .Block { l.leave() }
+        l.toks.push(.Close)
+    } else if b == '"' {
+        l.toks.push(.Quoted(quoted(s, mut l)?))
+    } else if b == ':' {
+        let from = l.at + 1
+        while l.at < s.len() && s.byte(l.at) != '\n' && s.byte(l.at) != ';' { l.at += 1 }
+        l.toks.push(.Descr(diagram_art.trimmed(s[from..l.at]).to_owned()))
+    } else {
+        let .Some(id) = name(s, mut l) else { fail .NotDrawable }
+        if s.matches_at(l.at, ":::") {
+            let back = l.at
+            l.at += 3
+            if name(s, mut l) is .Some(class) {
+                l.toks.push(.Styled(move id, class.clone()))
+                return
+            }
+            l.at = back
+        }
+        l.toks.push(.Id(move id))
+    }
+}

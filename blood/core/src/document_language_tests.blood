@@ -1,0 +1,61 @@
+/// A document's language, from its card or its prose.
+namespace carrel_core
+
+const ENGLISH_PROSE: str = "Carrel reads only the folder you point it at. Anything wider is a root that you choose yourself, and the index it caches holds file paths and modification times. Links resolving inside your folder follow as they always have, and one resolving outside names the path."
+
+test "english prose reads as english" {
+    assert Document.parse(ENGLISH_PROSE).reads_as_english()
+    assert Document.parse("${ENGLISH_PROSE} The café is closed and the résumé is late.").reads_as_english()
+    assert !Document.parse("").reads_as_english()
+    assert !Document.parse("Release notes and the plan").reads_as_english()
+}
+
+test "other languages do not read as english" {
+    for prose in [
+        "Der schnelle braune Fuchs springt über den faulen Hund, und die Geschwindigkeit der Verarbeitung ist in diesem Dokument nicht wichtig. Was wir hier sehen, ist ein Text mit vielen Wörtern, der von einem Programm gelesen wird, das keine Ahnung von Deutsch hat.",
+        "De snelle bruine vos springt over de luie hond, en de snelheid van de verwerking is in dit document niet belangrijk. Wat we hier zien is een tekst met veel woorden, of een tekst die door een programma wordt gelezen dat geen verstand heeft van het Nederlands.",
+        "Le renard brun rapide saute par-dessus le chien paresseux, et la vitesse du traitement est sans importance dans ce document. Ce que nous voyons ici est un texte avec beaucoup de mots, lu par un programme qui ne comprend pas le français.",
+        "El rápido zorro marrón salta sobre el perro perezoso, y la velocidad del procesamiento no es importante en este documento. Lo que vemos aquí es un texto con muchas palabras, leído por un programa que no entiende el español.",
+        "Den hurtige brune ræv springer over den dovne hund, og hastigheden for behandlingen er ikke vigtig i dette dokument. Det vi ser her er en tekst med mange ord, som vi have læst for at forstå, og som et program ikke kan læse.",
+    ] { assert !Document.parse(prose).reads_as_english() }
+}
+
+test "keywords in code are not english prose" {
+    let src = "Die Abfrage beginnt mit `SELECT` und `FROM`, danach folgen `WHERE`, `AND`, `NOT` und `WITH`. Das Schlüsselwort `WHEN` steht in einer Fallunterscheidung, und `this` verweist auf das aktuelle Objekt. Verschiedene Datenbanken funktionieren hier unterschiedlich, und die benannten Parameter sind nicht überall verfügbar. Mit `from` und `with` werden in Python Module und Kontexte geöffnet, `not` und `and` verknüpfen Bedingungen, und `that` ist kein Schlüsselwort."
+    assert !Document.parse(src).reads_as_english()
+    // The same keywords as words of the prose do count.
+    assert english_share(Document.parse(std.text.replace(src, "`", ""))).hits >= 10
+    assert !Document.parse("```\nthe and that with this from are not you which have\n```\n").reads_as_english()
+}
+
+test "a document that quotes some english is not english" {
+    let doc = Document.parse(
+        "Wir haben die Anleitung gelesen und verschiedene Möglichkeiten geprüft. Der wichtigste Satz lautet: \"This is the part that you will have read when the release notes are not with you.\" Danach wird erklärt, wie die Einstellungen geändert werden können und welche Folgen das für die übrigen Geräte hat.",
+    )
+    let share = english_share(doc)
+    assert share.hits >= 5 && share.hits * 16 >= share.words
+    assert !doc.reads_as_english()
+}
+
+priv fn language_of(front: str, body: str) -> hyphen.Hyphenation { Document.parse("${front}\n\n${body}").hyphenation() }
+
+test "a declared language wins in both directions" {
+    assert language_of("---\nlang: de\n---", ENGLISH_PROSE) == .German
+    assert language_of("---\nlang: sv\n---", ENGLISH_PROSE) == .Off
+    // By the card's own separator, so neither of these is a `lang`.
+    assert declared_language(Document.parse("---\nlang=en: x\n---\n\n${ENGLISH_PROSE}")) is .None
+    assert declared_language(Document.parse("+++\nlanguage: x = \"de\"\n+++\n\nShort.")) is .None
+    assert declared_language(Document.parse("+++\nlang=\"de\"\n+++\n\nShort.")) == .Some(.German)
+    assert language_of("---\ntitle: Notes\nlang: en-GB\n---", "Short.") == .English
+    assert language_of("+++\nlanguage = \"English\"\n+++", "Short.") == .English
+    assert language_of("---\ntitle: Notes\n---", ENGLISH_PROSE) == .English
+}
+
+test "a declared language with no patterns is never hyphenated as english" {
+    for tag in ["xx", "sv", "ja", "de-1901"] { assert language_of("---\nlang: ${tag}\n---", ENGLISH_PROSE) == .Off }
+    // An empty value declares nothing, so the prose decides.
+    assert language_of("---\nlang:\n---", ENGLISH_PROSE) == .English
+    assert Document.parse(
+        "Die Bundesrepublik Deutschland ist ein Bundesstaat in Mitteleuropa. Ihre Hauptstadt ist Berlin, und die Bevölkerung wächst seit der Wiedervereinigung nur langsam.",
+    ).hyphenation() == .Off
+}

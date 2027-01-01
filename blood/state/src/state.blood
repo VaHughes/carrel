@@ -1,0 +1,393 @@
+/// What the reader remembers between runs: reading positions, documents
+/// viewed, bookmarks and collapsed sections, one line per document in a file
+/// each. Every function names the directory; `state_dir` is where a frontend's
+/// startup gets the real one.
+///
+/// A line this version cannot read is another version's or a torn write's, and
+/// is written back as it was.
+namespace carrel_state.state
+
+/// The most documents `positions`, `bookmarks` and `folds` each hold.
+const CAP: u64 = 500
+/// The most documents `viewed` holds.
+const VIEWED_CAP: u64 = 60
+
+/// `$XDG_STATE_HOME/carrel`, else `~/.local/state/carrel`.
+pub fn state_dir() -> Option<Vec<u8>> needs { std.sys.Env } {
+    let base = carrel_state.store.base_dir("XDG_STATE_HOME", ".local/state")?
+    .Some(carrel_state.path.join(base, "carrel"))
+}
+
+/// Has nothing been remembered here yet? Read before the first save.
+pub fn is_first_run_in(dir: [u8]) -> bool needs { carrel_state.Disk } {
+    !carrel_state.exists(carrel_state.path.join(dir, "positions"))
+}
+
+/// One remembered document.
+@derive(Eq, Show)
+pub struct Entry {
+    pub place: carrel_state.place.Place,
+    pub saved_at: u64,
+    /// How far in, in permille; `None` in a line from before the field.
+    pub permille: Option<u16>,
+    /// The document's word count when it was last read.
+    pub words: Option<u32>,
+    pub path: Vec<u8>,
+}
+
+/// The line as text, when it is.
+priv fn text_of(line: [u8]) -> Option<str> {
+    if std.bytes.is_valid_utf8(line) { .Some(std.text.from_utf8_lossy(line)) } else { .None }
+}
+
+/// The exact number of fields is required: a path is escaped, so a tab more is
+/// a newer version's field and never part of the path.
+priv fn parse_entry(line: [u8]) -> Option<Entry> {
+    let text = text_of(line)?
+    let f = text.split("\t")
+    if (f.len() != 3 && f.len() != 5) || f[f.len() - 1].is_empty() { return .None }
+    let permille: Option<u16> = .None
+    let words: Option<u32> = .None
+    if f.len() == 5 {
+        permille = carrel_state.record.parse_unsigned(f[2], 65535).map({ move n => n.to_u16() })
+        words = carrel_state.record.parse_unsigned(f[3], 4294967295).map({ move n => n.to_u32() })
+    }
+    .Some(Entry {
+        place: carrel_state.place.decode(f[0])?,
+        saved_at: carrel_state.record.parse_unsigned(f[1], std.u64.MAX)?,
+        permille,
+        words,
+        path: carrel_state.record.unescape_path(f[f.len() - 1]),
+    })
+}
+
+/// Newest first; equal times keep their order.
+priv fn newest(a: u64, b: u64) -> std.Ordering { b.cmp(a) }
+
+/// Seconds since the epoch.
+fn now() -> u64 needs { carrel_state.Disk } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { ns.to_u64() / 1_000_000_000 }
+}
+
+/// A state file of `dir`, or nothing if it cannot be read.
+priv fn load(dir: [u8], name: str) -> Vec<u8> needs { carrel_state.Disk } {
+    carrel_state.store.read_regular(carrel_state.path.join(dir, name)) ?? Vec.new()
+}
+
+/// Every remembered document, most recently read first. Entries whose file has
+/// gone are the caller's to drop.
+pub fn recent_in(dir: [u8]) -> Vec<Entry> needs { carrel_state.Disk } {
+    let out: Vec<Entry> = []
+    let bytes = load(dir, "positions")
+    for line in carrel_state.record.byte_lines(bytes) {
+        if parse_entry(line) is .Some(e) { out.push(e) }
+    }
+    out.sort_by({ a, b => newest(a.saved_at, b.saved_at) })
+    out
+}
+
+/// The saved place for `file`, if any; never an error.
+pub fn load_position_in(dir: [u8], file: [u8]) -> Option<carrel_state.place.Place> needs { carrel_state.Disk } {
+    let bytes = load(dir, "positions")
+    let k = carrel_state.store.key(file)
+    for line in carrel_state.record.byte_lines(bytes) {
+        if parse_entry(line) is .Some(e) && carrel_state.path.eq(e.path, k) { return .Some(e.place) }
+    }
+    .None
+}
+
+/// Save `file`'s place; `None` removes it, as for a document left at its top.
+/// The cap evicts the oldest other document, never the one being saved.
+pub fn save_position_in(
+    dir: [u8],
+    file: [u8],
+    place: Option<carrel_state.place.Place>,
+    permille: u16,
+    words: u32,
+) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    let path = carrel_state.path.join(dir, "positions")
+    let existing = carrel_state.store.read_state(path)?
+    let k = carrel_state.store.key(file)
+    let at = now()
+    let entries: Vec<Entry> = []
+    let unread: Vec<Vec<u8>> = []
+    for line in carrel_state.record.byte_lines(existing) {
+        match parse_entry(line) {
+            .Some(e) => {
+                if !carrel_state.path.eq(e.path, k) {
+                    // Nothing is saved in the future: a clock that ran fast
+                    // must not outrank every save made now.
+                    e.saved_at = std.num.min(e.saved_at, at)
+                    entries.push(e)
+                }
+            },
+            .None => unread.push(line.to_vec()),
+        }
+    }
+    entries.sort_by({ a, b => newest(a.saved_at, b.saved_at) })
+    entries.truncate(if place is .Some(_) { CAP - 1 } else { CAP })
+    let out = ""
+    let written = entries.len()
+    if place is .Some(p) {
+        push_entry(mut out, p, at, permille, words, k)
+        written += 1
+    }
+    for e in entries { push_entry(mut out, e.place, e.saved_at, e.permille ?? 0, e.words ?? 0, e.path) }
+    let bytes = std.bytes.of_str(out)
+    // After the readable entries, in the room the cap leaves.
+    for i in 0..std.num.min(unread.len(), CAP - written) { push_line(mut bytes, unread[i]) }
+    carrel_state.store.write_private(path, bytes)?
+}
+
+priv fn push_entry(
+    mut out: str,
+    place: carrel_state.place.Place,
+    saved_at: u64,
+    permille: u16,
+    words: u32,
+    path: [u8],
+) {
+    out.push("${place.encode()}\t$saved_at\t$permille\t$words\t${carrel_state.record.escape_path(path)}\n")
+}
+
+priv fn push_line(mut out: Vec<u8>, line: [u8]) {
+    out.push_bytes(line)
+    out.push('\n')
+}
+
+/// A document opened, and when.
+@derive(Eq, Show)
+pub struct Viewed { pub path: Vec<u8>, pub at: u64 }
+
+priv fn parse_viewed(line: [u8]) -> Option<Viewed> {
+    let text = text_of(line)?
+    let halves = carrel_state.record.cut(text, '\t')?
+    // A tab in the path is a field this version does not know.
+    if halves.1.is_empty() || halves.1.contains("\t") { return .None }
+    .Some(Viewed {
+        path: carrel_state.record.unescape_path(halves.1),
+        at: carrel_state.record.parse_unsigned(halves.0, std.u64.MAX)?,
+    })
+}
+
+/// The documents opened, most recent first. Not the list `recent_in` gives: a
+/// one-screen note is opened, read and closed without ever having a position.
+pub fn viewed_in(dir: [u8]) -> Vec<Viewed> needs { carrel_state.Disk } {
+    let out: Vec<Viewed> = []
+    let bytes = load(dir, "viewed")
+    for line in carrel_state.record.byte_lines(bytes) {
+        if parse_viewed(line) is .Some(v) { out.push(v) }
+    }
+    out.sort_by({ a, b => newest(a.at, b.at) })
+    out
+}
+
+/// Remember that `file` was opened now.
+pub fn note_viewed_in(dir: [u8], file: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    let path = carrel_state.path.join(dir, "viewed")
+    let existing = carrel_state.store.read_state(path)?
+    let k = carrel_state.store.key(file)
+    let at = now()
+    let others: Vec<Viewed> = []
+    let unread: Vec<Vec<u8>> = []
+    for line in carrel_state.record.byte_lines(existing) {
+        match parse_viewed(line) {
+            .Some(v) => {
+                if !carrel_state.path.eq(v.path, k) {
+                    v.at = std.num.min(v.at, at)
+                    others.push(v)
+                }
+            },
+            .None => { if unread.len() < VIEWED_CAP { unread.push(line.to_vec()) } },
+        }
+    }
+    others.sort_by({ a, b => newest(a.at, b.at) })
+    others.truncate(VIEWED_CAP - 1)
+    let out = "$at\t${carrel_state.record.escape_path(k)}\n"
+    for v in others { out.push("${v.at}\t${carrel_state.record.escape_path(v.path)}\n") }
+    let bytes = std.bytes.of_str(out)
+    for line in unread { push_line(mut bytes, line) }
+    carrel_state.store.write_private(path, bytes)?
+}
+
+/// `file` as a line of `bookmarks` or `folds` spells it, so that one escape
+/// answers the whole file.
+priv fn spelled(file: [u8]) -> str needs { carrel_state.Disk } {
+    carrel_state.record.escape_path(carrel_state.store.key(file))
+}
+
+priv fn is_hash(s: str) -> bool {
+    if s.len() != 16 { return false }
+    for i in 0..16 { if !std.text.is_ascii_hexdigit(s.byte(i)) { return false } }
+    true
+}
+
+/// The places on a bookmarks line, one string each.
+///
+/// Split on commas, then mended: for a while a kept place held a comma of its
+/// own, so it was cut in two. Sixteen hex digits alone are never a place any
+/// version wrote; after a place still waiting for its `next` they are that
+/// `next`, and anywhere else a half that a rewrite left behind.
+priv fn mark_fields(marks: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for field in marks.split(",") {
+        if field.is_empty() { continue }
+        if !is_hash(field) {
+            out.push(field.clone())
+            continue
+        }
+        if !out.is_empty() && awaits_next(out[out.len() - 1]) { out[out.len() - 1].push("^$field") }
+    }
+    out
+}
+
+/// Does `place` end in its one `^<hash>`?
+priv fn awaits_next(place: str) -> bool {
+    match carrel_state.record.cut(place, '^') { .Some(halves) => is_hash(halves.1), .None => false }
+}
+
+/// The marks field of `line` if it is document `k`'s, in the form this version
+/// writes: exactly two fields.
+priv fn marks_of(line: [u8], k: str) -> Option<str> {
+    let text = text_of(line)?
+    let halves = carrel_state.record.cut(text, '\t')?
+    if halves.0 != k || halves.1.contains("\t") { return .None }
+    .Some(halves.1.to_owned())
+}
+
+/// The bookmarks for `file`, in the order they were saved; never an error. A
+/// field this version cannot read is skipped, not the whole list.
+pub fn load_marks_in(dir: [u8], file: [u8]) -> Vec<carrel_state.place.Place> needs { carrel_state.Disk } {
+    let out: Vec<carrel_state.place.Place> = []
+    let bytes = load(dir, "bookmarks")
+    let k = spelled(file)
+    for line in carrel_state.record.byte_lines(bytes) {
+        if marks_of(line, k) is .Some(marks) {
+            for m in mark_fields(marks) {
+                if carrel_state.place.decode(m) is .Some(p) && !out.contains(p) { out.push(p) }
+            }
+            return out
+        }
+    }
+    out
+}
+
+/// Replace `file`'s bookmarks whole; an empty list removes them. Right only for
+/// a caller that knows nobody else has the document open: see `sync_marks_in`.
+pub fn save_marks_in(dir: [u8], file: [u8], marks: [carrel_state.place.Place])
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    write_marks(dir, file, marks)?
+}
+
+/// Rewrite `file`'s bookmarks from what is on disk now: `merge` is handed the
+/// list as it stands and returns the one to write, and the read, the merge and
+/// the write are one turn. Returns what was written. `merge` decides in its own
+/// coordinates; `store.merge3` is the rule.
+pub fn sync_marks_in(
+    dir: [u8],
+    file: [u8],
+    merge: (move Vec<carrel_state.place.Place>) -> Vec<carrel_state.place.Place>,
+) -> Vec<carrel_state.place.Place> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    let marks = merge(load_marks_in(dir, file))
+    write_marks(dir, file, marks)?
+    marks
+}
+
+priv fn write_marks(dir: [u8], file: [u8], marks: [carrel_state.place.Place])
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let path = carrel_state.path.join(dir, "bookmarks")
+    let existing = carrel_state.store.read_state(path)?
+    let k = spelled(file)
+    let kept: Vec<Vec<u8>> = []
+    let fields: Vec<str> = []
+    for m in marks {
+        let f = m.encode()
+        if !fields.contains(f) { fields.push(f) }
+    }
+    for line in carrel_state.record.byte_lines(existing) {
+        match marks_of(line, k) {
+            .None => kept.push(line.to_vec()),
+            .Some(old) => {
+                // A mark this version cannot read is the reader's, set by a
+                // newer one, and nothing here can show it or clear it.
+                for f in mark_fields(old) {
+                    if carrel_state.place.decode(f) is .None && !fields.contains(f) { fields.push(f.clone()) }
+                }
+            },
+        }
+    }
+    let out = newest_lines(kept, if fields.is_empty() { CAP } else { CAP - 1 })
+    if !fields.is_empty() { out.push_str("$k\t${std.text.join(fields, ",")}\n") }
+    carrel_state.store.write_private(path, out)?
+}
+
+/// The last `room` of `kept`, a line each. These files have no time to sort by:
+/// each save appends its document, so the front is the oldest.
+priv fn newest_lines(kept: [Vec<u8>], room: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let from = if kept.len > room { kept.len - room } else { 0 }
+    for i in from..kept.len { push_line(mut out, kept[i]) }
+    out
+}
+
+/// The keys of the sections of `file` that were left collapsed; never an error.
+pub fn load_folds_in(dir: [u8], file: [u8]) -> Vec<str> needs { carrel_state.Disk } {
+    let out: Vec<str> = []
+    let bytes = load(dir, "folds")
+    let k = spelled(file)
+    for line in carrel_state.record.byte_lines(bytes) {
+        if is_folds_of(line, k) && text_of(line) is .Some(text) {
+            let fields = text.split("\t")
+            for i in 1..fields.len() { out.push(carrel_state.record.unescape_field(fields[i])) }
+            return out
+        }
+    }
+    out
+}
+
+/// Is `line` document `k`'s? A folds line has one key per field, so the path is
+/// all that decides it.
+priv fn is_folds_of(line: [u8], k: str) -> bool {
+    std.bytes.eq(line[0..std.bytes.find_byte(line, 0, line.len, '\t')], k)
+}
+
+/// Replace `file`'s collapsed sections. An empty list removes the entry, so a
+/// document left fully expanded costs the file nothing.
+pub fn save_folds_in(dir: [u8], file: [u8], keys: [str])
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.make_dirs(dir)?
+    let turn = carrel_state.store.hold(dir)?
+    defer turn.release()
+    let path = carrel_state.path.join(dir, "folds")
+    let existing = carrel_state.store.read_state(path)?
+    let k = spelled(file)
+    let kept: Vec<Vec<u8>> = []
+    let had = false
+    for line in carrel_state.record.byte_lines(existing) {
+        if is_folds_of(line, k) { had = true } else { kept.push(line.to_vec()) }
+    }
+    if keys.is_empty() && !had { return }
+    let out = newest_lines(kept, if keys.is_empty() { CAP } else { CAP - 1 })
+    if !keys.is_empty() {
+        out.push_str(k)
+        for key in keys {
+            out.push('\t')
+            out.push_str(carrel_state.record.escape_field(key))
+        }
+        out.push('\n')
+    }
+    carrel_state.store.write_private(path, out)?
+}

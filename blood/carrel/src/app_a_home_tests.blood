@@ -1,0 +1,222 @@
+/// The file list: paging, walking the folders, and the way in and out of it.
+namespace carrel.app
+
+/// `PageUp` and `PageDown` were dead on the whole home screen. The page comes
+/// from `list_geometry`, which paint and the pointer use too.
+test "paging the home list moves one screenful" {
+    provide { carrel_state.RealDisk } {
+        let entries: Vec<carrel_state.scan.Entry> = []
+        for i in 0..200 {
+            let n = "00$i"
+            entries.push(carrel_state.scan.Entry { path: bytes_of("/root/f${n[n.len() - 3..]}.md"), mtime: carrel_state.scan.EPOCH })
+        }
+        let r = carrel.fixture.at_home("/root", move entries, 80, 24)
+        let (_, page) = carrel.home.list_geometry(80, 24, r.app.hints, 0)
+        // There is a real page to move.
+        assert page > 1
+
+        let _ = r.go(.HomePage(1))
+        assert r.app.home.selected == page.to_u64()
+        let _ = r.go(.HomePage(-1))
+        assert r.app.home.selected == 0
+        // It stops there rather than run off the end.
+        let _ = r.go(.HomePage(-1))
+        assert r.app.home.selected == 0
+    }
+}
+
+/// A file list of `docs/today/current` in `dir`. The folders are real, because
+/// every step between them asks whether there is one.
+priv fn deep_listing(dir: [u8]) -> carrel.fixture.Rig needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let root = carrel.temp.at(dir, "docs/today/current")
+    carrel_state.make_dirs(root)?
+    empty_listing(root, 80, 24)
+}
+
+test "the up arrow walks one level and stops at the top" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = deep_listing(d)?
+            let _ = r.go(.HomeUp)
+            assert r.app.home.root == carrel.temp.at(d, "docs/today")
+            let _ = r.go(.HomeUp)
+            assert r.app.home.root == carrel.temp.at(d, "docs")
+            // Walk to the top of the disk and press again: a note, and no move
+            // to nowhere.
+            for _ in 0..40 { let _ = r.go(.HomeUp) }
+            assert r.app.home.root == bytes_of("/")
+            let _ = r.go(.HomeUp)
+            assert r.app.home.root == bytes_of("/")
+            assert r.app.home.note == Option.Some("already at the top folder")
+        }?
+    }
+}
+
+test "clicking a path segment goes to that segment" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = deep_listing(d)?
+            let crumbs = carrel.home.crumbs_in(r.app.home.root, r.app.user_home)
+            // The one that says `docs`, wherever the temporary folder put it.
+            let at: Option<u64> = .None
+            for i in 0..crumbs.len() { if crumbs[i].label == "docs" { at = .Some(i) } }
+            assert at is .Some(_)
+            let _ = r.go(.HomeCrumb(at ?? 0))
+            assert r.app.home.root == carrel.temp.at(d, "docs")
+        }?
+    }
+}
+
+test "clicking the segment you are in does nothing" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = deep_listing(d)?
+            let before = r.app.home.root.clone()
+            let last = carrel.home.crumbs_in(before, r.app.user_home).len() - 1
+            // Idle, not Redraw: another scan would scroll the list to the top for
+            // a click that asked for nothing.
+            assert r.go(.HomeCrumb(last)) == .Idle
+            assert r.app.home.root == before
+            // And an index from a frame that no longer describes this root.
+            assert r.go(.HomeCrumb(99)) == .Idle
+            assert r.app.home.root == before
+        }?
+    }
+}
+
+/// `d` is how a folder becomes the default. To click through a few of them is
+/// not that, and must not change where carrel opens next time.
+test "walking the tree never rewrites the saved default" {
+    provide { carrel.temp.OnDisk } {
+        in_two_folders { d, cfg =>
+            let r = deep_listing(d)?
+            r.app.config_dir = .Some(cfg.clone())
+            let _ = r.go(.HomeUp)
+            assert r.app.home.root == carrel.temp.at(d, "docs/today")
+            assert carrel_state.config.load_all_in(cfg).root is .None
+        }?
+    }
+}
+
+test "the home icon restores the home screen when there is one" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "a.md")
+            write_doc(f, "# A\n\nbody\n")?
+            let r = empty_listing(d, 80, 24)
+            r.app.open_path(mut r.words, f)?
+            assert !r.app.is_home()
+            assert r.go(.GoHome) == .Redraw
+            assert r.app.is_home()
+            // No new home screen was needed.
+            assert r.app.goto_home is .None
+        }?
+    }
+}
+
+test "the home icon asks for a new list when the file was opened directly" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "a.md")
+            write_doc(f, "# A\n\nbody\n")?
+            let r = carrel.fixture.named("a.md", "# A", 80, 24)
+            r.app.file = .Some(f)
+            // `q` quits here, as a pager should. The icon must not.
+            assert r.go(.GoHome) == .Redraw
+            // Rooted at the document's own folder.
+            assert r.app.goto_home == Option.Some(d.clone())
+            // The state layer walks no folder.
+            assert !r.app.is_home()
+        }?
+    }
+}
+
+test "a pathless document asks for the working directory" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin)", "# A", 80, 24)
+        let _ = r.go(.GoHome)
+        // Never the empty path, which is the parent of a bare name.
+        assert r.app.goto_home == Option.Some(bytes_of("."))
+    }
+}
+
+test "the home screen opens the selected file into the reader" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let f = carrel.temp.at(d, "x.md")
+            write_doc(f, "# hello\n\nbody text")?
+            let r = listing_one(d, f, 40, 10)
+            assert r.app.is_home()
+            assert r.go(.HomeOpen) == .Redraw
+            assert !r.app.is_home()
+            assert r.app.doc.text.contains("hello")
+            assert r.app.path == "x.md"
+        }?
+    }
+}
+
+test "opening with nothing selected stays on the home screen" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = empty_listing(d, 40, 10)
+            assert r.go(.HomeOpen) == .Idle
+            assert r.app.is_home()
+        }?
+    }
+}
+
+test "opening a file that vanished keeps you on the home screen with a note" {
+    provide { carrel_state.RealDisk } {
+        let r = listing_one("/tmp", "/nonexistent/gone.md", 40, 10)
+        assert r.go(.HomeOpen) == .Redraw
+        // Not into an empty reader.
+        assert r.app.is_home()
+        assert r.app.home.note is .Some(_)
+    }
+}
+
+test "escape clears a filter before it changes mode" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = empty_listing(d, 40, 10)
+            let _ = r.go(.HomeFilterMode)
+            let _ = r.go(.HomeKey(.Char(char_of("x"))))
+            assert r.app.home.filter == "x"
+            let _ = r.go(.HomeKey(.Cancel))
+            // The first Escape clears the filter and stays in it.
+            assert r.app.home.filter.is_empty()
+            assert r.app.home.mode == .Filter
+            // The second leaves.
+            let _ = r.go(.HomeKey(.Cancel))
+            assert r.app.home.mode == .Normal
+        }?
+    }
+}
+
+/// The theme's name could not be seen when it was changed on the home screen:
+/// each screen's status row paints its own note.
+test "a note lands on the status bar of the screen the user is looking at" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = empty_listing(d, 40, 10)
+            r.app.set_note("theme: nord")
+            assert r.app.home.note == Option.Some("theme: nord")
+            // Not on the reader's row.
+            assert r.app.note is .None
+
+            let r2 = carrel.fixture.reader("x", 40, 10)
+            r2.app.set_note("theme: nord")
+            assert r2.app.note == Option.Some("theme: nord")
+        }?
+    }
+}
+
+test "reader actions are ignored on the home screen" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = empty_listing(d, 40, 10)
+            assert r.go(.Scroll(.Line, 1)) == .Idle
+            assert r.app.is_home()
+        }?
+    }
+}

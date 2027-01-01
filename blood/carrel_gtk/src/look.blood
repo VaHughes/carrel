@@ -1,0 +1,87 @@
+/// How the window looks: the inks, by day and by lamplight, and the style
+/// sheet. The look is the logo's, a mid-century screen print: flat inks inside
+/// dark outlines, and a second plate printed a little off register.
+namespace carrel_gtk
+
+/// Every ink, by day and by lamplight. The names are the style sheet's.
+pub const INKS: [(str, str, str); 16] = [
+    ("room", "#eadcb9", "#13231b"),
+    ("paper", "#fbf5e4", "#1d3027"),
+    ("ink", "#15251c", "#f1e7cd"),
+    // The outline of things, softer than text by lamplight.
+    ("line", "#15251c", "#07100b"),
+    ("dim", "#565d4b", "#b1b69f"),
+    ("rule", "#cfc09a", "#35493d"),
+    ("deep", "#17452f", "#0c1912"),
+    ("cream", "#f6edd6", "#f1e7cd"),
+    ("green", "#1a7f54", "#3cb582"),
+    ("ongreen", "#fffaf0", "#07100b"),
+    ("ochre", "#dd9425", "#d08a22"),
+    ("sun", "#ffcb3d", "#ffcb3d"),
+    ("tomato", "#c8472a", "#e06a4a"),
+    ("ontomato", "#fffaf0", "#07100b"),
+    // Tomato as text, and ochre as a focus ring: more ink than the flats.
+    ("mark", "#a83a20", "#f2906f"),
+    ("focus", "#a05c05", "#e5a23a"),
+]
+
+/// One ink as `#rrggbb`; black for a name there is not.
+pub fn ink_hex(name: str, lit: bool) -> str {
+    for (n, day, night) in INKS {
+        if n == name { return if lit { night.clone() } else { day.clone() } }
+    }
+    "#000000"
+}
+pub fn ink(name: str, lit: bool) -> gtk.Rgba { gtk.rgba(ink_hex(name, lit)) }
+
+/// The window's style sheet with its inks.
+pub fn window_css(lit: bool) -> str {
+    let out = ""
+    for (name, day, night) in INKS {
+        out.push("@define-color $name ${if lit { night } else { day }};\n")
+    }
+    out.push(WINDOW_STYLE)
+    out
+}
+
+/// The `@font-face` rules for a page, naming the fonts in `dir`.
+pub fn font_faces(dir: [u8]) -> str {
+    let out = ""
+    for (family, file, style, weight) in [
+        ("Carrel Display", "Caprasimo.ttf", "normal", "400"),
+        ("Carrel Text", "Literata.ttf", "normal", "400 700"),
+        ("Carrel Text", "Literata-Italic.ttf", "italic", "400 700"),
+        ("Carrel Label", "Figtree.ttf", "normal", "300 900"),
+    ] {
+        out.push("@font-face{font-family:\"$family\";src:url(\"${file_uri(carrel_state.path.join(dir, file))}\");font-style:$style;font-weight:$weight}")
+    }
+    out
+}
+
+/// Put `bytes` in `dir` as `name`, unless they are there already. The bytes are
+/// compared, not only the length: a build with a changed icon must not wear the
+/// last one's.
+priv fn unpack_one(dir: [u8], name: str, bytes: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let to = carrel_state.path.join(dir, name)
+    let old: Option<Vec<u8>> = (try carrel_state.store.read_regular(to)).ok()
+    if old is .Some(old) && std.bytes.eq(old, bytes) { return }
+    // Whole or not at all: another window may be starting too.
+    carrel_state.store.write_atomic(to, bytes)?
+}
+
+/// Put the fonts and icons in `cache`, where fontconfig, GTK and WebKit can
+/// read them: all three want files. They can always be written again. Gives the
+/// folder they are in.
+pub fn unpack(cache: [u8]) -> Vec<u8> needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let dir = carrel_state.path.join(cache, "desktop-1")
+    let icons = carrel_state.path.join(dir, "icons/hicolor/scalable/actions")
+    carrel_state.make_dirs(icons)?
+    for (name, coded) in FONTS {
+        let bytes = std.enc.base64_decode_vec_with(coded, .Standard, .Strict) catch { _ => fail carrel_state.fault(.InvalidData, "the font $name is damaged") }
+        unpack_one(dir, name, bytes)?
+    }
+    // A font may be passed on only with its license.
+    for (name, words) in FONT_LICENSES { unpack_one(dir, name, words)? }
+    for (name, svg) in ICONS { unpack_one(icons, name, svg)? }
+    dir
+}

@@ -1,0 +1,15 @@
+/// iTerm2's inline images: the picture as a PNG file in one sequence. Ported
+/// from ratatui-image 11.0.6 (MIT; see `notices/images.txt`).
+namespace images
+
+fn iterm2_sequence(p: Picture, size: Cells, tmux: bool) -> str {
+    let png = png_file(p)
+    let (start, escape, end) = wrapping(tmux)
+    let o = std.bytes.Bytes.with_capacity(png.len() / 3 * 4 + 256)
+    o.push_str(start)
+    clear_area(mut o, escape, size.width, size.height)
+    o.push_str("$escape]1337;File=inline=1;size=${png.len()};width=${p.width}px;height=${p.height}px;doNotMoveCursor=1:")
+    o.push_str(std.enc.base64_str(png.view_of(), .Standard))
+    o.push_str("\u{7}$end")
+    std.text.from_utf8_lossy(o.view_of())
+}

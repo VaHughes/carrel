@@ -1,0 +1,19 @@
+namespace carrel_state.cased
+
+test "lower forms are Rust's, one to two letters and final sigmas included" {
+    assert lower("ÀÉ Straße.MD") == "àé straße.md"
+    assert lower("İx") == "i̇x"
+    assert lower("ΣΑΣ ΟΔΟΣ, Σ") == "σας οδος, σ"
+    assert lower("ΑΣ.ΜD") == "ασ.μd" // a full stop is looked past
+    assert lower("ΑΣ'Α") == "ασ'α"
+}
+
+test "the case questions" {
+    assert is_lowercase('a') && is_lowercase(0xAA) && !is_lowercase('A') && !is_lowercase('1')
+    assert is_uppercase('Z') && is_uppercase(0x3A3) && !is_uppercase(0x1C5) && !is_uppercase('_')
+}
+
+test "a capital newer than Rust's tables is left as it is" {
+    for c in [0xA7DDu32, 0xA7E2, 0xAB6C, 0xAB6D, 0x1DF40, 0x1DF7E] { assert lower_first(c) == c }
+    assert lower_first(0xA7DC) == 0x19B
+}

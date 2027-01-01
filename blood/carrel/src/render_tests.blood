@@ -1,0 +1,31 @@
+/// The parts of the painters that need no frame. From the tests of `render.rs`
+/// and `annotation_render.rs`.
+namespace carrel.render
+
+/// Inside a token too, with no space made up where a row cut it.
+test "the rest of a label goes on from where its rows stopped" {
+    assert rest_of("see  the path /usr/share/doc\nand more", ["see the", "path /usr/sh"]) == "are/doc and more"
+    assert rest_of("short", ["short"]) == ""
+}
+
+test "the rows of a draft keep clusters and lines whole" {
+    let text = "界a\ne\u{301}🙂\n"
+    let got: Vec<str> = []
+    for (from, to) in draft_rows(text, 3) { got.push(text[from..to].clone()) }
+    assert got == ["界a", "e\u{301}🙂", ""]
+}
+
+test "the viewer says why an image has no file" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            carrel.temp.put(carrel.temp.at(d, "pic.png"), "")?
+            let r = carrel.fixture.named("d.md", "x", 40, 10)
+            r.app.file = .Some(carrel.temp.at(d, "d.md"))
+            assert no_image_file(r.app, "pic.png?raw=true") is .None
+            assert no_image_file(r.app, "https://x/a.png") == .Some("remote images are never fetched.")
+            assert no_image_file(r.app, "#x") == .Some("this image names no file.")
+            r.app.file = .None
+            assert no_image_file(r.app, "pic.png") == .Some("a relative path needs a document file, and this one was piped in.")
+        }?
+    }
+}

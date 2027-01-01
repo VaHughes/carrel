@@ -1,0 +1,461 @@
+/// The page as it is painted. From the tests of `render.rs`.
+namespace carrel.frames
+
+/// A document in the plain geometry: the heading bar has tests of its own.
+priv fn plain(src: str, cols: u16, rows: u16) -> carrel.fixture.Rig {
+    let r = carrel.fixture.reader(src, cols, rows)
+    r.app.breadcrumb = false
+    r.app.on_resize(mut r.words, cols, rows)
+    r
+}
+
+priv fn plain_shot(src: str, cols: u16, rows: u16) -> Shot needs { carrel_state.Disk } {
+    let r = plain(src, cols, rows)
+    shot(mut r)
+}
+
+priv fn dimmed(s: Shot) -> u64 {
+    let n: u64 = 0
+    for y in 0..s.buf.area.height {
+        for x in 0..s.buf.area.width { if s.buf.symbol(x, y) != " " && s.is(x, y, term.DIM) { n += 1 } }
+    }
+    n
+}
+
+test "focus dims every block but the one in the middle" {
+    provide { carrel_state.RealDisk } {
+        let src = ""
+        for i in 0..12 { src.push("paragraph $i of the long scroll\n\n") }
+        let r = plain(src, 40, 14)
+        assert dimmed(shot(mut r)) == 0
+        r.app.focus = true
+        r.app.on_resize(mut r.words, 40, 14)
+        let lit = shot(mut r)
+        assert dimmed(lit) > 0
+        assert lit.text().contains("paragraph")
+    }
+}
+
+test "a folded section paints its marked heading and none of its body" {
+    provide { carrel_state.RealDisk } {
+        let r = plain("# Alpha\n\nalpha body\n\n# Beta\n\nbeta body\n", 40, 10)
+        r.app.folded.insert(r.app.doc.nodes[0].id)
+        r.app.on_resize(mut r.words, 40, 10)
+        let all = shot(mut r).text()
+        assert all.contains("Alpha") && all.contains("beta body")
+        assert !all.contains("alpha body")
+        assert all.contains("▸") && all.contains("…")
+    }
+}
+
+/// One cell past the whole text's width, on its first row, it was off the edge.
+test "a folded heading that wraps ends its last row with the suffix" {
+    provide { carrel_state.RealDisk } {
+        let r = plain("# A heading long enough to wrap onto a second row here\n\nbody\n\n# Next\n", 40, 10)
+        r.app.folded.insert(r.app.doc.nodes[0].id)
+        r.app.on_resize(mut r.words, 40, 10)
+        let s = shot(mut r)
+        assert s.row_of("A heading") != s.row_of("row here")
+        assert s.text().contains("row here …")
+    }
+}
+
+test "the heading bar paints the path and a rule" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("# Top\n\nintro\n\n## Mid\n\nbody one\n\nbody two\n\nbody three\n\nfour\n\nfive\n\nsix\n", 40, 12)
+        // Until "body two" is on top.
+        while !r.app.doc.block_text(r.app.layout.block_at_row(r.app.view.scroll_row)).starts_with("body two") {
+            let before = r.app.view.scroll_row
+            let _ = r.go(.Scroll(.Line, 1))
+            assert r.app.view.scroll_row > before
+        }
+        let s = shot(mut r)
+        assert s.line(0).contains("Top ▸ Mid")
+        assert s.line(1).contains("───") && !s.line(1).contains("body")
+        // Without it the margin is back.
+        r.app.breadcrumb = false
+        r.app.on_resize(mut r.words, 40, 12)
+        assert shot(mut r).line(0) == ""
+    }
+}
+
+test "a wrapped blockquote shows its bar on every row" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("> alpha beta gamma delta epsilon\n", 16, 6)
+        assert s.text_line(0).starts_with("│") && s.text_line(1).starts_with("│")
+    }
+}
+
+test "a wrapped list item shows its marker once and hangs" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("- alpha beta gamma delta epsilon\n", 16, 6)
+        assert s.text_line(0).starts_with("- ")
+        assert s.text_line(1).starts_with("  ") && std.text.trim(s.text_line(1)) != ""
+    }
+}
+
+test "an ordered marker past nine reserves four cells" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("9. nine\n10. ten\n", 20, 8)
+        // Only the scrollbar is in the gap between them.
+        for c in s.text_line(1).chars() { assert c == ' ' || c == '│' || c == '█' }
+        assert s.text_line(2).starts_with("10. ")
+    }
+}
+
+test "a quote inside a list item hangs its bar at the item's indent" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("- item\n\n  > quoted inside, long enough to wrap around\n", 24, 8)
+        let bars: u64 = 0
+        for y in 0u16..6 {
+            // The last column is the scrollbar's.
+            let l = s.span(y, 0, 23)
+            if !l.contains("│") { continue }
+            bars += 1
+            assert s.text_line(y).starts_with("  │")
+        }
+        assert bars > 0
+    }
+}
+
+test "the page has margins on all four sides" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("hello\n", 80, 24)
+        assert s.line(0) == ""
+        assert s.line(carrel.app.PAD_TOP).starts_with("${std.text.repeat(" ", carrel.app.PAD_LEFT.to_u64())}hello")
+        assert s.line(21) == ""
+        assert s.line(22).contains("t.md")
+        assert s.line(23).starts_with("╭●")
+    }
+}
+
+test "a window too small to lay out says so" {
+    provide { carrel_state.RealDisk } {
+        assert plain_shot("hello\n", 4, 1).line(0) != ""
+    }
+}
+
+test "the current match looks different from the others" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("alpha alpha", 20, 5)
+        find(mut r, "alpha")
+        assert r.app.matches is .Some(m) && m.ranges.len() == 2
+        let s = shot(mut r)
+        let theme = carrel.theme.Theme.new()
+        assert s.text_style(0, 0).bg == theme.match_current().bg
+        assert s.text_style(6, 0).bg == theme.match_normal().bg
+        assert theme.match_current().bg != theme.match_normal().bg
+    }
+}
+
+/// Search for `needle` and accept it.
+pub fn find(mut r: carrel.fixture.Rig, needle: str) needs { carrel_state.Disk } {
+    let _ = r.go(.SearchOpen(.Forward))
+    for c in needle.chars() { let _ = r.go(.SearchKey(.Char(c))) }
+    let _ = r.go(.SearchKey(.Accept))
+}
+
+test "table columns align with a separator and a bold header" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("| a | b |\n|---|---|\n| one | two |\n", 30, 8)
+        let all = s.text()
+        assert !all.contains("onetwo")
+        assert all.contains("a   │ b") && all.contains("one │ two")
+        assert s.text_style(0, 0).add_modifier.contains(term.BOLD)
+        assert !s.text_style(0, 2).add_modifier.contains(term.BOLD)
+    }
+}
+
+/// The table is 47 wide side by side, so in 30 it is cards, whose names are the
+/// first 10 columns. A lit cell there would mark the name and not the value.
+test "a match inside a card lands on the value and never on its label" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("| name | description |\n|---|---|\n| alpha | a value easily long enough to overflow |\n", 30, 10)
+        find(mut r, "value")
+        assert r.app.matches is .Some(m) && m.ranges.len() == 1
+        let s = shot(mut r)
+        let theme = carrel.theme.Theme.new()
+        let lit: u64 = 0
+        for y in 0u16..10 {
+            for x in 0u16..30 {
+                let bg = s.style(x, y).bg
+                if bg != theme.match_current().bg && bg != theme.match_normal().bg { continue }
+                lit += 1
+                assert x >= 10
+            }
+        }
+        assert lit > 0
+    }
+}
+
+test "a link's text goes to the terminal without control characters" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("[a\u{1b}b](https://e.com/x)", 40, 6)
+        let s = shot(mut r)
+        assert s.painted.links.len() == 1
+        for b in std.bytes.of_str(s.painted.links[0].text) { assert b >= 32 && b != 127 }
+    }
+}
+
+test "an empty pipe that is live says it waits and does not say it ended" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.named("(stdin — streaming…)", "", 60, 10)
+        r.app.streaming = true
+        r.app.piped = .Some("")
+        assert shot(mut r).text().contains("Waiting for text…")
+        r.app.streaming = false
+        assert shot(mut r).text().contains("This input is empty.")
+        // A pipe behind a file has no say in what that file is.
+        r.app.streaming = true
+        r.app.file = .Some(std.bytes.of_str("empty.md"))
+        r.app.path = "empty.md"
+        assert shot(mut r).text().contains("This file is empty.")
+    }
+}
+
+test "the empty and the too small states say which they are" {
+    provide { carrel_state.RealDisk } {
+        assert plain_shot("", 40, 10).text().contains("This file is empty.")
+        let r = carrel.fixture.reader("body", 16, 3)
+        r.app.help = .Some(carrel.app.Help {})
+        let tiny = shot(mut r).text()
+        assert tiny.contains("moving") && tiny.contains("×")
+    }
+}
+
+test "a selection reverses its cells and no others" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("alpha beta\n", 40, 6)
+        r.app.selection = .Some(carrel_core.Span { start: 6, end: 10 })
+        let s = shot(mut r)
+        for x in 0u16..11 { assert s.text_style(x, 0).add_modifier.contains(term.REVERSED) == (x >= 6 && x < 10) }
+    }
+}
+
+test "a selection over a wrap is painted on both rows" {
+    provide { carrel_state.RealDisk } {
+        // "alpha" and "beta" are on two rows, and "ha be" is selected.
+        let r = carrel.fixture.reader("alpha beta\n", 8, 6)
+        r.app.selection = .Some(carrel_core.Span { start: 3, end: 9 })
+        let s = shot(mut r)
+        assert s.text_style(3, 0).add_modifier.contains(term.REVERSED)
+        assert s.text_style(0, 1).add_modifier.contains(term.REVERSED)
+    }
+}
+
+test "a diagram's drawing is painted for its source and r gives that back" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("intro\n\n```mermaid\ngraph TD\n alpha-->beta\n```\n", 40, 12)
+        r.app.diagram_art.insert(carrel_core.BlockIdx { raw: 1 }, ["┌ARTBOX┐", "└──────┘"])
+        r.app.relayout(mut r.words)
+        let drawn = shot(mut r).text()
+        assert drawn.contains("ARTBOX") && !drawn.contains("graph TD")
+        let _ = r.go(.RenderedToggle)
+        let source = shot(mut r).text()
+        assert !source.contains("ARTBOX") && source.contains("graph TD")
+    }
+}
+
+/// On the row under it, where the copy chip is, which costs no layout.
+test "a diagram refused for its size says so under the block" {
+    provide { carrel_state.RealDisk } {
+        let src = "intro\n\n```mermaid\ngraph TD\n alpha-->beta\n```\n\nafter\n"
+        let one = carrel_core.BlockIdx { raw: 1 }
+        let r = carrel.fixture.reader(src, 60, 14)
+        assert !shot(mut r).text().contains("too large")
+
+        r.app.diagram_refused.insert(one, .TooLarge)
+        let s = shot(mut r)
+        let under = s.line((s.row_of("alpha-->beta") ?? 0) + 1)
+        assert under.contains(diagram_art.Refused.TooLarge.caption() ?? "nothing")
+        assert under.contains("copy")
+
+        // With diagrams as text there is nothing to explain.
+        let _ = r.go(.RenderedToggle)
+        assert !shot(mut r).text().contains("too large to draw")
+        let _ = r.go(.RenderedToggle)
+        assert r.app.note == .Some("diagrams: drawn · 1 too large, shown as text")
+
+        // In 24 columns it makes way for the chip.
+        let narrow = carrel.fixture.reader(src, 24, 14)
+        narrow.app.diagram_refused.insert(one, .Budget)
+        let n = shot(mut narrow)
+        let row = n.line(n.row_of("not drawn") ?? 0)
+        assert row.contains("not drawn") && row.contains(" copy")
+    }
+}
+
+test "a wrapped line of code is marked under its own indentation" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("```rust\nfn main() {\n    let result = compute(alpha, beta);\n}\n```\n", 30, 12)
+        let y = s.row_of("↳") ?? 99
+        assert y != 99 && s.line(y).starts_with("${std.text.repeat(" ", s.page().0.to_u64())}    ↳ ")
+    }
+}
+
+test "wrapped prose gets no marker" {
+    provide { carrel_state.RealDisk } {
+        assert !plain_shot("alpha beta gamma delta epsilon zeta eta\n", 14, 10).text().contains("↳")
+    }
+}
+
+test "the links on screen are handed to the terminal" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [docs](https://example.com/d) here", 40, 6)
+        let s = shot(mut r)
+        assert s.painted.links.len() == 1
+        assert s.painted.links[0].text == "docs" && s.painted.links[0].url == "https://example.com/d"
+    }
+}
+
+test "the selected link is lit and is still a hyperlink" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("see [docs](https://example.com/d) here", 40, 6)
+        let _ = r.go(.LinkStep(1))
+        let s = shot(mut r)
+        let lit = carrel.theme.Theme.new().link_selected().bg
+        assert s.painted.links.len() == 1
+        assert s.painted.links[0].text == "docs" && s.painted.links[0].url == "https://example.com/d"
+        assert s.painted.links[0].style.bg == lit
+        assert s.text_style(4, 0).bg == lit
+        // Its address is on the status row, to copy.
+        assert s.line(5).contains("example.com")
+    }
+}
+
+/// 40 by 32 pixels are two rows of 16.
+test "a picture that is there is painted in its colors for its alt text" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("![alt](p.png)\n\nprose after\n", 30, 10)
+        let first = carrel_core.BlockIdx { raw: 0 }
+        r.app.image_dims.insert(first, carrel.app.Pixels { w: 40, h: 32 })
+        r.app.relayout(mut r.words)
+        assert r.app.layout.content_height(r.app.doc, first) == 2
+
+        let data: Vec<u8> = []
+        for _ in 0..40 * 32 { data.push_bytes([200u8, 30, 30]) }
+        let pictures = no_pictures()
+        pictures.put(first, images.Picture { color: .Rgb8, width: 40, height: 32, data }, pictures.picker())
+        let s = shot_with(mut r, carrel.theme.Theme.new(), mut pictures)
+        pictures.end()
+        let red: Option<term.Color> = .Some(term.rgb(200, 30, 30))
+        assert s.text_style(0, 0).fg == red || s.text_style(0, 0).bg == red
+        assert !s.text_line(0).contains("alt")
+        assert s.text().contains("prose after")
+    }
+}
+
+test "a picture that is loading or remote is its alt text and dim" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("![the alt text](https://example.com/x.png)\n", 40, 6)
+        assert s.text_line(0).contains("the alt text")
+        assert s.text_style(0, 0).fg == carrel.theme.Theme.new().dim().fg
+    }
+}
+
+test "at the bottom the percentage and the scrollbar both say so" {
+    provide { carrel_state.RealDisk } {
+        let src = ""
+        for i in 1..31 { src.push("para $i\n\n") }
+        let r = carrel.fixture.reader(src, 30, 10)
+        let _ = r.go(.GoToEnd)
+        let s = shot(mut r)
+        assert s.line(8).contains("100%")
+        assert s.buf.symbol(29, r.app.text_y() + r.app.text_h() - 1) == "█"
+        assert s.buf.symbol(29, r.app.text_y()) == "│"
+    }
+}
+
+test "a keyword of Rust is painted as one" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("```rust\nfn main() {}\n```\n\nprose\n", 30, 8)
+        assert s.text_style(0, 0).fg == carrel.theme.Theme.new().token(.Keyword).fg
+        let (_, y) = s.find("prose") ?? (0, 0)
+        assert s.style(s.page().0, y).fg == .Some(.Reset)
+    }
+}
+
+test "a heading is styled and body text is not" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot("# Title\n\nbody\n", 20, 6)
+        assert s.text_style(0, 0).fg == carrel.theme.Theme.new().heading(1).fg
+        assert s.text_style(0, 1).fg == .Some(.Reset)
+    }
+}
+
+const WIDE_TABLE: str = "| name | city |\n|---|---|\n| alpha person with a long value | lisbon |\n| beta | kuala lumpur |\n"
+
+test "a wide table is cards with labels, rules and a bold legend" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot(WIDE_TABLE, 28, 16)
+        assert s.text_line(0).starts_with("name")
+        assert s.text_style(0, 0).add_modifier.contains(term.BOLD)
+        let (rule, name, city) = (false, false, false)
+        for y in 0u16..13 {
+            let l = s.text_line(y)
+            if l.starts_with("─") { rule = true }
+            if l.starts_with("name") && l.contains("alpha") { name = true }
+            if l.starts_with("city") && l.contains("lisbon") { city = true }
+        }
+        assert rule && name && city
+    }
+}
+
+test "a table that fits is columns with separators" {
+    provide { carrel_state.RealDisk } {
+        assert plain_shot("| a | b |\n|---|---|\n| c | d |\n", 40, 6).text_line(0).contains("│")
+    }
+}
+
+test "the rows a card's value goes on in hang under the value" {
+    provide { carrel_state.RealDisk } {
+        let s = plain_shot(WIDE_TABLE, 28, 16)
+        let y = s.row_of("alpha") ?? 0
+        let next = s.line(y + 1)
+        assert s.line(y).contains("name") && next.starts_with("  ")
+        assert std.text.trim(s.span(y + 1, 0, 27)) != ""
+    }
+}
+
+/// `文` is two cells wide, and the edge of a pane falls on both halves of it.
+priv fn cut_glyphs(s: Shot, z: u8) -> (u64, u64) {
+    let (blank, bad): (u64, u64) = (0, 0)
+    for t in s.painted.targets.as_slice() {
+        if t.action != .Absorb || t.z < z || t.zone.x == 0 { continue }
+        for y in t.zone.y..t.zone.y + t.zone.h {
+            let left = s.buf.symbol(t.zone.x - 1, y)
+            if left == " " { blank += 1 }
+            if carrel_core.layout.display_width(left) > 1 { bad += 1 }
+        }
+    }
+    (blank, bad)
+}
+
+test "a menu's edge is never inside a wide character" {
+    provide { carrel_state.RealDisk } {
+        for x in 3u16..14 {
+            let r = carrel.fixture.reader(std.text.repeat("文", 200), 40, 16)
+            let _ = r.act(.MenuOpen { at: (x, 3), byte: .Some(0) })
+            let s = shot(mut r)
+            assert !s.zones(.Absorb).is_empty()
+            assert cut_glyphs(s, carrel.render.Z_MENU).1 == 0
+        }
+    }
+}
+
+test "a pane's edge is never inside a wide character" {
+    provide { carrel_state.RealDisk } {
+        let beside: u64 = 0
+        for info in [false, true] {
+            for cols in 40u16..120 {
+                if cols >= 60 && cols < 100 { continue }
+                let r = carrel.fixture.reader(std.text.repeat("文", 400), cols, 20)
+                let _ = r.go(if info { .InfoToggle } else { .HelpToggle })
+                let (blank, bad) = cut_glyphs(shot(mut r), 3)
+                beside += blank
+                assert bad == 0
+            }
+        }
+        assert beside > 0
+    }
+}

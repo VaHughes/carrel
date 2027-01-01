@@ -1,0 +1,43 @@
+/// The position type system. Every persisted position is a `u32` byte offset;
+/// no char index exists anywhere.
+namespace carrel_core
+
+/// Byte offset into `Document.source` (space 1).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct SrcByte { pub raw: u32 }
+
+/// Byte offset into `Document.text` (space 2): the canonical position type.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct DocByte { pub raw: u32 }
+
+/// Index into `Document.nodes`, stable for the document's lifetime.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct NodeId { pub raw: u32 }
+
+/// Index into `Document.layout_order`. It is not a `NodeId`.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct BlockIdx { pub raw: u32 }
+
+/// Which side of an exact soft-wrap boundary a position belongs to. This is
+/// wrap affinity, not edit bias: the document never changes between loads.
+@derive(Copy, Eq, Show)
+pub enum Affinity {
+    /// The end of the previous visual row.
+    Left,
+    /// The start of the next visual row; the default for anchors.
+    Right,
+}
+
+/// A half-open byte range in one coordinate space.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u32, pub end: u32 }
+
+pub fn Span.is_empty(s: Span) -> bool { s.end <= s.start }
+
+test "positions order by offset" {
+    let a = DocByte { raw: 3 }
+    let b = DocByte { raw: 7 }
+    assert a < b
+    assert a == DocByte { raw: 3 }
+    assert Span { start: 4, end: 4 }.is_empty()
+}

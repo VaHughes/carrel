@@ -1,0 +1,315 @@
+/// What the pointer means: a click, a drag, the wheel or a motion in, an action
+/// out. The two loops and the tests ask the same functions, with the time
+/// handed in.
+///
+/// Like `carrel.keys`, this names `term`'s events and nothing else of the
+/// terminal.
+namespace carrel.pointer
+
+pub const MS: u64 = 1_000_000
+
+/// Presses this close in time are one streak.
+priv const MULTI_CLICK_NS: u64 = 400 * MS
+/// Notches this close in time gather speed.
+priv const WHEEL_WINDOW_NS: u64 = 80 * MS
+priv const WHEEL_STEP: i32 = 3
+priv const WHEEL_MAX: i32 = 12
+
+/// What the mouse did, and at which cell.
+@derive(Copy, Eq, Show)
+pub struct Mouse { pub kind: term.MouseKind, pub col: u16, pub row: u16 }
+
+pub fn Mouse.new(kind: term.MouseKind, col: u16, row: u16) -> Mouse { Mouse { kind: kind, col: col, row: row } }
+
+/// The wheel. A terminal has no fraction of a row to scroll by, but it can go
+/// faster for a faster hand: notches close together add up, and a pause or a
+/// turn drops back to three rows, so a correction stays exact.
+@derive(Copy)
+pub struct Wheel {
+    /// When the last notch came, and whether it went down.
+    priv last: Option<(u64, bool)> = .None,
+    priv step: i32 = 0,
+}
+
+/// How many rows this notch is.
+pub fn Wheel.notch(mut w: Wheel, down: bool, now: u64) -> i32 {
+    let fast = if w.last is .Some((at, way)) { way == down && now - at < WHEEL_WINDOW_NS } else { false }
+    w.step = if fast { std.num.min(w.step + WHEEL_STEP, WHEEL_MAX) } else { WHEEL_STEP }
+    w.last = .Some((now, down))
+    w.step
+}
+
+/// Double and triple clicks.
+@derive(Copy)
+pub struct Clicks {
+    priv last: Option<(u64, u16, u16)> = .None,
+    priv streak: u8 = 0,
+}
+
+/// Count a press: 1, 2, 3, and 1 again. Within a cell of the last one is the
+/// same place, because a hand drifts.
+pub fn Clicks.press(mut c: Clicks, col: u16, row: u16, now: u64) -> u8 {
+    let same = if c.last is .Some((at, x, y)) { now - at < MULTI_CLICK_NS && beside(x, col) && beside(y, row) } else { false }
+    c.streak = if same { c.streak % 3 + 1 } else { 1 }
+    c.last = .Some((now, col, row))
+    c.streak
+}
+
+priv fn beside(a: u16, b: u16) -> bool { std.num.max(a, b) - std.num.min(a, b) <= 1 }
+
+/// What the loop remembers of the pointer between events.
+pub struct Pointer {
+    /// Where on the scrollbar's thumb the hand took hold, while it drags it.
+    pub dragging: Option<u16> = .None,
+    /// The button went down on the text and began a selection, so that its
+    /// release ends that selection. Any other release is the end of a click
+    /// that has already acted, whatever is still selected from earlier.
+    pub selecting: bool = false,
+    /// The cell outside the text where a selection is being dragged, for the
+    /// clock that scrolls toward it.
+    pub edge: Option<(u16, u16)> = .None,
+    priv clicks: Clicks = Clicks {},
+    priv wheel: Wheel = Wheel {},
+}
+
+pub fn Pointer.new() -> Pointer { Pointer {} }
+
+/// A button went down. A drag that was going on is over, even if its release
+/// never came: one let go outside the window can be lost.
+priv fn Pointer.pressed(mut p: Pointer) {
+    p.selecting = false
+    p.edge = .None
+}
+
+/// The window has another size, and every cell remembered here is of a frame
+/// that is gone. That a selection is being made is no cell: the button is still
+/// down, and its release still ends it.
+pub fn Pointer.forget_geometry(mut p: Pointer) { p = Pointer { selecting: p.selecting } }
+
+/// The action of what was painted at a cell.
+priv fn painted(targets: carrel.Targets, m: Mouse) -> Option<carrel.Action> {
+    match targets.hit(m.col, m.row) { .Some(h) => .Some(h.action), .None => .None }
+}
+
+/// `a` for the loop. `Absorb` has been answered: do nothing.
+priv fn answer(a: carrel.Action) -> Option<carrel.Action> { if a is .Absorb { .None } else { .Some(a) } }
+
+/// What a mouse event means now, on whichever screen is up.
+///
+/// What the last frame painted comes before any geometry is worked out again: a
+/// target is there because the painter put it there.
+pub fn action(
+    m: Mouse,
+    app: carrel.app.App,
+    mut words: hyphen.Hyphenators,
+    targets: carrel.Targets,
+    mut ptr: Pointer,
+    now: u64,
+) -> Option<carrel.Action> {
+    let left = m.kind == .Down(.Left)
+    if m.kind is .Down(_) { ptr.pressed() }
+    if app.lightbox is .Some(_) { return if left { painted(targets, m) } else { .None } }
+    if app.notes.draft is .Some(_) || app.notes.pane is .Some(_) {
+        if left { return painted(targets, m) }
+        if app.notes.draft is .Some(_) { return .None }
+        return match m.kind {
+            .ScrollDown => .Some(.Do(.NoteMove(1))),
+            .ScrollUp => .Some(.Do(.NoteMove(-1))),
+            _ => .None,
+        }
+    }
+    if app.menu is .Some(_) { return on_menu(m, app, mut words, targets) }
+    if beside_pane(m, app, targets) is .Some(a) { return answer(a) }
+    if pane_wheel(m, app, mut words) is .Some(a) { return answer(a) }
+    let home = app.is_home()
+    if !home { if on_peek(m, app, targets, mut ptr, now) is .Some(a) { return answer(a) } }
+    if m.kind == .Down(.Right) { return open_menu_at(m, app, mut words) }
+    if left {
+        if painted(targets, m) is .Some(a) {
+            // The folder chooser's rows count presses as the file list's do.
+            if home && a is .Do(i) && i is .PickerSelect(row) { return .Some(pick_or_open(mut ptr, m, row, now)) }
+            return answer(a)
+        }
+    }
+    if home { on_list(m, app, targets, mut ptr, now) } else { on_page(m, app, mut words, targets, mut ptr, now) }
+}
+
+/// The first press on a folder's row selects it, the second opens it.
+priv fn pick_or_open(mut ptr: Pointer, m: Mouse, row: u64, now: u64) -> carrel.Action {
+    if ptr.clicks.press(m.col, m.row, now) == 1 { .Do(.PickerSelect(row)) } else { .Do(.PickerChoose) }
+}
+
+/// The document, its margin and its scrollbar.
+///
+/// The scrollbar is a desktop's: a press on the thumb takes hold of it and
+/// moves nothing, a press on the track goes there.
+priv fn on_page(
+    m: Mouse,
+    app: carrel.app.App,
+    mut words: hyphen.Hyphenators,
+    targets: carrel.Targets,
+    mut ptr: Pointer,
+    now: u64,
+) -> Option<carrel.Action> {
+    let text_h = app.text_h()
+    let total = app.layout.total_rows()
+    let max_scroll = app.layout.max_scroll(text_h)
+    let top = app.text_y()
+    let row = carrel.layout.less16(m.row, top)
+    match m.kind {
+        .ScrollDown => .Some(.Do(.Scroll(.Line, ptr.wheel.notch(true, now)))),
+        .ScrollUp => .Some(.Do(.Scroll(.Line, 0 - ptr.wheel.notch(false, now)))),
+        .Down(.Left) => {
+            // The track is as tall as the text and no taller: the end of the
+            // status row is no part of it.
+            if m.col >= carrel.layout.less16(app.cols, 1) && max_scroll > 0 && m.row >= top && row < text_h {
+                let (at, len) = carrel.keys.thumb_geometry(text_h, total, app.view.scroll_row)
+                if row >= at && row - at < len {
+                    ptr.dragging = .Some(row - at)
+                    return .None
+                }
+                // Held by its middle, the thumb comes to rest under the pointer.
+                return .Some(.ScrollTo(carrel.keys.drag_target(row, len / 2, text_h, total, max_scroll)))
+            }
+            // In the margin a click is a jump and begins no selection.
+            if app.margin_row_at(m.col, m.row) is .Some(b) { return .Some(.Do(.OutlineJumpTo(b))) }
+            let at = app.doc_press_at(mut words, m.col, m.row)?
+            ptr.selecting = true
+            // The smaller: between two blocks the pair is inverted.
+            let first = std.num.min(at.0, at.1)
+            .Some(.Do(match ptr.clicks.press(m.col, m.row, now) {
+                2 => .SelectWord(first),
+                3 => .SelectBlock(first),
+                _ => .SelectAnchor(at),
+            }))
+        },
+        .Drag(.Left) => {
+            // A thumb that is held follows the hand off the track too.
+            if ptr.dragging is .Some(grab) { return .Some(.ScrollTo(carrel.keys.drag_target(row, grab, text_h, total, max_scroll))) }
+            if !ptr.selecting { return .None }
+            // To the nearest text. Above or below it the clock scrolls on.
+            ptr.edge = if app.drag_edge(m.row) != 0 { .Some((m.col, m.row)) } else { .None }
+            .Some(.Do(.SelectDrag(app.doc_drag_at(mut words, m.col, m.row)?)))
+        },
+        .Up(.Left) => {
+            if ptr.dragging is .Some(_) {
+                ptr.dragging = .None
+                return .None
+            }
+            if std.mem.replace(mut ptr.selecting, false) { .Some(.Do(.SelectRelease)) } else { .None }
+        },
+        .Moved => {
+            // A held button is reported as a drag, so this one was let go
+            // outside the window, where nobody heard it.
+            if ptr.selecting {
+                ptr.selecting = false
+                ptr.edge = .None
+                return .Some(.Do(.SelectRelease))
+            }
+            ptr.dragging = .None
+            hover(m, app, targets)
+        },
+        _ => .None,
+    }
+}
+
+/// The file list and the folder chooser.
+priv fn on_list(m: Mouse, app: carrel.app.App, targets: carrel.Targets, mut ptr: Pointer, now: u64) -> Option<carrel.Action> {
+    match m.kind {
+        // No faster for a faster hand: this moves what is selected, and would
+        // overshoot it.
+        .ScrollDown => .Some(.Do(.HomeMove(3))),
+        .ScrollUp => .Some(.Do(.HomeMove(-3))),
+        .Down(.Left) => {
+            if app.home.mode is .Picker {
+                // For a click that no painted frame stands behind.
+                if app.home.picker_row_at(m.col, m.row, app.cols, app.rows) is .Some(i) { return .Some(pick_or_open(mut ptr, m, i, now)) }
+                return if app.home.picker_contains(m.col, m.row, app.cols, app.rows) { .None } else { .Some(.Do(.PickerCancel)) }
+            }
+            // One click opens a document that is being read, which is numbered;
+            // a file wants two, since a wrong one costs the screen.
+            if app.home.resume_row_at(m.row, app.cols, app.rows) is .Some(i) { return .Some(.Do(.HomeResume(i))) }
+            let i = app.home.row_at(m.row, app.cols, app.rows, app.hints)?
+            .Some(.Do(if ptr.clicks.press(m.col, m.row, now) == 1 { .HomeSelect(i) } else { .HomeOpen }))
+        },
+        .Moved => hover(m, app, targets),
+        _ => .None,
+    }
+}
+
+/// The pointer moved: light what is under it, if that is another thing than
+/// before.
+priv fn hover(m: Mouse, app: carrel.app.App, targets: carrel.Targets) -> Option<carrel.Action> {
+    if app.hover is .Some((c, r)) && targets.hoverable(c, r) == targets.hoverable(m.col, m.row) { return .None }
+    .Some(.Hover((m.col, m.row)))
+}
+
+/// The menu for a right-click here: the one for the text under the pointer, or
+/// off the text the global one. None over a pane, which is modal; but a menu
+/// that is open moves.
+priv fn open_menu_at(m: Mouse, app: carrel.app.App, mut words: hyphen.Hyphenators) -> Option<carrel.Action> {
+    if app.pane() is .Some(p) && !(p is .Menu) { return .None }
+    let byte: Option<u32> = if app.is_home() { .None } else {
+        match app.doc_span_at(mut words, m.col, m.row) { .Some(at) => .Some(at.0), .None => .None }
+    }
+    .Some(.MenuOpen { at: (m.col, m.row), byte: byte })
+}
+
+/// The pointer with a menu open. Nothing gets through to what is behind it.
+pub fn on_menu(m: Mouse, app: carrel.app.App, mut words: hyphen.Hyphenators, targets: carrel.Targets) -> Option<carrel.Action> {
+    let at = painted(targets, m)
+    let inside = targets.covered_at(m.col, m.row, carrel.render.Z_MENU)
+    match m.kind {
+        // The keyboard's selection follows the pointer.
+        .Moved => {
+            // The buttons on the border scroll from what is selected, so
+            // reaching for one must not clear it.
+            if at is .Some(a) && a is .MenuMove(_) | .MenuClose { return .None }
+            let want: Option<u32> = if at is .Some(a) && a is .MenuPick(i) { .Some(i) } else { .None }
+            let have: Option<u32> = if app.menu is .Some(menu) && menu.selected is .Some(i) { .Some(i.to_u32()) } else { .None }
+            // Out of range is how to select nothing.
+            if want == have { .None } else { .Some(.MenuHover(want ?? std.u32.MAX)) }
+        },
+        .Down(.Left) => {
+            if !inside { return .Some(.MenuClose) }
+            if at is .Some(a) && a is .MenuPick(_) | .MenuMove(_) | .MenuClose { .Some(a) } else { .None }
+        },
+        .Down(.Right) => if inside { .None } else { open_menu_at(m, app, mut words) },
+        .ScrollDown => .Some(.MenuMove(1)),
+        .ScrollUp => .Some(.MenuMove(-1)),
+        _ => .None,
+    }
+}
+
+/// The pointer beside a pane that is up. Any press there closes the pane and is
+/// used up by it. A drag is nothing: the press before it was the pane's.
+priv fn beside_pane(m: Mouse, app: carrel.app.App, targets: carrel.Targets) -> Option<carrel.Action> {
+    if app.pane() is .None { return .None }
+    match m.kind {
+        .Down(_) => if painted(targets, m) is .Some(a) && a is .PaneClose { .Some(.PaneClose) } else { .None },
+        .Drag(_) => .Some(.Absorb),
+        _ => .None,
+    }
+}
+
+/// The wheel over an open pane is its arrow keys. A count typed for the page is
+/// left alone.
+priv fn pane_wheel(m: Mouse, app: carrel.app.App, mut words: hyphen.Hyphenators) -> Option<carrel.Action> {
+    let key: term.Key = match m.kind { .ScrollDown => .Down, .ScrollUp => .Up, _ => { return .None } }
+    if !(app.pane()? is .Help | .Backlinks | .Forward | .Settings | .Marks | .Outline | .Info) { return .None }
+    let keys = carrel.keys.Keys.new()
+    carrel.dispatch.key_action(mut keys, app, mut words, carrel.keys.Press.plain(key))
+}
+
+/// The pointer over a footnote's box, but for the clicks its targets answer.
+/// The wheel reads on in it. A right-click or a drag in it does nothing, since
+/// either would act on the text that it hides.
+priv fn on_peek(m: Mouse, app: carrel.app.App, targets: carrel.Targets, mut ptr: Pointer, now: u64) -> Option<carrel.Action> {
+    if app.peek is .None || !targets.covered_at(m.col, m.row, carrel.render.Z_MENU) { return .None }
+    match m.kind {
+        .ScrollDown => .Some(.PeekScroll(ptr.wheel.notch(true, now))),
+        .ScrollUp => .Some(.PeekScroll(0 - ptr.wheel.notch(false, now))),
+        .Down(.Right) | .Drag(_) => .Some(.Absorb),
+        _ => .None,
+    }
+}

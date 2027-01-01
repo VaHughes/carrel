@@ -1,0 +1,378 @@
+/// What a commit message may hold, and what it may not do: the message tests of
+/// the Rust `diff` module and of tests/git_log_messages.rs.
+namespace carrel_core.diff
+
+const COMMITS: str = "commit 900449309c16739ea37977c6c0a01271423956f5\nMerge: dd63473 b20c3db\nAuthor: Some One <s@example.com>\nDate:   Thu Oct 8 12:54:38 2026 -0400\n\n    Anchor the selection to its path\n\n    The list re-sorts while a scan streams, so a bare\n    index drifts onto a different file.\n\n    Co-Authored-By: Claude <noreply@example.com>\n    Signed-off-by: Some One <s@example.com>\n\ncommit 15d032117b441b4f9c4c6933af5ed2c6e6a80738\nAuthor:     Some One <s@example.com>\nAuthorDate: Thu Oct 8 16:38:47 2026 -0400\nCommit:     Some One <s@example.com>\nCommitDate: Thu Oct 8 16:38:47 2026 -0400\n\n    fix: a subject in the\n    shape: of a trailer\n"
+
+/// Headers and trailers are records, one to a line. The body is prose, and so
+/// is a subject shaped like trailers: both reflow.
+test "commit headers and trailers keep their own lines" {
+    let t = diff_shown(COMMITS)
+    assert t.contains("Merge: dd63473 b20c3db\nAuthor: Some One <s@example.com>\nDate:")
+    assert t.contains("Author:     Some One <s@example.com>\nAuthorDate:")
+    assert t.contains("Co-Authored-By: Claude <noreply@example.com>\nSigned-off-by:")
+    assert t.contains("so a bare index drifts")
+    assert t.contains("fix: a subject in the shape: of")
+}
+
+/// `commit <sha>`, a message, and the commit after it.
+priv fn two_commits(line: str) -> str {
+    "commit aaaaaaabbbbbbbcccccccdddddddeeeeeeefffffff\nAuthor: A <a@example.com>\n\n    Subject\n\n    $line\n    more\n\ncommit 1111111222222233333334444444555555566666666\nAuthor: B <b@example.com>\n\n    Second\n"
+}
+
+/// A list marker can continue a paragraph or open an item, and a code span
+/// must follow the parser's decision in both cases.
+test "message code spans use the parsers actual list boundaries" {
+    for message in ["`\n2)\t`--flag`", "prefix `\n2) `--flag`", "- `\n2) `--flag`", "1. `\n2. `--flag`", "`\n1) `--flag`", "`\n* `--flag`", "`\n2) ``--flag``"] {
+        let t = shown(message)
+        assert t.contains("--flag")
+        assert !dashed(t)
+        assert !t.contains("\\--flag")
+    }
+    let doc = read(two_commits("URL <https://a--b.test/$$HOME> and `--flag`"))
+    assert dests(doc).contains("https://a--b.test/$$HOME")
+    assert doc.text.contains("--flag")
+}
+
+test "a dollar in a message is shell not math" {
+    let src = "commit 0abcdef0123456789\nAuthor: A\n\n    $$$$\n    ```$$$$\n    <!--``\n\n    kill $$$$ and echo $$HOME$$\n"
+    let t = diff_shown(src)
+    assert !dashed(t)
+    assert t.contains("<!--")
+    assert t.contains("kill $$$$ and echo $$HOME$$")
+    assert of_kind(src, { k => k is .Math }).is_empty()
+}
+
+/// A trailer is a record even with no blank line above it, and so are an
+/// indented line and a `#` comment line. `--` is two hyphens: a flag, never a
+/// dash.
+test "message records keep their lines and hyphens stay hyphens" {
+    let src = "commit aaaaaaabbbbbbbcccccccdddddddeeeeeeefffffff\nAuthor: A <a@example.com>\n\n    Subject line\n\n    Body text here\n    > quote\n        indented code\n    Signed-off-by: X <x@y>\n\ncommit 1111111222222233333334444444555555566666666\nMerge: dd63473 b20c3db\nAuthor: B <b@example.com>\n\n    Merge branch 'topic'\n\n    # Conflicts:\n    #\tsrc/a.rs\n    #\tsrc/b.rs\n\ncommit 2222222333333344444445555555666666677777777\nAuthor: C <c@example.com>\n\n    Use --force <!-- note --> and `--keep` here\n    still -- prose, a---b\n"
+    let t = diff_shown(src)
+    for want in ["Body text here > quote\nindented code\nSigned-off-by: X <x@y>", "# Conflicts:\n#", "src/a.rs\n#", "Use --force <!-- note --> and --keep here still -- prose, a---b"] {
+        assert t.contains(want)
+    }
+    assert headings(src).len() == 3
+    assert stolen(src).is_empty()
+}
+
+/// A commit message is someone else's text. Whatever markdown it holds stays
+/// inside its commit.
+test "a hostile commit message cannot break its commit section" {
+    let src = "commit aaaaaaabbbbbbbcccccccdddddddeeeeeeefffffff\nAuthor: A <a@example.com>\n\n    # not a heading\n\n    Title-ish line\n    ===\n\n    another\n    ---\n\n    ```\n    <pre>\n    > quoted\n    [ref]: http://example.com/x\n    : a definition\n    | a | b |\n    |---|---|\n    *emphasis* and `code` and [link](x) stay inline\n    - a list item stays a list\n    - # with a hash inside\n\ncommit 1111111222222233333334444444555555566666666\nAuthor: B <b@example.com>\n\n    Second\n"
+    assert headings(src) == ["commit aaaaaaabbbbb", "commit 111111122222"]
+    assert stolen(src).is_empty()
+    assert of_kind(src, { k => k is .CodeBlock(_) | .Math }).is_empty()
+    let t = diff_shown(src)
+    for literal in ["# not a heading", "===", "```", "<pre>", "> quoted", "[ref]: http://example.com/x", ": a definition", "| a | b |", "another ---", "|---|---|"] {
+        assert t.contains(literal)
+    }
+    // What a commit message legitimately uses still works.
+    assert t.contains("emphasis and code and link stay")
+    assert items(src) > 0
+    assert t.contains("# with a hash inside")
+}
+
+/// A list marker is a marker whatever white space follows it, and a list item
+/// can open another.
+test "a marker followed by a tab or another marker cannot open a block" {
+    for line in ["-\t# stolen heading", "1.\t# stolen heading", "- \t# stolen", "- - # nested", "- 1. # nested", "* + 2) # deeper", "*\t```", "+\t---", "-\t> quoted", "-\t<pre>", "1)\t~~~", "- - ===", "-\t[ref]: http://example.com/x", "- [x"] {
+        let src = two_commits(line)
+        assert headings(src) == ["commit aaaaaaabbbbb", "commit 111111122222"]
+        assert stolen(src).is_empty()
+    }
+    // The text survives, and a list is still a list.
+    let kept = two_commits("-\t# kept")
+    assert diff_shown(kept).contains("# kept")
+    assert items(kept) > 0
+}
+
+test "a link definition split across lines does not vanish" {
+    assert diff_shown("commit aaaaaaabbbbbbbcccccccdddddddeeeeeeefffffff\nAuthor: A <a@example.com>\n\n    Subject\n\n    [split\n    label]: /url\n").contains("label")
+}
+
+test "a record line inside a backtick span shows no backslashes" {
+    for mid in ["#<!--", "# Conflicts:", "#\tsrc/a.rs"] {
+        let t = shown("a `b\n$mid\n`<!--`\n")
+        assert !t.contains("\\")
+        assert t.contains("`")
+    }
+}
+
+test "no hard break shows where the message ends a paragraph" {
+    assert !shown("\t#\n1.\t#\n").contains("\\")
+    assert !shown("- #\n        #\n+\n").contains("\\")
+}
+
+test "the plan never opens a block the message does not have" {
+    for mid in ["x<!--", "*<!--", "-<!--", "+<!--", "1.<!--"] { assert !dashed(shown("a `b\n$mid\n`<!--`\n")) }
+}
+
+test "an html comment opener does not turn a later code span into a dash" {
+    let src = commit_of("-<!--\n`-->\n`--x`\n")
+    assert !dashed(diff_shown(src))
+    assert headings(src) == ["commit 0abcdef01234"]
+    assert stolen(src).is_empty()
+}
+
+priv struct Said { message: str, shows: str }
+
+/// Shapes where taking out one escape, or adding one, changed what another
+/// was planned against.
+test "every added backslash is read as an escape" {
+    let cases: [Said; 7] = [
+        Said { message: "><!--\n```\n>\n``-->``", shows: "-->" },
+        Said { message: "<![CDATA[[x]:\n>\n]]>", shows: "[x]:" },
+        Said { message: "[[#|---|---|]]>", shows: "---|---|" },
+        Said { message: "1.<!--\n`-->\n\t<a x=\"--`\">", shows: "--`" },
+        Said { message: "<a x=\"--`\">\n>\\`--x`\n>\n`--x`", shows: "--x" },
+        Said { message: "<http://a--b>2)[[x|]]-->", shows: "a--b" },
+        Said { message: "-[[\n|]]>", shows: "|]]" },
+    ]
+    for c in cases {
+        let t = shown(c.message)
+        assert !t.contains("\\") && !dashed(t)
+        assert t.contains(c.shows)
+    }
+}
+
+/// Hostile pieces of a commit message.
+const FRAGMENTS: [str; 135] = [
+    "#", "# ", "##", "#tag", "-", "- ", "-\t", "*", "* ", "+", "+ ", "1.", "1. ", "2)", "1.\t", "\t", " ",
+    "  ", ">", "> ", "<pre>", "</pre>", "<div>", "<!--", "-->", "<details>", "</details>",
+    "<summary>s</summary>", "```", "~~~", "---", "===", "***", "___", "- - -", "|", "| a | b |", "|---|---|",
+    ":", ": ", "[x]:", "[^a]:", "[x", "]: /u", "[!NOTE]", "$$$$", "\\", "- [ ] ", "&#35;", "&gt;", "<", "x",
+    "word", "\u{a0}", "\u{3000}", "    ", "commit", "diff --git", "@@ -1 +1 @@", "`", "+++ ", "--- ",
+    "Signed-off-by: x", "Author: y", "=", "-=-", "[word", "word]: /u", "Signed-off-by: x <y@z>",
+    "Co-Authored-By: w", "# Conflicts:", "#\t", "--force", "--", "`--x`", "``", "<http://a--b>", "<a@b>",
+    "\\-", "        ", "<b>", "</b>", "<kbd>", "<a x=\"--`\">", "<!DOCTYPE", "<?", "]]>", "<![CDATA[", "<a",
+    "x=\"", "\">", "$$x", "x$$", "<https://a", "[[", "]]", "](", ")", "<script>", "</script>", "<!-->",
+    "https://a", " www.a.b/", "\r", "[[x|]]", "![[", "[word\\]", "\\]", "]:", "/u", "]: word", "&amp;",
+    "&nbsp;", "&lt;", "&#x23;", "&notanentity;", "AT&T;", "&", ";", "!", "<sha>", "Vec<word>", "<word/>",
+    "<Word x=word>", "<!-- word -->", "</", "^", "x^2^", "~", "...", "\"", "'", "http://a", "$$|f$$", "|",
+]
+
+/// A line of up to four pieces, as git indents it.
+priv fn message_line(mut rng: std.rand.Rng, mut src: str) {
+    let line = ""
+    for _ in 0..rng.below(5) { line.push(FRAGMENTS[rng.below(FRAGMENTS.len())]) }
+    if carrel_core.text.is_blank(line) { src.push("\n") } else { src.push("    $line\n") }
+}
+
+/// Whatever the messages hold: the only headings are the ones `to_markdown`
+/// wrote, no hyphen pair becomes a dash, a backslash on screen is one the
+/// author wrote, and no word vanishes into a definition or a tag.
+test "only the headings it wrote" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..250 {
+        let src = ""
+        let want: Vec<str> = []
+        for i in 0..1 + rng.below(3) {
+            src.push("commit ${i}abcdef0123456789abcdef0123456789abcdef\nAuthor: A (a at example.com)\n\n")
+            want.push("commit ${i}abcdef01234")
+            for _ in 0..1 + rng.below(7) { message_line(mut rng, mut src) }
+            src.push("\n")
+            if rng.below(2) == 0 {
+                src.push("diff --git a/f b/f\n@@ -1 +1 @@\n-a\n+b\n")
+                want.push("f  +1 −1")
+            }
+        }
+        assert headings(src) == want
+        assert stolen(src).is_empty()
+        let t = diff_shown(src)
+        assert !dashed(t)
+        assert count_in(t, "\\") <= count_in(src, "\\")
+        // A link hides its destination and a wikilink its target: the author's
+        // own markup.
+        if src.contains("](") || src.contains("[[") { continue }
+        for word in ["word", "sha", "amp;", "nbsp;", "x23;"] { assert count_in(t, word) == count_in(src, word) }
+    }
+}
+
+/// A diffstat under a message is fenced whole, changes nothing of the message
+/// above it, and the commit after is a commit.
+test "a diffstat under any message is fenced and changes nothing else" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let tails: [str; 4] = [
+        "\n f | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+        "---\n f | 2 +-",
+        "\n 2 files changed, 3 insertions(+)",
+        "\n a.rs   | 1 +\n b c.rs | Bin 0 -> 9 bytes\n create mode 100644 b c.rs",
+    ]
+    let next = "commit 1abcdef0123456789abcdef0123456789abcdef\nAuthor: B\n\n    Second\n"
+    for _ in 0..250 {
+        let src = "commit 0abcdef0123456789abcdef0123456789abcdef\nAuthor: A (a at example.com)\n\n"
+        for _ in 0..1 + rng.below(7) { message_line(mut rng, mut src) }
+        let tail = tails[rng.below(tails.len())]
+        let block = if tail.starts_with("\n") { tail[1..].clone() } else { tail.clone() }
+        let all = "$src$tail\n\n$next"
+        assert to_markdown(all) == "${to_markdown(src)}```\n$block\n```\n\n${to_markdown(next)}"
+        assert headings(all) == ["commit 0abcdef01234", "commit 1abcdef01234"]
+        assert stolen(all) == ["CodeBlock"]
+    }
+}
+
+// --- tests/git_log_messages.rs ---
+
+/// Breaking a code span's opener leaves its closer to pair with the next
+/// span's opener, unless the closer is broken too.
+test "breaking a code span does not repair later backticks" {
+    for start in ["<c>", ">c", "|c", "[x]: y"] {
+        let t = shown("a `b\n$start` d `e` f")
+        let lines = std.text.lines(std.text.trim_end_view(t).to_owned())
+        let line = lines[lines.len() - 1].clone()
+        assert line.ends_with(" d e f") || line.ends_with("` d `e` f")
+    }
+}
+
+test "a real paragraph keeps its text" {
+    let t = shown("That is what makes `owlery\n<host>` from another terminal open a tab, and\nlaunching it tests the *old* one. `readlink /proc/<pid>/exe` printing `(deleted)`\nis the quickest way.")
+    assert t.contains("<pid>")
+    assert t.contains("<host>` from") || t.contains("<host> from")
+    assert !t.contains("exeprinting")
+}
+
+/// Breaking one construct to a parse would take these seconds.
+test "a 50kb message settles in well under a second" {
+    let ladder = ""
+    for i in 0..2900 { ladder.push("${std.text.repeat("`", i % 7 + 1)} x\n#\n") }
+    provide { std.sys.Clock.Live } {
+        for msg in [std.text.repeat("<!--\n`-->\n", 2800), ladder, std.text.repeat("text\n        indented `x\n- item `y\n", 1500)] {
+            let src = commit_of(std.text.trim_end_view(msg).to_owned())
+            let t = std.sys.Clock.now()
+            let _ = read(src)
+            assert std.sys.Clock.now() - t < 500_000_000
+        }
+    }
+}
+
+/// A lone CR in a message line is a line ending to the parser but not to git.
+test "a carriage return inside a message line cannot open a fence" {
+    let src = "commit 1111111111111111111111111111111111111111\nAuthor: A\n\n    body\r# stolen\r```\n\ncommit 2222222222222222222222222222222222222222\nAuthor: B\n\n    Second\n"
+    assert headings(src) == ["commit 111111111111", "commit 222222222222"]
+    assert diff_shown(src).contains("body # stolen ```")
+}
+
+test "a bare url with a flag in a message still links" {
+    let cases: [Said; 3] = [
+        Said { message: "https://x.example/a--b", shows: "https://x.example/a--b" },
+        Said { message: "www.a--b.example", shows: "http://www.a--b.example" },
+        Said { message: "https://x.example/$$HOME", shows: "https://x.example/$$HOME" },
+    ]
+    for c in cases {
+        let d = read(commit_of("see ${c.message} ok"))
+        assert dests(d) == [c.shows.clone()]
+        assert d.text.contains("see ${c.message} ok")
+    }
+    // Where the reader does not link it after all, the `--` is still two
+    // hyphens: inside a link's label, and after an autolink's `>`.
+    for msg in ["[see https://x/a--b more](y)", "#<http://a--b>--force", "<http://a--b>--force"] {
+        let t = shown(msg)
+        assert !dashed(t) && !t.contains("\\")
+    }
+}
+
+/// An item's wrapped line, indented to the item's text, is the item, not an
+/// indented record, which shows its `code` with the backticks.
+test "a list items second line keeps its code spans" {
+    let t = shown("Subject\n\nIntro:\n\n  - First line has `code1` here and\n    a second line with `code2` in it.\n  - Another item `code3`.\n\n- Top-level `a` and\n  wrapped `b`.")
+    assert !t.contains("`")
+    assert t.contains("a second line with code2 in it.")
+    assert t.contains("wrapped b.")
+    // A line indented four past the item's text is still a record.
+    assert shown("Subject\n\n- item\n      deep `x`").contains("deep `x`")
+}
+
+test "an embed wikilink shows no added backslash" {
+    let cases: [Said; 4] = [
+        Said { message: "Use ![[my--notes]] and ![[cost $$5]] here", shows: "my--notes" },
+        Said { message: "see ![[a\n> quoted]] end", shows: "quoted" },
+        Said { message: "x ![[#|---]] y", shows: "---" },
+        Said { message: "![[a--b]]", shows: "a--b" },
+    ]
+    for c in cases {
+        let t = shown(c.message)
+        assert !t.contains("\\") && !dashed(t)
+        assert t.contains(c.shows)
+    }
+}
+
+test "a url typed on into a wikilink keeps its text" {
+    for msg in ["see http://a[[$$|f$$]]-- and --force", "www.a.b/[[$$|f$$]]--", "http://a[[$$|f$$]]--", "http://a![[$$|f$$]]--", "http://a[[b--c]]--"] {
+        assert shown(msg).contains(msg)
+    }
+}
+
+/// Where nothing is decoded no backslash is added.
+test "an entity in a message is shown as typed" {
+    let t = shown("Math shows &nbsp; for a tie &amp; drops &lt;b&gt;\n\nBody with &amp; and &#35; and &#x23; and &copy;, but `&amp;` in code,\n&notanentity; and AT&T; and a lone & and R&D stay too.\n\n- an item &mdash; with one\n\n    indented &amp; record\nReviewed-by: R&amp;D <r@x.y>")
+    for want in [
+        "Math shows &nbsp; for a tie &amp; drops &lt;b&gt;",
+        "Body with &amp; and &#35; and &#x23; and &copy;, but &amp; in code, &notanentity; and AT&T; and a lone & and R&D stay too.",
+        "an item &mdash; with one", "indented &amp; record", "Reviewed-by: R&amp;D <r@x.y>",
+    ] { assert t.contains(want) }
+    assert !t.contains("\\")
+    // A file's name too.
+    assert diff_shown("diff --git a/a&amp;b.md b/a&amp;b.md\n@@ -1 +1 @@\n-a\n+b\n").starts_with("a&amp;b.md  +1 −1")
+}
+
+/// Which lines are a definition is the parser's to say: a label may hold an
+/// escaped `\]` and run over lines.
+test "message text never vanishes into a link definition" {
+    for msg in [
+        "Subject line\n\n[skip\\] marker handling: the old code\ntreated the tag as closed (see notes]: fixed",
+        "[word\\]\nword]: /u", "[word\\]\n]:\n/u", "S\n\n[a\\]b\nc\nd]: <x y> 'title\nmore'",
+        "S\n\n- [a\\]\n  b]: /u\n- [c]: /v \"t\"", "S\n\n[a]: /one\n[a]: /two\n[b\\]]: /three",
+        "S\n\n   [x\\]\n   y]:\n   /u 'w'\ntail",
+    ] {
+        let want = flat(msg.replace("- ", ""))
+        let got = flat(shown(msg)).replace("‘", "'").replace("’", "'").replace("“", "\"").replace("”", "\"")
+        let space = want.find(" ")?
+        assert got.contains(want[space + 1..])
+    }
+}
+/// `s` without its backslashes, each run of white space a blank.
+priv fn flat(s: str) -> str {
+    let out = ""
+    for word in std.text.split_whitespace(s.replace("\\", "")) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// A record line shows exactly as written: no superscript, no ellipsis, no
+/// curled quote.
+test "a record line is shown as written" {
+    let t = shown("Subject\n\n    x = a^b^c and H~2~O \"q\" it's... done\n\nSigned-off-by: A^x^ \"B\" <a@b.c>")
+    assert t.contains("x = a^b^c and H~2~O \"q\" it's... done")
+    assert t.contains("Signed-off-by: A^x^ \"B\" <a@b.c>")
+    let t = diff_shown("commit 0abcdef0123456789abcdef0123456789abcdef\nAuthor: O'Neil \"Red\" ... <o@n.il>\n\n    S\n\n    # a 'b' c.. d... e^f^\n")
+    assert t.contains("Author: O'Neil \"Red\" ... <o@n.il>")
+    assert t.contains("# a 'b' c.. d... e^f^")
+}
+
+test "a lone list marker is text" {
+    for marker in ["+", "1.", "2)", "-", "*", "123456789."] {
+        let src = commit_of("Subject\n\n$marker\ntext after")
+        assert diff_shown(src).contains("$marker text after")
+        assert items(src) == 0
+        // Under a marker with text, which is a list, it is still shown.
+        assert shown("Subject\n\n- item\n$marker\n").contains(marker)
+    }
+}
+
+/// A commit message is not HTML.
+test "angle brackets in a message are shown" {
+    let t = shown("Use gh release create --target <sha> when needed\n\nSampling /proc/<pid>/stat showed that Vec<String> and From<Intent> are fine.\nA file named README<ESC>c.md could reset it. See <details> folds, <b>bold</b>,\n<a href=\"x--y\">, <!-- a note -->, <?php x ?> and </div>.\nControl: a 3 < 4 comparison and an email <a@b.co> stay.\n\n    indented <kbd>\nReviewed-by: R <r@x.y> <tag>")
+    for want in [
+        "--target <sha> when", "/proc/<pid>/stat", "Vec<String> and From<Intent> are", "README<ESC>c.md",
+        "See <details> folds, <b>bold</b>,", "<a href=“x--y”>, <!-- a note -->, <?php x ?> and </div>.",
+        "a 3 < 4 comparison", "indented <kbd>", "Reviewed-by: R <r@x.y> <tag>",
+    ] { assert t.contains(want) }
+    assert !t.contains("\\")
+    // An autolink the author wrote is still a link.
+    let d = read(commit_of("see <https://x.example/a--b> and <b>"))
+    assert dests(d) == ["https://x.example/a--b"]
+    assert d.text.contains("and <b>")
+}

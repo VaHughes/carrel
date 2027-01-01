@@ -1,0 +1,558 @@
+/// The tests of `keys.rs`. Those there that go through `main.rs`'s
+/// `key_action`, the dispatcher that asks `App` what is open, come with it.
+namespace carrel.keys
+
+priv fn k(c: u32) -> Press { Press.plain(.Char(c)) }
+priv fn ctrl(c: u32) -> Press { Press.new(.Char(c), term.CONTROL) }
+priv fn with(c: u32, mods: term.Mods) -> Press { Press.new(.Char(c), mods) }
+priv fn ctrl_alt() -> term.Mods { term.CONTROL.union(term.ALT) }
+/// An intent as a map answers it.
+priv fn i(x: carrel_state.intent.Intent) -> Option<carrel.Action> { .Some(.Do(x)) }
+
+/// Every map there is, by name, for the tests that go through them all.
+priv const MAPS: [str; 17] = [
+    "reader", "reader search", "file list", "file filter", "file search", "folder picker", "help", "outline",
+    "backlinks", "links", "bookmarks", "info", "settings", "menu", "lightbox", "notes list", "note draft",
+]
+/// The letters each binds with Ctrl, in the same order.
+priv const BOUND: [str; 17] = [
+    "cdufbeyo", "chwu", "njpkc", "njpkchwu", "njpkchwu", "njpkchwu", "njpkchwu", "njpkchwu",
+    "njpkc", "njpkc", "njpkc", "njpkcdufb", "njpkc", "njpkc", "c", "c", "csjhwu",
+]
+/// Whether letters type there.
+priv fn types(map: str) -> bool {
+    map is "reader search" | "file filter" | "file search" | "folder picker" | "help" | "outline" | "note draft"
+}
+
+priv fn through(map: str, mut m: Keys, p: Press) -> Option<carrel.Action> {
+    match map {
+        "reader" => m.map(p, false),
+        "reader search" => m.map(p, true),
+        "file list" => m.map_home(p, .Normal),
+        "file filter" => m.map_home(p, .Filter),
+        "file search" => m.map_home(p, .Search),
+        "folder picker" => m.map_home(p, .Picker),
+        "help" => map_help(p),
+        "outline" => map_outline(p),
+        "backlinks" => map_backlinks(p),
+        "links" => map_forward(p),
+        "bookmarks" => map_marks(p),
+        "info" => map_info(p),
+        "settings" => map_settings(p),
+        "menu" => map_menu(p),
+        "lightbox" => map_lightbox(p),
+        "notes list" => map_notes(p, false),
+        "note draft" => map_notes(p, true),
+        _ => {
+            assert map == "one of MAPS"
+            .None
+        },
+    }
+}
+/// One key, with nothing typed before it.
+priv fn alone(map: str, p: Press) -> Option<carrel.Action> {
+    let m = Keys.new()
+    through(map, mut m, p)
+}
+
+priv fn seq(keys: [Press]) -> Vec<carrel.Action> {
+    let m = Keys.new()
+    let out: Vec<carrel.Action> = []
+    for p in keys { if m.map(p, false) is .Some(a) { out.push(a) } }
+    out
+}
+/// The one action a run of keys comes to.
+priv fn one(keys: [Press]) -> Option<carrel.Action> {
+    let all = seq(keys)
+    if all.len() == 1 { .Some(all[0]) } else { .None }
+}
+
+test "ctrl c quits from every dispatcher" {
+    for map in MAPS {
+        let want: Option<carrel.Action> = if map == "note draft" { i(.NoteInput(.Cancel)) } else { i(.Quit) }
+        assert alone(map, ctrl('c')) == want
+    }
+}
+
+test "ctrl h erases in every text input" {
+    let h = ctrl('h')
+    for map in ["file filter", "file search", "folder picker"] { assert alone(map, h) == i(.HomeKey(.Backspace)) }
+    assert alone("reader search", h) == i(.SearchKey(.Backspace))
+    assert map_help(h) == .Some(.HelpKey(.Backspace))
+    assert map_outline(h) == i(.OutlineKey(.Backspace))
+    assert map_notes(h, true) == i(.NoteInput(.Backspace))
+    // Elsewhere it never becomes Backspace's way back or up.
+    assert alone("reader", h) != i(.Back)
+    assert alone("file list", h) != i(.HomeUp)
+}
+
+test "ctrl w and ctrl u erase in every text input and nowhere else" {
+    for n in 0..2u64 {
+        let c: u32 = if n == 0 { 'w' } else { 'u' }
+        let key: carrel_state.intent.SearchKey = if n == 0 { .DeleteWord } else { .Clear }
+        let note: carrel_state.intent.NoteKey = if n == 0 { .DeleteWord } else { .DeleteToLineStart }
+        for map in ["file filter", "file search", "folder picker"] { assert alone(map, ctrl(c)) == i(.HomeKey(key)) }
+        assert alone("reader search", ctrl(c)) == i(.SearchKey(key))
+        assert map_help(ctrl(c)) == .Some(.HelpKey(key))
+        assert map_outline(ctrl(c)) == i(.OutlineKey(key))
+        assert map_notes(ctrl(c), true) == i(.NoteInput(note))
+        // With Alt on top it is nothing, and never text.
+        assert map_help(with(c, ctrl_alt())) is .None
+        assert map_notes(ctrl(c), false) is .None
+        assert alone("file list", ctrl(c)) is .None
+    }
+    assert alone("reader", ctrl('u')) == i(.Scroll(.HalfPage, -1))
+}
+
+test "an unbound chord does nothing in any map" {
+    let chords = [
+        term.CONTROL, term.ALT, ctrl_alt(), term.CONTROL.union(term.SHIFT), term.ALT.union(term.SHIFT),
+    ]
+    for n in 0..MAPS.len {
+        let esc = alone(MAPS[n], Press.plain(.Esc))
+        for c in 0x20u32..0x7f {
+            for mods in chords {
+                let got = alone(MAPS[n], with(c, mods))
+                // Esc and a letter typed fast arrive as one Alt chord: where
+                // letters type nothing, it is the Esc.
+                if !types(MAPS[n]) && mods.contains(term.ALT) && !mods.contains(term.CONTROL) {
+                    assert got == esc
+                    continue
+                }
+                let bound = !mods.contains(term.ALT) && std.bytes.find_byte_opt(std.bytes.of_str(BOUND[n]), c.to_u8()) is .Some(_)
+                assert (got is .Some(_)) == bound
+            }
+        }
+    }
+    // Nor does a first key make a chord its letter.
+    for c in "gzatMR".chars() {
+        for first in "gz".chars() {
+            let m = Keys.new()
+            assert m.map(k(first), false) is .None
+            assert m.map(ctrl(c), false) is .None
+        }
+        let m = Keys.new()
+        assert m.map_home(k('g'), .Normal) is .None
+        assert m.map_home(with(c, term.ALT), .Normal) is .None
+    }
+    // Only character keys: a modifier on Enter changes nothing.
+    assert alone("reader", Press.new(.Enter, term.ALT)) == i(.LinkFollow)
+    assert alone("reader", k('t')) == i(.TableToggle)
+    assert alone("file list", k('d')) == i(.PickerOpen)
+}
+
+test "no ctrl or alt chord types into a text input" {
+    for map in MAPS {
+        if !types(map) { continue }
+        for mods in [term.CONTROL, term.ALT, term.CONTROL.union(term.SHIFT)] {
+            for c in "abcdefghijklmnopqrstuvwxyzD/ ".chars() {
+                assert !(alone(map, with(c, mods)) is .Some(.Do(.HomeKey(.Char(_)))) | .Some(.HelpKey(.Char(_)))
+                    | .Some(.Do(.OutlineKey(.Char(_)))) | .Some(.Do(.SearchKey(.Char(_)))) | .Some(.Do(.NoteInput(.Char(_)))))
+            }
+        }
+    }
+    // Shift is how capitals are typed.
+    assert map_search(with('A', term.SHIFT)) == i(.SearchKey(.Char(std.text.Char('A'))))
+}
+
+test "j scrolls one line" { assert one([k('j')]) == i(.Scroll(.Line, 1)) }
+
+test "a count multiplies the motion" {
+    assert one([k('1'), k('0'), k('j')]) == i(.Scroll(.Line, 10))
+    // One that no number holds stops at the largest.
+    let many: Vec<Press> = []
+    for _ in 0..14u64 { many.push(k('9')) }
+    many.push(k('k'))
+    assert one(many) == i(.Scroll(.Line, -2147483647))
+}
+
+test "the count resets after it is consumed" {
+    let got = seq([k('3'), k('j'), k('j')])
+    assert got.len() == 2
+    assert got[0] == .Do(.Scroll(.Line, 3))
+    assert got[1] == .Do(.Scroll(.Line, 1))
+}
+
+test "a leading zero is not a count" { assert one([k('0'), k('j')]) == i(.Scroll(.Line, 1)) }
+
+test "gg goes to the start and takes two keys" {
+    assert seq([k('g')]).is_empty()
+    assert one([k('g'), k('g')]) == i(.GoToStart)
+}
+
+test "capital g goes to the end but to a row with a count" {
+    assert one([k('G')]) == i(.GoToEnd)
+    // Readers count from 1, rows from 0.
+    assert one([k('4'), k('2'), k('G')]) == .Some(.GoToRow(41))
+}
+
+test "ctrl d and ctrl u are half pages" {
+    assert one([ctrl('d')]) == i(.Scroll(.HalfPage, 1))
+    assert one([ctrl('u')]) == i(.Scroll(.HalfPage, -1))
+}
+
+test "ctrl b is a page not the plain b binding" { assert one([ctrl('b')]) == i(.Scroll(.Page, -1)) }
+
+test "z prefixed keys position the current match" {
+    assert one([k('z'), k('z')]) == i(.Recenter(.Middle))
+    assert one([k('z'), k('t')]) == i(.Recenter(.Top))
+    assert one([k('z'), k('b')]) == i(.Recenter(.Bottom))
+}
+
+test "esc clears a pending count" {
+    let m = Keys.new()
+    let _ = m.map(k('9'), false)
+    let _ = m.map(Press.plain(.Esc), false)
+    assert m.map(k('j'), false) == i(.Scroll(.Line, 1))
+}
+
+test "search mode sends characters to the prompt" {
+    assert alone("reader search", k('j')) == i(.SearchKey(.Char(std.text.Char('j'))))
+    assert alone("reader search", Press.plain(.Enter)) == i(.SearchKey(.Accept))
+}
+
+test "home filter mode sends printable characters to the filter" {
+    assert alone("file filter", k('j')) == i(.HomeKey(.Char(std.text.Char('j'))))
+}
+
+test "home normal mode uses vim keys" {
+    let m = Keys.new()
+    assert m.map_home(k('j'), .Normal) == i(.HomeMove(1))
+    assert m.map_home(k('d'), .Normal) == i(.PickerOpen)
+    assert m.map_home(k('q'), .Normal) == i(.Quit)
+    assert m.map_home(k('Q'), .Normal) == i(.Quit)
+    assert m.map_home(k('Q'), .Filter) == i(.HomeKey(.Char(std.text.Char('Q'))))
+    assert m.map_home(k('g'), .Normal) is .None
+    assert m.map_home(k('g'), .Normal) == i(.HomeGo(.First))
+}
+
+test "enter opens a file but chooses a root in the picker" {
+    assert alone("file filter", Press.plain(.Enter)) == i(.HomeOpen)
+    assert alone("folder picker", Press.plain(.Enter)) == i(.PickerChoose)
+}
+
+test "the ctrl pairs move wherever typing owns the letters" {
+    // And Ctrl-J is not Enter, which is `\r` in raw mode.
+    for map in ["folder picker", "file filter", "file search", "file list"] {
+        for c in "jn".chars() { assert alone(map, ctrl(c)) == i(.HomeMove(1)) }
+        for c in "kp".chars() { assert alone(map, ctrl(c)) == i(.HomeMove(-1)) }
+        let enter: Option<carrel.Action> = if map == "folder picker" { i(.PickerChoose) } else { i(.HomeOpen) }
+        assert alone(map, Press.plain(.Enter)) == enter
+    }
+    assert map_outline(ctrl('j')) == i(.OutlineMove(1))
+    assert map_outline(ctrl('k')) == i(.OutlineMove(-1))
+    assert map_outline(Press.plain(.Enter)) == i(.OutlineJump)
+}
+
+test "ctrl n and p move in both home modes" {
+    let m = Keys.new()
+    assert m.map_home(ctrl('n'), .Filter) == i(.HomeMove(1))
+    assert m.map_home(ctrl('p'), .Normal) == i(.HomeMove(-1))
+}
+
+test "every letter types into the picker path and arrows move" {
+    // `/home/jay` could not be typed otherwise.
+    for c in "jk".chars() { assert alone("folder picker", k(c)) == i(.HomeKey(.Char(c))) }
+    assert alone("folder picker", Press.plain(.Up)) == i(.HomeMove(-1))
+    // Esc clears the path first and closes second: `HomeKey` carries both.
+    assert alone("folder picker", Press.plain(.Esc)) == i(.HomeKey(.Cancel))
+}
+
+test "tab in search reads the results as a document" {
+    assert alone("file search", Press.plain(.Tab)) == i(.HomeOpenResults)
+    assert alone("file filter", Press.plain(.Tab)) is .None
+    assert alone("file list", Press.plain(.Tab)) is .None
+}
+
+test "help types to narrow and arrows scroll" {
+    // `q` types: F1 and Esc close. A filter of two words needs its space.
+    for c in "fq ".chars() { assert map_help(k(c)) == .Some(.HelpKey(.Char(c))) }
+    assert map_help(Press.plain(.Down)) == i(.Scroll(.Line, 1))
+    assert map_help(Press.plain(.Up)) == i(.Scroll(.Line, -1))
+    assert map_help(ctrl('n')) == i(.Scroll(.Line, 1))
+    assert map_help(Press.plain(.Esc)) == .Some(.HelpKey(.Cancel))
+    assert map_help(Press.plain(.Enter)) is .None
+    assert map_help(Press.plain(.Tab)) is .None
+    assert map_help(k('Q')) == i(.Quit)
+    assert map_help(k('T')) == .Some(.ThemeCycle)
+    assert map_help(Press.plain(.F(1))) == i(.HelpToggle)
+}
+
+test "help filtering is fuzzy and drops group headers" {
+    let reader = carrel.keymap.READER_HELP
+    assert carrel.keymap.help_matching(carrel.keymap.HOME_HELP[..], "").len() == carrel.keymap.HOME_HELP.len
+    let fold = false
+    let found = carrel.keymap.help_matching(reader[..], "collapse")
+    assert !found.is_empty()
+    for n in found {
+        assert reader[n].keys != "§"
+        if reader[n].keys == "za" { fold = true }
+    }
+    assert fold
+    assert carrel.keymap.help_matching(reader[..], "zzz-no-such-key").is_empty()
+}
+
+test "the help filter finds back width and images" {
+    for word in ["backspace", "back", "width", "wider", "image", "+"] {
+        assert !carrel.keymap.help_matching(carrel.keymap.READER_HELP[..], word).is_empty()
+    }
+}
+
+test "tab and sideways arrows browse without choosing" {
+    assert alone("folder picker", Press.plain(.Tab)) == i(.PickerDescend)
+    assert alone("folder picker", Press.plain(.Right)) == i(.PickerDescend)
+    assert alone("folder picker", Press.plain(.Left)) == i(.PickerUp)
+    assert alone("file list", Press.plain(.Tab)) is .None
+    assert alone("file list", Press.plain(.Left)) is .None
+}
+
+test "the z prefix folds za zm zr" {
+    assert one([k('z'), k('a')]) == i(.FoldToggle)
+    assert one([k('z'), k('M')]) == i(.FoldAll)
+    assert one([k('z'), k('R')]) == i(.UnfoldAll)
+    // The first key is used up: `a` after it is a note.
+    let got = seq([k('z'), k('R'), k('a')])
+    assert got[got.len() - 1] == .Do(.NoteEdit)
+}
+
+test "capital b toggles the breadcrumb in the reader only" {
+    assert alone("reader", k('B')) == .Some(.BreadcrumbToggle)
+    assert alone("reader search", k('B')) == i(.SearchKey(.Char(std.text.Char('B'))))
+}
+
+test "capital h toggles hints but still types where typing goes elsewhere" {
+    assert alone("reader", k('H')) == .Some(.HintsToggle)
+    assert alone("reader search", k('H')) == i(.SearchKey(.Char(std.text.Char('H'))))
+    assert alone("file list", k('H')) == .Some(.HintsToggle)
+    assert alone("file filter", k('H')) == i(.HomeKey(.Char(std.text.Char('H'))))
+}
+
+/// The keys that exercise a hint, or nothing for a hint that is a sentence.
+priv fn probe(key: str) -> Vec<Press> {
+    let named: Press = match key {
+        "type" | "click" | "right-click" => return Vec.new(),
+        "zz" => return [k('z'), k('z')].to_vec(),
+        "↑/↓" | "↓" => Press.plain(.Down),
+        "↑" => Press.plain(.Up),
+        "→" => Press.plain(.Right),
+        "spc" => k(' '),
+        "n/N" => k('n'),
+        "tab" => Press.plain(.Tab),
+        "enter" => Press.plain(.Enter),
+        "esc" => Press.plain(.Esc),
+        _ => {
+            // A key no arm knows is one character.
+            assert key.len() == 1
+            k(std.bytes.of_str(key)[0].to_u32())
+        },
+    }
+    [named].to_vec()
+}
+
+/// Every key a table hints at does, on the map of its state, what a click on
+/// the hint does. Returns how many were keys.
+priv fn honest(map: str, table: [carrel.keymap.Hint]) -> u64 {
+    let checked: u64 = 0
+    for h in table {
+        let keys = probe(h.key)
+        if keys.is_empty() {
+            assert h.click is .None
+            continue
+        }
+        let m = Keys.new()
+        let did: Option<carrel.Action> = .None
+        for p in keys { did = through(map, mut m, p) }
+        assert did is .Some(_)
+        assert h.click == did
+        if h.key == "↑/↓" {
+            // A pane's border paints these as two buttons.
+            let .Some(down) = h.click else { continue }
+            let up = alone(map, Press.plain(.Up))
+            assert up is .Some(_)
+            assert carrel.keymap.upward(down) == up
+        }
+        checked += 1
+    }
+    checked
+}
+
+test "every footer hint key acts in its own state" {
+    let n = honest("reader", carrel.keymap.HINT_READING[..])
+    n += honest("reader", carrel.keymap.HINT_FIRST_RUN[..])
+    n += honest("reader", carrel.keymap.HINT_STREAMING[..])
+    n += honest("reader", carrel.keymap.HINT_FOLLOWING[..])
+    n += honest("reader", carrel.keymap.HINT_AUTO[..])
+    n += honest("reader search", carrel.keymap.HINT_SEARCH_TYPING[..])
+    n += honest("reader", carrel.keymap.HINT_MATCHES[..])
+    n += honest("reader", carrel.keymap.HINT_LINK[..])
+    n += honest("outline", carrel.keymap.HINT_OUTLINE[..])
+    n += honest("help", carrel.keymap.HINT_HELP[..])
+    n += honest("settings", carrel.keymap.HINT_SETTINGS[..])
+    n += honest("bookmarks", carrel.keymap.HINT_MARKS[..])
+    n += honest("backlinks", carrel.keymap.HINT_BACKLINKS[..])
+    n += honest("links", carrel.keymap.HINT_FORWARD[..])
+    n += honest("info", carrel.keymap.HINT_INFO[..])
+    n += honest("notes list", carrel.keymap.HINT_NOTES[..])
+    n += honest("note draft", carrel.keymap.HINT_NOTE_DRAFT[..])
+    n += honest("lightbox", carrel.keymap.HINT_LIGHTBOX[..])
+    n += honest("menu", carrel.keymap.HINT_MENU[..])
+    n += honest("file list", carrel.keymap.HINT_HOME_BROWSE[..])
+    n += honest("file filter", carrel.keymap.HINT_HOME_FILTER[..])
+    n += honest("file search", carrel.keymap.HINT_HOME_SEARCH[..])
+    n += honest("folder picker", carrel.keymap.HINT_HOME_PICKER[..])
+    assert n > 20
+}
+
+test "the thumb is end anchored top and bottom" {
+    // 20 rows of 100: 4 rows of thumb and 16 of track.
+    assert thumb_geometry(20, 100, 0) == (0, 4)
+    assert thumb_geometry(20, 100, 80) == (16, 4)
+    assert thumb_geometry(20, 100, 40) == (8, 4)
+    assert thumb_geometry(20, 10, 0) == (0, 20)
+}
+
+test "dragging is the exact inverse and clamps" {
+    for y in 0u16..17 {
+        let (top, _) = thumb_geometry(20, 100, drag_target(y, 0, 20, 100, 80))
+        assert top == y
+    }
+    assert drag_target(200, 0, 20, 100, 80) == 80
+    assert drag_target(0, 5, 20, 100, 80) == 0
+    assert drag_target(5, 0, 20, 10, 0) == 0
+}
+
+test "n steps matches and respects a count" {
+    assert one([k('3'), k('n')]) == i(.MatchStep(3))
+    assert one([k('N')]) == i(.MatchStep(-1))
+}
+
+test "the beginner reflex keys are bound and cost vim nothing" {
+    assert alone("reader", Press.plain(.Backspace)) == i(.Back)
+    assert alone("reader", Press.plain(.Left)) == i(.Back)
+    assert alone("reader", Press.plain(.Right)) == i(.LinkFollow)
+    for c in "+=".chars() { assert alone("reader", k(c)) == .Some(.MeasureStep(1)) }
+    for c in "-_".chars() { assert alone("reader", k(c)) == .Some(.MeasureStep(-1)) }
+    assert alone("file list", Press.plain(.PageDown)) == i(.HomePage(1))
+    assert alone("file list", Press.plain(.PageUp)) == i(.HomePage(-1))
+    // Ctrl-G and Ctrl-Z begin nothing, so the key after them is not eaten.
+    for c in "gz".chars() {
+        let m = Keys.new()
+        assert m.map(ctrl(c), false) is .None
+        assert m.map(k('j'), false) == i(.Scroll(.Line, 1))
+    }
+    assert alone("reader", Press.plain(.F(3))) == i(.MatchStep(1))
+    assert alone("reader", Press.plain(.Enter)) == i(.LinkFollow)
+}
+
+test "every list pane closes on q" {
+    assert map_marks(k('q')) == i(.MarkListToggle)
+    assert map_backlinks(k('q')) == i(.BacklinksToggle)
+    assert map_forward(k('q')) == i(.ForwardToggle)
+    assert map_info(k('q')) == i(.InfoToggle)
+    assert map_settings(k('q')) == i(.SettingsToggle)
+}
+
+/// Holds a help table's clicks to its keys. Returns the rows that are buttons
+/// and those that name no key.
+priv fn walk(table: [carrel.keymap.HelpRow], home: bool) -> (u64, str) {
+    let buttons: u64 = 0
+    let inert = ""
+    for row in table {
+        if row.keys == "§" {
+            assert row.runs is .None
+            continue
+        }
+        let does = help_row_action(row.keys, home)
+        assert row.runs == does
+        if does is .Some(_) { buttons += 1 } else { inert.push("${row.keys}\n") }
+    }
+    (buttons, inert)
+}
+
+/// A click on a row of the help sheet does what the key it names does. A heading
+/// of the sheet does nothing.
+test "every help row runs what its key does" {
+    let (reader, _) = walk(carrel.keymap.READER_HELP[..], false)
+    let (home, _) = walk(carrel.keymap.HOME_HELP[..], true)
+    assert reader + home > 40
+}
+
+test "every help row runs its key or is known to be a sentence" {
+    let (reader, inert) = walk(carrel.keymap.READER_HELP[..], false)
+    // `42G` is an example of a count; Ctrl-W works only while typing.
+    assert inert == "42G\nCtrl-W\nclick copy\ndrag\n2× click\nwheel\nright-click\nmenu button\nhover\nclick a section\nclick a name\nclick a [^mark]\nin a footnote box\nclick a tag\nclick a row\nclick beside\nhow it works\nif nothing pastes\n"
+    let (home, inert) = walk(carrel.keymap.HOME_HELP[..], true)
+    // Tab, Esc and Ctrl-W work only while searching, typing or choosing.
+    assert inert == "click\ndouble-click\nTab\nEsc\nCtrl-W\nTab →\nclick a segment\nright-click\n"
+    assert reader + home > 40
+}
+
+test "every printable key the menu takes is listed" {
+    for c in "éßж→↓".chars() { assert map_menu(k(c)) is .None }
+    for c in 0x20u32..0x7f {
+        let s = ""
+        s.push_char(std.text.Char(c))
+        assert carrel.keymap.menu_takes(s) == (map_menu(k(c)) is .Some(_))
+    }
+    assert !carrel.keymap.menu_takes("qq") && !carrel.keymap.menu_takes("")
+}
+
+test "a help row runs exactly what its key runs" {
+    assert help_row_action("o", false) == i(.OutlineToggle)
+    assert help_row_action("zM zR", false) == i(.FoldAll)
+    assert help_row_action("gg G Home End", false) == i(.GoToStart)
+    assert help_row_action("Ctrl-O", false) == i(.Back)
+    assert help_row_action("Space PgDn PgUp b", false) == i(.Scroll(.Page, 1))
+    assert help_row_action("Tab Shift-Tab", false) == i(.LinkStep(1))
+    assert help_row_action("\"", false) == i(.MarkListToggle)
+    // `←` belongs to the folder chooser, so the row's second key acts.
+    assert help_row_action("← Backspace", true) == i(.HomeUp)
+    assert help_row_action("#", true) == i(.HomeTags)
+    assert help_row_action("1 2 3", true) == i(.HomeResume(0))
+}
+
+test "every help row fits the panel without truncating" {
+    // Of the panel's 50 cells the painter gives the keys 18 and the text 29.
+    for table in [carrel.keymap.READER_HELP[..], carrel.keymap.HOME_HELP[..]] {
+        for row in table {
+            assert carrel_core.layout.display_width(row.keys) <= 18
+            assert row.keys == "§" || carrel_core.layout.display_width(row.what) <= 29
+        }
+    }
+}
+
+test "o toggles the outline and outline mode types and moves" {
+    assert alone("reader", k('o')) == i(.OutlineToggle)
+    assert alone("reader", ctrl('o')) == i(.Back)
+    assert map_outline(k('x')) == i(.OutlineKey(.Char(std.text.Char('x'))))
+    assert map_outline(Press.plain(.Esc)) == i(.OutlineKey(.Cancel))
+    assert map_outline(Press.plain(.Down)) == i(.OutlineMove(1))
+    assert map_outline(ctrl('p')) == i(.OutlineMove(-1))
+}
+
+test "h and f1 open help in the reader and home normal mode" {
+    for map in ["reader", "file list"] {
+        assert alone(map, k('h')) == i(.HelpToggle)
+        assert alone(map, Press.plain(.F(1))) == i(.HelpToggle)
+    }
+    assert alone("file filter", Press.plain(.F(1))) == i(.HelpToggle)
+    assert alone("file filter", k('h')) == i(.HomeKey(.Char(std.text.Char('h'))))
+}
+
+test "every action is documented or deliberately not" {
+    let rows = ""
+    for r in carrel.keymap.READER_HELP { rows.push("${r.keys} | ") }
+    for r in carrel.keymap.HOME_HELP { rows.push("${r.keys} | ") }
+    let taught: [carrel.Action] = [
+        .Do(.Scroll(.Line, 1)), .Do(.GoToStart), .Do(.GoToEnd), .GoToRow(0), .Do(.BlockStep(1)),
+        .Do(.Recenter(.Middle)), .Do(.SearchOpen(.Forward)), .Do(.MatchStep(1)), .Do(.LinkStep(1)),
+        .Do(.LinkFollow), .Do(.Back), .Do(.Dismiss), .Do(.CloseFile), .ThemeCycle, .Do(.TableToggle),
+        .Do(.RenderedToggle), .Do(.HelpToggle), .Do(.OutlineToggle), .Do(.Quit), .Do(.HomeMove(1)),
+        .Do(.HomeGo(.First)), .Do(.HomeOpen), .Do(.HomeFilterMode), .Do(.HomeSearchMode), .Do(.HomeTags),
+        .Do(.HomeSort), .Do(.PickerOpen),
+    ]
+    for a in taught {
+        let keys = carrel.keymap.accel(a)
+        assert keys is .Some(_) && rows.contains(carrel.keymap.first(keys ?? ""))
+    }
+}

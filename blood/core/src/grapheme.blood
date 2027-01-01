@@ -1,0 +1,80 @@
+/// UAX #29 extended grapheme clusters: unicode-segmentation 1.13.3, Unicode
+/// 17.0. Copyright The Rust Project Developers, MIT OR Apache-2.0; see
+/// blood/notices/unicode-crates.txt. `std.text` has clusters too, from a
+/// later Unicode, so they are not the ones the Rust build finds.
+namespace carrel_core.grapheme
+
+priv fn props(c: u32) -> u8 {
+    let run = PROPS_ROOT[c >> 12].to_u32() * 64 + ((c >> 6) & 63)
+    PROPS_LEAF[PROPS_MID[run].to_u32() * 64 + (c & 63)]
+}
+
+/// Has `c` the Alphabetic property, as Rust's `char::is_alphabetic` has it?
+pub fn is_alphabetic(c: u32) -> bool { props(c) & ALPHABETIC != 0 }
+
+/// What the clusters rules GB9c, GB11, GB12 and GB13 need of the characters
+/// before the last one. The crate looks back for it; every character it looks
+/// back over is in the cluster being read, so carrying it forward is the same.
+@derive(Copy)
+priv struct Seen {
+    /// Regional indicators in a row, ending with the last character.
+    flags: u64,
+    /// 1 after a pictograph and its extenders, 2 after a joiner that follows.
+    emoji: u8,
+    /// 1 after a conjunct consonant, 2 once a linker has followed it.
+    conjunct: u8,
+}
+
+priv fn Seen.advance(s: Seen, p: u8) -> Seen {
+    let cat = p & 0x0F
+    let emoji: u8 = 0
+    if cat == GC_EXTENDED_PICTOGRAPHIC { emoji = 1 }
+    if s.emoji == 1 && cat == GC_EXTEND { emoji = 1 }
+    if s.emoji == 1 && cat == GC_ZWJ { emoji = 2 }
+    let conjunct: u8 = 0
+    if cat == GC_INCB_CONSONANT {
+        conjunct = 1
+    } else if p & INCB_LINKER != 0 {
+        if s.conjunct > 0 { conjunct = 2 }
+    } else if p & INCB_EXTEND != 0 {
+        conjunct = s.conjunct
+    }
+    Seen { flags: if cat == GC_REGIONAL_INDICATOR { s.flags + 1 } else { 0 }, emoji: emoji, conjunct: conjunct }
+}
+
+/// Is there no boundary between a character of category `a` and one of `b`?
+priv fn joined(a: u8, b: u8, seen: Seen) -> bool {
+    if a == GC_CR && b == GC_LF { return true } // GB3
+    if a == GC_CONTROL || a == GC_CR || a == GC_LF { return false } // GB4
+    if b == GC_CONTROL || b == GC_CR || b == GC_LF { return false } // GB5
+    if a == GC_L && (b == GC_L || b == GC_V || b == GC_LV || b == GC_LVT) { return true } // GB6
+    if (a == GC_LV || a == GC_V) && (b == GC_V || b == GC_T) { return true } // GB7
+    if (a == GC_LVT || a == GC_T) && b == GC_T { return true } // GB8
+    if b == GC_EXTEND || b == GC_ZWJ || b == GC_SPACINGMARK { return true } // GB9, GB9a
+    if a == GC_PREPEND { return true } // GB9b
+    if b == GC_INCB_CONSONANT { return seen.conjunct == 2 } // GB9c
+    if a == GC_ZWJ && b == GC_EXTENDED_PICTOGRAPHIC { return seen.emoji == 2 } // GB11
+    if a == GC_REGIONAL_INDICATOR && b == GC_REGIONAL_INDICATOR { return seen.flags % 2 == 1 } // GB12, GB13
+    false // GB999
+}
+
+/// The end of the cluster that starts at byte `at`, which must be a cluster's
+/// start and before the end of `text`.
+pub fn next(text: str, at: u64) -> u64 {
+    let b = text.byte(at)
+    // Two ASCII characters are never one cluster, but for CR and LF.
+    if b < 0x80 && b != '\r' && (at + 1 >= text.len() || text.byte(at + 1) < 0x80) { return at + 1 }
+    let d = carrel_core.text.scalar_at(text, at)
+    let last = props(d.c)
+    let seen = Seen { flags: 0, emoji: 0, conjunct: 0 }.advance(last)
+    let end = at + d.len
+    while end < text.len() {
+        let e = carrel_core.text.scalar_at(text, end)
+        let p = props(e.c)
+        if !joined(last & 0x0F, p & 0x0F, seen) { break }
+        seen = seen.advance(p)
+        last = p
+        end += e.len
+    }
+    end
+}

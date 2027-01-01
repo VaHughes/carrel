@@ -1,0 +1,30 @@
+/// Text in quotes as Rust's `{:?}` writes it, for a page that quotes a search.
+namespace carrel_state.quoted
+
+/// `s` in double quotes, with what a screen would not show spelled out.
+pub fn debug(s: str) -> str {
+    let out = "\""
+    for c: u32 in s.chars() {
+        match c {
+            0 => out.push("\\0"),
+            '\t' => out.push("\\t"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            _ => if carrel_state.cased.holds(ESCAPED, c) {
+                out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}")
+            } else {
+                std.text.push_scalar(mut out, c)
+            },
+        }
+    }
+    out.push("\"")
+    out
+}
+
+test "text is quoted as Rust quotes it" {
+    assert debug("rust") == "\"rust\""
+    assert debug("a\"b\\c'\t\n\r\u{0}\u{1b}") == "\"a\\\"b\\\\c'\\t\\n\\r\\0\\u{1b}\""
+    assert debug("é 中 \u{a0}\u{ad}e\u{301}\u{e000}\u{1F468}\u{200D}") == "\"é 中 \\u{a0}\\u{ad}e\\u{301}\\u{e000}\u{1F468}\\u{200d}\""
+}

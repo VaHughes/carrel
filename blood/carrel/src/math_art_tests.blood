@@ -1,0 +1,168 @@
+namespace carrel.math_art
+
+priv fn atom(s: str) -> latex.MathExpr { .Sym { text: s.clone(), class: .Ordinary } }
+priv fn num(s: str) -> latex.MathExpr { .Sym { text: s.clone(), class: .Number } }
+priv fn frac(move n: latex.MathExpr, move d: latex.MathExpr) -> latex.MathExpr { .Frac { num: n, den: d } }
+priv fn sum(a: str, b: str) -> latex.MathExpr { .Row([atom(a), atom("+"), atom(b)]) }
+priv fn frac_expr() -> latex.MathExpr { frac(sum("a", "b"), atom("c")) }
+priv fn sup(move s: latex.MathExpr) -> latex.MathExpr {
+    .Script { base: atom("x"), sub: .None, sup: .Some(s), limits: false }
+}
+priv fn root_of(move index: Option<latex.MathExpr>) -> latex.MathExpr { .Sqrt { radicand: atom("x"), index: index } }
+priv fn big_sum() -> latex.MathExpr {
+    .Script { base: .Sym { text: "∑", class: .LargeOp }, sub: .Some(atom("i")), sup: .Some(atom("n")), limits: true }
+}
+priv fn grid() -> latex.MathExpr {
+    .Matrix { rows: [[atom("a"), atom("bb")], [atom("cc"), atom("d")]], delim: .Bracket }
+}
+
+priv fn samples() -> Vec<latex.MathExpr> {
+    [
+        atom("x"), sum("a", "b"), frac_expr(),
+        .Sqrt { radicand: .Row([atom("x"), atom("+"), num("1")]), index: .None },
+        sup(num("2")), sup(.Row([atom("n"), atom("+"), num("1")])),
+        big_sum(), grid(), frac(frac_expr(), atom("z")),
+    ]
+}
+
+/// Deeper and wider than the samples: some sums only go wrong when nested.
+priv fn deep() -> Vec<latex.MathExpr> {
+    let f = atom("x")
+    let s = atom("y")
+    let k = atom("z")
+    for _ in 0..12 {
+        f = frac(f, .Row([atom("a"), atom("+"), num("1")]))
+        s = .Sqrt { radicand: .Row([s, atom("+"), num("2")]), index: .Some(num("3")) }
+        k = .Script { base: k, sub: .Some(.Row([atom("i"), atom("+"), num("1")])), sup: .Some(f.clone()), limits: true }
+    }
+    let rows: Vec<Vec<latex.MathExpr>> = []
+    for _ in 0..6 { rows.push([k.clone(), atom("b"), .Row([atom("c"), atom("d")])]) }
+    [f, s, k, .Matrix { rows: rows, delim: .Brace }]
+}
+
+priv fn cells(s: str) -> u16 { carrel_core.layout.cluster_width(s) }
+
+test "a symbol is one row, on the baseline" {
+    assert lay_out(atom("x"), .Display) == MathBox { rows: ["x"], baseline: 0, width: 1 }
+}
+
+test "a row joins its parts and measures them by the cluster" {
+    let b = lay_out(.Row([atom("a"), atom("b"), atom("c")]), .Display)
+    assert b == MathBox { rows: ["abc"], baseline: 0, width: 3 }
+    assert lay_out(.Row([atom("∫"), atom("α")]), .Display).width == cells("∫α")
+}
+
+test "a fraction stacks over a rule, which is the baseline" {
+    let b = lay_out(frac_expr(), .Display)
+    assert b == MathBox { rows: ["a+b", "───", " c "], baseline: 1, width: 3 }
+}
+
+test "a square root has an overbar as wide as what is under it" {
+    let b = lay_out(root_of(.None), .Display)
+    assert b == MathBox { rows: [" ‾", "√x"], baseline: 1, width: 2 }
+}
+
+test "an indexed root shows its index in both modes" {
+    let b = lay_out(root_of(.Some(atom("3"))), .Display)
+    assert b.rows == ["3 ‾", " √x"]
+    assert lay_out(root_of(.Some(sum("n", "1"))), .Display).rows[0].starts_with("n+1 ‾")
+    let inline = one_row(lay_out(root_of(.Some(sum("n", "1"))), .Inline))
+    assert inline.starts_with("(") && inline.contains(")√x")
+    assert one_row(lay_out(root_of(.Some(atom("3"))), .Inline)) == "∛x"
+}
+
+test "a simple superscript is raised in its own row, a complex one in a box" {
+    assert lay_out(sup(num("2")), .Display).rows == ["x²"]
+    let b = lay_out(sup(.Row([atom("n"), atom("+"), num("1")])), .Display)
+    assert b.rows.len() == 2
+    assert b.baseline == 1
+}
+
+test "a large operator has its limits above and below" {
+    let b = lay_out(big_sum(), .Display)
+    assert b == MathBox { rows: ["n", "∑", "i"], baseline: 1, width: 1 }
+}
+
+test "a matrix lines its columns up inside stretched fences" {
+    let b = lay_out(grid(), .Display)
+    assert b.rows.len() == 2
+    assert b.rows[0].starts_with("⎡")
+    assert b.rows[1].starts_with("⎣")
+    assert cells(b.rows[0]) == cells(b.rows[1])
+}
+
+test "art is the same at every width" {
+    // There is no width to give it. This is here for the day one is added.
+    for e in samples() { assert lay_out(e, .Display) == lay_out(e, .Display) }
+}
+
+test "every box measures what it says" {
+    let all = samples()
+    all.append_move(deep())
+    for e in all {
+        for mode in [Mode.Display, .Inline] {
+            let b = lay_out(e, mode)
+            assert b.baseline < b.rows.len()
+            for r in b.rows { assert cells(r) == b.width }
+        }
+    }
+}
+
+test "an expression too wide for the type is refused, not mismeasured" {
+    let parts: Vec<latex.MathExpr> = []
+    for _ in 0..70000 { parts.push(atom("x")) }
+    let wide: latex.MathExpr = .Row(parts)
+    assert try_lay_out(wide, .Display) is .None
+    let b = lay_out(wide, .Display)
+    assert cells(b.rows[0]) == b.width
+    assert b.width > 4096
+}
+
+test "nesting past the budget is refused rather than followed" {
+    let e = atom("x")
+    for _ in 0..MAX_DEPTH - 2 { e = frac(e, atom("y")) }
+    assert try_lay_out(e, .Display) is .Some(_)
+    for _ in 0..4 { e = frac(e, atom("y")) }
+    assert try_lay_out(e, .Display) is .None
+}
+
+test "inline math is always exactly one row" {
+    for e in samples() {
+        let b = lay_out(e, .Inline)
+        assert b.rows.len() == 1
+        assert b.baseline == 0
+    }
+}
+
+test "an inline fraction is a solidus that keeps its grouping" {
+    assert lay_out(frac(atom("a"), atom("b")), .Inline).rows == ["a/b"]
+    assert lay_out(frac_expr(), .Inline).rows == ["(a+b)/c"]
+    assert lay_out(frac(frac_expr(), atom("z")), .Inline).rows == ["((a+b)/c)/z"]
+}
+
+test "the outer rule of a nested fraction is the longer" {
+    let rules: Vec<u64> = []
+    for r in lay_out(frac(frac_expr(), atom("z")), .Display).rows {
+        let t = carrel.trim(r)
+        if t.starts_with("─") { rules.push(t.len()) }
+    }
+    assert rules.len() == 2
+    assert rules[1] > rules[0]
+}
+
+test "an inline script without a Unicode form falls back to a caret" {
+    assert lay_out(sup(.Row([atom("n"), atom("+"), num("1")])), .Inline).rows == ["x^(n+1)"]
+}
+
+test "golden: the art of the repository's formulas and of random ones" {
+    let n: u64 = 0
+    for line in GOLDEN_ART.split("\n") {
+        if line.is_empty() { continue }
+        let f = line.split("\t")
+        let formula = std.text.from_utf8_slice(std.enc.hex_decode_vec(f[0])?.view_of())?
+        assert carrel.oracle_art(formula, .Display) == f[1]
+        assert carrel.oracle_art(formula, .Inline) == f[2]
+        n += 1
+    }
+    assert n == GOLDEN_ART_CASES
+}

@@ -1,0 +1,113 @@
+/// The outline and the heading bar.
+namespace carrel.app
+
+priv fn headed_reader() -> carrel.fixture.Rig { carrel.fixture.reader(THREE_HEADINGS, 30, 6) }
+
+priv fn outline_row(app: App) -> Option<u64> { if app.outline is .Some(o) { .Some(o.selected) } else { .None } }
+
+test "o opens the outline preselecting the current section" {
+    provide { carrel_state.RealDisk } {
+        let r = headed_reader()
+        // Scroll until the top of the view is under "Two".
+        let block = block_with(r.app, r.byte_of("Two"))
+        let _ = r.act(.GoToRow(r.app.layout.row_start(block) + 1))
+        let _ = r.go(.OutlineToggle)
+        let heads = r.app.headings()
+        assert heads.len() == 3
+        let at = outline_row(r.app)
+        assert at is .Some(_)
+        // The section being read is the one selected.
+        assert heads[at ?? 0] == block
+    }
+}
+
+test "the outline filter narrows and enter jumps with history" {
+    provide { carrel_state.RealDisk } {
+        let r = headed_reader()
+        let _ = r.go(.OutlineToggle)
+        for c in "thr".chars() { let _ = r.go(.OutlineKey(.Char(c))) }
+        // Only "Three" matches.
+        assert r.app.outline_matches().len() == 1
+        r.app.file = .Some(bytes_of("/tmp/t.md"))
+        let _ = r.go(.OutlineJump)
+        assert r.app.outline is .None
+        assert r.app.view.scroll_row == r.app.layout.row_start(block_with(r.app, r.byte_of("Three")))
+        // Ctrl-O returns.
+        let _ = r.go(.Back)
+        assert r.app.view.scroll_row == 0
+    }
+}
+
+test "clicking a breadcrumb segment jumps with history" {
+    provide { carrel_state.RealDisk } {
+        let r = headed_reader()
+        r.app.file = .Some(bytes_of("/tmp/t.md"))
+        assert r.go(.CrumbJump(heading_called(r.app, "Two"))) == .Redraw
+        assert r.app.view.scroll_row == r.app.layout.row_start(block_with(r.app, r.byte_of("Two")))
+        // To jump is to follow a link, in spirit.
+        assert r.app.history.len() == 1
+        let _ = r.go(.Back)
+        assert r.app.view.scroll_row == 0
+    }
+}
+
+test "a stale crumb id lands on nothing" {
+    provide { carrel_state.RealDisk } {
+        let r = headed_reader()
+        // A reload may have used the number again.
+        assert r.go(.CrumbJump(carrel_core.NodeId { raw: 9999 })) == .Idle
+        // One that is there and is no heading is refused too: the bar was painted
+        // from another parse than the one on screen.
+        let body: Option<carrel_core.NodeId> = .None
+        for n in r.app.doc.nodes { if body is .None && !(n.kind is .Heading(_)) { body = .Some(n.id) } }
+        assert body is .Some(_)
+        assert r.go(.CrumbJump(body ?? carrel_core.NodeId { raw: 0 })) == .Idle
+    }
+}
+
+test "outline escape clears the filter before closing" {
+    provide { carrel_state.RealDisk } {
+        let r = headed_reader()
+        let _ = r.go(.OutlineToggle)
+        let _ = r.go(.OutlineKey(.Char(char_of("x"))))
+        assert r.app.outline is .Some(o) && o.filter == "x"
+        let _ = r.go(.OutlineKey(.Cancel))
+        assert r.app.outline is .Some(o) && o.filter.is_empty()
+        // The second one closes.
+        let _ = r.go(.OutlineKey(.Cancel))
+        assert r.app.outline is .None
+    }
+}
+
+test "a document without headings notes instead of opening" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("just prose\n", 30, 6)
+        let _ = r.go(.OutlineToggle)
+        assert r.app.outline is .None
+        assert r.app.note == Option.Some("no headings in this document")
+    }
+}
+
+test "the overlays are mutually exclusive" {
+    provide { carrel_state.RealDisk } {
+        let r = headed_reader()
+        let _ = r.go(.HelpToggle)
+        let _ = r.go(.OutlineToggle)
+        // One replaced the other, and again.
+        assert r.app.outline is .Some(_) && r.app.help is .None
+        let _ = r.go(.SearchOpen(.Forward))
+        assert r.app.searching() && r.app.outline is .None
+        assert r.go(.LinkStep(1)) == .Idle
+    }
+}
+
+test "outline move clamps to the filtered list" {
+    provide { carrel_state.RealDisk } {
+        let r = headed_reader()
+        let _ = r.go(.OutlineToggle)
+        let _ = r.go(.OutlineMove(100))
+        assert outline_row(r.app) == Option.Some(2)
+        let _ = r.go(.OutlineMove(-100))
+        assert outline_row(r.app) == Option.Some(0)
+    }
+}

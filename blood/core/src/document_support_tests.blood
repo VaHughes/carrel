@@ -1,0 +1,74 @@
+/// What the document's tests share.
+namespace carrel_core
+
+/// Block `i` of `doc`.
+priv fn nth_block(doc: Document, i: u64) -> view Node { doc.node_for_block(BlockIdx { raw: i.to_u32() }) }
+priv fn nth_text(doc: Document, i: u64) -> view str { doc.block_text(BlockIdx { raw: i.to_u32() }) }
+priv fn block_texts(doc: Document) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..doc.block_count() { out.push(nth_text(doc, i).to_owned()) }
+    out
+}
+
+/// The text of a span.
+priv fn span_text(doc: Document, r: Span) -> view str { carrel_core.text.cut(doc.text, r) }
+
+/// Where `needle` is first shown. It must be.
+priv fn place(doc: Document, needle: str) -> u32 { found_in(doc.text, needle) }
+priv fn found_in(text: str, needle: str) -> u32 {
+    let at = std.text.find(text, needle) ?? std.u64.MAX
+    if at == std.u64.MAX { assert text == needle }
+    at.to_u32()
+}
+
+/// What `src` shows, less the break that ends it.
+priv fn shown(src: str) -> str { std.text.trim_end_view(Document.parse(src).text).to_owned() }
+
+priv fn count_of(text: str, needle: str) -> u64 { std.text.split(text, needle).len() - 1 }
+
+/// `s` spelled in tag characters, which no terminal draws.
+priv fn tag_chars(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() { out.push_char(std.text.Char(0xE0000 + s.byte(i).to_u32())) }
+    out
+}
+
+priv fn without_hidden(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if !hidden.is_hidden(c) { out.push_char(c) } }
+    out
+}
+
+priv fn is_heading(n: Node) -> bool { n.kind is .Heading(_) }
+priv fn is_card(n: Node) -> bool { n.kind is .Metadata { .. } }
+
+@derive(Copy)
+priv struct Dice { state: u64 }
+priv fn dice(seed: u64) -> Dice { Dice { state: 0x9E37_79B9_7F4A_7C15 ^ (seed + 1) * 0x1_0000_01B3 } }
+/// xorshift64, all shifts, so it cannot trap.
+priv fn roll(mut d: Dice, n: u64) -> u64 {
+    let x = d.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    d.state = x
+    (x >> 20) % n
+}
+/// Fewer than `most` of `parts`, joined.
+priv fn mix(mut d: Dice, parts: [str], most: u64) -> str {
+    let out = ""
+    for _ in 0..roll(mut d, most) { out.push(parts[roll(mut d, parts.len())]) }
+    out
+}
+
+/// All but the white space between blocks is in a block.
+priv fn assert_covered(src: str) {
+    let doc = Document.parse(src)
+    let at: u32 = 0
+    for id in doc.layout_order {
+        let r = doc.node(id).doc
+        assert text.is_blank(span_text(doc, Span { start: at, end: r.start }))
+        at = r.end
+    }
+    assert text.is_blank(span_text(doc, Span { start: at, end: doc.text.len().to_u32() }))
+}

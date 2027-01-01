@@ -1,0 +1,529 @@
+/// The escapes a commit message needs, planned as data and then settled
+/// against the parse of the text they produce, never of something else. The
+/// parse is `document.body_events`, with the reader's own options, so what is
+/// judged here is what the reader shows.
+namespace carrel_core.diff
+
+/// What a parse event is, as far as an escape can care.
+@derive(Copy, Eq, Show)
+priv enum Mark {
+    /// `Seen.text` holds what is shown.
+    Text,
+    Code,
+    /// Inline or block.
+    Html,
+    /// Inline or display.
+    Math,
+    SoftBreak,
+    HardBreak,
+    /// A link opens: `[[…]]`; `<https://…>` or `<a@b>`; any other.
+    WikiLink,
+    AutoLink,
+    Link,
+    /// An image opens: `![[…]]`, or any other.
+    Embed,
+    Image,
+    CodeBlock,
+    /// Any other container opens.
+    Open,
+    LinkEnd,
+    ImageEnd,
+    CodeBlockEnd,
+    /// Any other container closes.
+    Close,
+    /// A footnote reference, a rule, a task marker.
+    Other,
+}
+
+/// One parse event: what it is and the bytes of the source it covers.
+priv struct Seen { mark: Mark, at: Run, text: str = "" }
+
+/// The parse of `text`, as far as an escape can care. No catch-all, so that a
+/// new kind of event must be placed.
+priv fn seen_in(text: str) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    for e in carrel_core.document.body_events(text) {
+        let shown = ""
+        let mark: Mark = match e.event {
+            .Text(t) => {
+                shown = t.of(text).to_owned()
+                .Text
+            },
+            .Code(_) => .Code,
+            .Html(_) | .InlineHtml(_) => .Html,
+            .InlineMath(_) | .DisplayMath(_) => .Math,
+            .SoftBreak => .SoftBreak,
+            .HardBreak => .HardBreak,
+            .FootnoteReference(_) | .Rule | .TaskListMarker(_) => .Other,
+            .Start(tag) => opening(tag),
+            .End(tag) => closing(tag),
+        }
+        out.push(Seen { mark: mark, at: Run { start: e.span.start.to_u64(), end: e.span.end.to_u64() }, text: shown })
+    }
+    out
+}
+priv fn opening(tag: cmark.Tag) -> Mark {
+    match tag {
+        .Link(l) => match l.view().link_type {
+            .WikiLink { .. } => .WikiLink,
+            .Autolink | .Email => .AutoLink,
+            .Inline | .Reference | .Collapsed | .Shortcut => .Link,
+        },
+        .Image(l) => if l.view().link_type is .WikiLink { .. } { .Embed } else { .Image },
+        .CodeBlock(_) => .CodeBlock,
+        .Paragraph | .Heading(_) | .BlockQuote(_) | .HtmlBlock | .List(_) | .Item | .FootnoteDefinition(_) => .Open,
+        .DefinitionList | .DefinitionListTitle | .DefinitionListDefinition => .Open,
+        .Table(_) | .TableHead | .TableRow | .TableCell | .MetadataBlock(_) => .Open,
+        .Emphasis | .Strong | .Strikethrough | .Superscript | .Subscript => .Open,
+    }
+}
+priv fn closing(tag: cmark.TagEnd) -> Mark {
+    match tag {
+        .Link => .LinkEnd,
+        .Image => .ImageEnd,
+        .CodeBlock => .CodeBlockEnd,
+        .Paragraph | .Heading(_) | .BlockQuote(_) | .HtmlBlock | .List(_) | .Item | .FootnoteDefinition => .Close,
+        .DefinitionList | .DefinitionListTitle | .DefinitionListDefinition => .Close,
+        .Table | .TableHead | .TableRow | .TableCell | .MetadataBlock(_) => .Close,
+        .Emphasis | .Strong | .Strikethrough | .Superscript | .Subscript => .Close,
+    }
+}
+
+/// Who added a backslash, which decides what `settle` may do with it when
+/// the parse says it would be shown.
+@derive(Copy, Eq, Show)
+priv enum Esc {
+    /// No backslash here.
+    None,
+    /// Keeps a line start, or a record's character, literal. Never taken
+    /// out: whatever would show it is broken open instead.
+    Keep,
+    /// Keeps a hyphen pair from smart punctuation, or a `$` from math.
+    /// Neither applies inside a code span, an autolink or raw HTML, so
+    /// there it is taken out.
+    Plain,
+    /// A hard break around a record line, taken out wherever the parser does
+    /// not read it as one.
+    Break,
+}
+
+/// Where a backslash landed: its offset in the rendered text, the position
+/// in `Plan.base` it stands before, and its kind.
+@derive(Copy)
+priv struct Placed { t: u64, pos: u64, kind: Esc }
+
+/// A paragraph as the message wrote it, line starts normalized (`base`), and
+/// the backslashes put into it: one before `base[p]` where `esc[p]` is not
+/// `None`. `esc` may be shorter than `base`; what it does not reach has none.
+///
+/// Planning the escapes as data is what lets `settle` take one out again.
+priv struct Plan {
+    base: str = "",
+    esc: Vec<Esc> = [],
+    /// Hyphens and `$`s left unescaped because a bare URL holds them, in
+    /// order. `settle` escapes any the reader would not link after all.
+    bare: Vec<u64> = [],
+}
+
+priv struct Rendered { text: str, at: Vec<Placed> }
+
+/// A range in which a backslash is literal, starting at its construct's
+/// opener. `droppable`: a hyphen or `$` escape may simply be taken out there.
+@derive(Copy)
+priv struct Literal { at: Run, droppable: bool }
+
+/// What the parser makes of a rendered paragraph.
+priv struct Parsed {
+    literal: Vec<Literal> = [],
+    /// Math, raw HTML and decoded entities, each opening at its `$`, `<` or
+    /// `&`. All are broken open: a message is shell and prose, not markup.
+    math: Vec<Run> = [],
+    html: Vec<Run> = [],
+    entities: Vec<Run> = [],
+    /// Where it reads a hard break, sorted.
+    breaks: Vec<u64> = [],
+    /// The ranges flagged droppable, in order.
+    droppable: Vec<Run> = [],
+    /// The bare URLs the reader would link, in order, when asked for.
+    linked: Vec<Run> = [],
+}
+
+/// How many of `n` items, from the first, satisfy a test that no item fails
+/// before one that passes.
+priv fn partition(n: u64, holds: u64 -> bool) -> u64 {
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if holds(mid) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn holds_u64(sorted: [u64], x: u64) -> bool {
+    let i = partition(sorted.len(), { i => sorted[i] < x })
+    i < sorted.len() && sorted[i] == x
+}
+
+priv fn plan_set(mut p: Plan, pos: u64, kind: Esc) {
+    if p.esc.len() <= pos {
+        p.esc.reserve(pos + 1 - p.esc.len())
+        while p.esc.len() <= pos { p.esc.push(.None) }
+    }
+    p.esc[pos] = kind
+}
+priv fn plan_get(p: Plan, pos: u64) -> Esc { if pos < p.esc.len() { p.esc[pos] } else { .None } }
+priv fn plan_has(p: Plan, pos: u64) -> bool { plan_get(p, pos) != .None }
+
+/// Escape the next character pushed.
+priv fn escape_next(mut p: Plan) { plan_set(mut p, p.base.len(), .Keep) }
+
+priv fn count_esc(p: Plan, kind: Esc) -> u64 {
+    let n: u64 = 0
+    for e in p.esc {
+        if e == kind { n += 1 }
+    }
+    n
+}
+
+/// The paragraph with its backslashes, less those at `without` (sorted), and
+/// where each landed.
+priv fn render_plan(p: Plan, without: [u64]) -> Rendered {
+    let text = std.text.with_capacity(p.base.len() + p.base.len() / 8)
+    let at: Vec<Placed> = []
+    let last: u64 = 0
+    let skip: u64 = 0
+    for pos in 0..p.esc.len() {
+        let kind = p.esc[pos]
+        if kind == .None { continue }
+        while skip < without.len() && without[skip] < pos { skip += 1 }
+        if skip < without.len() && without[skip] == pos { continue }
+        text.push(p.base[last..pos])
+        at.push(Placed { t: text.len(), pos: pos, kind: kind })
+        text.push("\\")
+        last = pos
+    }
+    text.push(p.base[last..])
+    Rendered { text: text, at: at }
+}
+
+/// Does a backslash the author wrote escape `base[k]`? It does when it ends
+/// an odd run of backslashes that nothing of ours escapes.
+priv fn author_escapes(p: Plan, k: u64) -> bool {
+    let escapes = false
+    let j = k
+    while j > 0 && p.base.byte(j - 1) == '\\' {
+        j -= 1
+        // Ours escapes this one, which ends the run that counts.
+        if plan_has(p, j) { break }
+        escapes = !escapes
+    }
+    escapes && !plan_has(p, k)
+}
+
+priv fn opens_construct(c: u8) -> bool { c == '`' || c == '<' || c == '$' || c == '[' || c == '&' }
+
+/// Stop the construct spanning `r` in the rendered text forming: escape its
+/// `<`, `$`, `&` or `[`, or both backtick runs of a code span. `false` when
+/// nothing is left to escape.
+///
+/// Both runs, because with only the opener escaped the closer opened a span
+/// with the NEXT run, and every later span paired one run off.
+priv fn break_open(mut p: Plan, r: Run, at: [Placed]) -> bool {
+    let pos = r.start - partition(at.len(), { i => at[i].t < r.start })
+    if pos >= p.base.len() { return false }
+    let c = p.base.byte(pos)
+    if c != '`' {
+        if !opens_construct(c) || plan_get(p, pos) == .Keep { return false }
+        plan_set(mut p, pos, .Keep)
+        return true
+    }
+    let run: u64 = 0
+    while pos + run < p.base.len() && p.base.byte(pos + run) == '`' { run += 1 }
+    for k in pos..pos + run { plan_set(mut p, k, .Keep) }
+    // The closer: the backtick run the range ends with, in the rendered
+    // text, where an inserted backslash ends a run.
+    let last = r.end - 1
+    let k = last - partition(at.len(), { i => at[i].t < last })
+    if r.end - r.start > run && k < p.base.len() && p.base.byte(k) == '`' {
+        // A backtick the author escaped is literal once the span is gone; a
+        // backslash put before it would be escaped by the author's instead.
+        while !author_escapes(p, k) {
+            let starts_run = plan_has(p, k)
+            plan_set(mut p, k, .Keep)
+            if starts_run || k == 0 || p.base.byte(k - 1) != '`' { break }
+            k -= 1
+        }
+    }
+    true
+}
+
+/// Break every construct one parse finds at once: one at a time made a
+/// paragraph of N of them N parses. `false` when nothing gave.
+priv fn break_all(mut p: Plan, found: [Run], at: [Placed]) -> bool {
+    let progress = false
+    for r in found {
+        if break_open(mut p, r, at) { progress = true }
+    }
+    progress
+}
+
+/// Is `shown` an entity the parser decoded, typed at `r` in `text`? It gives
+/// one as a text event of its own.
+priv fn is_decoded(text: str, shown: str, r: Run) -> bool {
+    let typed: view str = text[r.start..r.end]
+    typed.starts_with("&") && typed.ends_with(";") && typed != shown
+}
+
+/// Read what the parser made of `text`. `urls` asks for the bare URLs too.
+priv fn read_parse(text: str, seen: [Seen], urls: bool) -> Parsed {
+    let out = Parsed {}
+    // Inside a link or a code block the reader links no bare URL.
+    let no_urls: u64 = 0
+    // The wikilink being read, and how many links are open inside it.
+    let wiki: Option<Run> = .None
+    let inner: u64 = 0
+    let i: u64 = 0
+    while i < seen.len() {
+        let mark = seen[i].mark
+        let r = seen[i].at
+        let here = i
+        i += 1
+        if mark == .Text && is_decoded(text, seen[here].text, r) {
+            // In a wikilink's label the range is not to be trusted (see
+            // below), and the wikilink is broken instead.
+            out.entities.push(wiki ?? r)
+        }
+        if urls {
+            match mark {
+                .WikiLink | .AutoLink | .Link | .Embed | .Image | .CodeBlock => { no_urls += 1 },
+                .LinkEnd | .ImageEnd | .CodeBlockEnd => { no_urls = drop_to_zero(no_urls, 1) },
+                _ => {},
+            }
+            if mark == .Text && no_urls == 0 {
+                // One text run, as the document coalesces it, and the bare
+                // URLs it would link there.
+                let shown = seen[here].text.clone()
+                let end = r.end
+                while i < seen.len() && seen[i].mark == .Text && seen[i].at.start == end {
+                    if is_decoded(text, seen[i].text, seen[i].at) { out.entities.push(seen[i].at) }
+                    shown.push(seen[i].text)
+                    end = seen[i].at.end
+                    i += 1
+                }
+                let ends = i >= seen.len() || (seen[i].mark is .LinkEnd | .ImageEnd | .CodeBlockEnd | .Close | .SoftBreak | .HardBreak)
+                let runs_on = false
+                if !ends && end < text.len() {
+                    let c = std.text.scalar_at(text, end)
+                    runs_on = !carrel_core.text.is_space(c) && c != '<'
+                }
+                for u in carrel_core.document.typed_urls(shown, text[r.start..end], runs_on) {
+                    out.linked.push(Run { start: r.start + u.start.to_u64(), end: r.start + u.end.to_u64() })
+                }
+                continue
+            }
+        }
+        let embedded = mark == .Embed && r.start < text.len() && text.byte(r.start) == '!'
+        match mark {
+            .WikiLink | .AutoLink | .Link | .Embed | .Image => {
+                if wiki.is_some() {
+                    inner += 1
+                } else if mark == .WikiLink {
+                    wiki = .Some(r)
+                    inner = 0
+                } else if embedded {
+                    wiki = .Some(Run { start: r.start + 1, end: r.end })
+                    inner = 0
+                }
+            },
+            .LinkEnd | .ImageEnd => {
+                if wiki.is_some() {
+                    if inner == 0 { wiki = .None } else { inner -= 1 }
+                }
+            },
+            _ => {},
+        }
+        // Math or HTML in a wikilink's label is undone by breaking the
+        // wikilink: the parser reports it offset there (`[[$|f$]]` gave its
+        // math as `f$`), so its own opener cannot be found.
+        match mark {
+            .Html => {
+                if wiki is .Some(w) {
+                    out.html.push(w)
+                } else if r.start < text.len() && text.byte(r.start) == '<' {
+                    out.html.push(r)
+                }
+                out.literal.push(Literal { at: r, droppable: true })
+            },
+            .Code | .AutoLink => { out.literal.push(Literal { at: r, droppable: true }) },
+            .Math => {
+                out.math.push(wiki ?? r)
+                out.literal.push(Literal { at: r, droppable: true })
+            },
+            // A wikilink shows its target raw but smart-punctuates a label:
+            // with the escape or without, not the message. Break it open. An
+            // embed is the same behind a `!`, and its opener is the bracket.
+            .WikiLink => { out.literal.push(Literal { at: r, droppable: false }) },
+            .Embed => {
+                if embedded { out.literal.push(Literal { at: Run { start: r.start + 1, end: r.end }, droppable: false }) }
+            },
+            .HardBreak => { out.breaks.push(r.start) },
+            _ => {},
+        }
+    }
+    for l in out.literal {
+        if l.droppable { out.droppable.push(l.at) }
+    }
+    out.droppable.sort_by { a, b => a.start.cmp(b.start) }
+    out.breaks.sort()
+    out
+}
+
+/// Every construct that would show one of the backslashes `at`: any of them,
+/// or (not `all`) any but a hyphen's or `$`'s that can be taken out.
+priv fn showing(p: Parsed, at: [Placed], all: bool) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for l in p.literal {
+        let i = partition(at.len(), { i => at[i].t <= l.at.start })
+        while i < at.len() && at[i].t < l.at.end {
+            if all || at[i].kind != .Plain || !l.droppable {
+                out.push(l.at)
+                break
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+/// The construct holding offset `t` in which a hyphen or `$` escape is taken
+/// out. Those never nest, so the last one starting before `t` is the only
+/// candidate.
+priv fn inside(p: Parsed, t: u64) -> Option<Run> {
+    let i = partition(p.droppable.len(), { i => p.droppable[i].start < t })
+    if i == 0 { return .None }
+    let r = p.droppable[i - 1]
+    if t < r.end { .Some(r) } else { .None }
+}
+
+/// The round after which a paragraph that has not settled has every opener
+/// escaped. Ordinary messages settle in one or two.
+const FALLBACK_ROUND: u64 = 16
+
+/// For a paragraph built to cascade: escape every opener there is, so no
+/// construct can form and only the breaks are left to settle.
+priv fn escape_every_opener(mut p: Plan) {
+    let open: Vec<u64> = []
+    for i in 0..p.base.len() {
+        if opens_construct(p.base.byte(i)) && !author_escapes(p, i) { open.push(i) }
+    }
+    for i in open { plan_set(mut p, i, .Keep) }
+}
+
+/// Escape each hyphen or `$` left bare for a URL the reader does not link
+/// after all. `false` when every one is linked.
+priv fn escape_unlinked(mut p: Plan, at: [Placed], parsed: Parsed) -> bool {
+    let linked: Vec<u64> = []
+    let unlinked: Vec<u64> = []
+    for pos in p.bare {
+        let t = pos + partition(at.len(), { i => at[i].pos < pos })
+        let i = partition(parsed.linked.len(), { i => parsed.linked[i].start <= t })
+        if i > 0 && t < parsed.linked[i - 1].end { linked.push(pos) } else { unlinked.push(pos) }
+    }
+    p.bare = linked
+    for pos in unlinked { plan_set(mut p, pos, .Plain) }
+    unlinked.len() > 0
+}
+
+@derive(Copy)
+priv struct Held { pos: u64, by: Run }
+
+/// Settle `plan` against the parse of its own output, until every backslash
+/// it added is read as an escape or a hard break:
+///
+/// 1. a `Keep` or `Break` inside a code span, raw HTML, an autolink or math,
+///    or any escape inside a wikilink, is shown there, so that construct is
+///    broken open and the paragraph parsed again;
+/// 2. a `Plain` inside one is taken out, and the result parsed again, to
+///    prove taking it out changed no construct;
+/// 3. a `Break` the parser does not read as a hard break is taken out.
+///
+/// Each round that does not finish escapes one more opener for good or takes
+/// out at least one break, and neither is ever undone, so the rounds are
+/// bounded by the count of those. A paragraph with no character that opens a
+/// construct, and no break, is not parsed.
+priv fn settle(move p: Plan) -> str {
+    let breaks = count_esc(p, .Break)
+    let openers: u64 = 0
+    for i in 0..p.base.len() {
+        if opens_construct(p.base.byte(i)) { openers += 1 }
+    }
+    // With no escape planned there may still be raw HTML to find, an entity
+    // decoded, or a link definition whose text is shown nowhere.
+    let planned = breaks + count_esc(p, .Keep) + count_esc(p, .Plain)
+    let unescaped = planned == 0 && !p.base.contains("<") && !p.base.contains("&") && !p.base.contains("]:")
+    if p.bare.len() == 0 && (unescaped || (openers == 0 && breaks == 0)) { return render_plan(p, []).text }
+    let rounds = openers + breaks + p.bare.len() + FALLBACK_ROUND
+    for round in 0..=rounds {
+        if round == FALLBACK_ROUND { escape_every_opener(mut p) }
+        let drawn = render_plan(p, [])
+        let parsed = read_parse(drawn.text, seen_in(drawn.text), false)
+        let shown = showing(parsed, drawn.at, false)
+        if shown.len() > 0 {
+            if break_all(mut p, shown, drawn.at) { continue }
+            return drawn.text
+        }
+        // Take out the hyphen and `$` escapes a construct holds, each
+        // remembered with the construct, and parse what is left.
+        let held: Vec<Held> = []
+        let without: Vec<u64> = []
+        for a in drawn.at {
+            if a.kind != .Plain { continue }
+            if inside(parsed, a.t) is .Some(by) {
+                held.push(Held { pos: a.pos, by: by })
+                without.push(a.pos)
+            }
+        }
+        let drawn2 = render_plan(p, without)
+        if held.len() > 0 || p.bare.len() > 0 {
+            parsed = read_parse(drawn2.text, seen_in(drawn2.text), p.bare.len() > 0)
+        }
+        let found = showing(parsed, drawn2.at, true)
+        found.append_copy(parsed.math)
+        found.append_copy(parsed.html)
+        found.append_copy(parsed.entities)
+        // A link reference definition is text the reader shows nowhere, and
+        // which lines are one is the parser's to say: a label holds escapes
+        // and runs over lines. A message that defines none pays for no parse.
+        if drawn2.text.contains("]:") {
+            for open in carrel_core.document.reference_definitions(drawn2.text) {
+                found.push(Run { start: open.to_u64(), end: open.to_u64() + 1 })
+            }
+        }
+        if found.len() > 0 {
+            if break_all(mut p, found, drawn2.at) { continue }
+            return drawn2.text
+        }
+        // Taking an escape out unmade the construct that held it: break that
+        // construct instead, in the text it formed in.
+        let unmade: Vec<Run> = []
+        for h in held {
+            let t = h.pos + partition(drawn2.at.len(), { i => drawn2.at[i].pos < h.pos })
+            if inside(parsed, t).is_none() { unmade.push(h.by) }
+        }
+        if unmade.len() > 0 {
+            if break_all(mut p, unmade, drawn.at) { continue }
+            return drawn2.text
+        }
+        let unread = false
+        for a in drawn2.at {
+            if a.kind == .Break && !holds_u64(parsed.breaks, a.t) {
+                plan_set(mut p, a.pos, .None)
+                unread = true
+            }
+        }
+        if unread { continue }
+        if !escape_unlinked(mut p, drawn2.at, parsed) { return drawn2.text }
+    }
+    render_plan(p, []).text
+}

@@ -1,0 +1,48 @@
+/// Math in a document: the halves of tests/math_spaces.rs and
+/// tests/math_stack.rs that parse one. The rest is in `latex`.
+namespace carrel_core
+
+test "text in inline math keeps its no-break space" {
+    let cases: [(str, str); 4] = [
+        ("\\text{skip\u{a0}it}", "skip\u{a0}it"),
+        ("\\text{5\u{a0}kg} + \\hspace{1em}x", "5\u{a0}kg"),
+        ("\\text{a\u{3000}b}\\hspace{1em}c", "a\u{3000}b"),
+        ("\\operatorname{arg\u{a0}max}\\kern 1pt x", "arg\u{a0}max"),
+    ]
+    for (formula, want) in cases {
+        let text = shown("a $$${formula}$$ z\n")
+        assert text.contains(want)
+        assert !text.contains("\\")
+    }
+}
+
+test "a refused formula is shown as its source" {
+    for formula in ["${std.text.repeat("\\sqrt%c\n", 70)}x", "${std.text.repeat("\\frac+", 70)}x", "\\def\\a{x}\\a"] {
+        assert latex.parse(formula) is .None
+        assert shown("a $$${formula}$$ b\n").contains("\\")
+    }
+    assert shown("a $$x^2 % squared\n y$$ b\n").contains("a x²y b")
+}
+
+/// Chains far past any stack, met as a document meets them.
+test "hostile math in a document overflows nothing" {
+    for link in [
+        "\\sqrt", "\\frac+", "\\hat%c\n", "\\mathrm\u{a0}", "\\text{a}", "\\not", "\\overset[ab]", "\\textcolor{red}",
+        "\\sideset{}{}{}{}1", "\\genfrac}", "\\xrightarrow\\alpha ", "\\pmod\\left(a\\right)", "\\mathop\\left.",
+        "\\underline\\begin{matrix}", "\\big\\\\[1pt]", "\\kern 1pt\u{a0}", "\\relax ", "\\substack^", "\\binom_a",
+        "\\operatorname[\\frac{1}{2}]", "\\def\\a{}", "\\let\\a=x", "%c\n",
+    ] {
+        let shape = std.text.repeat(link, 3_000)
+        let doc = Document.parse("a $$${shape}x$$ b\n\n$$$$\n${shape}x\n$$$$\n")
+        assert doc.text.starts_with("a ")
+    }
+}
+
+test "a control character advances no column" {
+    let cases: [(str, u16); 4] = [("ab", 2), ("a\u{1}b", 2), ("a\u{1}é", 2), ("x\ny\u{7f}", 1)]
+    for (s, cols) in cases { assert document.column_after(s) == cols }
+}
+
+/// A table is held whole before any of it is written, so a push costs what a
+/// cell costs.
+test "a buffered table push owns no text of its own" { assert document.push_size() <= 40 }

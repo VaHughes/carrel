@@ -1,0 +1,98 @@
+/// `x^2^` and `H~2~O`: scripts attached to a word, which the parser only
+/// reads after a space.
+namespace carrel_core.document
+
+/// A script: its delimiters at `open` and `close`, its text between them.
+@derive(Copy)
+priv struct ScriptRun { open: u32, close: u32, style: carrel_core.Style }
+
+/// The longest script, in shown bytes. A longer one is prose with
+/// punctuation in it.
+const MAX_SCRIPT: u64 = 16
+
+/// Is what comes before `at`, but for hidden characters, an ASCII letter or
+/// digit? A hidden character is not shown, so it detaches nothing.
+priv fn after_alnum(text: str, at: u64) -> bool {
+    let i = at
+    while i > 0 {
+        let b = text.byte(i - 1)
+        if b < 128 { return std.text.is_ascii_alnum(b) }
+        let before = std.text.char_start_before(text, i)
+        if !carrel_core.hidden.is_hidden(std.text.scalar_at(text, before)) { return false }
+        i = before
+    }
+    false
+}
+
+/// Where the script opened at `open` closes: at the next `delim`, with no
+/// white space and no other delimiter before it, and 1 to 16 bytes shown.
+priv fn script_end(text: str, open: u64, delim: u8) -> Option<u64> {
+    let shown: u64 = 0
+    let i = open + 1
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == delim { return if shown > 0 { .Some(i) } else { .None } }
+        if std.text.is_ascii_space(c) || c == '^' || c == '~' { return .None }
+        // Every hidden character opens with one of these two bytes.
+        if c == 0xEF || c == 0xF3 {
+            let d = std.text.decode_char(text, i)
+            if carrel_core.hidden.is_hidden(d.c) {
+                i += d.len
+                continue
+            }
+        }
+        if shown >= MAX_SCRIPT { return .None }
+        shown += 1
+        i += 1
+    }
+    .None
+}
+
+/// Every attached script in `text`, in order and apart.
+///
+/// Narrow on purpose, because `~` and `^` are ordinary characters: the opener
+/// touches an ASCII letter or digit (so `cp ~/src~/dst` stays), the script is
+/// short and holds no white space or delimiter, and `~~` is strikethrough.
+/// A token that looks like an address is skipped whole, or `…/wiki/X^2^` would
+/// show one nobody can use.
+priv fn attached_scripts(text: str) -> Vec<ScriptRun> {
+    let out: Vec<ScriptRun> = []
+    let n = text.len()
+    let at: u64 = 0
+    // Where the token holding `at` ends, and whether it is an address. Kept,
+    // because `a^1^a^1^…` asks every four bytes of one long token.
+    let token_end: u64 = 0
+    let address = false
+    while at < n {
+        let delim = text.byte(at)
+        if delim != '^' && delim != '~' {
+            at += 1
+            continue
+        }
+        let doubled = delim == '~' && ((at + 1 < n && text.byte(at + 1) == '~') || (at > 0 && text.byte(at - 1) == '~'))
+        if doubled || !after_alnum(text, at) {
+            at += 1
+            continue
+        }
+        let .Some(close) = script_end(text, at, delim) else {
+            at += 1
+            continue
+        }
+        if at >= token_end {
+            let start = at
+            while start > 0 && !std.text.is_ascii_space(text.byte(start - 1)) { start -= 1 }
+            token_end = at
+            while token_end < n && !std.text.is_ascii_space(text.byte(token_end)) { token_end += 1 }
+            address = std.text.find_sub_in(text, start, token_end, "://") is .Some(_)
+                || text.matches_at(start, "www.") || text.matches_at(start, "mailto:")
+        }
+        if address {
+            at = token_end
+            continue
+        }
+        let style = if delim == '^' { carrel_core.Style.SUPERSCRIPT } else { carrel_core.Style.SUBSCRIPT }
+        out.push(ScriptRun { open: at.to_u32(), close: close.to_u32(), style: style })
+        at = close + 1
+    }
+    out
+}

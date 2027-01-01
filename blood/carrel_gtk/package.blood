@@ -1,0 +1,17 @@
+Package {
+    name: "carrel_gtk"
+    entry: "carrel_gtk.main"
+    caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler]
+    deps: [
+        Dep {
+            name: "gtk"
+            source: .Path { path: "../gtk" }
+            caps: []
+            allow_ffi: true
+        }
+        Dep { name: "carrel_state", source: .Path { path: "../state" }, caps: [.Clock, .Env], allow_ffi: true }
+        Dep { name: "carrel_core", source: .Path { path: "../core" }, caps: [] }
+    ]
+    test_caps: [.Fs, .Env, .Clock, .Scheduler]
+    ffi: Ffi {}
+}

@@ -1,0 +1,1624 @@
+// Made by blood/diagrams/tools/oracle/golden.py in the tag rust-final.
+namespace diagram_art
+
+priv const GOLDEN_ER: str = r##"%%%%
+erDiagram
+  ORDER0 ||..|o ORDER0 : x
+  ORDER0:::c1 }|--o{ ORDER0 : has
+  ORDER0:::c1 o{..|o ORDER0 : "a long description here"
+  ORDER0 }|..o{ ORDER0 : 漢
+  ORDER0 {
+    varchar(20) a-b FK, UK "漢 c"
+    string n ""
+  }
+  ORDER0 }|--|| ORDER0 : x
+  ORDER0 {
+    string n ""
+    string n ""
+    string[] tags "all"
+  }
+  ORDER0:::c1
+  ORDER0 {
+    a b PK,FK,UK
+    string n ""
+  }
+  ORDER0 o|.-o{ ORDER0 : "漢字を"
+  ORDER0 |{--}| ORDER0 : "places"
+  accTitle: t
+  ORDER0 o|-.}| ORDER0 : 漢
+  accTitle: t
+
+%%%%
+┌────────────────────────────┐
+│ ORDER0                     │╌╌╌||
+├────────────────────────────┤   ┆
+│ varchar(20) a-b FK,UK 漢 c │   ┆
+│ string n                   │   ┆
+│ string n                   │   ┆
+│ string n                   │   ┆
+│ string[] tags all          │   ┆
+│ a b PK,FK,UK               │   ┆
+│ string n                   │   ┆
+└────────────────────────────┘   ┆
+               x                 ┆
+               o|╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌+
+           |{ has                │
+               o{────────────────+
+ o{ a long description here      ┆
+               o|╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌+
+            |{ 漢                ┆
+               o{╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌+
+            |{ x                 │
+               ||────────────────+
+          o| 漢字を              ┆
+               o{╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌+
+          |{ places              │
+               |{────────────────+
+            o| 漢                ┆
+               |{╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌+
+%%%%
+erDiagram
+  B4 |o..o| 漢3 : has
+  direction LR
+
+%%%%
+┌────┐
+│ B4 │
+└────┘
+  o|
+  has
+   ┆
+  o|
+┌─────┐
+│ 漢3 │
+└─────┘
+%%%%
+erDiagram
+  class 漢6 c1
+  classDef c1,c2 fill:#fff;
+  p.q2
+  CUSTOMER1 |{..|| CUSTOMER11 : 漢
+
+%%%%
+ ┌───────────┐
+ │ CUSTOMER1 │
+ └───────────┘
+      |{
+      漢
+       ┆
+      ||
+┌────────────┐
+│ CUSTOMER11 │
+└────────────┘
+
+┌──────┐
+│ p.q2 │
+└──────┘
+%%%%
+erDiagram
+A 1+--0+ B : has
+
+%%%%
+┌───┐
+│ A │
+└───┘
+ |{
+ has
+  │
+ o{
+┌───┐
+│ B │
+└───┘
+%%%%
+erDiagram
+  A0 o{.-o| ORDER2 : ""
+  ORDER2 o{..|| u1 : x
+  u1 |o-.o{ u1 : 漢
+  A0 ||..}o u1 : "a &lt; b"
+
+%%%%
+          ┌────┐
+          │ A0 │
+          └────┘
+            o{      ||
+             ┆   a &lt; b
+             ┆       ┆
+            o|       ┆
+        ┌────────┐   ┆
+        │ ORDER2 │   ┆
+        └────────┘   ┆
+            o{       ┆
+             x       ┆
+             ┆       ┆
+            ||      o{
+          ┌────┐
+          │ u1 │
+          └────┘
+%%%%
+erDiagram
+  A1
+  A1 ||-.}| A1 : "has"
+  A1 |{.-}o 漢0:::c1,c2 : "x\ny"
+  漢0 {
+    string[] tags "all"
+    List~int~ x
+    varchar(20) a-b FK, UK "漢 c"
+  }
+
+%%%%
+┌────┐
+│ A1 │
+└────┘
+
+┌────────────────────────────┐
+│ 漢0                        │
+├────────────────────────────┤
+│ string[] tags all          │
+│ List~int~ x                │
+│ varchar(20) a-b FK,UK 漢 c │
+└────────────────────────────┘
+
+relations:
+A1 ||..|{ A1  : has
+A1 |{..o{ 漢0 : x
+                y
+%%%%
+erDiagram
+CUSTOMER ||--o{ ORDER : places
+
+%%%%
+┌──────────┐
+│ CUSTOMER │
+└──────────┘
+     ||
+   places
+      │
+     o{
+  ┌───────┐
+  │ ORDER │
+  └───────┘
+%%%%
+erDiagram
+  x_y0 |o--o{ A1 : 漢
+  x_y0 zero or one optionally to  }o CUSTOMER2 : 漢
+  x_y0 }| optionally to  |o ORDER3 : x
+  A1 |{.-|{ ORDER3 : "has"
+  direction LR
+  A1:::c1 {
+  }
+  CUSTOMER2["Al ias"] {
+    *x y PK
+    string[] tags "all"
+    string name
+  }
+
+%%%%
+┌────┐
+│ A1 │
+└────┘
+
+┌───────────────────┐
+│ Al ias            │
+├───────────────────┤
+│ *x y PK           │
+│ string[] tags all │
+│ string name       │
+└───────────────────┘
+
+┌────────┐
+│ ORDER3 │
+└────────┘
+
+┌──────┐
+│ x_y0 │
+└──────┘
+
+relations:
+x_y0 o|--o{ A1     : 漢
+x_y0 o|..o{ Al ias : 漢
+x_y0 |{..o| ORDER3 : x
+A1   |{..|{ ORDER3 : has
+%%%%
+erDiagram
+  A2 ||--|| ORDER4 : "tail "
+  A2 }|--o{ A9 : "<b>b</b>"
+  漢7
+  u0 }|-.}o 漢1 : 漢
+  ORDER4 |o--}o ORDER8 : "#35;1"
+  u0 o{-.|{ p.q5:::c1,c2 : "places"
+  漢7 o{..|| 漢7 : "places"
+  ORDER8 {
+    string[] tags "all"
+  }
+  漢1 }o..}| A2 : "a long description here"
+  漢1 }|--o{ x_y3 : 漢
+  p.q5:::c1 |{.-}o CUSTOMER6 : "éx"
+  p.q5 {
+    T? maybe
+    varchar(20) a-b FK, UK "漢 c"
+  }
+  漢1 }o--o| 漢7 : "#35;1"
+  ORDER8
+
+%%%%
+┌────┐
+│ A2 │
+└────┘
+
+┌────┐
+│ A9 │
+└────┘
+
+┌───────────┐
+│ CUSTOMER6 │
+└───────────┘
+
+┌────────┐
+│ ORDER4 │
+└────────┘
+
+┌───────────────────┐
+│ ORDER8            │
+├───────────────────┤
+│ string[] tags all │
+└───────────────────┘
+
+┌────────────────────────────┐
+│ p.q5                       │
+├────────────────────────────┤
+│ T? maybe                   │
+│ varchar(20) a-b FK,UK 漢 c │
+└────────────────────────────┘
+
+┌────┐
+│ u0 │
+└────┘
+
+┌──────┐
+│ x_y3 │
+└──────┘
+
+┌─────┐
+│ 漢1 │
+└─────┘
+
+┌─────┐
+│ 漢7 │
+└─────┘
+
+relations:
+A2     ||--|| ORDER4    : tail
+A2     |{--o{ A9        : <b>b</b>
+u0     |{..o{ 漢1       : 漢
+ORDER4 o|--o{ ORDER8    : ﬂ°°35¶ß1
+u0     o{..|{ p.q5      : places
+漢7    o{..|| 漢7       : places
+漢1    o{..|{ A2        : a long description here
+漢1    |{--o{ x_y3      : 漢
+p.q5   |{..o{ CUSTOMER6 : éx
+漢1    o{--o| 漢7       : ﬂ°°35¶ß1
+%%%%
+erDiagram
+  ORDER5 }o--}| ORDER5 : "👨‍👩‍👧 fam"
+  p.q3 {
+  }
+  ORDER5
+  CUSTOMER2 {
+    varchar(20) a-b FK, UK "漢 c"
+    decimal(1,2) é
+  }
+  ORDER5 {
+    date d UK
+    decimal(1,2) é
+    a b PK,FK,UK
+    *x y PK
+  }
+  p.q1
+  p.q3 }o.-|| CUSTOMER2 : ""
+  p.q1["Al ias"]
+
+%%%%
+           ┌──────┐
+           │ p.q3 │
+           └──────┘
+              o{
+               ┆
+              ||
+┌────────────────────────────┐
+│ CUSTOMER2                  │
+├────────────────────────────┤
+│ varchar(20) a-b FK,UK 漢 c │
+│ decimal(1,2) é
+└────────────────────────────┘
+
+
+
+      ┌────────────────┐
+      │ ORDER5         │
+      ├────────────────┤
+      │ date d UK      │
+      │ decimal(1,2) é │
+      │ a b PK,FK,UK   │
+      │ *x y PK        │
+      └────────────────┘
+
+┌────────┐
+│ Al ias │
+└────────┘
+%%%%
+erDiagram
+  x_y5 |o--|{ p.q2 : "has"
+  CUSTOMER0 }|--|o p.q2 : ""
+  x_y5 {
+    varchar(20) a-b FK, UK "漢 c"
+    `odd type` n
+    string name
+    `odd type` n
+  }
+  p.q1 |o--|{ x_y5 : has
+  漢4 |o.-}o CUSTOMER0 : "one<br/>two"
+  漢4 }|-.}| p.q2 : "👨‍👩‍👧 fam"
+  x_y5 |{.-}o 漢4 : "漢字を"
+  direction LR
+  x_y5["one<br/>two"] {
+  }
+  p.q2 ||..}| LINE-ITEM3 : has
+  p.q1 o{-.}| LINE-ITEM3 : has
+  漢4 |o..|| p.q1 : "éx"
+  漢4 |o--|o 漢4 : "one<br/>two"
+  x_y5 {
+  }
+
+%%%%
+┌───────────┐
+│ CUSTOMER0 │
+└───────────┘
+
+┌────────────┐
+│ LINE-ITEM3 │
+└────────────┘
+
+┌──────┐
+│ p.q1 │
+└──────┘
+
+┌──────┐
+│ p.q2 │
+└──────┘
+
+┌────────────────────────────┐
+│ one<br/>two                │
+├────────────────────────────┤
+│ varchar(20) a-b FK,UK 漢 c │
+│ odd type n                 │
+│ string name                │
+│ odd type n                 │
+└────────────────────────────┘
+
+┌─────┐
+│ 漢4 │
+└─────┘
+
+relations:
+one<br/>two o|--|{ p.q2        : has
+CUSTOMER0   |{--o| p.q2
+p.q1        o|--|{ one<br/>two : has
+漢4         o|..o{ CUSTOMER0   : one
+                                 two
+漢4         |{..|{ p.q2        : 👨‍👩‍
+one<br/>two |{..o{ 漢4         : 漢字を
+p.q2        ||..|{ LINE-ITEM3  : has
+p.q1        o{..|{ LINE-ITEM3  : has
+漢4         o|..|| p.q1        : éx
+漢4         o|--o| 漢4         : one
+                                 two
+%%%%
+erDiagram
+  A0 o|-.|{ A0 : 漢
+  A0 o|--}| A0 : "漢字を"
+  A0 {
+  }
+  A0 }|..}| A0 : has
+  A0 o{--}o A0 : x
+  A0 }|.-}| A0 : "places"
+  A0 o|.-|o A0 : "#35;1"
+  A0 |o-.|| A0 : "#35;1"
+  A0 }|.-|| A0 : ""
+  A0 }o--}| A0 : has
+  A0 {
+  }
+  A0 ||..|{ A0 : "👨‍👩‍👧 fam"
+  A0:::c1 {
+    `odd type` n
+    a b PK,FK,UK
+  }
+  A0
+  A0 }|--|| A0 : x
+  A0 ||--|| A0:::c1,c2 : "places"
+
+%%%%
+┌──────────────┐
+│ A0           │╌╌╌o|
+├──────────────┤   ┆
+│ odd type n   │   ┆
+│ a b PK,FK,UK │   ┆
+└──────────────┘   ┆
+        漢         ┆
+        |{╌╌╌╌╌╌╌╌╌+
+   o| 漢字を       │
+        |{─────────+
+    |{ has         ┆
+        |{╌╌╌╌╌╌╌╌╌+
+     o{ x          │
+        o{─────────+
+   |{ places       ┆
+        |{╌╌╌╌╌╌╌╌╌+
+  o| ﬂ°°35¶ß1      ┆
+        o|╌╌╌╌╌╌╌╌╌+
+  o| ﬂ°°35¶ß1      ┆
+        ||╌╌╌╌╌╌╌╌╌+
+        ||╌╌╌╌╌╌╌╌╌+
+    o{ has         │
+        |{─────────+
+   || 👨‍👩‍👧 fam
+        |{╌╌╌╌╌╌╌╌╌+
+     |{ x          │
+        ||─────────+
+   || places       │
+        ||─────────+
+%%%%
+erDiagram
+  style u6 fill:#f00,color:red
+  LINE-ITEM8["places"]
+  x_y2 }o--}o u6 : "<b>b</b>"
+  CUSTOMER1 |o..|{ x_y2 : "has"
+  p.q5 ||-.o| CUSTOMER3 : "x\ny"
+  classDef c1,c2 fill:#fff;
+  accTitle: t
+
+%%%%
+┌───────────┐    ┌──────┐
+│ CUSTOMER1 │    │ p.q5 │
+└───────────┘    └──────┘
+     o|             ||
+    has            x ┆
+      ┆            y ┆
+    ┼╌┼           ┼╌╌┼
+   |{            o|
+┌──────┐    ┌───────────┐
+│ x_y2 │    │ CUSTOMER3 │
+└──────┘    └───────────┘
+   o{
+    <b>b</b>
+    ┼───────┼
+           o{
+         ┌────┐
+         │ u6 │
+         └────┘
+
+┌────────┐
+│ places │
+└────────┘
+%%%%
+erDiagram
+  CUSTOMER1 o|.-}| ORDER2 : x
+  CUSTOMER1 }|--}| ORDER0 : "a long description here"
+  ORDER0 |o-.}| CUSTOMER1 : x
+  CUSTOMER1 o|--|o LINE-ITEM3 : 漢
+
+%%%%
+
+
+
+
+
+
+                  ┌───────────┐
+                  │ CUSTOMER1 │
+                  └───────────┘
+                    |{ o| |{
+           a long description here
+          ┼──────────┼─┼┼╌╌╌x┼╌╌╌╌╌╌╌╌╌╌┼
+         o|           |{    o|         |{
+   ┌────────────┐    ┌────────┐    ┌────────┐
+   │ LINE-ITEM3 │    │ ORDER0 │    │ ORDER2 │
+   └────────────┘    └────────┘    └────────┘
+%%%%
+erDiagram
+  A0
+  A0
+  class A0 c1
+
+%%%%
+┌────┐
+│ A0 │
+└────┘
+%%%%
+erDiagram
+  A1 }|.-}| A1 : "éx"
+  A1["Al ias"]:::c1 {
+    date d UK
+    `odd type` n
+    a b PK,FK,UK
+  }
+  ORDER0 {
+    List~int~ x
+    string name
+    T? maybe
+    T? maybe
+  }
+  ORDER0 {
+    date d UK
+    *x y PK
+    List~int~ x
+    string name
+  }
+  ORDER0
+  A1:::c1
+
+%%%%
+┌──────────────┐
+│ Al ias       │╌╌╌|{
+├──────────────┤   ┆
+│ date d UK    │   ┆
+│ odd type n   │   ┆
+│ a b PK,FK,UK │   ┆
+└──────────────┘   ┆
+        éx         ┆
+        |{╌╌╌╌╌╌╌╌╌+
+
+┌─────────────┐
+│ ORDER0      │
+├─────────────┤
+│ List~int~ x │
+│ string name │
+│ T? maybe    │
+│ T? maybe    │
+│ date d UK   │
+│ *x y PK     │
+│ List~int~ x │
+│ string name │
+└─────────────┘
+%%%%
+erDiagram
+  direction LR
+  LINE-ITEM1 {
+    `odd type` n
+  }
+  CUSTOMER0[al]:::c1
+  CUSTOMER0
+  LINE-ITEM1 {
+    a b PK,FK,UK
+    *x y PK
+    a b PK,FK,UK
+  }
+  LINE-ITEM1 {
+  }
+
+%%%%
+┌────┐
+│ al │
+└────┘
+
+┌──────────────┐
+│ LINE-ITEM1   │
+├──────────────┤
+│ odd type n   │
+│ a b PK,FK,UK │
+│ *x y PK      │
+│ a b PK,FK,UK │
+└──────────────┘
+%%%%
+erDiagram
+  classDef c1,c2 fill:#fff;
+  p.q0 {
+  }
+  p.q0 {
+    a b PK,FK,UK
+  }
+  p.q0
+  p.q0 {
+    decimal(1,2) é
+  }
+  p.q0 {
+    decimal(1,2) é
+    List~int~ x
+    date d UK
+    List~int~ x
+  }
+
+%%%%
+┌────────────────┐
+│ p.q0           │
+├────────────────┤
+│ a b PK,FK,UK   │
+│ decimal(1,2) é
+│ decimal(1,2) é
+│ List~int~ x    │
+│ date d UK      │
+│ List~int~ x    │
+└────────────────┘
+%%%%
+erDiagram
+  A0 }|..o| A0 : x
+  A0 o|--o| A0 : x
+  A0 }o.-}| A0 : "éx"
+  A0 |{..o{ A0 : "<b>b</b>"
+  A0 ||--|| A0 : has
+  A0 ||--|| A0:::c1,c2 : "<b>b</b>"
+  class A0 c1
+  A0:::c1 {
+    `odd type` n
+    T? maybe
+    *x y PK
+  }
+  A0 ||-.}o A0 : has
+  classDef c1,c2 fill:#fff;
+  A0 o{--o{ A0 : "tail "
+  A0 }o--|| A0 : ""
+  A0 o|..|{ A0 : "#35;1"
+  A0 }o.-}o A0 : "<b>b</b>"
+  A0 |o-.o{ A0 : "x\ny"
+  A0 |o..o| A0 : has
+  A0 o|--o| A0 : x
+
+%%%%
+┌────────────┐
+│ A0         │╌╌╌|{
+├────────────┤   ┆
+│ odd type n │   ┆
+│ T? maybe   │   ┆
+│ *x y PK    │   ┆
+└────────────┘   ┆
+       x         ┆
+       o|╌╌╌╌╌╌╌╌+
+    o| x         │
+       o|────────+
+    o{ éx        ┆
+       |{╌╌╌╌╌╌╌╌+
+ |{ <b>b</b>     ┆
+       o{╌╌╌╌╌╌╌╌+
+   || has        │
+       ||────────+
+ || <b>b</b>     │
+       ||────────+
+   || has        ┆
+       o{╌╌╌╌╌╌╌╌+
+   o{ tail       │
+       o{────────+
+       ||────────+
+ o| ﬂ°°35¶ß1     ┆
+       |{╌╌╌╌╌╌╌╌+
+ o{ <b>b</b>     ┆
+       o{╌╌╌╌╌╌╌╌+
+    o| x         ┆
+       y         ┆
+       o{╌╌╌╌╌╌╌╌+
+   o| has        ┆
+       o|╌╌╌╌╌╌╌╌+
+    o| x         │
+       o|────────+
+%%%%
+erDiagram
+  CUSTOMER7 |o..}| x_y1 : 漢
+  x_y1 o{..}o x_y1 : "👨‍👩‍👧 fam"
+  A8 }o--}o A8 : 漢
+  man3
+  A2
+  p.q5 {
+    varchar(20) a-b FK, UK "漢 c"
+    int id PK
+    *x y PK
+  }
+  p.q5 {
+  }
+  man3 {
+    string n ""
+    `odd type` n
+    int id PK
+    string name
+  }
+  A2
+
+%%%%
+            ┌───────────┐
+            │ CUSTOMER7 │
+            └───────────┘
+                 o|
+                  ┆漢
+                  ┆
+                  ┆
+                  ┆
+                  ┆
+                  ┼╌╌╌╌┼
+                      |{
+         ┌────┐    ┌──────┐
+         │ A8 │    │ x_y1 │
+         └────┘    └──────┘
+
+┌────┐
+│ A2 │
+└────┘
+
+┌─────────────┐
+│ man3        │
+├─────────────┤
+│ string n    │
+│ odd type n  │
+│ int id PK   │
+│ string name │
+└─────────────┘
+
+┌────────────────────────────┐
+│ p.q5                       │
+├────────────────────────────┤
+│ varchar(20) a-b FK,UK 漢 c │
+│ int id PK                  │
+│ *x y PK                    │
+└────────────────────────────┘
+%%%%
+erDiagram
+  A1[al] {
+    decimal(1,2) é
+    a b PK,FK,UK
+    string n ""
+  }
+  style p.q8 fill:#f00,color:red
+  x_y4
+  style x_y4 fill:#f00,color:red
+
+%%%%
+┌────────────────┐
+│ al             │
+├────────────────┤
+│ decimal(1,2) é
+│ a b PK,FK,UK   │
+│ string n       │
+└────────────────┘
+
+┌──────┐
+│ x_y4 │
+└──────┘
+%%%%
+erDiagram
+  x_y1
+  x_y1[al] {
+    int id PK
+    varchar(20) a-b FK, UK "漢 c"
+  }
+  LINE-ITEM2
+  A0 }|.-|| x_y1 : 漢
+  LINE-ITEM2:::c1
+  x_y1 ||..}| LINE-ITEM2 : "a long description here"
+  A0 {
+    string[] tags "all"
+    string name
+    List~int~ x
+  }
+
+%%%%
+     ┌───────────────────┐
+     │ A0                │
+     ├───────────────────┤
+     │ string[] tags all │
+     │ string name       │
+     │ List~int~ x       │
+     └───────────────────┘
+              |{
+              漢
+               ┆
+              ||
+┌────────────────────────────┐
+│ al                         │
+├────────────────────────────┤
+│ int id PK                  │
+│ varchar(20) a-b FK,UK 漢 c │
+└────────────────────────────┘
+              ||
+    a long description here
+               ┆
+              |{
+        ┌────────────┐
+        │ LINE-ITEM2 │
+        └────────────┘
+%%%%
+erDiagram
+  classDef c1,c2 fill:#fff;
+  x_y0 {
+    decimal(1,2) é
+    `odd type` n
+  }
+  x_y0 {
+    date d UK
+    T? maybe
+  }
+  x_y0 {
+    string n ""
+    *x y PK
+    T? maybe
+  }
+  x_y0[al] {
+    varchar(20) a-b FK, UK "漢 c"
+    date d UK
+    T? maybe
+  }
+
+%%%%
+┌────────────────────────────┐
+│ al                         │
+├────────────────────────────┤
+│ decimal(1,2) é
+│ odd type n                 │
+│ date d UK                  │
+│ T? maybe                   │
+│ string n                   │
+│ *x y PK                    │
+│ T? maybe                   │
+│ varchar(20) a-b FK,UK 漢 c │
+│ date d UK                  │
+│ T? maybe                   │
+└────────────────────────────┘
+%%%%
+erDiagram
+  A0 {
+  }
+  A0
+  A0 {
+    date d UK
+  }
+  A0 {
+    `odd type` n
+    string n ""
+  }
+  direction LR
+  A0 {
+    int id PK
+    string[] tags "all"
+  }
+
+%%%%
+┌───────────────────┐
+│ A0                │
+├───────────────────┤
+│ date d UK         │
+│ odd type n        │
+│ string n          │
+│ int id PK         │
+│ string[] tags all │
+└───────────────────┘
+%%%%
+erDiagram
+CUSTOMER ||--o{ ORDER : places
+CUSTOMER {
+  string customer_id PK, FK "primary key"
+}
+ORDER:::important
+class CUSTOMER vip
+classDef important fill:#f9f
+style ORDER fill:#eee
+
+%%%%
+┌──────────────────────────────────────┐
+│ CUSTOMER                             │
+├──────────────────────────────────────┤
+│ string customer_id PK,FK primary key │
+└──────────────────────────────────────┘
+                   ||
+                 places
+                    │
+                   o{
+                ┌───────┐
+                │ ORDER │
+                └───────┘
+%%%%
+erDiagram
+  x_y2 {
+  }
+
+%%%%
+┌──────┐
+│ x_y2 │
+└──────┘
+%%%%
+erDiagram
+  B0 }|--|{ B0 : "places"
+  B0
+  B0 }o--|| B0 : 漢
+  B0 o{-.|{ B0 : has
+  B0 o| to  }| B0 : "a long description here"
+  accTitle: t
+  B0 {
+  }
+  B0[al] {
+    decimal(1,2) é
+    *x y PK
+    a b PK,FK,UK
+    string[] tags "all"
+  }
+  B0 o{ to  o| B0 : 漢
+
+%%%%
+┌───────────────────┐
+│ al                │───────|{
+├───────────────────┤       │
+│ decimal(1,2) é    │       │
+│ *x y PK           │       │
+│ a b PK,FK,UK      │       │
+│ string[] tags all │       │
+└───────────────────┘       │
+        places              │
+          |{────────────────+
+       o{ 漢                │
+          ||────────────────+
+       o{ has               ┆
+          |{╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌+
+o| a long description here  │
+          |{────────────────+
+       o{ 漢                │
+          o|────────────────+
+%%%%
+erDiagram
+  CUSTOMER2 |o to  |{ CUSTOMER2 : 漢
+  CUSTOMER2 }o--}| u1 : "has"
+  CUSTOMER2 {
+    *x y PK
+    string name
+  }
+
+%%%%
+
+
+
+┌─────────────┐    ┌────┐
+│ CUSTOMER2   │    │ u1 │
+├─────────────┤    └────┘
+│ *x y PK     │      |{
+│ string name │       │
+└─────────────┘       │
+%%%%
+erDiagram
+  漢1 o|--|o B0 : "tail "
+  B0 |o--|{ 漢1 : "a &lt; b"
+  B0 {
+  }
+  漢1 {
+    string[] tags "all"
+    a b PK,FK,UK
+    date d UK
+  }
+  B0 }o..o{ 漢1 : ""
+
+%%%%
+             ┌────┐
+             │ B0 │
+             └────┘
+         o|    o|    o{
+          │ a &lt; b  ┆
+        tail    │     ┆
+         o|    |{    o{
+      ┌───────────────────┐
+      │ 漢1               │
+      ├───────────────────┤
+      │ string[] tags all │
+      │ a b PK,FK,UK      │
+      │ date d UK         │
+      └───────────────────┘
+%%%%
+erDiagram
+  漢0 }| to  zero or many 漢0 : x
+  CUSTOMER1 }|..|o CUSTOMER1 : "x\ny"
+  CUSTOMER1 o| optionally to  || CUSTOMER1 : "has"
+  漢0 |o--}| 漢0 : "one<br/>two"
+  CUSTOMER1 |o..o{ CUSTOMER1 : has
+  漢0 ||--o{ CUSTOMER1 : "places"
+  漢0 o{..|o 漢0 : "éx"
+  漢0 |o--|| CUSTOMER1 : x
+  CUSTOMER1 many(1)--0+ 漢0 : "a &lt; b"
+  CUSTOMER1 {
+    *x y PK
+    date d UK
+    date d UK
+    List~int~ x
+  }
+  CUSTOMER1
+  direction LR
+  漢0:::c1 {
+    int id PK
+    a b PK,FK,UK
+  }
+  漢0
+  direction LR
+
+%%%%
+┌─────────────┐
+│ CUSTOMER1   │
+├─────────────┤
+│ *x y PK     │
+│ date d UK   │
+│ date d UK   │
+│ List~int~ x │
+└─────────────┘
+
+┌──────────────┐
+│ 漢0          │
+├──────────────┤
+│ int id PK    │
+│ a b PK,FK,UK │
+└──────────────┘
+
+relations:
+漢0       |{--o{ 漢0       : x
+CUSTOMER1 |{..o| CUSTOMER1 : x
+                             y
+CUSTOMER1 o|..|| CUSTOMER1 : has
+漢0       o|--|{ 漢0       : one
+                             two
+CUSTOMER1 o|..o{ CUSTOMER1 : has
+漢0       ||--o{ CUSTOMER1 : places
+漢0       o{..o| 漢0       : éx
+漢0       o|--|| CUSTOMER1 : x
+CUSTOMER1 |{--o{ 漢0       : a &lt; b
+%%%%
+erDiagram
+PLACE {
+  public.geometry(point,4326) location
+  string? nickname
+  `custom type` `display name` UK
+}
+
+%%%%
+┌──────────────────────────────────────┐
+│ PLACE                                │
+├──────────────────────────────────────┤
+│ public.geometry(point,4326) location │
+│ string? nickname                     │
+│ custom type display name UK          │
+└──────────────────────────────────────┘
+%%%%
+erDiagram
+CUSTOMER ||--o{ ORDER : places
+INVOICE ||--|| PAYMENT : captures
+%%%%
+┌──────────┐    ┌─────────┐
+│ CUSTOMER │    │ INVOICE │
+└──────────┘    └─────────┘
+     ||             ||
+  places        captures
+     ┼┼            ┼─┼
+    o{            ||
+ ┌───────┐    ┌─────────┐
+ │ ORDER │    │ PAYMENT │
+ └───────┘    └─────────┘
+%%%%
+erDiagram
+  x_y4 o|-.o{ B6 : "#35;1"
+  CUSTOMER2 }|--|{ x_y4 : "a long description here"
+
+%%%%
+     ┌───────────┐
+     │ CUSTOMER2 │
+     └───────────┘
+          |{
+a long description here
+           │
+          |{
+       ┌──────┐
+       │ x_y4 │
+       └──────┘
+          o|
+       ﬂ°°35¶ß1
+           ┆
+          o{
+        ┌────┐
+        │ B6 │
+        └────┘
+%%%%
+erDiagram
+CUSTOMER {
+  string id PK
+  string name
+}
+%%%%
+┌──────────────┐
+│ CUSTOMER     │
+├──────────────┤
+│ string id PK │
+│ string name  │
+└──────────────┘
+%%%%
+erDiagram
+foo ||--o{ bar : rel
+foo["batman"]
+
+%%%%
+┌────────┐
+│ batman │
+└────────┘
+    ||
+    rel
+     │
+    o{
+  ┌─────┐
+  │ bar │
+  └─────┘
+%%%%
+erDiagram
+direction LR
+A ||--o{ B : has
+
+%%%%
+┌───┐
+│ A │
+└───┘
+ ||
+ has
+  │
+ o{
+┌───┐
+│ B │
+└───┘
+%%%%
+erDiagram
+  CUSTOMER1["Al ias"] {
+  }
+  CUSTOMER0["Al ias"] {
+  }
+  CUSTOMER0:::c1
+
+%%%%
+┌────────┐
+│ Al ias │
+└────────┘
+
+┌────────┐
+│ Al ias │
+└────────┘
+%%%%
+erDiagram
+  A0 o{--}o CUSTOMER2 : x
+  A0:::c1
+  A0
+  CUSTOMER2 {
+    string n ""
+    int id PK
+    a b PK,FK,UK
+  }
+  A0 o|..}| ORDER1 : "has"
+  CUSTOMER2 {
+  }
+  A0 |o-.0+ CUSTOMER2 : has
+  CUSTOMER2 o|-.|o CUSTOMER2 : 漢
+  A0 {
+    int id PK
+    string n ""
+  }
+
+%%%%
+                ┌───────────┐
+                │ A0        │
+                ├───────────┤
+                │ int id PK │
+                │ string n  │
+                └───────────┘
+       o{            o|            o|
+        x            has           has
+        │             ┆             ┆
+        │            |{             ┆
+        │        ┌────────┐         ┆
+        │        │ ORDER1 │         ┆
+        │        └────────┘         ┆
+        │                           ┆
+        │                           ┆
+        │                           ┆
+       o{                          o{
+              ┌──────────────┐
+              │ CUSTOMER2    │
+              ├──────────────┤
+              │ string n     │
+              │ int id PK    │
+              │ a b PK,FK,UK │
+              └──────────────┘
+%%%%
+erDiagram
+  x_y1 }o..}| x_y1 : has
+  A0 }o..o{ x_y1 : "x\ny"
+  A0 {
+    string name
+    `odd type` n
+  }
+  x_y1 {
+    int id PK
+  }
+  classDef c1,c2 fill:#fff;
+  direction LR
+
+%%%%
+┌─────────────┐
+│ A0          │
+├─────────────┤
+│ string name │
+│ odd type n  │
+└─────────────┘
+      o{
+       x
+       y
+       ┆
+      o{
+ ┌───────────┐
+ │ x_y1      │
+ ├───────────┤
+ │ int id PK │
+ └───────────┘
+%%%%
+erDiagram
+  B1[al]
+  漢0 o{--}| B1 : "<b>b</b>"
+  B1 }|--|{ B1 : "éx"
+  direction LR
+
+%%%%
+ ┌─────┐
+ │ 漢0 │
+ └─────┘
+   o{
+<b>b</b>
+    │
+   |{
+ ┌────┐
+ │ al │
+ └────┘
+%%%%
+erDiagram
+  LINE-ITEM2 }o-.o| 漢3 : has
+  class ORDER7 c1
+  u4:::c1 o|-.|{ ORDER7 : 漢
+  u4:::c1 {
+    List~int~ x
+  }
+  B0 |{..}| LINE-ITEM2 : 漢
+  B0 |{--o{ 漢3 : 漢
+  ORDER6["tail "] {
+  }
+  LINE-ITEM2 }|--o{ 漢5 : 漢
+  classDef c1,c2 fill:#fff;
+  B0 o|-.o{ B1 : "a long description here"
+  B1 o{--}o ORDER6 : x
+  style B1 fill:#f00,color:red
+  LINE-ITEM2 |o..}| u4 : "tail "
+
+%%%%
+                                ┌────┐
+                                │ B0 │
+                                └────┘
+                    |{            o|
+                   a long description here
+                     │    ┼╌╌╌╌╌╌╌╌┼╌╌╌╌┼
+                     │   o{            |{
+                     │ ┌────┐    ┌────────────┐
+                     │ │ B1 │    │ LINE-ITEM2 │
+                     │ └────┘    └────────────┘
+                     │   o{  o|        |{
+                    x│ tail   ┆         ┼has   漢
+              ┼─────┼┼┼┼┼┼┼┼┼┼┼┼        ┼┼┼┼┼┼──────────┼
+             o{    |{         o{            o|         o{
+          ┌───────┐    ┌─────────────┐    ┌─────┐    ┌─────┐
+          │ tail  │    │ u4          │    │ 漢3 │    │ 漢5 │
+          └───────┘    ├─────────────┤    └─────┘    └─────┘
+                       │ List~int~ x │
+                       └─────────────┘
+                             o|
+                              ┆漢
+                              ┼╌╌╌╌┼
+                                  |{
+                              ┌────────┐
+                              │ ORDER7 │
+                              └────────┘
+%%%%
+erDiagram
+FOO:::pink
+classDef pink fill:#f9f
+
+%%%%
+┌─────┐
+│ FOO │
+└─────┘
+%%%%
+erDiagram
+  B3 {
+    *x y PK
+  }
+  CUSTOMER1 }o-.}o x_y2 : "places"
+  B3:::c1 ||..}o ORDER9 : x
+  direction LR
+  LINE-ITEM4 |o--}| A11 : "#35;1"
+  ORDER9 |{..o| CUSTOMER1 : "x\ny"
+  x_y2 }|.-}o LINE-ITEM4 : has
+  B3 o{.-}o LINE-ITEM4 : "#35;1"
+  p.q6
+  x_y7 {
+    `odd type` n
+  }
+  LINE-ITEM4 o{--|{ p.q6 : "x\ny"
+  CUSTOMER12:::c1
+  p.q6 }|--o| x_y7 : "a long description here"
+  x_y2 o|--|{ B3 : "one<br/>two"
+  ORDER0 }o-.}o CUSTOMER1 : "<b>b</b>"
+  LINE-ITEM4 o{..o| x_y10 : x
+  CUSTOMER1 |o.-}o 漢5 : 漢
+  漢5 {
+  }
+  漢5:::c1 }|.-o| x_y8 : "tail "
+  p.q6 |{-.|o CUSTOMER12 : 漢
+  ORDER0 }o..}o ORDER13 : "👨‍👩‍👧 fam"
+
+%%%%
+┌─────┐
+│ A11 │
+└─────┘
+
+┌─────────┐
+│ B3      │
+├─────────┤
+│ *x y PK │
+└─────────┘
+
+┌───────────┐
+│ CUSTOMER1 │
+└───────────┘
+
+┌────────────┐
+│ CUSTOMER12 │
+└────────────┘
+
+┌────────────┐
+│ LINE-ITEM4 │
+└────────────┘
+
+┌────────┐
+│ ORDER0 │
+└────────┘
+
+┌─────────┐
+│ ORDER13 │
+└─────────┘
+
+┌────────┐
+│ ORDER9 │
+└────────┘
+
+┌──────┐
+│ p.q6 │
+└──────┘
+
+┌───────┐
+│ x_y10 │
+└───────┘
+
+┌──────┐
+│ x_y2 │
+└──────┘
+
+┌────────────┐
+│ x_y7       │
+├────────────┤
+│ odd type n │
+└────────────┘
+
+┌──────┐
+│ x_y8 │
+└──────┘
+
+┌─────┐
+│ 漢5 │
+└─────┘
+
+relations:
+CUSTOMER1  o{..o{ x_y2       : places
+B3         ||..o{ ORDER9     : x
+LINE-ITEM4 o|--|{ A11        : ﬂ°°35¶ß1
+ORDER9     |{..o| CUSTOMER1  : x
+                               y
+x_y2       |{..o{ LINE-ITEM4 : has
+B3         o{..o{ LINE-ITEM4 : ﬂ°°35¶ß1
+LINE-ITEM4 o{--|{ p.q6       : x
+                               y
+p.q6       |{--o| x_y7       : a long description here
+x_y2       o|--|{ B3         : one
+                               two
+ORDER0     o{..o{ CUSTOMER1  : <b>b</b>
+LINE-ITEM4 o{..o| x_y10      : x
+CUSTOMER1  o|..o{ 漢5        : 漢
+漢5        |{..o| x_y8       : tail
+p.q6       |{..o| CUSTOMER12 : 漢
+ORDER0     o{..o{ ORDER13    : 👨‍👩‍👧 fam
+%%%%
+erDiagram
+  x_y0 |o--|| x_y0 : "a &lt; b"
+  A1 o{--o{ x_y0 : "éx"
+  A1 |o.-o{ A1 : x
+  x_y0 ||--}| x_y0 : 漢
+  x_y0 o{.-|| x_y0 : 漢
+  x_y0 ||..|{ x_y0 : "漢字を"
+  A1 }|-.|| A1 : x
+  x_y0 }o-.}| A1 : "éx"
+  A1 ||-.}| A1 : 漢
+  x_y0 }o.-}| A1 : has
+  x_y0[al]
+  class A1 c1
+  A1:::c1 {
+    decimal(1,2) é
+    T? maybe
+  }
+  A1:::c1 {
+    int id PK
+    decimal(1,2) é
+    decimal(1,2) é
+    decimal(1,2) é
+  }
+  x_y0
+
+%%%%
+┌────────────────┐
+│ A1             │
+├────────────────┤
+│ decimal(1,2) é │
+│ T? maybe       │
+│ int id PK      │
+│ decimal(1,2) é │
+│ decimal(1,2) é │
+│ decimal(1,2) é │
+└────────────────┘
+
+┌────┐
+│ al │
+└────┘
+
+relations:
+al o|--|| al : a &lt; b
+A1 o{--o{ al : éx
+A1 o|..o{ A1 : x
+al ||--|{ al : 漢
+al o{..|| al : 漢
+al ||..|{ al : 漢字を
+A1 |{..|| A1 : x
+al o{..|{ A1 : éx
+A1 ||..|{ A1 : 漢
+al o{..|{ A1 : has
+%%%%
+erDiagram
+  B0 {
+  }
+  style x_y2 fill:#f00,color:red
+  B0 }o--|o x_y2 : x
+  B0 |o..o{ x_y1 : "x\ny"
+  x_y2 {
+  }
+
+%%%%
+       ┌────┐
+       │ B0 │
+       └────┘
+         o|
+       x  ┼  x
+       y  ┼
+    ┼╌╌╌╌╌┼─────┼
+   o{          o|
+┌──────┐    ┌──────┐
+│ x_y1 │    │ x_y2 │
+└──────┘    └──────┘
+%%%%
+erDiagram
+{name} ||--|{{ ORDER : place
+
+%%%%
+-
+%%%%
+erDiagram
+  u1 o|--o{ one13 : "a &lt; b"
+  "two words5"
+  漢0 }|-.o{ u1 : "<b>b</b>"
+  u1 o|--|o x_y2 : "one<br/>two"
+  漢0 |{-.|o "two words5" : "<b>b</b>"
+  "two words5" {
+    date d UK
+  }
+  one13 o|-.}| LINE-ITEM4 : "a long description here"
+
+%%%%
+-
+%%%%
+erDiagram
+{line}
+
+%%%%
+-
+%%%%
+erDiagram
+  ORDER0 many(0)--one or more Tool2:::c1,c2 : "#35;1"
+  x_y3["Al ias"]:::c1 {
+    string n ""
+    date d UK
+  }
+  accTitle: t
+
+%%%%
+-
+%%%%
+erDiagram
+  A1
+  one10 {
+    string name
+  }
+  A1 o{-.|| one10 : "tail "
+  one10 }o.-o{ A1 : has
+
+%%%%
+-
+%%%%
+erDiagram
+  ORDER0 o|..}| u5 : x
+  ORDER3 {
+    *x y PK
+    decimal(1,2) é
+    *x y PK
+  }
+  A6 o|..|o u1 : "#35;1"
+  ORDER3 }o.-|o one12 : "one<br/>two"
+  u5 }o..}| u1 : ""
+  one12 |{-.}| u5 : ""
+  u5:::c1 o{..o{ u1 : x
+  A6 |o--|| ORDER3 : ""
+
+%%%%
+-
+%%%%
+erDiagram
+"Blo\\rf"
+
+%%%%
+-
+%%%%
+erDiagram
+classDef pink fill:#f9f
+
+%%%%
+-
+%%%%
+erDiagram
+  one11["a &lt; b"] {
+    a b PK,FK,UK
+  }
+  style one11 fill:#f00,color:red
+  man0
+  accTitle: t
+
+%%%%
+-
+%%%%
+erDiagram
+"Blo%rf"
+
+%%%%
+-
+%%%%
+erDiagram
+%%%%
+-
+%%%%
+erDiagram
+  style 漢1 fill:#f00,color:red
+  one10 }o..o{ one10 : "places"
+  one10 {
+    string[] tags "all"
+    *x y PK
+    a b PK,FK,UK
+  }
+  one10 |{--}o 漢1 : 漢
+  direction LR
+  one10["Al ias"]
+
+%%%%
+-
+"##
+
+test "er: the art is the Rust renderer's" { assert_golden(GOLDEN_ER) }

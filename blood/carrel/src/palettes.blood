@@ -1,0 +1,193 @@
+// Written by `generate palettes` from carrel/palettes.toml;
+// do not edit by hand.
+//
+// Catppuccin, Gruvbox, Tokyo Night, Nord, Dracula, Solarized, Everforest,
+// Rosé Pine, Kanagawa, Synthwave '84 and Oceanic Next are MIT-licensed palettes,
+// taken from each project's own definition, with thanks.
+namespace carrel.theme
+
+/// `terminal` is first, and the default.
+priv const NAMES: [str; 17] = [
+    "terminal", "carrel-dark", "carrel-light", "catppuccin-mocha", "catppuccin-latte", "gruvbox-dark",
+    "gruvbox-light", "tokyo-night", "nord", "dracula", "solarized-dark", "solarized-light",
+    "everforest", "rose-pine", "kanagawa", "synthwave", "oceanic",
+]
+
+/// Another name for the same palette, or nothing.
+priv const ALIASES: [str; 17] = [
+    "", "dark", "light", "", "", "",
+    "", "", "", "", "", "",
+    "", "", "", "", "",
+]
+
+priv const PALETTES: [Palette; 17] = [
+    // terminal
+    Palette {
+        bg: .None, fg: .None, heading_hi: c(0x7AA874), heading_lo: c(0x5C865A), code_fg: c(0xE2D4BA),
+        code_bg: c(0x4A3626), link: c(0xE0A044), dim: c(0x7A644A), status_fg: c(0xE2D4BA),
+        status_bg: c(0x4A3626), match_bg: c(0x5A3E18), cur_fg: c(0x1C1610), cur_bg: c(0xE0A044),
+        sel: c(0xE0A044), lsel_fg: c(0x1C1610), lsel_bg: c(0x7AA874), wordmark: c(0x7AA874), kw: c(0xE0A044),
+        string: c(0x7AA874), comment: c(0x7A644A), number: c(0x5C865A), func: c(0xE2D4BA), ty: c(0x5C865A),
+        punct: c(0x7A644A), ins: c(0x7AA874), del: c(0xC0604E),
+    },
+    // carrel-dark
+    Palette {
+        bg: .Some(c(0x1C1610)), fg: .Some(c(0xE2D4BA)), heading_hi: c(0x7AA874), heading_lo: c(0x5C865A),
+        code_fg: c(0xE2D4BA), code_bg: c(0x2A2118), link: c(0xE0A044), dim: c(0x7A644A),
+        status_fg: c(0xE2D4BA), status_bg: c(0x4A3626), match_bg: c(0x5A3E18), cur_fg: c(0x1C1610),
+        cur_bg: c(0xE0A044), sel: c(0xE0A044), lsel_fg: c(0x1C1610), lsel_bg: c(0x7AA874),
+        wordmark: c(0x7AA874), kw: c(0xE0A044), string: c(0x7AA874), comment: c(0x7A644A),
+        number: c(0x5C865A), func: c(0xE2D4BA), ty: c(0x5C865A), punct: c(0x7A644A), ins: c(0x7AA874),
+        del: c(0xC0604E),
+    },
+    // carrel-light
+    Palette {
+        bg: .Some(c(0xF5EDD8)), fg: .Some(c(0x2A2118)), heading_hi: c(0x4A7A44), heading_lo: c(0x5C865A),
+        code_fg: c(0x2A2118), code_bg: c(0xE8DCC0), link: c(0xA06818), dim: c(0x9A8464),
+        status_fg: c(0x2A2118), status_bg: c(0xE2D4BA), match_bg: c(0xECD9A8), cur_fg: c(0x2A2118),
+        cur_bg: c(0xE0A044), sel: c(0xA06818), lsel_fg: c(0xF5EDD8), lsel_bg: c(0x4A7A44),
+        wordmark: c(0x4A7A44), kw: c(0xA06818), string: c(0x4A7A44), comment: c(0x9A8464),
+        number: c(0x5C865A), func: c(0x2A2118), ty: c(0x5C865A), punct: c(0x9A8464), ins: c(0x4A7A44),
+        del: c(0x9A3B2E),
+    },
+    // catppuccin-mocha
+    Palette {
+        bg: .Some(c(0x1E1E2E)), fg: .Some(c(0xCDD6F4)), heading_hi: c(0xCBA6F7), heading_lo: c(0x89B4FA),
+        code_fg: c(0xCDD6F4), code_bg: c(0x313244), link: c(0x74C7EC), dim: c(0x6C7086),
+        status_fg: c(0xCDD6F4), status_bg: c(0x313244), match_bg: c(0x45475A), cur_fg: c(0x1E1E2E),
+        cur_bg: c(0xFAB387), sel: c(0xFAB387), lsel_fg: c(0x1E1E2E), lsel_bg: c(0x94E2D5),
+        wordmark: c(0xCBA6F7), kw: c(0xCBA6F7), string: c(0xA6E3A1), comment: c(0x6C7086),
+        number: c(0xFAB387), func: c(0x89B4FA), ty: c(0xF9E2AF), punct: c(0x7F849C), ins: c(0xA6E3A1),
+        del: c(0xF38BA8),
+    },
+    // catppuccin-latte
+    Palette {
+        bg: .Some(c(0xEFF1F5)), fg: .Some(c(0x4C4F69)), heading_hi: c(0x8839EF), heading_lo: c(0x1E66F5),
+        code_fg: c(0x4C4F69), code_bg: c(0xCCD0DA), link: c(0x209FB5), dim: c(0x9CA0B0),
+        status_fg: c(0x4C4F69), status_bg: c(0xCCD0DA), match_bg: c(0xBCC0CC), cur_fg: c(0xEFF1F5),
+        cur_bg: c(0xFE640B), sel: c(0xFE640B), lsel_fg: c(0xEFF1F5), lsel_bg: c(0x179299),
+        wordmark: c(0x8839EF), kw: c(0x8839EF), string: c(0x40A02B), comment: c(0x9CA0B0),
+        number: c(0xFE640B), func: c(0x1E66F5), ty: c(0xDF8E1D), punct: c(0x7C7F93), ins: c(0x40A02B),
+        del: c(0xD20F39),
+    },
+    // gruvbox-dark
+    Palette {
+        bg: .Some(c(0x282828)), fg: .Some(c(0xEBDBB2)), heading_hi: c(0xFE8019), heading_lo: c(0xFABD2F),
+        code_fg: c(0xEBDBB2), code_bg: c(0x3C3836), link: c(0x83A598), dim: c(0x928374),
+        status_fg: c(0xEBDBB2), status_bg: c(0x3C3836), match_bg: c(0x504945), cur_fg: c(0x282828),
+        cur_bg: c(0xFE8019), sel: c(0xFE8019), lsel_fg: c(0x282828), lsel_bg: c(0x8EC07C),
+        wordmark: c(0xFE8019), kw: c(0xFB4934), string: c(0xB8BB26), comment: c(0x928374),
+        number: c(0xD3869B), func: c(0x8EC07C), ty: c(0xFABD2F), punct: c(0xA89984), ins: c(0xB8BB26),
+        del: c(0xFB4934),
+    },
+    // gruvbox-light
+    Palette {
+        bg: .Some(c(0xFBF1C7)), fg: .Some(c(0x3C3836)), heading_hi: c(0xAF3A03), heading_lo: c(0xB57614),
+        code_fg: c(0x3C3836), code_bg: c(0xEBDBB2), link: c(0x076678), dim: c(0x928374),
+        status_fg: c(0x3C3836), status_bg: c(0xEBDBB2), match_bg: c(0xD5C4A1), cur_fg: c(0xFBF1C7),
+        cur_bg: c(0xAF3A03), sel: c(0xAF3A03), lsel_fg: c(0xFBF1C7), lsel_bg: c(0x427B58),
+        wordmark: c(0xAF3A03), kw: c(0x9D0006), string: c(0x79740E), comment: c(0x928374),
+        number: c(0x8F3F71), func: c(0x427B58), ty: c(0xB57614), punct: c(0x7C6F64), ins: c(0x79740E),
+        del: c(0x9D0006),
+    },
+    // tokyo-night
+    Palette {
+        bg: .Some(c(0x1A1B26)), fg: .Some(c(0xC0CAF5)), heading_hi: c(0x7AA2F7), heading_lo: c(0xBB9AF7),
+        code_fg: c(0xC0CAF5), code_bg: c(0x24283B), link: c(0x7DCFFF), dim: c(0x565F89),
+        status_fg: c(0xC0CAF5), status_bg: c(0x24283B), match_bg: c(0x414868), cur_fg: c(0x1A1B26),
+        cur_bg: c(0xFF9E64), sel: c(0xFF9E64), lsel_fg: c(0x1A1B26), lsel_bg: c(0x73DACA),
+        wordmark: c(0x7AA2F7), kw: c(0xBB9AF7), string: c(0x9ECE6A), comment: c(0x565F89),
+        number: c(0xFF9E64), func: c(0x7AA2F7), ty: c(0x2AC3DE), punct: c(0xA9B1D6), ins: c(0x9ECE6A),
+        del: c(0xF7768E),
+    },
+    // nord
+    Palette {
+        bg: .Some(c(0x2E3440)), fg: .Some(c(0xD8DEE9)), heading_hi: c(0x88C0D0), heading_lo: c(0x81A1C1),
+        code_fg: c(0xD8DEE9), code_bg: c(0x3B4252), link: c(0x88C0D0), dim: c(0x616E88),
+        status_fg: c(0xD8DEE9), status_bg: c(0x3B4252), match_bg: c(0x434C5E), cur_fg: c(0x2E3440),
+        cur_bg: c(0xEBCB8B), sel: c(0xEBCB8B), lsel_fg: c(0x2E3440), lsel_bg: c(0x88C0D0),
+        wordmark: c(0x88C0D0), kw: c(0x81A1C1), string: c(0xA3BE8C), comment: c(0x616E88),
+        number: c(0xB48EAD), func: c(0x88C0D0), ty: c(0x8FBCBB), punct: c(0xD8DEE9), ins: c(0xA3BE8C),
+        del: c(0xBF616A),
+    },
+    // dracula
+    Palette {
+        bg: .Some(c(0x282A36)), fg: .Some(c(0xF8F8F2)), heading_hi: c(0xBD93F9), heading_lo: c(0xFF79C6),
+        code_fg: c(0xF8F8F2), code_bg: c(0x44475A), link: c(0x8BE9FD), dim: c(0x6272A4),
+        status_fg: c(0xF8F8F2), status_bg: c(0x44475A), match_bg: c(0x44475A), cur_fg: c(0x282A36),
+        cur_bg: c(0xFFB86C), sel: c(0xFFB86C), lsel_fg: c(0x282A36), lsel_bg: c(0x50FA7B),
+        wordmark: c(0xBD93F9), kw: c(0xFF79C6), string: c(0xF1FA8C), comment: c(0x6272A4),
+        number: c(0xBD93F9), func: c(0x50FA7B), ty: c(0x8BE9FD), punct: c(0xF8F8F2), ins: c(0x50FA7B),
+        del: c(0xFF5555),
+    },
+    // solarized-dark
+    Palette {
+        bg: .Some(c(0x002B36)), fg: .Some(c(0x839496)), heading_hi: c(0x268BD2), heading_lo: c(0x6C71C4),
+        code_fg: c(0x93A1A1), code_bg: c(0x073642), link: c(0x268BD2), dim: c(0x586E75),
+        status_fg: c(0x93A1A1), status_bg: c(0x073642), match_bg: c(0x073642), cur_fg: c(0x002B36),
+        cur_bg: c(0xB58900), sel: c(0xB58900), lsel_fg: c(0x002B36), lsel_bg: c(0x2AA198),
+        wordmark: c(0x268BD2), kw: c(0x859900), string: c(0x2AA198), comment: c(0x586E75),
+        number: c(0xD33682), func: c(0x268BD2), ty: c(0xB58900), punct: c(0x839496), ins: c(0x859900),
+        del: c(0xDC322F),
+    },
+    // solarized-light
+    Palette {
+        bg: .Some(c(0xFDF6E3)), fg: .Some(c(0x657B83)), heading_hi: c(0x268BD2), heading_lo: c(0x6C71C4),
+        code_fg: c(0x586E75), code_bg: c(0xEEE8D5), link: c(0x268BD2), dim: c(0x93A1A1),
+        status_fg: c(0x586E75), status_bg: c(0xEEE8D5), match_bg: c(0xEEE8D5), cur_fg: c(0xFDF6E3),
+        cur_bg: c(0xB58900), sel: c(0xB58900), lsel_fg: c(0xFDF6E3), lsel_bg: c(0x2AA198),
+        wordmark: c(0x268BD2), kw: c(0x859900), string: c(0x2AA198), comment: c(0x93A1A1),
+        number: c(0xD33682), func: c(0x268BD2), ty: c(0xB58900), punct: c(0x657B83), ins: c(0x859900),
+        del: c(0xDC322F),
+    },
+    // everforest
+    Palette {
+        bg: .Some(c(0x2D353B)), fg: .Some(c(0xD3C6AA)), heading_hi: c(0xA7C080), heading_lo: c(0x83C092),
+        code_fg: c(0xD3C6AA), code_bg: c(0x343F44), link: c(0x7FBBB3), dim: c(0x859289),
+        status_fg: c(0xD3C6AA), status_bg: c(0x343F44), match_bg: c(0x3D484D), cur_fg: c(0x2D353B),
+        cur_bg: c(0xDBBC7F), sel: c(0xDBBC7F), lsel_fg: c(0x2D353B), lsel_bg: c(0xA7C080),
+        wordmark: c(0xA7C080), kw: c(0xE67E80), string: c(0xA7C080), comment: c(0x859289),
+        number: c(0xD699B6), func: c(0x83C092), ty: c(0xDBBC7F), punct: c(0x9DA9A0), ins: c(0xA7C080),
+        del: c(0xE67E80),
+    },
+    // rose-pine
+    Palette {
+        bg: .Some(c(0x191724)), fg: .Some(c(0xE0DEF4)), heading_hi: c(0xC4A7E7), heading_lo: c(0x9CCFD8),
+        code_fg: c(0xE0DEF4), code_bg: c(0x26233A), link: c(0x9CCFD8), dim: c(0x6E6A86),
+        status_fg: c(0xE0DEF4), status_bg: c(0x26233A), match_bg: c(0x403D52), cur_fg: c(0x191724),
+        cur_bg: c(0xF6C177), sel: c(0xF6C177), lsel_fg: c(0x191724), lsel_bg: c(0x9CCFD8),
+        wordmark: c(0xC4A7E7), kw: c(0x31748F), string: c(0xF6C177), comment: c(0x6E6A86),
+        number: c(0xC4A7E7), func: c(0xEBBCBA), ty: c(0x9CCFD8), punct: c(0x908CAA), ins: c(0x9CCFD8),
+        del: c(0xEB6F92),
+    },
+    // kanagawa
+    Palette {
+        bg: .Some(c(0x1F1F28)), fg: .Some(c(0xDCD7BA)), heading_hi: c(0x7E9CD8), heading_lo: c(0x957FB8),
+        code_fg: c(0xDCD7BA), code_bg: c(0x2A2A37), link: c(0x7E9CD8), dim: c(0x727169),
+        status_fg: c(0xDCD7BA), status_bg: c(0x2A2A37), match_bg: c(0x2D4F67), cur_fg: c(0x1F1F28),
+        cur_bg: c(0xE6C384), sel: c(0xE6C384), lsel_fg: c(0x1F1F28), lsel_bg: c(0x7AA89F),
+        wordmark: c(0x7E9CD8), kw: c(0x957FB8), string: c(0x98BB6C), comment: c(0x727169),
+        number: c(0xD27E99), func: c(0x7E9CD8), ty: c(0x7AA89F), punct: c(0x9CABCA), ins: c(0x98BB6C),
+        del: c(0xC34043),
+    },
+    // synthwave
+    Palette {
+        bg: .Some(c(0x262335)), fg: .Some(c(0xF0EFF1)), heading_hi: c(0xFF7EDB), heading_lo: c(0x36F9F6),
+        code_fg: c(0xF0EFF1), code_bg: c(0x2A2139), link: c(0x36F9F6), dim: c(0x848BBD),
+        status_fg: c(0xF0EFF1), status_bg: c(0x241B2F), match_bg: c(0x34294F), cur_fg: c(0x262335),
+        cur_bg: c(0xFF7EDB), sel: c(0xFF7EDB), lsel_fg: c(0x262335), lsel_bg: c(0x36F9F6),
+        wordmark: c(0xFF7EDB), kw: c(0xFEDE5D), string: c(0xFF8B39), comment: c(0x848BBD),
+        number: c(0xF97E72), func: c(0x36F9F6), ty: c(0xFF7EDB), punct: c(0xB6B1B1), ins: c(0x72F1B8),
+        del: c(0xFE4450),
+    },
+    // oceanic
+    Palette {
+        bg: .Some(c(0x1B2B34)), fg: .Some(c(0xD8DEE9)), heading_hi: c(0x6699CC), heading_lo: c(0x5FB3B3),
+        code_fg: c(0xC0C5CE), code_bg: c(0x343D46), link: c(0x5FB3B3), dim: c(0x65737E),
+        status_fg: c(0xC0C5CE), status_bg: c(0x343D46), match_bg: c(0x4F5B66), cur_fg: c(0x1B2B34),
+        cur_bg: c(0xFAC863), sel: c(0xFAC863), lsel_fg: c(0x1B2B34), lsel_bg: c(0x5FB3B3),
+        wordmark: c(0x6699CC), kw: c(0xC594C5), string: c(0x99C794), comment: c(0x65737E),
+        number: c(0xF99157), func: c(0x6699CC), ty: c(0xFAC863), punct: c(0xC0C5CE), ins: c(0x99C794),
+        del: c(0xEC5F67),
+    },
+]

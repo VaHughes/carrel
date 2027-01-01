@@ -1,15 +1,37 @@
 # Status
 
-Last updated: 2026-12-26 (2026.12.26 released and verified; the desktop home page is on `main`, unreleased, CI green on `ce20efc`)
+Last updated: 2027-01-01 (Carrel is rewritten in Blood, and 2027.1.1 is its first release)
 
 ## Current state
 
+- **Rewritten in Blood (2026-12-29), merged 2027-01-01 (PR #2) and released as
+  2027.1.1.** The terminal reader, the desktop reader, everything they were built on, the
+  tests, the scripts, the recipes and the workflows are Blood's; the Rust is in the tag
+  `rust-final` and nowhere else. What it does is what the Rust did, but for the
+  differences listed in [PORTING.md](../blood/PORTING.md), "Where the port differs on
+  purpose": mostly defects of the Rust that are right here, by the owner's decision.
+  - Compared with the Rust by programs that run both: documents, layouts, searches,
+    pictures, diagrams, math, the state files, and every cell of the screen through
+    millions of random steps.
+  - Tests: 2,283 of the code, 67 that drive the finished terminal reader, 17 that drive
+    the desktop reader on a private display, 8 of the bindings and the terminal layer, 29 of
+    the tasks. `blood run -- test --desktop` and `test --window` run all but the 8, which
+    are `blood test --tag built` in `blood/`.
+  - Memory with a 1 MB document open: 10 to 19 MB, which is 1 to 2 MB more than the
+    Rust, or less. While it is read in, prose, tables and lists take 3 to 11 MB more.
+    Searching across files takes about a tenth of the time for two common words.
+  - The gate passed on a Mac (Apple silicon) and on ARM Linux (2027-01-01), and the tests
+    that drive the terminal reader passed on the Intel Mac's program, under Rosetta. CI
+    runs it on x86-64 Linux only. Each release starts every program it builds.
+  - Entries below this one, down to "Open", are from the Rust version, and the names in
+    them are its names.
+
 - **The desktop reader's home page and folder sidebar (2026-12-26), unreleased.** What it
-  does is in its [README](../frontends/carrel-gtk/README.md); how it is built is in
+  does is in its README, now in [blood/carrel_gtk](../blood/carrel_gtk/README.md); how it is built is in
   ARCHITECTURE. `carrel-state` gained the `viewed` state file and `gtk.` settings.
   Measured on the maintainer's machine at 60 Hz: every transition runs at 16 to 17 ms a frame
   (95th percentile), also with 50,000 documents in the folder; an idle window draws nothing.
-  `tests/window.py` now drives the home page too.
+  The window tests (`blood run -- test --window`) drive the home page too.
 
 - **Audit fixes (2026-12-10), released in 2026.12.26.** Both readers enforce size limits on decoded
   documents. The terminal checks image paths against the resolved library folder, bounds
@@ -623,6 +645,12 @@ Last updated: 2026-12-26 (2026.12.26 released and verified; the desktop home pag
 
 ## Open
 
+On a Mac, by PORTING.md, "On macOS":
+
+1. A window that changes and changes back within 50 ms is not noticed.
+2. A picture in a folder that may be entered but not listed is not shown.
+3. Going on after `kill -TSTP` has not been seen to work.
+
 Packaging / discoverability (quiet channels only; announcements are deferred by maintainer
 decision — do not propose them):
 
@@ -666,10 +694,10 @@ Known terminal reader limits:
   A saved position still carries only the document byte. After closing and reopening
   the reader, an empty cell that shares its byte with a rule can resume one row off.
 - Math with more than 64 commands waiting on an argument at once, written without braces
-  (`\sqrt\sqrt…x`), shows as source: pulldown-latex parses a bare argument by recursion.
+  (`\sqrt\sqrt…x`), shows as source.
   A long ROW of them (`\hat a\hat a …`) renders at any length. More than 64 unknown
   commands in one group, or 64 comments in a row, cost a formula its rendering too
-  (`math::MAX_BARE_CHAIN`, `MAX_COMMENT_RUN`).
+  (`MAX_BARE_CHAIN`, `MAX_COMMENT_RUN`).
 - A mermaid diagram past its cost limits (2,000 items; for a flowchart 400 nodes, or
   nodes × edges over 160,000; for a class or ER diagram nodes² × relations over
   20 million, a tree excepted; 64 KiB of source outside comments; a document's diagrams
@@ -679,68 +707,39 @@ Known terminal reader limits:
   over three lines and leaves an empty math block above the table. Inline math in a
   cell is fine.
 - Only a document's first 2,000 links are judged dead or alive; past that a dead link
-  looks like a live one (`App::find_dead_links`: each judgment is a `stat`).
+  looks like a live one (`App.find_dead_links`: each judgment is a `stat`).
 - In a note draft, Up and Down are unbound: the box wraps at paint time
-  (`annotation_render::draft_rows`) and the editor does not know its width, so moving by
+  (`draft_rows`) and the editor does not know its width, so moving by
   stored line would skip wrapped rows. Home and End go to the cursor's line.
-- Files open synchronously (about 1.5 s at 52 MB); a model node costs ~230 bytes, so a
-  64 MB file of one-line headings still costs gigabytes.
+- A file is opened and parsed on the loop, so a very large one holds the reader until it is read.
+- Kitty and sixel pictures are written and compared but never chosen: the terminal is not
+  asked what it can draw, so only iTerm2's protocol or blocks of color are used. The Rust
+  did the same.
+- Leaving while a pipe never stops takes as long as the parse that is running: 259 ms in
+  the middle, 770 at most.
 
-Upstream: pulldown-cmark 0.13.4 repeats the rest of a paragraph after an empty-label
-wikilink (`[[x|]] abc` read `]] abc abc`); `document::body_events` reads such a link as
-if escaped (`mask_empty_labels` masks its brackets with same-length `%`, parses that, and
-re-borrows every string from the real source). 0.13.6 fixes it upstream and is what the
-lockfile holds since 2026-11-21 (one of 37,545 markdown files on this machine parses
-differently under it, a list's end, and more correctly). The declared minimum is now
-0.13.6. The mask preserves Carrel’s literal display of empty-label wikilinks.
-
-Upstream: pulldown-latex 0.8.0 emits a root's index after its radicand with nothing
-around it (`\sqrt[n+1]{x}` is the radicand group, then `n`, `+`, `1`), so the index is
-braced before parsing (`math::brace_root_indexes`).
-
-Upstream: delete `render::declare_wide_cells` when ratatui#2721 (fix for #2651) ships in a
-release — it merged 2026-08-24, but ratatui's latest release is still 0.30.2.
-
-For the owner (2026-11-21), still open:
-- A mouse report with a zero coordinate panics inside crossterm 0.29 in a debug build
-  (an overflow check; release wraps). No conforming terminal sends one.
-
-The three low file-list defects of 2026-11-21 are fixed (2026-12-08). Two observations from the last black-box pass of 2026-11-21,
-left as they are: an idle reader writes an empty synchronized frame about ten times a
-second (the loop paints every pass; each frame re-enables bracketed paste; about 500
-bytes a second — the hyperlink pass, which made it tens of kilobytes on a page of
-links, is sent only when the links change, `main.rs::hyperlinks_due`), and with
-`NO_COLOR` the lightbox and info card still describe half-block images as `blocks of
-color`. Not fixed, older and narrow: a link destination or title that holds an
-empty-label wikilink's mask and a backslash escape of its own shows the mask. The last, stray backslashes in `git log | carrel`, is fixed
-by planning every escape the message-to-markdown pass adds as data and settling it
-against the parse of the final text (`diff::settle`), instead of layering string passes
-that each planned on a parse the next one changed; `only_the_headings_it_wrote` now
-asserts no backslash the author did not write. Settling breaks every offending construct
-a parse finds at once (a code span by both its backtick runs) and escapes every opener
-after 16 rounds, so a paragraph settles in a few parses. Still open, accepted: an email
-autolink with `--` or `$` in its local part (`<a--b@c.d>`) shows as text, not a link.
+An email autolink with `--` or `$` in its local part (`<a--b@c.d>`) shows as text in a git
+log, not as a link (accepted).
 
 Everything else the 2026-11-14 hunt reproduced has a fix and a break-checked regression
 test, apart from the limits listed above; see Recently completed.
 
 The Q29/Q33 architecture follow-ups are done (see Recently completed). The desktop reader
-shares `carrel-core` and `carrel-state` and keeps its own small state in
-`frontends/carrel-gtk/src/main.rs`; what it does is in its
-[README](../frontends/carrel-gtk/README.md). Desktop, still open:
+shares `core` and `state`; what it does is in its
+[README](../blood/carrel_gtk/README.md). Desktop, still open:
 
 - Not packaged or released: it builds from source only.
 - Drag and drop, the two file choosers and a screen reader have not been exercised in a
   real window. Mouse clicks, links, right-click, text size and the lamp have, in a headless
   sway session with a virtual pointer.
-- The home page is looked at by eye on GTK 4.24 only. On Ubuntu 24.04's older GTK, CI builds
-  it and passes the unit and window tests (`ce20efc`), but nobody has seen it there.
+- The home page is looked at by eye on GTK 4.24 only. On Ubuntu 24.04's older GTK, the
+  window test passes, but nobody has seen it there.
 - Once, on 2026-12-08, a relaunch opened at the top instead of the saved place, and its
   save at the top removed the entry. It did not recur in nine attempts. The likely cause
   is fixed: a position report that arrived before the page was indexed read as "the
   top" and was saved; reports are now ignored until the page has passed its check.
   Watch for it all the same.
-- The link policy is shared (`carrel-state`'s `links` and `wiki`, 2026-12-09). Two
+- The link policy is shared (`state`'s `links` and `wiki`). Two
   link behaviors are still the terminal's alone: a `#L12` fragment (a line of the file),
   and a wikilink fragment written as heading text (`[[Note#Some Heading]]`), which the
   desktop matches only as a slug. Desktop wikilinks do not use the folder list yet, so they have no
@@ -753,6 +752,21 @@ shares `carrel-core` and `carrel-state` and keeps its own small state in
 
 ## Recent decisions
 
+- 2027-01-01: **The Blood version is merged and released** (owner). `cargo install carrel`
+  stays at 2026.12.26, and the README says what to do instead. COPR builds with the
+  prebuilt Blood 0.0.25; nothing is submitted to the AUR or to nixpkgs yet.
+
+- 2026-12-30: **The rewrite in Blood is complete, and these files stay as they are**
+  (owner): `scripts/install-toolchain.sh`, the shell completions, the stylesheets, the
+  package recipes and the workflows. Other programs read them, each in its own format.
+- 2026-12-29: **No JavaScript, Python or Rust is left.** `controller.js` is replaced by a Blood library
+  that WebKit loads beside the page (`blood/page`). The desktop reader is no longer one
+  file: the library goes in `lib/carrel-gtk/VERSION/`. Scrolling a 1 MB document costs
+  the page's process 4 to 20% more processor time than the script did, and a live
+  reload may take up to 0.1 s longer. The tasks in `scripts/`, the generators and the
+  test drivers are Blood too; `scripts/install-toolchain.sh` stays shell, as it fetches Blood.
+- 2026-12-29: **Defects found in the Rust while porting are fixed in Blood only** (owner).
+  They are listed in PORTING.md. Do not port them back to make a comparison agree.
 - 2026-12-26: **the desktop has a look of its own**, the logo's screen print, instead of the
   GTK theme's. It begins light or dark as the desktop is, and the lamp overrides that.
   Choosing a folder in the desktop reader changes the terminal reader's folder too, since

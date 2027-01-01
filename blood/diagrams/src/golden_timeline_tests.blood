@@ -1,0 +1,429 @@
+// Made by blood/diagrams/tools/oracle/golden.py in the tag rust-final.
+namespace diagram_art
+
+priv const GOLDEN_TIMELINE: str = r##"%%%%
+timeline
+2002 :  éx : 漢字を書く: places  two
+
+%%%%
+  - 2002
+    * éx
+    * 漢字を書く
+    * places two
+%%%%
+timeline
+  2004 : xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx :  👨‍👩‍👧 fam
+  2004
+
+%%%%
+  - 2004
+    * xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+      xxxxxxxxxxxxxxxx
+    * 👨‍👩‍👧 fam
+  - 2004
+%%%%
+timeline
+accDescr{
+%% c
+ a # b ; c
+}
+  2002
+: éx 漢字を書く
+section  A
+  2002 : has : 👨‍👩‍👧 fam: éx
+  漢字を書く 50% a long description here that goes on and on :  👨‍👩‍👧 fam : one<br/>two
+;x
+  : éx éx a:b <script>x</script>ok places  two one<br/>two
+%%{init: {}}%%
+
+%%%%
+accDescr: a # b ; c
+section:  A
+  - 2002
+    * has
+    * 👨‍👩‍👧 fam
+    * éx
+  - 漢字を書く 50% a long description here that goes on and on
+    * 👨‍👩‍👧 fam
+    * one<br/>two
+  - ;x
+    * éx éx a:b <script>x</script>ok places two one<br/>two
+  - 2002
+    * éx 漢字を書く
+%%%%
+%%{init: {"themeVariables": {"cScale0": "#172554", "cScaleLabel0": "#f8fafc", "cScaleInv0": "#38bdf8"}}}%%
+timeline
+  title Theme Timeline
+  section Release
+    2026 : Ship
+
+%%%%
+Theme Timeline
+section: Release
+  - 2026
+    * Ship
+%%%%
+timeline
+  %%{init: {}}%%
+  2004
+  	tab a long description here that goes on and on one<br/>two :  a long description here that goes on and on
+  accDescr: 50%
+  sectionone<br/>two one<br/>two has
+  accTitle : 👨‍👩‍👧 fam has 	tab a;b 👨‍👩‍👧 fam éx
+  : 漢字を書く
+
+%%%%
+accTitle: 👨‍👩‍👧 fam has 	tab a
+accDescr: 50%
+  - 2004
+  - tab a long description here that goes on and on one<br/>two
+    * a long description here that goes on and on
+  - sectionone<br/>two one<br/>two has
+    * 漢字を書く
+%%%%
+timeline LR
+TITLE up
+  👨‍👩‍👧 fam {x} :  &amp; :  漢字を書く :one<br/>two
+  title has
+  2002 : %%c : one<br/>two :  a long description here that goes on and on
+section 漢字を書く one<br/>two
+  accTitle: a long description here that goes on and on a;b
+  has &amp;: 👨‍👩‍👧 fam :  <script>x</script>ok
+  2004 : one<br/>two : #35;1 : "q"
+  2002 : a:b
+
+%%%%
+has
+accTitle: a long description here that goes on and on a
+section: 漢字を書く one<br/>two
+  - has &amp;
+    * 👨‍👩‍👧 fam
+    * <script>x</script>ok
+  - 2004
+    * one<br/>two
+    * ﬂ°°35¶ß1
+    * "q"
+  - 2002
+    * a:b
+  - 👨‍👩‍👧 fam {x}
+    * &amp;
+    * 漢字を書く :one<br/>two
+  - 2002
+    * %%c
+    * one<br/>two
+    * a long description here that goes on and on
+%%%%
+timeline
+  2002 :  👨‍👩‍👧 fam : a long description here that goes on and on :  漢字を書く
+  :  a: b a:b 漢字を書く 👨‍👩‍👧 fam 👨‍👩‍👧 fam one<br/>two
+"q": one<br/>two
+  %%{init: {}}%%
+  
+  section 👨‍👩‍👧 fam #35;1 has éx 👨‍👩‍👧 fam has
+  éx a long description here that goes on and on a long description here that goes on and on 👨‍👩‍👧 fam #35;1 it's : 👨‍👩‍👧 fam
+  :  a#b 👨‍👩‍👧 fam 👨‍👩‍👧 fam one<br/>two a;b éx
+  title 	tab
+
+%%%%
+tab
+section: 👨‍👩‍👧 fam ﬂ°°35¶ß1 has éx 👨‍👩‍👧 fam has
+  - éx a long description here that goes on and on a long description here that
+    goes on and on 👨‍👩‍👧 fam ﬂ°°35¶ß1 it's
+    * 👨‍👩‍👧 fam
+    * a#b 👨‍👩‍👧 fam 👨‍👩‍👧 fam one<br/>two a;b éx
+  - 2002
+    * 👨‍👩‍👧 fam
+    * a long description here that goes on and on
+    * 漢字を書く
+    * a
+    * b a:b 漢字を書く 👨‍👩‍👧 fam 👨‍👩‍👧 fam one<br/>two
+  - "q"
+    * one<br/>two
+%%%%
+timeline
+a long description here that goes on and on : 漢字を書く : a#b
+# x
+  2004 : Unicode 名前 with several words to wrap over the line end now
+  2004
+👨‍👩‍👧 fam 50% 👨‍👩‍👧 fam a &lt; b a long description here that goes on and on ﬁ nb
+  one<br/>two <b>b</b> : 漢字を書く: éx
+
+%%%%
+  - a long description here that goes on and on
+    * 漢字を書く
+    * a#b
+  - 2004
+    * Unicode 名前 with several words to wrap over the line end now
+  - 2004
+  - 👨‍👩‍👧 fam 50% 👨‍👩‍👧 fam a &lt; b a long description here that goes on and on ﬁ nb
+  - one<br/>two <b>b</b>
+    * 漢字を書く
+    * éx
+%%%%
+timeline TD
+2026
+%%%%
+  - 2026
+%%%%
+timeline
+  "q" :  <b>b</b> : 漢字を書く :  {x}
+  : ﬁ nb 漢字を書く has
+  2002 :  漢字を書く
+
+%%%%
+  - "q"
+    * <b>b</b>
+    * 漢字を書く
+    * {x}
+    * ﬁ nb 漢字を書く has
+  - 2002
+    * 漢字を書く
+%%%%
+timeline LR
+  section  B
+
+%%%%
+section:  B
+%%%%
+timeline
+  éx a;b
+  accDescr : &amp; 漢字を書く 👨‍👩‍👧 fam
+  :  %%c
+
+%%%%
+accDescr: &amp
+  - éx a;b
+    * %%c
+%%%%
+     timeline
+     section abc-123
+     task1
+
+%%%%
+section: abc-123
+  - task1
+%%%%
+timeline
+  2002 :  a long description here that goes on and on
+  
+  title 漢字を書く
+  <script>x</script>ok : one<br/>two : éx
+  title   👨‍👩‍👧 fam
+  2002
+title	 t
+  2002 : has
+%%%%
+t
+  - 2002
+    * a long description here that goes on and on
+  - <script>x</script>ok
+    * one<br/>two
+    * éx
+  - 2002
+  - 2002
+    * has
+%%%%
+timeline
+title has
+  places  two %%c "q" : a#b : one<br/>two
+  title   &amp;
+2002 : 漢字を書く
+accDescr{one line}
+%%%%
+&amp;
+accDescr: one line
+  - places two %%c "q"
+    * a#b
+    * one<br/>two
+  - 2002
+    * 漢字を書く
+%%%%
+timeline
+section Unicode 名前 with several words to wrap over the line end now tail 
+  %%{init: {}}%%
+  has : a long description here that goes on and on: x\ny
+
+%%%%
+section: Unicode 名前 with several words to wrap over the line end now tail 
+  - has
+    * a long description here that goes on and on
+    * x\ny
+%%%%
+timeline
+  %% c
+2002 : a long description here that goes on and on :  x\ny :  éx
+  sectionA
+  2002 : one<br/>two
+title has one<br/>two
+  title   a#b a;b a &lt; b
+
+%%%%
+a#b a;b a &lt; b
+  - 2002
+    * a long description here that goes on and on
+    * x\ny
+    * éx
+  - sectionA
+  - 2002
+    * one<br/>two
+%%%%
+timeline
+  section  A
+section A
+  section 
+%%%%
+section:  A
+section: A
+section: 
+%%%%
+timeline
+  2002 :  漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢 : 👨‍👩‍👧 fam :  has
+  accDescr: a;b éx one<br/>two <script>x</script>ok one<br/>two 漢字を書く
+%%%%
+accDescr: a
+  - 2002
+    * 漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢
+      漢漢漢漢漢漢漢漢
+    * 👨‍👩‍👧 fam
+    * has
+%%%%
+timeline TD
+  2002: ﬁ nb: 漢字を書く :  
+  : {x} %%c {x}
+  Section 
+
+%%%%
+section: 
+  - 2002
+    * ﬁ nb
+    * 漢字を書く
+    * 
+    * {x} %%c {x}
+%%%%
+timeline  %%
+accDescr: #35;1
+  : 👨‍👩‍👧 fam
+  2004 :  éx
+  2002 : "q"
+  	tab: <b>b</b> :  one<br/>two :  one<br/>two
+  section x\ny
+
+%%%%
+-
+%%%%
+Timeline
+2004
+accDescr:	tab a long description here that goes on and on
+  sectionA
+%%%%
+-
+%%%%
+timelineLR
+  
+  : éx
+2004 : a long description here that goes on and on: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+: has
+%%%%
+-
+%%%%
+timeline LR#c
+  
+  :  a:b
+  accTitle: a long description here that goes on and on x\ny one<br/>two
+  accDescr{one line}
+  accDescr: one<br/>two
+
+%%%%
+-
+%%%%
+timeline
+  2004 :  has
+  2002 : 👨‍👩‍👧 fam
+👨‍👩‍👧 fam : one<br/>two : &amp; :  漢字を書く
+  
+2004 : 👨‍👩‍👧 fam : 
+: éx éx a long description here that goes on and on
+accDescr : 漢字を書く a;b
+  2004: has
+
+%%%%
+-
+%%%%
+timeline
+  : 漢字を書く
+accDescr:has
+%%%%
+-
+%%%%
+timeline LR#c
+  section B
+  : a:b éx one<br/>two
+%%%%
+-
+%%%%
+timeline LR#c
+  2002 : a: b: éx
+2004 : a &lt; b
+  has #35;1
+  section A
+  accTitle :  漢字を書く "q" one<br/>two a:b 50%
+
+%%%%
+-
+%%%%
+timeline LR#c
+  2002 :  a long description here that goes on and on
+: &amp;
+  Section A
+  : {x} one<br/>two éx
+one<br/>two a long description here that goes on and on
+  it's
+  : has
+  : 👨‍👩‍👧 fam one<br/>two places  two
+  accTitle: 👨‍👩‍👧 fam éx
+
+%%%%
+-
+%%%%
+timeline
+section Build
+Implement parser:event
+
+%%%%
+-
+%%%%
+Timeline
+%%c: a:b : 👨‍👩‍👧 fam: one<br/>two
+Section A
+  a:b : <b>b</b> : ﬁ nb
+  section it's tail  a long description here that goes on and on
+  accTitleéx 漢字を書く ﬁ nb x\ny "q" éx
+
+%%%%
+-
+%%%%
+Timeline
+  漢字を書く : éx
+  Section B
+  section 
+  Section A: b
+  accDescr
+{
+%% c
+ a # b ; c
+}
+  éx one<br/>two : éx : 漢字を書く
+
+  accDescr
+{
+%% c
+ a # b ; c
+}
+  section A
+  section &amp; éx
+
+%%%%
+-
+"##
+
+test "timeline: the art is the Rust renderer's" { assert_golden(GOLDEN_TIMELINE) }

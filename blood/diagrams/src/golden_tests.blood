@@ -1,0 +1,29 @@
+/// How the `golden_*_tests.blood` files are read.
+namespace diagram_art
+
+/// A diagram and its art, or `-` where there is none, by turns, each after a
+/// line of `%%%%`.
+fn assert_golden(all: str) {
+    let parts: Vec<str> = []
+    let from: u64 = 5
+    while from <= all.len() {
+        let end = all.find_sub_in(from, all.len(), "\n%%%%\n") ?? (all.len() - 1)
+        parts.push(all[from..end].clone())
+        from = end + 6
+    }
+    assert parts.len() > 2 && parts.len() % 2 == 0
+    let i: u64 = 0
+    while i < parts.len() {
+        assert art_of(parts[i]) == parts[i + 1]
+        i += 2
+    }
+}
+
+/// The art, or `-`, or `too large`.
+fn art_of(src: str) -> str {
+    match try render(src) {
+        .Ok(lines) => std.text.join(lines, "\n")
+        .Err(.TooLarge) => "too large"
+        .Err(_) => "-"
+    }
+}

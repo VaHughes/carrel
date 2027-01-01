@@ -1,0 +1,424 @@
+/// Keys, clicks and pastes out of the bytes a terminal sends: a port of
+/// crossterm 0.29.0's Unix parser, its oddities included, for a terminal in
+/// raw mode.
+///
+/// Left out: focus reports, which carrel never turns on, the lock states
+/// (`KeyEventState`), and the answers to queries nobody makes. Their bytes are
+/// read and give no event.
+namespace term
+
+/// A key. What carrel has no use for (locks, media keys, a modifier pressed on
+/// its own) is `Other`, with the number the kitty protocol gives it.
+@derive(Copy, Eq, Show)
+pub enum Key {
+    Char(u32), F(u8), Enter, Esc, Tab, BackTab, Backspace, Insert, Delete,
+    Left, Right, Up, Down, Home, End, PageUp, PageDown, Other(u32),
+}
+
+/// The modifier keys held.
+@derive(Copy, Eq, Show)
+pub struct Mods { pub bits: u8 }
+
+pub const NO_MODS: Mods = Mods { bits: 0 }
+pub const SHIFT: Mods = Mods { bits: 1 }
+pub const CONTROL: Mods = Mods { bits: 2 }
+pub const ALT: Mods = Mods { bits: 4 }
+pub const SUPER: Mods = Mods { bits: 8 }
+pub const HYPER: Mods = Mods { bits: 16 }
+pub const META: Mods = Mods { bits: 32 }
+
+pub fn Mods.contains(a: Mods, b: Mods) -> bool { a.bits & b.bits == b.bits }
+pub fn Mods.union(a: Mods, b: Mods) -> Mods { Mods { bits: a.bits | b.bits } }
+pub fn Mods.without(a: Mods, b: Mods) -> Mods { Mods { bits: a.bits & ~b.bits } }
+pub fn Mods.is_empty(a: Mods) -> bool { a.bits == 0 }
+
+/// Only a terminal asked for the kitty protocol tells these apart; from any
+/// other everything is a press.
+@derive(Copy, Eq, Show)
+pub enum KeyKind { Press, Repeat, Release }
+
+@derive(Copy, Eq, Show)
+pub enum Button { Left, Middle, Right }
+
+@derive(Copy, Eq, Show)
+pub enum MouseKind {
+    Down(Button), Up(Button), Drag(Button), Moved, ScrollDown, ScrollUp, ScrollLeft, ScrollRight,
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Key { key: Key, mods: Mods, kind: KeyKind },
+    /// A column and row counted from zero.
+    Mouse { kind: MouseKind, x: u16, y: u16, mods: Mods },
+    /// Text pasted in one piece, bytes that are not UTF-8 replaced.
+    Paste(str),
+    /// The terminal has a new size. From `Session`, never from the decoder.
+    Resize { cols: u16, rows: u16 },
+}
+
+/// What the bytes held so far come to.
+priv enum Step {
+    /// The start of something: keep them.
+    More,
+    /// Nothing known, or a report carrel does not use: drop them.
+    Drop,
+    Got(Event),
+}
+
+/// Bytes waiting for the rest of their sequence.
+pub struct Decoder { priv held: std.bytes.Bytes }
+
+pub fn Decoder.new() -> Decoder { Decoder { held: std.bytes.Bytes.new() } }
+
+/// Take what one read returned, appending the events it completes. `more` says
+/// the read filled its buffer, so there is more to come at once: it is all
+/// that tells the Esc key from the start of a sequence.
+pub fn Decoder.feed(mut d: Decoder, bytes: [u8], more: bool, mut out: Vec<Event>) {
+    for i in 0..bytes.len {
+        d.held.push_byte(bytes[i])
+        match parse(d.held.view_of(), more || i + 1 < bytes.len) {
+            .More => {}
+            .Drop => d.held.clear()
+            .Got(e) => {
+                out.push(e)
+                d.held.clear()
+            }
+        }
+    }
+}
+
+/// The start of a sequence whose rest has not come.
+pub fn Decoder.pending(d: view Decoder) -> [u8] from { d } { d.held.view_of() }
+
+priv fn press(key: Key, mods: Mods) -> Step { .Got(.Key { key: key, mods: mods, kind: .Press }) }
+priv fn plain(key: Key) -> Step { press(key, NO_MODS) }
+
+/// `b` is never empty.
+priv fn parse(b: [u8], more: bool) -> Step {
+    let c = b[0]
+    if c != 0x1B { return parse_plain(b) }
+    if b.len == 1 { return if more { .More } else { plain(.Esc) } }
+    match b[1] {
+        'O' => {
+            if b.len == 2 { return .More }
+            let k = b[2]
+            if k >= 'P' && k <= 'S' { return plain(.F(k - 'P' + 1)) }
+            if arrow(k) is .Some(key) { plain(key) } else { .Drop }
+        }
+        '[' => parse_csi(b)
+        0x1B => plain(.Esc)
+        _ => {
+            // Alt and a key are sent as Esc and that key.
+            match parse(b[1..], more) {
+                .Got(.Key { key, mods, kind }) => .Got(.Key { key: key, mods: mods.union(ALT), kind: kind })
+                other => other
+            }
+        }
+    }
+}
+
+/// The keys both short forms spell alike.
+priv fn arrow(k: u8) -> Option<Key> {
+    match k {
+        'A' => .Some(.Up), 'B' => .Some(.Down), 'C' => .Some(.Right), 'D' => .Some(.Left),
+        'H' => .Some(.Home), 'F' => .Some(.End),
+        _ => .None,
+    }
+}
+
+priv fn parse_plain(b: [u8]) -> Step {
+    let c = b[0]
+    if c == '\r' { return plain(.Enter) }
+    if c == '\t' { return plain(.Tab) }
+    if c == 0x7F { return plain(.Backspace) }
+    if c == 0 { return press(.Char(' '), CONTROL) }
+    if c <= 0x1A { return press(.Char((c - 1 + 'a').to_u32()), CONTROL) }
+    if c < 0x20 { return press(.Char((c - 0x1C + '4').to_u32()), CONTROL) }
+    if (try std.bytes.validate_utf8(b)).is_ok() {
+        let ch = scalar(b)
+        return press(.Char(ch), if is_upper(ch) { SHIFT } else { NO_MODS })
+    }
+    let need: u64 = if c < 0xC0 || c >= 0xF8 { return .Drop } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+    for i in 1..b.len {
+        if b[i] & 0xC0 != 0x80 { return .Drop }
+    }
+    if b.len < need { .More } else { .Drop }
+}
+
+/// The one character in `b`, which is valid UTF-8.
+priv fn scalar(b: [u8]) -> u32 {
+    if b.len == 1 { return b[0].to_u32() }
+    let n = (b[0] & (0x7F >> b.len.to_u8())).to_u32()
+    for i in 1..b.len { n = n << 6 | (b[i] & 0x3F).to_u32() }
+    n
+}
+
+/// Capitals with no small letter to map to, first and last of each run: the
+/// letterlike and mathematical ones, and the enclosed.
+const CAPITALS: [u32; 96] = [
+    0x3D2, 0x3D4, 0x2102, 0x2102, 0x2107, 0x2107, 0x210B, 0x210D, 0x2110, 0x2112, 0x2115, 0x2115,
+    0x2119, 0x211D, 0x2124, 0x2124, 0x2128, 0x2128, 0x212C, 0x212D, 0x2130, 0x2131, 0x2133, 0x2133,
+    0x213E, 0x213F, 0x2145, 0x2145, 0x1D400, 0x1D419, 0x1D434, 0x1D44D, 0x1D468, 0x1D481,
+    0x1D49C, 0x1D49C, 0x1D49E, 0x1D49F, 0x1D4A2, 0x1D4A2, 0x1D4A5, 0x1D4A6, 0x1D4A9, 0x1D4AC,
+    0x1D4AE, 0x1D4B5, 0x1D4D0, 0x1D4E9, 0x1D504, 0x1D505, 0x1D507, 0x1D50A, 0x1D50D, 0x1D514,
+    0x1D516, 0x1D51C, 0x1D538, 0x1D539, 0x1D53B, 0x1D53E, 0x1D540, 0x1D544, 0x1D546, 0x1D546,
+    0x1D54A, 0x1D550, 0x1D56C, 0x1D585, 0x1D5A0, 0x1D5B9, 0x1D5D4, 0x1D5ED, 0x1D608, 0x1D621,
+    0x1D63C, 0x1D655, 0x1D670, 0x1D689, 0x1D6A8, 0x1D6C0, 0x1D6E2, 0x1D6FA, 0x1D71C, 0x1D734,
+    0x1D756, 0x1D76E, 0x1D790, 0x1D7A8, 0x1D7CA, 0x1D7CA, 0x1F130, 0x1F149, 0x1F150, 0x1F169,
+    0x1F170, 0x1F189,
+]
+
+/// Rust's `char::is_uppercase`: a character that has a small letter and is not
+/// a titlecase one, or a capital that has none.
+priv fn is_upper(c: u32) -> bool {
+    if c < 0x80 { return c >= 'A' && c <= 'Z' }
+    if std.text.lower_char(std.text.Char(c)) != std.text.Char(c) {
+        return !(c == 0x1C5 || c == 0x1C8 || c == 0x1CB || c == 0x1F2 || (c >= 0x1F88 && c <= 0x1FAF && c & 8 != 0)
+            || c == 0x1FBC || c == 0x1FCC || c == 0x1FFC)
+    }
+    let i: u64 = 0
+    while i < CAPITALS.len {
+        if c <= CAPITALS[i + 1] { return c >= CAPITALS[i] }
+        i += 2
+    }
+    false
+}
+
+priv fn parse_csi(b: [u8]) -> Step {
+    if b.len == 2 { return .More }
+    let c = b[2]
+    let last = b[b.len - 1]
+    if arrow(c) is .Some(key) { return plain(key) }
+    match c {
+        '[' => {
+            // The Linux console's F1 to F5.
+            if b.len == 3 { return .More }
+            if last >= 'A' && last <= 'E' { plain(.F(last - 'A' + 1)) } else { .Drop }
+        }
+        'Z' => press(.BackTab, SHIFT)
+        'M' => normal_mouse(b)
+        '<' => sgr_mouse(b)
+        ';' => modified_key(b)
+        'P' => plain(.F(1))
+        'Q' => plain(.F(2))
+        'S' => plain(.F(4))
+        '?' => {
+            // Answers about the keyboard protocol and the terminal's kind.
+            if last == 'c' || (last == 'u' && b.len >= 5) { .Drop } else { .More }
+        }
+        _ => {
+            // Focus reports are among the dropped.
+            if c < '0' || c > '9' { return .Drop }
+            if b.len == 3 || last < 64 || last > 126 { return .More }
+            if b.len >= 6 && b[2..6] == b"200~" { return paste(b) }
+            match last {
+                'M' => rxvt_mouse(b)
+                '~' => special_key(b)
+                'u' => encoded_key(b)
+                // Where the cursor is.
+                'R' => .Drop
+                _ => modified_key(b)
+            }
+        }
+    }
+}
+
+priv fn paste(b: [u8]) -> Step {
+    if b.len < 12 || b[b.len - 6..] != b"\x1b[201~" { return .More }
+    .Got(.Paste(std.text.from_utf8_lossy(b[6..b.len - 6])))
+}
+
+/// The `n`th field of `b` between separators.
+priv fn field(b: [u8], n: u64, sep: u8) -> Option<[u8]> from { b } {
+    let start: u64 = 0
+    let seen: u64 = 0
+    for i in 0..b.len {
+        if b[i] != sep { continue }
+        if seen == n { return .Some(b[start..i]) }
+        seen += 1
+        start = i + 1
+    }
+    if seen == n { .Some(b[start..]) } else { .None }
+}
+
+/// A decimal number no greater than `max`, with a plus or without, as Rust's
+/// `parse` takes one.
+priv fn number(b: Option<[u8]>, max: u64) -> Option<u64> {
+    let .Some(d) = b else { return .None }
+    let from: u64 = if d.len > 1 && d[0] == '+' { 1 } else { 0 }
+    if d.len == 0 { return .None }
+    let n: u64 = 0
+    for i in from..d.len {
+        if d[i] < '0' || d[i] > '9' { return .None }
+        n = n * 10 + (d[i] - '0').to_u64()
+        if n > max { return .None }
+    }
+    .Some(n)
+}
+
+/// The parameters of a sequence, without what opens it and its last byte, if
+/// they are text at all.
+priv fn params(b: [u8], from: u64) -> Option<[u8]> from { b } {
+    let p = b[from..b.len - 1]
+    if (try std.bytes.validate_utf8(p)).is_ok() { .Some(p) } else { .None }
+}
+
+/// A modifier field, `mask` or `mask:kind`, read.
+@derive(Copy)
+priv struct Held { mods: Mods, kind: KeyKind }
+
+priv fn held(p: [u8], n: u64) -> Option<Held> {
+    let .Some(f) = field(p, n, ';') else { return .None }
+    let .Some(mask) = number(field(f, 0, ':'), 255) else { return .None }
+    let kind = number(field(f, 1, ':'), 255) ?? 1
+    .Some(Held { mods: mask_mods(mask.to_u8()), kind: if kind == 2 { .Repeat } else if kind == 3 { .Release } else { .Press } })
+}
+
+/// The wire's order is shift, alt, control; one is added to the whole.
+priv fn mask_mods(mask: u8) -> Mods {
+    let m = if mask == 0 { 0 } else { mask - 1 }
+    Mods { bits: m & 0b111001 | (m & 2) << 1 | (m & 4) >> 1 }
+}
+
+priv fn modified_key(b: [u8]) -> Step {
+    let .Some(p) = params(b, 2) else { return .Drop }
+    let with = Held { mods: NO_MODS, kind: .Press }
+    if held(p, 1) is .Some(h) {
+        with = h
+    } else if b.len > 3 {
+        let d = b[b.len - 2]
+        if d < '0' || d > '9' { return .Drop }
+        with.mods = mask_mods(d - '0')
+    }
+    let last = b[b.len - 1]
+    let key: Key = if arrow(last) is .Some(k) { k } else if last >= 'P' && last <= 'S' { .F(last - 'P' + 1) } else { return .Drop }
+    .Got(.Key { key: key, mods: with.mods, kind: with.kind })
+}
+
+priv fn special_key(b: [u8]) -> Step {
+    let .Some(p) = params(b, 2) else { return .Drop }
+    let .Some(n) = number(field(p, 0, ';'), 255) else { return .Drop }
+    let v = n.to_u8()
+    let key: Key = match v {
+        1 => .Home, 7 => .Home, 2 => .Insert, 3 => .Delete, 4 => .End, 8 => .End, 5 => .PageUp, 6 => .PageDown,
+        _ => {
+            if v >= 11 && v <= 15 { .F(v - 10) }
+            else if v >= 17 && v <= 21 { .F(v - 11) }
+            else if v >= 23 && v <= 26 { .F(v - 12) }
+            else if v >= 28 && v <= 29 { .F(v - 15) }
+            else if v >= 31 && v <= 34 { .F(v - 17) }
+            else { return .Drop }
+        }
+    }
+    let with = held(p, 1) ?? Held { mods: NO_MODS, kind: .Press }
+    .Got(.Key { key: key, mods: with.mods, kind: with.kind })
+}
+
+/// The kitty protocol's numbers for keys that have no character.
+priv fn functional(n: u32) -> Option<Key> {
+    if n >= 57399 && n <= 57408 { return .Some(.Char(n - 57399 + 0x30)) }
+    if n >= 57376 && n <= 57398 { return .Some(.F((n - 57376 + 13).to_u8())) }
+    if (n >= 57358 && n <= 57363) || (n >= 57427 && n <= 57454) { return .Some(.Other(n)) }
+    match n {
+        57409 => .Some(.Char('.')), 57410 => .Some(.Char('/')), 57411 => .Some(.Char('*')),
+        57412 => .Some(.Char('-')), 57413 => .Some(.Char('+')), 57414 => .Some(.Enter),
+        57415 => .Some(.Char('=')), 57416 => .Some(.Char(',')), 57417 => .Some(.Left),
+        57418 => .Some(.Right), 57419 => .Some(.Up), 57420 => .Some(.Down),
+        57421 => .Some(.PageUp), 57422 => .Some(.PageDown), 57423 => .Some(.Home),
+        57424 => .Some(.End), 57425 => .Some(.Insert), 57426 => .Some(.Delete),
+        _ => .None,
+    }
+}
+
+/// What a modifier key pressed on its own holds down.
+priv fn own_mods(n: u32) -> Mods {
+    if n < 57441 || n > 57452 { return NO_MODS }
+    match (n - 57441) % 6 {
+        0 => SHIFT, 1 => CONTROL, 2 => ALT, 3 => SUPER, 4 => HYPER,
+        _ => META,
+    }
+}
+
+priv fn is_scalar(n: u64) -> bool { n < 0xD800 || (n > 0xDFFF && n <= 0x10FFFF) }
+
+/// `CSI code:shifted ; modifiers u`.
+priv fn encoded_key(b: [u8]) -> Step {
+    let .Some(p) = params(b, 2) else { return .Drop }
+    let codes = field(p, 0, ';') ?? p
+    let .Some(n) = number(field(codes, 0, ':'), std.u32.MAX.to_u64()) else { return .Drop }
+    if !is_scalar(n) { return .Drop }
+    let with = held(p, 1) ?? Held { mods: NO_MODS, kind: .Press }
+    let code = n.to_u32()
+    let mods = with.mods.union(own_mods(code))
+    let key: Key = if functional(code) is .Some(k) { k } else {
+        match code {
+            0x1B => .Esc, 0x0D => .Enter, 0x7F => .Backspace,
+            0x09 => if with.mods.contains(SHIFT) { .BackTab } else { .Tab },
+            _ => .Char(code),
+        }
+    }
+    if mods.contains(SHIFT) {
+        if number(field(codes, 1, ':'), std.u32.MAX.to_u64()) is .Some(s) {
+            if is_scalar(s) {
+                key = .Char(s.to_u32())
+                mods = mods.without(SHIFT)
+            }
+        }
+    }
+    .Got(.Key { key: key, mods: mods, kind: with.kind })
+}
+
+/// The button byte: two bits of button, shift, alt, control, motion, and two
+/// more bits of button.
+priv fn mouse(cb: u8, x: u16, y: u16, released: bool) -> Step {
+    let button = cb & 3 | (cb & 0xC0) >> 4
+    let moving = cb & 32 != 0
+    let which: Button = if button == 1 { .Middle } else if button == 2 { .Right } else { .Left }
+    let kind: MouseKind = if moving {
+        if button < 3 { .Drag(which) } else if button < 6 { .Moved } else { return .Drop }
+    } else {
+        match button {
+            3 => .Up(.Left), 4 => .ScrollUp, 5 => .ScrollDown, 6 => .ScrollLeft, 7 => .ScrollRight,
+            _ => {
+                if button > 7 { return .Drop }
+                if released { .Up(which) } else { .Down(which) }
+            }
+        }
+    }
+    let mods = Mods { bits: (cb & 4) >> 2 | (cb & 8) >> 1 | (cb & 16) >> 3 }
+    .Got(.Mouse { kind: kind, x: x, y: y, mods: mods })
+}
+
+/// A coordinate counted from one. Zero wraps to the far edge, as it does in a
+/// release build of crossterm.
+priv fn from_one(n: u64) -> u16 { if n == 0 { std.u16.MAX } else { (n - 1).to_u16() } }
+
+priv fn one_byte(c: u8) -> u16 { from_one(if c < 32 { 0 } else { (c - 32).to_u64() }) }
+
+/// `CSI M` and three bytes.
+priv fn normal_mouse(b: [u8]) -> Step {
+    if b.len < 6 { return .More }
+    if b[3] < 32 { return .Drop }
+    mouse(b[3] - 32, one_byte(b[4]), one_byte(b[5]), false)
+}
+
+/// `CSI button ; column ; row M`.
+priv fn rxvt_mouse(b: [u8]) -> Step {
+    let .Some(p) = params(b, 2) else { return .Drop }
+    let .Some(cb) = number(field(p, 0, ';'), 255) else { return .Drop }
+    if cb < 32 { return .Drop }
+    let .Some(x) = number(field(p, 1, ';'), 65535) else { return .Drop }
+    let .Some(y) = number(field(p, 2, ';'), 65535) else { return .Drop }
+    mouse(cb.to_u8() - 32, from_one(x), from_one(y), false)
+}
+
+/// `CSI < button ; column ; row M`, or `m` when the button is let go.
+priv fn sgr_mouse(b: [u8]) -> Step {
+    let last = b[b.len - 1]
+    if last != 'm' && last != 'M' { return .More }
+    let .Some(p) = params(b, 3) else { return .Drop }
+    let .Some(cb) = number(field(p, 0, ';'), 255) else { return .Drop }
+    let .Some(x) = number(field(p, 1, ';'), 65535) else { return .Drop }
+    let .Some(y) = number(field(p, 2, ';'), 65535) else { return .Drop }
+    mouse(cb.to_u8(), from_one(x), from_one(y), last == 'm')
+}

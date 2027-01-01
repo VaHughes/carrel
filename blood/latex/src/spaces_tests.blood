@@ -1,0 +1,73 @@
+// The Rust `math_spaces.rs`: math holding a no-break space, an em space or an
+// ideographic space.
+namespace latex
+
+/// `S` stands for the space under test.
+priv const FORMULAS: [str; 30] = [
+    "\\begin{aligned} aS&= b \\\\ c &= d \\end{aligned}",
+    "\\begin{align} aS&= b \\end{align}",
+    "\\begin{cases} xS& y \\\\ z & w \\end{cases}",
+    "\\begin{pmatrix} aS& b \\\\ c & d \\end{pmatrix}",
+    "\\begin{bmatrix} 1S& 0 \\\\ 0 & 1 \\end{bmatrix}",
+    "\\begin{vmatrix} aS& b \\\\ c & d \\end{vmatrix}",
+    "\\begin{array}{cc} aS& b \\\\ c & d \\end{array}",
+    "\\begin{gathered} aS= b \\\\ c = d \\end{gathered}",
+    "\\begin{split} aS&= b \\\\ &= c \\end{split}",
+    "\\begin{aligned} x &= 1S\\text{m} \\\\ y &= 2S\\text{kg} \\end{aligned}",
+    "\\begin{cases} 1 & \\text{if }xS> 0 \\\\ 0 & \\text{otherwiseSthen} \\end{cases}",
+    "\\text{skipSit}",
+    "\\text{aSb}\\hspace{1em}c",
+    "\\text{alignSthe kernS1pt} + x",
+    "5S\\text{kg}",
+    "v = 3S\\mathrm{m}/\\mathrm{s}",
+    "\\hspace{1em}Sx",
+    "\\operatorname{kernel}Sx",
+    "f(x)S=S\\frac{1}{2}Sx^2",
+    "\\frac{aS}{bS}",
+    "\\sqrt{xS+ 1}",
+    "\\sqrt[3]{xS+ 1}",
+    "\\sum_{iS= 1}^{nS} i",
+    "\\left( aS\\right)",
+    "\\mathbf{x}S\\cdot \\mathbf{y}S",
+    "\\underbrace{aS+ b}_{\\text{sumShere}}",
+    "\\alpha 2S\\beta",
+    "E = mcS^2",
+    "aS\\quad b",
+    "\\overline{aS+ b}S= c",
+]
+
+test "math with a wide space in it renders" {
+    let count: u64 = 0
+    for formula in FORMULAS {
+        for space in ["\u{a0}", "\u{2003}", "\u{3000}"] {
+            assert parse(formula.replace("S", space)).is_some()
+            count += 1
+        }
+    }
+    assert count >= 60
+}
+
+test "text in math keeps its no-break space" {
+    for (formula, kept) in [
+        ("\\text{skip\u{a0}it}", "skip\u{a0}it"),
+        ("\\text{5\u{a0}kg} + \\hspace{1em}x", "5\u{a0}kg"),
+        ("\\text{a\u{3000}b}\\hspace{1em}c", "a\u{3000}b"),
+        ("\\operatorname{arg\u{a0}max}\\kern 1pt x", "arg\u{a0}max"),
+    ] {
+        assert shown(formula).contains(kept)
+        assert !shown(formula).contains("\\")
+    }
+}
+
+test "a wide space after a length is a space" {
+    for (wide, plain) in [
+        ("a\\kern 1pt\u{a0}x", "a\\kern 1pt x"),
+        ("a\\hspace{1em\u{2003}}x", "a\\hspace{1em }x"),
+        ("\\begin{array}{c} a \\\\[1pt\u{a0}] b \\end{array}", "\\begin{array}{c} a \\\\[1pt ] b \\end{array}"),
+        ("\\genfrac{}{}{1pt\u{3000}}{}{a}{b}", "\\genfrac{}{}{1pt }{}{a}{b}"),
+        ("\\begin{alignat}{2\u{a0}} a &= b \\end{alignat}", "\\begin{alignat}{2 } a &= b \\end{alignat}"),
+    ] {
+        assert parse(plain).is_some()
+        assert parse(wide) == parse(plain)
+    }
+}

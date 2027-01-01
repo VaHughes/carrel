@@ -1,0 +1,123 @@
+/// A paste is text for an input, and never a run of commands. From
+/// tests/paste.rs.
+namespace carrel.app
+
+priv fn paste_reader() -> carrel.fixture.Rig {
+    carrel.fixture.named("paste.md", "# Alpha\n\nCafé 👩‍💻 and tea.\n\n## Beta\n\nOther words.", 80, 24)
+}
+priv fn paste_in(mut r: carrel.fixture.Rig, text: str) -> Outcome needs { carrel_state.Disk } {
+    paste_input(mut r.app, mut r.words, text)
+}
+
+/// What is in the search prompt, the help filter and the outline filter; `None`
+/// for one that is not open.
+priv fn prompt_text(app: App) -> Option<str> { match app.prompt { .Some(p) => .Some(p.input.clone()), .None => .None } }
+priv fn help_text(app: App) -> Option<str> { match app.help { .Some(h) => .Some(h.filter.clone()), .None => .None } }
+priv fn outline_text(app: App) -> Option<str> { match app.outline { .Some(o) => .Some(o.filter.clone()), .None => .None } }
+
+/// How many matches there are; `None` when nothing was searched for.
+priv fn pasted_count(app: App) -> Option<u64> { match app.matches { .Some(m) => .Some(m.len()), .None => .None } }
+/// Which of them is stood on.
+priv fn pasted_match(app: App) -> Option<u64> { app.matches.clone()?.current }
+
+test "pasted search is one literal line and does not accept or run commands" {
+    provide { carrel_state.RealDisk } {
+        let r = paste_reader()
+        let _ = r.go(.SearchOpen(.Forward))
+        let _ = paste_in(mut r, "Café 👩‍💻\nq\n")
+        assert prompt_text(r.app) == Option.Some("Café 👩‍💻")
+        assert pasted_count(r.app) == Option.Some(1u64)
+        // A line break must not accept the search.
+        assert pasted_match(r.app) is .None
+        if r.app.matches is .Some(m) {
+            assert r.app.doc.text[m.ranges[0].start.to_u64()..m.ranges[0].end.to_u64()] == "Café 👩‍💻"
+        }
+        let _ = r.go(.SearchKey(.Accept))
+        assert pasted_match(r.app) == Option.Some(0u64)
+    }
+}
+
+test "pasted filters remain filters and reset their selection" {
+    provide { carrel_state.RealDisk } {
+        let r = paste_reader()
+        let _ = r.go(.HelpToggle)
+        assert r.app.help is .Some(_)
+        r.app.help = .Some(Help { scroll: 20 })
+        let _ = paste_in(mut r, "copy\rq")
+        assert r.app.help == Option.Some(Help { scroll: 0, filter: "copy" })
+        let _ = r.act(.PaneClose)
+        let _ = r.go(.OutlineToggle)
+        let _ = paste_in(mut r, "Beta\r\nq")
+        assert outline_text(r.app) == Option.Some("Beta")
+        assert r.app.outline_matches().len() == 1
+        assert r.app.pane() == Option.Some(Pane.Outline)
+    }
+}
+
+test "paste is inert without a visible text input" {
+    provide { carrel_state.RealDisk } {
+        let r = paste_reader()
+        let before = r.app.view.anchor
+        assert paste_in(mut r, "qGzz") == .Idle
+        assert r.app.view.anchor == before
+        let _ = r.go(.OutlineToggle)
+        r.app.on_resize(mut r.words, 1, 1)
+        assert r.app.blocked_pane() is .Some(_)
+        assert paste_in(mut r, "hidden") == .Idle
+        assert outline_text(r.app) == Option.Some("")
+    }
+}
+
+test "pasted queries have a bounded size and drop control characters" {
+    provide { carrel_state.RealDisk } {
+        let r = paste_reader()
+        let _ = r.go(.SearchOpen(.Backward))
+        let _ = paste_in(mut r, "\n\r\n${"界".repeat(1000)}\x07")
+        assert std.text.char_count(prompt_text(r.app) ?? "") == 256
+        let _ = r.go(.SearchKey(.Cancel))
+        let _ = r.go(.SearchOpen(.Forward))
+        let _ = paste_in(mut r, "Ca\x07fé")
+        assert prompt_text(r.app) == Option.Some("Café")
+        assert pasted_count(r.app) == Option.Some(1u64)
+    }
+}
+
+test "help paste on home has the same line and size limits as the reader" {
+    provide { carrel.temp.OnDisk } {
+        carrel.temp.in_temp { d =>
+            let r = carrel.fixture.at_home(d, [], 80, 24)
+            let _ = r.go(.HelpToggle)
+            let _ = paste_in(mut r, "copy\nq")
+            assert help_text(r.app) == Option.Some("copy")
+            let _ = r.act(.HelpKey(.Cancel))
+            let _ = paste_in(mut r, "界".repeat(1000))
+            assert std.text.char_count(help_text(r.app) ?? "") == 256
+        }?
+    }
+}
+
+test "the paste limit does not split a visible character" {
+    provide { carrel_state.RealDisk } {
+        for ending in ["e\u{301}", "👩‍💻", "🇨🇦", "👍🏽"] {
+            let r = paste_reader()
+            let _ = r.go(.SearchOpen(.Forward))
+            let prefix = "x".repeat(255)
+            let _ = paste_in(mut r, "$prefix${ending}ignored")
+            assert prompt_text(r.app) == Option.Some(prefix.clone())
+        }
+    }
+}
+
+test "a pasted tab keeps the words on each side separate" {
+    provide { carrel_state.RealDisk } {
+        let r = paste_reader()
+        let _ = r.go(.SearchOpen(.Forward))
+        let _ = paste_in(mut r, "Other\twords")
+        assert prompt_text(r.app) == Option.Some("Other words")
+        assert pasted_count(r.app) == Option.Some(1u64)
+        let _ = r.go(.SearchKey(.Cancel))
+        let _ = r.go(.HelpToggle)
+        let _ = paste_in(mut r, "copy\tcode")
+        assert help_text(r.app) == Option.Some("copy code")
+    }
+}

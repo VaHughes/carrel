@@ -1,0 +1,240 @@
+/// The rows around the page: the status row, the hints under it, the heading
+/// bar over it, and the menu that opens from them.
+namespace carrel.render
+
+/// The folded lamp at the head of the status row while the hints are off: a
+/// click on it, or `H`, brings them back. Returns where the text starts.
+fn draw_fold_lamp(app: carrel.app.App, theme: carrel.theme.Theme, area: term.Rect, mut buf: term.Buffer, mut targets: carrel.Targets) -> u16 {
+    let w = std.num.min(carrel.layout.less16(area.width, 2), 3)
+    if app.hints || w == 0 { return area.x }
+    put(mut buf, area.x, area.y, if w < 3 { "○" } else { "╰○ " }, w, theme.dim())
+    targets.push(.HintsToggle, carrel.Zone.new(area.x, area.y, w, 1), lamp_z(app))
+    area.x + w
+}
+
+/// The `≡` at the end of the status row: the way into the menu that can be
+/// seen, for a reader who will not think of the right button. With a pane up it
+/// still answers, and the menu takes the pane's place. Returns where the text
+/// must stop.
+fn draw_launcher(app: carrel.app.App, theme: carrel.theme.Theme, area: term.Rect, mut buf: term.Buffer, mut targets: carrel.Targets) -> u16 {
+    let x = carrel.layout.less16(area.right(), 1)
+    if x <= area.x { return area.right() }
+    put(mut buf, x, area.y, "≡", 1, theme.lamp())
+    targets.push(.MenuOpen { at: (x, area.y), byte: .None }, carrel.Zone.new(x, area.y, 1, 1), lamp_z(app))
+    x - 1
+}
+
+fn draw_status(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, area: term.Rect, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    if app.searching() || app.matches is .Some(_) && app.selected_link is .None {
+        draw_search_status(app, theme, area, mut buf, mut targets)
+        return
+    }
+    let y = area.y
+    buf.set_style(area, theme.status())
+    let x = draw_fold_lamp(app, theme, area, mut buf, mut targets)
+    let stop = draw_launcher(app, theme, area, mut buf, mut targets)
+    // A note stands in for the name until the next action.
+    let row = carrel.status.row(app, mut words, app.note ?? app.path, carrel.layout.less16(stop, x))
+    if row.icons { draw_icons(app, theme, x, y, mut buf, mut targets) }
+    if row.icons { x += carrel.status.icons_width(app) }
+
+    let right = carrel.layout.less16(stop, carrel.status.width(row.right, carrel.status.SEP))
+    let cx = right
+    for i in 0..row.right.len() {
+        if i > 0 { put_run(mut buf, mut cx, y, stop, carrel.status.SEP, theme.status()) }
+        put_chip(row.right[i], theme.status(), mut cx, y, stop, mut buf, mut targets)
+    }
+    let end = if row.right.is_empty() { stop } else { carrel.layout.less16(right, 1) }
+    for chip in row.trail {
+        put_chip(chip, theme.dim(), mut x, y, end, mut buf, mut targets)
+        put_run(mut buf, mut x, y, end, carrel.status.TRAIL_SEP, theme.dim())
+    }
+    put(mut buf, x, y, row.left, carrel.layout.less16(end, x), theme.status())
+}
+
+/// A piece of the status row, a button when it does something.
+fn put_chip(
+    chip: carrel.status.Chip, style: term.Style, mut x: u16, y: u16, stop: u16, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    if chip.action is .Some(a) { targets.push(a, carrel.Zone.new(x, y, carrel_core.layout.display_width(chip.text), 1), Z_CHROME) }
+    put_run(mut buf, mut x, y, stop, chip.text, style)
+}
+
+/// `⌂` leads back to the file list, `‹` and `›` along the trail. The arrows are
+/// there once there is a trail, both of them, the one that leads nowhere dim:
+/// a `›` alone before a name looks like no button.
+priv fn draw_icons(app: carrel.app.App, theme: carrel.theme.Theme, from: u16, y: u16, mut buf: term.Buffer, mut targets: carrel.Targets) {
+    put_icon("⌂", .GoHome, true, theme, from, y, mut buf, mut targets)
+    if carrel.status.icons_width(app) == 2 { return }
+    put_icon("‹", .Back, !app.history.is_empty(), theme, from + 2, y, mut buf, mut targets)
+    put_icon("›", .Forward, !app.future.is_empty(), theme, from + 4, y, mut buf, mut targets)
+}
+
+priv fn put_icon(
+    glyph: str, does: carrel_state.intent.Intent, on: bool, theme: carrel.theme.Theme, x: u16, y: u16, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    put(mut buf, x, y, glyph, 1, if on { theme.lamp() } else { theme.dim() })
+    if on { targets.push(.Do(does), carrel.Zone.new(x, y, 1, 1), Z_CHROME) }
+}
+
+/// The status row while there is a search: the count has its cells first, and
+/// then what is typed, or the name.
+priv fn draw_search_status(app: carrel.app.App, theme: carrel.theme.Theme, area: term.Rect, mut buf: term.Buffer, mut targets: carrel.Targets) {
+    let typed = if app.prompt is .Some(p) { "${if p.dir is .Forward { "/" } else { "?" }}${p.input}" } else { app.note ?? app.path }
+    let empty = if app.prompt is .Some(p) { p.input.is_empty() } else { false }
+    let count = if app.matches is .Some(m) { m.len() } else { 0 }
+    let place: Option<(u64, u64)> = if app.matches is .Some(m) { m.position() } else { .None }
+    let says = "$count matches"
+    let brief = "$count"
+    if place is .Some(at) {
+        says = "${at.0} of ${at.1}"
+        brief = "${at.0}/${at.1}"
+    } else if empty {
+        // Nothing has been searched for yet.
+        says = ""
+        brief = ""
+    } else if count < 2 {
+        says = if count == 0 { "no matches" } else { "1 match" }
+    }
+    draw_query(app, theme, area, typed, says, brief, mut buf, mut targets)
+}
+
+/// What is typed and what came of it: `says`, or `brief` where that does not
+/// fit, and what is typed in the cells that are left.
+fn draw_query(
+    app: carrel.app.App, theme: carrel.theme.Theme, area: term.Rect, typed: str, says: str, brief: str,
+    mut buf: term.Buffer, mut targets: carrel.Targets,
+) {
+    buf.set_style(area, theme.status())
+    let left = draw_fold_lamp(app, theme, area, mut buf, mut targets)
+    let stop = draw_launcher(app, theme, area, mut buf, mut targets)
+    let room = carrel.layout.less16(stop, left)
+    let both = carrel.layout.plus16(carrel_core.layout.display_width(typed), carrel_core.layout.display_width(says) + 1)
+    let whole = both <= room || says == "no matches" && room >= 16
+    let shown = carrel.layout.tail_text(if whole { says } else { brief }, room)
+    // The prompt is the pane: a click on it is inside, and must not close it.
+    if app.pane() == Option.Some(.Search) { targets.push(.Absorb, carrel.Zone.new(left, area.y, room, 1), Z_OVERLAY) }
+    let right = carrel.layout.less16(stop, carrel_core.layout.display_width(shown))
+    let query = carrel.layout.tail_text(typed, carrel.layout.less16(right, left + 1))
+    put(mut buf, left, area.y, query, carrel.layout.less16(right, left), theme.status())
+    put(mut buf, right, area.y, shown, carrel.layout.less16(stop, right), theme.status())
+}
+
+/// The hints: `╭● word`, then a button for each. A button is a chip of its own
+/// ground with its key lit, one bare cell from the next, so that the row looks
+/// like buttons and not like a sentence. A hint without a key is a sentence.
+///
+/// In a short row whole hints go, from the right, a last `h help` after all the
+/// others; then the padding of the chips; then the word.
+fn draw_footer(
+    app: carrel.app.App, theme: carrel.theme.Theme, mut words: hyphen.Hyphenators, area: term.Rect, mut buf: term.Buffer,
+    mut targets: carrel.Targets,
+) {
+    let f = carrel.footer.of(app, mut words)
+    let room = area.width.to_u64()
+    let hints = f.hints.clone()
+    let word: u64 = 1 + carrel_core.layout.display_width(f.word).to_u64()
+    let pinned = hints.len() > 0 && hints[hints.len() - 1].key == "h"
+    while hints.len() > 0 && 2 + word + strip_width(hints, true) > room {
+        let n = hints.len()
+        let _ = try hints.remove(if pinned && n > 1 { n - 2 } else { n - 1 })
+    }
+    let pad = 2 + word + strip_width(hints, true) <= room
+    let named = 2 + word + strip_width(hints, pad) <= room
+
+    let right = area.right()
+    let y = area.y
+    let x = area.x
+    put_run(mut buf, mut x, y, right, "╭${f.bulb}", theme.lamp())
+    targets.push(.HintsToggle, carrel.Zone.new(area.x, y, x - area.x, 1), lamp_z(app))
+    if named {
+        put_run(mut buf, mut x, y, right, " ", term.Style.new())
+        put_run(mut buf, mut x, y, right, f.word, theme.wordmark())
+    }
+    if hints.is_empty() { return }
+    put_run(mut buf, mut x, y, right, "  ", term.Style.new())
+    for i in 0..hints.len() {
+        let h: view carrel.keymap.Hint = hints[i]
+        if i > 0 { put_run(mut buf, mut x, y, right, if apart(hints[i - 1], h) == 1 { " " } else { " · " }, theme.dim()) }
+        let .Some(action) = h.click else {
+            put_run(mut buf, mut x, y, right, h.key, theme.lamp())
+            put_run(mut buf, mut x, y, right, " ", term.Style.new())
+            put_run(mut buf, mut x, y, right, h.label, theme.dim())
+            continue
+        }
+        // The edge of a chip is the chip.
+        let from = x
+        if pad { put_run(mut buf, mut x, y, right, " ", theme.button()) }
+        put_run(mut buf, mut x, y, right, h.key, theme.button_key())
+        put_run(mut buf, mut x, y, right, " ${h.label}", theme.button())
+        if pad { put_run(mut buf, mut x, y, right, " ", theme.button()) }
+        targets.push(action, carrel.Zone.new(from, y, x - from, 1), lamp_z(app))
+    }
+}
+
+/// The cells between two hints: a chip stands one from its neighbor, and two
+/// sentences have a ` · `.
+priv fn apart(a: carrel.keymap.Hint, b: carrel.keymap.Hint) -> u64 { if a.click is .Some(_) || b.click is .Some(_) { 1 } else { 3 } }
+
+/// The cells of the hints and the two before them.
+priv fn strip_width(hints: [carrel.keymap.Hint], pad: bool) -> u64 {
+    if hints.len == 0 { return 0 }
+    let n: u64 = 2
+    for i in 0..hints.len {
+        if i > 0 { n += apart(hints[i - 1], hints[i]) }
+        n += hint_width(hints[i])
+        if pad && hints[i].click is .Some(_) { n += 2 }
+    }
+    n
+}
+
+/// An open menu, where the pointer was. `carrel.menu` says where it is and
+/// which rows show.
+fn draw_menu(app: carrel.app.App, theme: carrel.theme.Theme, mut buf: term.Buffer, mut targets: carrel.Targets) {
+    let .Some(menu) = app.menu else { return }
+    let area = buf.area
+    let room = std.num.min(app.menu_rows(), area.height)
+    let z = menu.zone(area.width, room)
+    if z.w < 4 || z.h < 3 {
+        small_panel(mut buf, theme, mut targets, "menu", .MenuClose)
+        return
+    }
+    // A click on a gap or on the border does not reach what is behind.
+    targets.push(.Absorb, z, Z_MENU)
+    draw_box(theme, z, mut buf)
+    let inner = z.w - 2
+    let accel_dx = menu.accel_dx(z.w)
+    let rows = (z.h - 2).to_u64()
+    let first = menu.first(area.width, room)
+    for i in first..std.num.min(first + rows, menu.items.len()) {
+        let item: view carrel.menu.Item = menu.items[i]
+        let y = z.y + 1 + (i - first).to_u16()
+        let lit = menu.selected == Option.Some(i)
+        // A gap and a row that is off look alike: neither can be chosen. The
+        // lit row is a band of the page's ground, cut into the menu's.
+        let style = if lit { theme.selected() } else if item.pickable() { theme.status() } else { theme.off() }
+        let row = term.Rect.new(z.x + 1, y, inner, 1)
+        if lit { buf.cover(row, theme.body()) }
+        buf.set_style(row, style)
+        if item.action is .None { continue }
+        let keyed = carrel_core.layout.display_width(item.label) + 3 <= carrel.layout.less16(accel_dx, 1)
+        let label_w = if keyed { carrel.layout.less16(accel_dx, 3) } else { carrel.layout.less16(inner, 2) }
+        put(mut buf, z.x + 2, y, item.label, label_w, style)
+        if keyed { put(mut buf, z.x + accel_dx, y, item.accel, carrel.layout.less16(z.w, accel_dx + 1), if lit { style } else { theme.dim() }) }
+        if item.pickable() { targets.push(.MenuPick(i.to_u32()), carrel.Zone.new(z.x + 1, y, inner, 1), Z_MENU) }
+    }
+    if z.w < 8 { return }
+    put_menu_button(theme, " × ", .MenuClose, z.x + z.w - 4, z.y, mut buf, mut targets)
+    if first > 0 { put_menu_button(theme, " ↑ ", .MenuMove(0 - 1), z.x + 1, z.y, mut buf, mut targets) }
+    if first + rows < menu.items.len() { put_menu_button(theme, " ↓ ", .MenuMove(1), z.x + 1, z.y + z.h - 1, mut buf, mut targets) }
+}
+
+priv fn put_menu_button(theme: carrel.theme.Theme, label: str, action: carrel.Action, x: u16, y: u16, mut buf: term.Buffer, mut targets: carrel.Targets) {
+    put(mut buf, x, y, label, 3, theme.button())
+    targets.push(action, carrel.Zone.new(x, y, 3, 1), Z_MENU)
+}

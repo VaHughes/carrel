@@ -1,0 +1,85 @@
+/// The tests of the Rust `highlight`. Every language's tokens are held to the
+/// Rust build's by `highlight_golden_tests.blood`.
+namespace carrel_core.highlight
+
+priv fn kind_of(tokens: [Token], text: str, needle: str) -> TokenKind {
+    for t in tokens { if text[t.doc.start.to_u64()..t.doc.end.to_u64()].contains(needle) { return t.kind } }
+    .Plain
+}
+
+test "rust keywords strings and comments classify" {
+    let h = Highlighter.new()
+    let text = "fn main() {\n    // greet\n    let s = \"hi\";\n}\n"
+    let tokens = h.highlight("rust", text, 0)
+    assert kind_of(tokens, text, "fn") == .Keyword
+    assert kind_of(tokens, text, "let") == .Keyword
+    assert kind_of(tokens, text, "// greet") == .Comment
+    assert kind_of(tokens, text, "hi") == .String
+}
+
+test "an unknown language yields no tokens" {
+    let h = Highlighter.new()
+    assert h.highlight("not-a-language", "fn main() {}", 0).len() == 0
+    // The same text in a language that is known does have some.
+    assert h.highlight("RS", "fn main() {}", 0).len() > 0
+}
+
+test "tokens are sorted non overlapping and inside the text" {
+    let h = Highlighter.new()
+    let text = "def f(x):\n    return x + 1  # done\n"
+    let tokens = h.highlight("python", text, 100)
+    assert tokens.len() > 0
+    for t in tokens {
+        assert t.doc.start >= 100 && t.doc.end.to_u64() <= 100 + text.len()
+        assert t.doc.start < t.doc.end
+    }
+    for i in 1..tokens.len() { assert tokens[i - 1].doc.end <= tokens[i].doc.start }
+}
+
+test "an oversized block is left plain" {
+    let h = Highlighter.new()
+    let line = "x = 1\n"
+    assert h.highlight("python", line.repeat(MAX_HIGHLIGHT_BYTES / 6 + 1), 0).len() == 0
+    assert h.highlight("python", line.repeat(MAX_HIGHLIGHT_BYTES / 6), 0).len() > 0
+}
+
+test "doc base offsets every token" {
+    let h = Highlighter.new()
+    let tokens = h.highlight("rust", "fn f() {}", 500)
+    assert tokens.len() > 0
+    for t in tokens { assert t.doc.start >= 500 }
+    let at_zero = h.highlight("rust", "fn f() {}", 0)
+    assert at_zero.len() == tokens.len()
+    for i in 0..tokens.len() { assert tokens[i].doc.start == at_zero[i].doc.start + 500 && tokens[i].kind == at_zero[i].kind }
+}
+
+test "a scope is within a prefix only at a dot" {
+    assert within("string", "string")
+    assert within("string.quoted.double", "string")
+    assert !within("stringy.quoted", "string")
+    assert !within("strin", "string")
+    // A container decides from outside in, and the rest from inside out.
+    assert container("punctuation.definition.string") == .Plain
+    assert specific("constant.numeric.integer") == .Number
+    assert specific("constant.language.rust") == .Keyword
+    assert specific("keyword.operator.arithmetic") == .Punctuation
+    assert specific("keyword.control") == .Keyword
+}
+
+test "every language gives the tokens the rust build gives" {
+    let h = Highlighter.new()
+    let i: u64 = 0
+    while true {
+        let (language, text, want) = golden(i)
+        if language == "" { break }
+        let got = ""
+        for t in h.highlight(language, text, 0) {
+            if got.len() > 0 { got.push(" ") }
+            got.push("${t.kind}"["TokenKind.".len()..])
+            got.push(":${t.doc.start}-${t.doc.end}")
+        }
+        assert got == want
+        i += 1
+    }
+    assert i == 150
+}

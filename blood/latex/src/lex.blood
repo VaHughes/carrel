@@ -1,0 +1,533 @@
+// The lexer: a port of pulldown-latex 0.8.0's `parser/lex.rs`, for the part
+// carrel reads. MIT, Copyright 2024 Charles Edward Gagnon: see
+// LICENSE-pulldown-latex.
+//
+// Positions are byte offsets into the formula. Where the Rust steps one byte
+// into a character of several and panics, this reports an error.
+namespace latex
+
+/// The formula does not parse. There is one kind, because a reader shows the
+/// source whatever went wrong.
+@derive(Copy, Eq, Show)
+priv struct Bad {}
+
+/// A stretch of the formula being read.
+@derive(Copy, Eq, Show)
+priv struct Cursor { pos: u64, end: u64 }
+
+@derive(Copy, Eq, Show)
+priv enum Token {
+    /// A control sequence's name, without its backslash.
+    Word { from: u64, to: u64 }
+    /// A character, where it stands, and the end of the text it stands in.
+    Char { c: u32, from: u64, to: u64 }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Argument { One(Token), Group(Cursor) }
+
+/// The byte length of the whitespace character at `i`, or zero. The set is
+/// Rust's `char::is_whitespace`.
+priv fn space_len(s: str, i: u64, end: u64) -> u64 {
+    if i >= end { return 0 }
+    let b = s.byte(i)
+    if b < 0x80 { return if b == ' ' || (b >= 9 && b <= 13) { 1 } else { 0 } }
+    if b == 0xC2 {
+        if i + 1 >= end { return 0 }
+        let c = s.byte(i + 1)
+        return if c == 0x85 || c == 0xA0 { 2 } else { 0 }
+    }
+    if b < 0xE1 || b > 0xE3 || i + 2 >= end { return 0 }
+    let c = s.byte(i + 1)
+    let d = s.byte(i + 2)
+    let wide = if b == 0xE1 {
+        c == 0x9A && d == 0x80
+    } else if b == 0xE3 {
+        c == 0x80 && d == 0x80
+    } else if c == 0x80 {
+        d <= 0x8A || d == 0xA8 || d == 0xA9 || d == 0xAF
+    } else {
+        c == 0x81 && d == 0x9F
+    }
+    if wide { 3 } else { 0 }
+}
+
+/// Past the whitespace at `from`, stopping at `end`.
+priv fn skip_space(s: str, from: u64, end: u64) -> u64 {
+    let i = from
+    while true {
+        let n = space_len(s, i, end)
+        if n == 0 { break }
+        i += n
+    }
+    i
+}
+
+/// `s[from..to]` without the whitespace at either end.
+priv fn trimmed(s: str, from: u64, to: u64) -> Cursor {
+    let start = skip_space(s, from, to)
+    let end = to
+    while end > start {
+        // The last character starts one to three bytes back, if it is a space.
+        let n: u64 = 1
+        while n < 3 && end - n > start && is_continuation(s.byte(end - n)) { n += 1 }
+        if space_len(s, end - n, end) != n { break }
+        end -= n
+    }
+    Cursor { pos: start, end: end }
+}
+
+priv fn is_continuation(b: u8) -> bool { b >= 0x80 && b < 0xC0 }
+
+/// The byte length of the character at `i`, which is before `end`.
+priv fn char_len(s: str, i: u64, end: u64) -> u64 {
+    let b = s.byte(i)
+    let n: u64 = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+    std.num.min(n, end - i)
+}
+
+/// Does `s[i..end]` start with `with`?
+priv fn at(s: str, i: u64, end: u64, with: str) -> bool {
+    i + with.len() <= end && s.matches_at(i, with)
+}
+
+/// Step past `with`, and past the whitespace before it, if it is there.
+priv fn strip(s: str, mut c: Cursor, with: str) -> bool {
+    let i = skip_space(s, c.pos, c.end)
+    if !at(s, i, c.end, with) { return false }
+    c.pos = i + with.len()
+    true
+}
+
+/// How the search for the end of a group ended.
+@derive(Copy, Eq, Show)
+priv enum Found {
+    /// The length of the content.
+    Closed(u64)
+    /// The text ran out.
+    Unbalanced
+    /// A comment ran to the end of the text.
+    InComment
+}
+
+/// What cutting groups has cost so far, and the deepest nesting seen in it.
+@derive(Copy, Eq, Show)
+priv struct Cost { spent: u64 = 0, groups: u64 = 0 }
+
+/// Where the group whose opener ends at `from` closes. It counts `open` and
+/// `close` wherever they stand (`\left` inside braces, `\right` as the start
+/// of `\rightarrow`), skips comments, and lets a backslash escape the byte
+/// after it. The scan cuts with this too, so the two cannot disagree; `cost`
+/// is for it: the bytes read, and how deep the group, itself `depth` deep,
+/// holds others of its kind.
+priv fn find_close(s: str, from: u64, end: u64, open: str, close: str, depth: u64, mut cost: Cost) -> Found {
+    let escaped = false
+    let i = from
+    let inside: u64 = 0
+    let first = open.byte(0)
+    let last = close.byte(0)
+    let found: Found = .Unbalanced
+    while true {
+        // Most bytes open and close nothing.
+        let b: u8 = if i < end { s.byte(i) } else { 0 }
+        let closes = !escaped && b == last && at(s, i, end, close)
+        if closes && inside == 0 {
+            found = .Closed(i - from)
+            break
+        }
+        if i + close.len() > end { break }
+        if !escaped && b == first && at(s, i, end, open) {
+            inside += 1
+            cost.groups = std.num.max(cost.groups, depth + inside)
+            i += open.len()
+            continue
+        }
+        if closes {
+            inside -= 1
+            i += close.len()
+            continue
+        }
+        if b == '\\' {
+            escaped = !escaped
+        } else if b == '%' && !escaped {
+            let line = s.find_byte_in(i, end, '\n')
+            if line == end {
+                found = .InComment
+                break
+            }
+            i = line
+        } else {
+            escaped = false
+        }
+        i += 1
+    }
+    cost.spent += i - from
+    found
+}
+
+/// The content of a group whose opener was just read, stepping past its end.
+priv fn group_content(s: str, mut c: Cursor, open: str, close: str) -> Cursor fails { Bad } {
+    let cost = Cost {}
+    match find_close(s, c.pos, c.end, open, close, 0, mut cost) {
+        .Closed(n) => {
+            let inner = Cursor { pos: c.pos, end: c.pos + n }
+            c.pos = inner.end + close.len()
+            inner
+        }
+        .Unbalanced => {
+            c.pos = c.end
+            fail Bad {}
+        }
+        .InComment => fail Bad {}
+    }
+}
+
+/// An argument: a braced group, or one token.
+priv fn argument(s: str, mut c: Cursor) -> Argument fails { Bad } {
+    if strip(s, mut c, "{") {
+        .Group(group_content(s, mut c, "{", "}")?)
+    } else {
+        .One(token(s, mut c)?)
+    }
+}
+
+/// An argument that has to be braced.
+priv fn braced(s: str, mut c: Cursor) -> Cursor fails { Bad } {
+    if !strip(s, mut c, "{") { fail Bad {} }
+    group_content(s, mut c, "{", "}")?
+}
+
+/// `[…]`, if one stands here. One that never closes is none, and everything
+/// after it is lost.
+priv fn optional(s: str, mut c: Cursor) -> Option<Cursor> {
+    if !strip(s, mut c, "[") { return .None }
+    (try group_content(s, mut c, "[", "]")).ok()
+}
+
+/// The next token: never whitespace, never inside a comment.
+priv fn token(s: str, mut c: Cursor) -> Token fails { Bad } {
+    while true {
+        c.pos = skip_space(s, c.pos, c.end)
+        if c.pos >= c.end { fail Bad {} }
+        let b = s.byte(c.pos)
+        if b == '\\' {
+            c.pos += 1
+            return control_sequence(s, mut c)?
+        }
+        if b != '%' { break }
+        c.pos = std.num.min(s.find_byte_in(c.pos, c.end, '\n') + 1, c.end)
+    }
+    let from = c.pos
+    let d = std.text.decode_char(s, from)
+    c.pos += d.len
+    .Char { c: d.c, from: from, to: c.end }
+}
+
+/// Is there a token left, or only space and comments?
+priv fn has_token(s: str, c: Cursor) -> bool {
+    let i = c.pos
+    while true {
+        i = skip_space(s, i, c.end)
+        if i >= c.end { return false }
+        if s.byte(i) != '%' { break }
+        i = std.num.min(s.find_byte_in(i, c.end, '\n') + 1, c.end)
+    }
+    true
+}
+
+/// A control sequence, its backslash already read: letters, or one character,
+/// and the space after either.
+priv fn control_sequence(s: str, mut c: Cursor) -> Token fails { Bad } {
+    if c.pos >= c.end { fail Bad {} }
+    let from = c.pos
+    let to = from
+    while to < c.end && std.text.is_ascii_alpha(s.byte(to)) { to += 1 }
+    if to == from { to += char_len(s, from, c.end) }
+    c.pos = skip_space(s, to, c.end)
+    .Word { from: from, to: to }
+}
+
+/// The delimiter a token stands for.
+priv fn token_delimiter(s: str, t: Token) -> Option<u32> {
+    match t {
+        .Word { from, to } => find_delimiter(s[from..to])
+        .Char { c, .. } => if in_runs(BRACKETS, c) || in_runs(BARS, c) { .Some(c) } else { .None }
+    }
+}
+
+priv fn delimiter(s: str, mut c: Cursor) -> u32 fails { Bad } {
+    let t = token(s, mut c)?
+    let .Some(d) = token_delimiter(s, t) else { fail Bad {} }
+    d
+}
+
+/// `\limits` and `\nolimits`, as many as there are: the last one counts.
+priv fn limit_modifiers(s: str, mut c: Cursor) -> Option<bool> {
+    let last: Option<bool> = .None
+    while true {
+        if strip(s, mut c, "\\limits") {
+            last = .Some(true)
+        } else if strip(s, mut c, "\\nolimits") {
+            last = .Some(false)
+        } else {
+            break
+        }
+    }
+    last
+}
+
+/// Rules across a grid. They have no shape here, so all that is kept is
+/// whether there were any.
+priv fn horizontal_lines(s: str, mut c: Cursor) -> bool {
+    let any = false
+    while strip(s, mut c, "\\hline") || strip(s, mut c, "\\hdashline") { any = true }
+    any
+}
+
+// Lengths.
+
+@derive(Copy, Eq, Show)
+priv enum Unit { Em, Mu, Ex, Pt, Pc, In, Bp, Cm, Mm, Dd, Cc, Sp }
+
+@derive(Copy, Show)
+priv struct Dimension { value: f32, unit: Unit }
+
+priv fn dimension(s: str, mut c: Cursor) -> Dimension fails { Bad } {
+    let value = floating_point(s, mut c)
+    Dimension { value: value, unit: dimension_unit(s, mut c)? }
+}
+
+priv fn dimension_unit(s: str, mut c: Cursor) -> Unit fails { Bad } {
+    c.pos = skip_space(s, c.pos, c.end)
+    if c.pos + 2 > c.end { fail Bad {} }
+    let a = s.byte(c.pos)
+    let b = s.byte(c.pos + 1)
+    let unit: Unit = match (a, b) {
+        ('e', 'm') => .Em
+        ('e', 'x') => .Ex
+        ('p', 't') => .Pt
+        ('p', 'c') => .Pc
+        ('i', 'n') => .In
+        ('b', 'p') => .Bp
+        ('c', 'm') => .Cm
+        ('m', 'm') => .Mm
+        ('d', 'd') => .Dd
+        ('c', 'c') => .Cc
+        ('s', 'p') => .Sp
+        ('m', 'u') => .Mu
+        _ => fail Bad {}
+    }
+    c.pos += 2
+    one_space(s, mut c)?
+    unit
+}
+
+/// Past one whitespace character, if one is next. The Rust steps one byte
+/// whatever the character; `plain_spaces` keeps it from meeting a wide one.
+priv fn one_space(s: str, mut c: Cursor) fails { Bad } {
+    let n = space_len(s, c.pos, c.end)
+    if n > 1 { fail Bad {} }
+    c.pos += n
+}
+
+/// A length, then what it may stretch and shrink by, which is read and must
+/// parse. Answers the length, and whether every unit was `mu`.
+priv fn glue(s: str, mut c: Cursor) -> (Dimension, bool) fails { Bad } {
+    let width = dimension(s, mut c)?
+    let mu = width.unit == .Mu
+    if strip(s, mut c, "plus") {
+        let d = dimension(s, mut c)?
+        mu = mu && d.unit == .Mu
+    }
+    if strip(s, mut c, "minus") {
+        let d = dimension(s, mut c)?
+        mu = mu && d.unit == .Mu
+    }
+    (width, mu)
+}
+
+/// `dimension`, or `glue` where it is allowed, with or without braces round it.
+priv fn length(s: str, mut c: Cursor, stretches: bool) -> (Dimension, bool) fails { Bad } {
+    let i = skip_space(s, c.pos, c.end)
+    if i >= c.end || s.byte(i) != '{' { return bare_length(s, mut c, stretches)? }
+    let inner = braced(s, mut c)?
+    let found = bare_length(s, mut inner, stretches)?
+    if skip_space(s, inner.pos, inner.end) < inner.end { fail Bad {} }
+    found
+}
+
+priv fn bare_length(s: str, mut c: Cursor, stretches: bool) -> (Dimension, bool) fails { Bad } {
+    if stretches { return glue(s, mut c)? }
+    let d = dimension(s, mut c)?
+    (d, d.unit == .Mu)
+}
+
+/// A number with its signs; none at all is zero.
+priv fn floating_point(s: str, mut c: Cursor) -> f32 {
+    let negative = false
+    while c.pos < c.end {
+        let b = s.byte(c.pos)
+        if b == '-' {
+            negative = !negative
+            c.pos += 1
+        } else if b == '+' {
+            c.pos += 1
+        } else {
+            let n = space_len(s, c.pos, c.end)
+            if n == 0 { break }
+            c.pos += n
+        }
+    }
+    let number: f32 = 0.0
+    while c.pos < c.end && std.text.is_ascii_digit(s.byte(c.pos)) {
+        number = number * 10.0 + (s.byte(c.pos) - '0').to_f32()
+        c.pos += 1
+    }
+    if c.pos < c.end && (s.byte(c.pos) == '.' || s.byte(c.pos) == ',') {
+        c.pos += 1
+        let decimal: f32 = 0.0
+        let divisor: f32 = 1.0
+        while c.pos < c.end && std.text.is_ascii_digit(s.byte(c.pos)) {
+            decimal = decimal * 10.0 + (s.byte(c.pos) - '0').to_f32()
+            divisor = divisor * 10.0
+            c.pos += 1
+        }
+        number = number + decimal / divisor
+    }
+    if negative { 0.0 - number } else { number }
+}
+
+/// An unsigned integer in any of TeX's forms, modulo 65536: the one use is a
+/// column count the Rust keeps in sixteen bits.
+priv fn integer_u16(s: str, c: Cursor) -> u64 fails { Bad } {
+    if c.pos >= c.end { fail Bad {} }
+    let b = s.byte(c.pos)
+    if std.text.is_ascii_digit(b) { return digits(s, c, 10)? }
+    let rest = Cursor { pos: c.pos + 1, end: c.end }
+    if b == '\'' { return digits(s, rest, 8)? }
+    if b == '"' { return digits(s, rest, 16)? }
+    if b != '`' { fail Bad {} }
+    // A character's code, with or without a backslash before it.
+    if rest.pos < rest.end && s.byte(rest.pos) == '\\' { rest.pos += 1 }
+    if rest.pos >= rest.end || s.byte(rest.pos) >= 0x80 { fail Bad {} }
+    s.byte(rest.pos).to_u64()
+}
+
+/// The digits at `c` in `base`. As in the Rust, 8 and 9 count in base eight,
+/// and hexadecimal is upper case. The space after them is stepped over.
+priv fn digits(s: str, c: Cursor, base: u64) -> u64 fails { Bad } {
+    let n: u64 = 0
+    let rest = c
+    while rest.pos < rest.end {
+        let b = s.byte(rest.pos)
+        let d: u64 = if std.text.is_ascii_digit(b) {
+            (b - '0').to_u64()
+        } else if base == 16 && b >= 'A' && b <= 'F' {
+            (b - 'A').to_u64() + 10
+        } else {
+            break
+        }
+        n = (n * base + d) % 65536
+        rest.pos += 1
+    }
+    one_space(s, mut rest)?
+    n
+}
+
+/// Is this a color the parser knows? What color it is has no shape.
+priv fn is_color(s: str, c: Cursor) -> bool {
+    let len = c.end - c.pos
+    if len > 0 && s.byte(c.pos) == '#' {
+        if len != 7 { return false }
+        for pair in 0..3 {
+            let i = c.pos + 1 + pair * 2
+            // Rust's number parser takes a plus sign before the digit.
+            let first = s.byte(i)
+            if first != '+' && !std.text.is_ascii_hexdigit(first) { return false }
+            if !std.text.is_ascii_hexdigit(s.byte(i + 1)) { return false }
+        }
+        return true
+    }
+    if find_name(DVIPS_COLORS, s[c.pos..c.end]).is_some() { return true }
+    if len > 20 { return false }
+    let lower = ""
+    let i = c.pos
+    while i < c.end {
+        let d = std.text.decode_char(s, i)
+        i += d.len
+        if d.c >= 'A' && d.c <= 'Z' {
+            lower.push_scalar(d.c + 32)
+        } else if d.c == 0x212A {
+            // KELVIN SIGN, the one character outside ASCII that lowers into it.
+            lower.push("k")
+        } else {
+            lower.push_scalar(d.c)
+        }
+    }
+    find_name(CSS_COLORS, lower).is_some()
+}
+
+// Tables.
+
+/// A stretch of code points, both ends in it.
+@derive(Copy, Eq, Show)
+priv struct Run { first: u32, last: u32 }
+
+/// What the parser does at a control word, and with which characters.
+@derive(Copy, Eq, Show)
+priv struct Symbol { act: Act, a: u32, b: u32 }
+
+@derive(Copy, Eq, Show)
+priv enum Act {
+    Ordinary, Binary, Relation, Fence
+    /// A large operator; the movable ones take limits above and below.
+    Op, MovableOp
+    /// The word itself, upright.
+    Function, MovableFunction
+    /// Takes an argument and puts a mark over or under it. After some, a
+    /// script goes over or under as well.
+    Accent, Under, AccentLimits, UnderLimits
+    /// A font, style or size: it changes how things look, not their shape.
+    StateChange, FontGroup, SizedDelimiter
+}
+
+priv fn in_runs(runs: [Run], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = runs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c < runs[mid].first {
+            hi = mid
+        } else if c > runs[mid].last {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Where `name` is in a sorted list.
+priv fn find_name(names: [str], name: str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = names.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match std.text.cmp(names[mid], name) {
+            .Less => { lo = mid + 1 }
+            .Greater => { hi = mid }
+            .Equal => { return .Some(mid) }
+        }
+    }
+    .None
+}
+
+priv fn find_symbol(name: str) -> Option<Symbol> {
+    let .Some(i) = find_name(SYMBOL_NAMES, name) else { return .None }
+    .Some(SYMBOLS[i])
+}
+
+priv fn find_delimiter(name: str) -> Option<u32> {
+    let .Some(i) = find_name(DELIMITER_NAMES, name) else { return .None }
+    .Some(DELIMITERS[i])
+}

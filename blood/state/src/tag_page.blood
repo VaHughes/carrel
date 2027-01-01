@@ -1,0 +1,221 @@
+/// The page that a scan for tags becomes: its groups, their order, and the
+/// Markdown.
+namespace carrel_state.tags
+
+/// The key a tag is grouped by: lower case, nested at its `/`s, with empty and
+/// blank levels dropped, so `Project/Alpha`, `project//alpha` and
+/// `project / alpha` are one tag. A tag of nothing but slashes keeps itself.
+pub fn key(tag: str) -> str {
+    let lower = carrel_state.cased.lower(tag)
+    let kept = named_levels(lower)
+    if kept.is_empty() { lower } else { std.text.join(kept, "/") }
+}
+
+/// The levels of `tag` that are not blank, trimmed.
+priv fn named_levels(tag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for level in tag.split("/") {
+        let name = carrel_state.record.trim(level).to_owned()
+        if !name.is_empty() { out.push(name) }
+    }
+    out
+}
+
+/// Where each level of a `key` ends: `a/b/c` is 1, 3, 5. One with an empty
+/// level, which only a tag of slashes has, is a single level.
+priv fn levels(key: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    while from <= key.len() {
+        let end = std.text.find_byte_in(key, from, key.len(), '/')
+        if end == from { return [key.len()] }
+        out.push(end)
+        from = end + 1
+    }
+    out
+}
+
+/// One tag and the documents that have it.
+@derive(Eq, Show)
+pub struct Group {
+    /// The spelling shown, the whole path (`project/alpha`): the one most
+    /// documents use, and among equals the first alphabetically, so the order
+    /// of the scan never decides it.
+    pub name: str,
+    /// How deep it nests: 0 for `project`, 1 for `project/alpha`.
+    pub depth: u64,
+    /// The documents with exactly this tag, newest first, each by its place in
+    /// `Index.tagged`.
+    pub docs: Vec<u64>,
+    /// How many documents have it or a tag nested under it, each counted once:
+    /// the number in its heading.
+    pub total: u64,
+}
+
+/// What is gathered of one key.
+priv struct Slot { spellings: std.BTreeMap<str, u64>, docs: Vec<u64>, under: Vec<u64> }
+
+/// The index grouped by tag, a tree in reading order: each tag, then those
+/// nested under it. Siblings stand most used first, then alphabetically. A
+/// nested tag makes its parents exist, with no documents of their own.
+pub fn groups(index: Index) -> Vec<Group> {
+    let slots: Vec<Slot> = []
+    let keys: Vec<str> = []
+    let by_key: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for d in 0..index.tagged.len() {
+        for tag in index.tagged[d].tags {
+            let full = key(tag)
+            // The spelling of each level is read from the tag as written.
+            let written = named_levels(tag)
+            let ends = levels(full)
+            for i in 0..ends.len() {
+                let k = full[0..ends[i]].clone()
+                let at = match by_key.get_cloned(k) {
+                    .Some(at) => at,
+                    .None => {
+                        by_key.insert(k.clone(), slots.len())
+                        keys.push(k.clone())
+                        slots.push(Slot { spellings: std.BTreeMap.new(), docs: [], under: [] })
+                        slots.len() - 1
+                    },
+                }
+                let spelled = if written.len() == ends.len() { std.text.join(written[0..i + 1].to_vec(), "/") } else { k }
+                let times = slots[at].spellings.get_cloned(spelled) ?? 0
+                slots[at].spellings.insert(spelled, times + 1)
+                add(mut slots[at].under, d)
+                if ends[i] == full.len() { add(mut slots[at].docs, d) }
+            }
+        }
+    }
+    let ranked: Vec<Ranked> = []
+    for i in 0..keys.len() {
+        let path: Vec<Rank> = []
+        for end in levels(keys[i]) {
+            let above = keys[i][0..end].clone()
+            let total = match by_key.get_cloned(above) { .Some(at) => slots[at].under.len(), .None => 0 }
+            path.push(Rank { total, sound: collate(above), key: above })
+        }
+        ranked.push(Ranked { path, slot: i })
+    }
+    // By the whole path, so that every child follows its parent.
+    std.slice.sort_by(mut ranked, { a, b => rank_cmp(a.path, b.path) })
+    let out: Vec<Group> = []
+    for r in ranked {
+        let docs = slots[r.slot].docs.clone()
+        std.slice.sort_by(mut docs, { a, b =>
+            let x = index.tagged[a]
+            let y = index.tagged[b]
+            match y.mtime.cmp(x.mtime) { .Equal => carrel_state.path.cmp(x.path, y.path), other => other }
+        })
+        out.push(Group {
+            name: usual(slots[r.slot].spellings),
+            depth: r.path.len() - 1,
+            docs,
+            total: slots[r.slot].under.len(),
+        })
+    }
+    out
+}
+
+/// Documents come in order, so one that is there already is the last.
+priv fn add(mut docs: Vec<u64>, d: u64) {
+    if docs.is_empty() || docs[docs.len() - 1] != d { docs.push(d) }
+}
+
+/// The spelling used most; the first of equals, which the map holds in order.
+priv fn usual(spellings: std.BTreeMap<str, u64>) -> str {
+    let best = ""
+    let most: u64 = 0
+    spellings.for_each({ s, n =>
+        if n > most {
+            best = s.clone()
+            most = n
+        }
+    })
+    best
+}
+
+/// What places one level of a tag among its siblings.
+priv struct Rank { total: u64, sound: str, key: str }
+priv struct Ranked { path: Vec<Rank>, slot: u64 }
+
+priv fn rank_cmp(a: Vec<Rank>, b: Vec<Rank>) -> std.Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        let used = b[i].total.cmp(a[i].total)
+        if used != .Equal { return used }
+        let sound = a[i].sound.cmp(b[i].sound)
+        if sound != .Equal { return sound }
+        let spelled = a[i].key.cmp(b[i].key)
+        if spelled != .Equal { return spelled }
+    }
+    a.len().cmp(b.len())
+}
+
+/// U+0100 to U+017F, each as its base letter.
+priv const EXTENDED_A: str = "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"
+
+/// U+00E0 to U+00FF likewise, with `?` for those that are no single letter.
+priv const LATIN_1: str = "aaaaaa?ceeeeiiiidnooooo?ouuuuy?y"
+
+/// What a key is put in alphabetical order by: accented Latin letters read as
+/// their base letters, so `émoji` stands among the `e`s and not after `z`.
+priv fn collate(key: str) -> str {
+    let out = ""
+    for c: u32 in key.chars() {
+        if c >= 0x100 && c <= 0x17F {
+            std.text.push_scalar(mut out, EXTENDED_A.byte((c - 0x100).to_u64()).to_u32())
+            continue
+        }
+        let base = match c {
+            0xDF => "ss",
+            0xE6 => "ae",
+            0xFE => "th",
+            _ => "",
+        }
+        if base.is_empty() && c >= 0xE0 && c <= 0xFF && c != 0xF7 {
+            std.text.push_scalar(mut out, LATIN_1.byte((c - 0xE0).to_u64()).to_u32())
+            continue
+        }
+        if base.is_empty() { std.text.push_scalar(mut out, c) } else { out.push(base) }
+    }
+    out
+}
+
+/// `text` with a backslash before everything that Markdown could read as
+/// syntax. A tag, a title and a file name are untrusted text on their way into a
+/// heading and a link's label; any ASCII punctuation may be escaped, so all is.
+priv fn escape(text: str) -> str {
+    let out = std.text.with_capacity(text.len() + 8)
+    for c: u32 in text.chars() {
+        // A blank line in a label would end the link.
+        if carrel_state.clip.is_control(c) {
+            out.push(" ")
+            continue
+        }
+        if c < 0x80 && c > ' ' && !std.text.is_ascii_alnum(c.to_u8()) { out.push("\\") }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+/// The index as a Markdown document: a section to a tag and a link to each
+/// document, relative to `root`, where the opener resolves them.
+pub fn render(root: [u8], index: Index) -> str {
+    let all = groups(index)
+    let out = "# Tags\n\n_${carrel_state.plural(all.len(), "tag", "tags")} in "
+    out.push("${carrel_state.plural(index.tagged.len(), "document", "documents")} of the ${index.read} read. ")
+    out.push("Most used first; under each tag, newest first._\n\n")
+    if index.capped { out.push("_Stopped at $MAX_TAGGED tagged documents; the rest of this folder was not read._\n\n") }
+    for g in all {
+        // Collapsing a parent folds its children. Markdown stops at six levels,
+        // and deeper tags stand beside each other at the sixth.
+        out.push("${"#".repeat(std.num.min(2 + g.depth, 6))} ${escape(g.name)} (${g.total})\n\n")
+        for d in g.docs {
+            let doc = index.tagged[d]
+            let rel = carrel_state.relative(doc.path, root)
+            out.push("- [${escape(doc.title ?? rel)}](<${carrel_state.links.encode_target(rel)}>)\n")
+        }
+        out.push("\n")
+    }
+    out
+}

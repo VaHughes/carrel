@@ -1,0 +1,97 @@
+namespace carrel_core.layout
+
+priv fn cols(row: str, base: u32, indent: u16, start: u32, end: u32) -> Vec<u16> {
+    let c = cols_for_doc_range(row, base, indent, carrel_core.Span { start: start, end: end })
+    [c.start, c.end]
+}
+priv fn at_col(row: str, base: u32, indent: u16, col: u16) -> Vec<u32> {
+    let s = cluster_at_col(row, base, indent, col)
+    [s.start, s.end]
+}
+
+test "a cluster wider than a u16 is hit without overflow" {
+    let row = "ab"
+    for _ in 0..65_534 { row.push("\u{ff9e}") }
+    row.push("c")
+    let wide_end = 10 + row.len().to_u32() - 1
+    assert at_col(row, 10, 3, 3) == [10, 11]
+    assert at_col(row, 10, 3, 4) == [11, wide_end]
+    // Its last cell is past the last column a pointer can report.
+    assert at_col(row, 10, 3, 65_535) == [11, wide_end]
+}
+
+test "a soft hyphen takes no cell where the text does not break" {
+    assert cluster_width("\u{AD}") == 0
+    let row = "Donau\u{AD}dampf"
+    assert cols(row, 0, 0, 7, 8) == [5, 6]
+    assert at_col(row, 0, 0, 5) == [7, 8]
+}
+
+test "a ZWJ emoji is measured as a cluster, not a sum of code points" {
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+    assert display_width(family) == 2
+    let naive: u16 = 0
+    for c in ["\u{1F468}", "\u{200D}", "\u{1F469}", "\u{200D}", "\u{1F467}"] { naive += cluster_width(c) }
+    assert naive > 2
+}
+
+test "CJK is two cells" { assert display_width("日本語") == 6 }
+
+test "columns snap outward to cluster boundaries" { assert cols("日本語", 0, 0, 1, 4) == [0, 4] }
+
+test "columns respect the indent" { assert cols("hello", 0, 4, 0, 2) == [4, 6] }
+
+test "a range that misses the row has no columns" {
+    for c in [cols("hello", 0, 0, 10, 12), cols("hello", 10, 0, 2, 4), cols("hello", 10, 3, 5, 10), cols("hello", 10, 3, 15, 17)] {
+        assert c[0] == c[1]
+    }
+}
+
+test "cluster_at_col maps ASCII columns to bytes" {
+    assert at_col("hello", 100, 4, 6) == [102, 103]
+    assert at_col("hello", 100, 4, 4) == [100, 101]
+}
+
+test "cluster_at_col gives one cluster for both cells of a wide character" {
+    assert at_col("日本語", 0, 0, 0) == [0, 3]
+    assert at_col("日本語", 0, 0, 1) == [0, 3]
+    assert at_col("日本語", 0, 0, 2) == [3, 6]
+}
+
+test "cluster_at_col clamps before the indent and past the end" {
+    assert at_col("ab", 10, 4, 0) == [10, 11]
+    assert at_col("ab", 10, 4, 40) == [12, 12]
+    assert at_col("", 7, 0, 0) == [7, 7]
+}
+
+test "cluster_at_col treats a ZWJ family as one cluster" {
+    let family = "👨\u{200d}👩\u{200d}👧"
+    let len = family.len().to_u32()
+    assert at_col(family, 0, 0, 0) == [0, len]
+    assert at_col(family, 0, 0, 1) == [0, len]
+}
+
+test "cluster_at_col round-trips with cols_for_doc_range" {
+    let text = "a日b👨\u{200d}👩\u{200d}👧c"
+    let at: u64 = 0
+    let seen: u32 = 0
+    while at < text.len() {
+        let end = carrel_core.grapheme.next(text, at)
+        let c = cols(text, 0, 3, at.to_u32(), end.to_u32())
+        for col in c[0]..c[1] {
+            assert at_col(text, 0, 3, col) == [at.to_u32(), end.to_u32()]
+            seen += 1
+        }
+        at = end
+    }
+    assert seen == 7
+}
+
+test "white space is the set Rust's char::is_whitespace has" {
+    let found: Vec<u32> = []
+    for c in 0..0x110000u32 {
+        if c >= 0xD800 && c < 0xE000 { continue }
+        if is_space(std.text.Char(c)) { found.push(c) }
+    }
+    assert found == [9, 10, 11, 12, 13, 32, 0x85, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000]
+}

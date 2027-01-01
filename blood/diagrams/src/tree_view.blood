@@ -1,0 +1,218 @@
+/// Trees of files: merman-core's and merman-ascii's `tree_view.rs`. Copyright
+/// (c) 2026 merman contributors, MIT OR Apache-2.0; see
+/// diagrams/LICENSE-merman.
+namespace diagram_art.tree_view
+
+/// A tree deeper than this is refused as malformed.
+const MAX_DEPTH: u64 = 256
+
+priv struct Node { level: i64, name: str, children: Vec<u64> = [] }
+
+/// `line` without its `%%` comment, which quotes hide.
+priv fn bare(line: view str) -> view str {
+    let single = false
+    let double = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b == '\'' && !double { single = !single }
+        if b == '"' && !single { double = !double }
+        if !single && !double && line.matches_at(i, "%%") { return line[0..i] }
+    }
+    line
+}
+
+priv fn is_wall(c: u32) -> bool { c == '│' || c == '┃' }
+
+priv fn is_fork(c: u32) -> bool { c == '└' || c == '┗' || c == '├' || c == '┣' }
+
+priv fn is_dash(c: u32) -> bool { c == '─' || c == '━' }
+
+priv fn only(line: view str, dashes: bool) -> bool {
+    for c in line.chars() {
+        if !(std.text.is_whitespace(c) || is_wall(c) || (dashes && (is_fork(c) || is_dash(c)))) { return false }
+    }
+    !line.is_empty()
+}
+
+priv fn is_drawn(line: view str) -> bool {
+    for c in line.chars() { if is_wall(c) || is_fork(c) || is_dash(c) { return true } }
+    false
+}
+
+priv fn is_gap(b: u8) -> bool { b == ' ' || b == '\t' }
+
+priv fn skip_gap(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && is_gap(s.byte(i)) { i += 1 }
+    i
+}
+
+/// The fork a line has: where it is, and how many columns are before it.
+priv fn fork_of(line: view str) -> Option<(u64, u64)> {
+    let columns: u64 = 0
+    for (at, c) in line.char_indices() {
+        if is_fork(c) { return .Some((at, columns)) }
+        columns += if c == '\t' { 4 } else { 1 }
+    }
+    .None
+}
+
+/// How many columns a level takes in a tree that is drawn with lines, or
+/// `None` for one that is only indented.
+priv fn step_of(lines: Vec<str>) -> Option<u64> {
+    let drawn = false
+    let step: Option<u64> = .None
+    for line in lines {
+        if only(line, false) { continue }
+        if is_drawn(line) { drawn = true }
+        if step is .None {
+            if fork_of(line) is .Some(f) { if f.1 > 0 { step = .Some(f.1) } }
+        }
+    }
+    if drawn { .Some(step ?? 4) } else { .None }
+}
+
+/// The nearest whole number of steps, halves up.
+priv fn steps(columns: u64, step: u64) -> u64 { (columns * 2 + step) / (step * 2) }
+
+priv fn class_end(s: view str, from: u64) -> Option<u64> {
+    if from >= s.len() || !(std.text.is_ascii_alpha(s.byte(from)) || s.byte(from) == '_') { return .None }
+    let i = from
+    while i < s.len() && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '_' || s.byte(i) == '-') { i += 1 }
+    .Some(i)
+}
+
+/// Where the notes after a node's name begin.
+priv fn notes_at(s: view str) -> u64 {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b != ':' && b != '#' && b != 'i') || (i > 0 && !is_gap(s.byte(i - 1))) { continue }
+        if s.matches_at(i, "##") || s.matches_at(i, "icon(") { return i }
+        if s.matches_at(i, ":::") { if class_end(s, skip_gap(s, i + 3)) is .Some(_) { return i } }
+    }
+    s.len()
+}
+
+/// `pack:icon`, `icon` or nothing.
+priv fn is_icon(s: view str) -> bool {
+    let colons: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == ':' { colons += 1 } else if !(std.text.is_ascii_alnum(b) || b == '_' || b == '-') { return false }
+    }
+    colons == 0 || (colons == 1 && s.byte(s.len() - 1) != ':')
+}
+
+/// A class, an icon and a description may follow the name. None is drawn, but
+/// they must be right.
+priv fn check_notes(s: view str) fails { diagram_art.Refused } {
+    let at = skip_gap(s, 0)
+    while at < s.len() {
+        if at == 0 || !is_gap(s.byte(at - 1)) { fail .NotDrawable }
+        if s.matches_at(at, "##") { return }
+        if s.matches_at(at, ":::") {
+            let .Some(end) = class_end(s, skip_gap(s, at + 3)) else { fail .NotDrawable }
+            at = end
+        } else if s.matches_at(at, "icon(") {
+            let .Some(close) = s.find_sub_in(at + 5, s.len(), ")") else { fail .NotDrawable }
+            if !is_icon(s[at + 5..close]) { fail .NotDrawable }
+            at = close + 1
+        } else {
+            fail .NotDrawable
+        }
+        at = skip_gap(s, at)
+    }
+}
+
+priv fn node_of(level: u64, content: view str, tabs: bool) -> Node fails { diagram_art.Refused } {
+    let name = ""
+    if content.starts_with("\"") || content.starts_with("'") {
+        let .Some(end) = content.find_sub_in(1, content.len(), content[0..1]) else { fail .NotDrawable }
+        name = content[1..end].clone()
+        check_notes(content[end + 1..content.len()])?
+    } else {
+        let end = notes_at(content)
+        while end > 0 && is_gap(content.byte(end - 1)) { end -= 1 }
+        if end == 0 { fail .NotDrawable }
+        name = content[0..end].clone()
+        check_notes(content[end..content.len()])?
+    }
+    if tabs { name = name.replace("\t", "    ") }
+    if name.ends_with("/") { name = name[0..name.len() - 1].clone() }
+    Node { level: level.to_i64(), name: move name }
+}
+
+priv fn read_line(line: view str, step: Option<u64>) -> Option<Node> fails { diagram_art.Refused } {
+    let .Some(columns) = step else {
+        let start = skip_gap(line, 0)
+        return .Some(node_of(start, diagram_art.trim_back(line[start..line.len()]), false)?)
+    }
+    if only(line, false) { return .None }
+    if fork_of(line) is .Some(f) {
+        let at = f.0 + 3
+        while at < line.len() {
+            let d = std.text.decode_char(line, at)
+            if !is_dash(d.c) { break }
+            at += d.len
+        }
+        let content = diagram_art.trim_back(line[skip_gap(line, at)..line.len()])
+        if content.is_empty() { fail .NotDrawable }
+        return .Some(node_of((steps(f.1, columns) + 1) * 4, content, true)?)
+    }
+    if only(line, true) { return .None }
+    if !is_drawn(line) && std.text.is_whitespace(std.text.decode_char(line, 0).c) { fail .NotDrawable }
+    .Some(node_of(0, diagram_art.trim_back(line), false)?)
+}
+
+priv fn draw_node(nodes: Vec<Node>, at: u64, prefix: str, last: bool, mut out: diagram_art.Listing) {
+    let under = out.branch(prefix, last, nodes[at].name)
+    let children = nodes[at].children
+    for i in 0..children.len() { draw_node(nodes, children[i], under, i + 1 == children.len(), mut out) }
+}
+
+pub fn draw(source: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let s = source.code
+    let end = diagram_art.line_end(s, 0)
+    if diagram_art.trimmed(bare(s[0..end])) != "treeView-beta" { fail .NotDrawable }
+    let at = std.num.min(end + 1, s.len())
+    let title = ""
+    let acc_title = ""
+    let acc_descr = ""
+    let lines: Vec<str> = []
+    while at < s.len() {
+        if diagram_art.common_at(s, at)? is .Some(c) {
+            if !lines.is_empty() { fail .NotDrawable }
+            at = c.end
+            match c.field {
+                .Title => title = c.value.clone()
+                .AccTitle => acc_title = c.value.clone()
+                .AccDescr => acc_descr = c.value.clone()
+            }
+            continue
+        }
+        let to = diagram_art.line_end(s, at)
+        let line = bare(s[at..to])
+        if !diagram_art.is_blank(line) { lines.push(line.to_owned()) }
+        at = std.num.min(to + 1, s.len())
+    }
+    let step = step_of(lines)
+    let nodes: Vec<Node> = [Node { level: -1, name: "/" }]
+    let path: Vec<u64> = [0]
+    let deepest: u64 = 0
+    for line in lines {
+        let .Some(node) = read_line(line, step)? else { continue }
+        while nodes[path[path.len() - 1]].level >= node.level { path.truncate(path.len() - 1) }
+        let id = nodes.len()
+        nodes[path[path.len() - 1]].children.push(id)
+        nodes.push(move node)
+        path.push(id)
+        deepest = std.num.max(deepest, path.len() - 1)
+        if deepest > MAX_DEPTH { fail .NotDrawable }
+    }
+    // Each level is a node and its list of children.
+    diagram_art.Weight { items: nodes.len() - 1, depth: deepest * 2 + 2 }.check()?
+    let out = diagram_art.Listing.headed(title, acc_title, acc_descr, source.config)
+    let top = nodes[0].children
+    for i in 0..top.len() { draw_node(nodes, top[i], "", i + 1 == top.len(), mut out) }
+    out.finished()
+}

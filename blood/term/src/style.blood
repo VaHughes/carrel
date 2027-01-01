@@ -1,0 +1,75 @@
+/// The terminal layer: a grid of styled cells, the bytes that bring a terminal
+/// from one grid to the next, the keys and clicks that come back, and handing
+/// the terminal back in the state it was found in.
+///
+/// It does what carrel asks of ratatui 0.30.2 and crossterm 0.29.0 and nothing
+/// more; the bytes and the events are theirs. Notices: `blood/notices`.
+namespace term
+
+/// A cell's color. `Reset` is the terminal's own.
+@derive(Copy, Eq, Show)
+pub enum Color {
+    Reset, Black, Red, Green, Yellow, Blue, Magenta, Cyan, Gray, DarkGray,
+    LightRed, LightGreen, LightYellow, LightBlue, LightMagenta, LightCyan, White,
+    Rgb { r: u8, g: u8, b: u8 },
+    Indexed(u8),
+}
+
+pub fn rgb(r: u8, g: u8, b: u8) -> Color { .Rgb { r: r, g: g, b: b } }
+
+/// A set of text attributes.
+@derive(Copy, Eq, Show)
+pub struct Modifier { pub bits: u16 }
+
+pub const PLAIN: Modifier = Modifier { bits: 0 }
+pub const BOLD: Modifier = Modifier { bits: 1 }
+pub const DIM: Modifier = Modifier { bits: 2 }
+pub const ITALIC: Modifier = Modifier { bits: 4 }
+pub const UNDERLINED: Modifier = Modifier { bits: 8 }
+pub const SLOW_BLINK: Modifier = Modifier { bits: 16 }
+pub const RAPID_BLINK: Modifier = Modifier { bits: 32 }
+pub const REVERSED: Modifier = Modifier { bits: 64 }
+pub const HIDDEN: Modifier = Modifier { bits: 128 }
+pub const CROSSED_OUT: Modifier = Modifier { bits: 256 }
+
+/// Every attribute of `b` is in `a`.
+pub fn Modifier.contains(a: Modifier, b: Modifier) -> bool { a.bits & b.bits == b.bits }
+/// Some attribute of `b` is in `a`.
+pub fn Modifier.intersects(a: Modifier, b: Modifier) -> bool { a.bits & b.bits != 0 }
+pub fn Modifier.union(a: Modifier, b: Modifier) -> Modifier { Modifier { bits: a.bits | b.bits } }
+/// `a` with the attributes of `b` taken out.
+pub fn Modifier.without(a: Modifier, b: Modifier) -> Modifier { Modifier { bits: a.bits & ~b.bits } }
+pub fn Modifier.is_empty(a: Modifier) -> bool { a.bits == 0 }
+
+/// A change to a cell's look: what is `None` stays as it was.
+@derive(Copy, Eq, Show)
+pub struct Style {
+    pub fg: Option<Color> = .None,
+    pub bg: Option<Color> = .None,
+    pub underline_color: Option<Color> = .None,
+    pub add_modifier: Modifier = Modifier { bits: 0 },
+    pub sub_modifier: Modifier = Modifier { bits: 0 },
+}
+
+pub fn Style.new() -> Style { Style {} }
+pub fn Style.fg(s: Style, c: Color) -> Style { Style { fg: .Some(c), ..s } }
+pub fn Style.bg(s: Style, c: Color) -> Style { Style { bg: .Some(c), ..s } }
+
+pub fn Style.add(s: Style, m: Modifier) -> Style {
+    Style { add_modifier: s.add_modifier.union(m), sub_modifier: s.sub_modifier.without(m), ..s }
+}
+
+pub fn Style.remove(s: Style, m: Modifier) -> Style {
+    Style { add_modifier: s.add_modifier.without(m), sub_modifier: s.sub_modifier.union(m), ..s }
+}
+
+/// `s`, then `other` over it.
+pub fn Style.patch(s: Style, other: Style) -> Style {
+    Style {
+        fg: if other.fg.is_some() { other.fg } else { s.fg },
+        bg: if other.bg.is_some() { other.bg } else { s.bg },
+        underline_color: if other.underline_color.is_some() { other.underline_color } else { s.underline_color },
+        add_modifier: s.add_modifier.without(other.sub_modifier).union(other.add_modifier),
+        sub_modifier: s.sub_modifier.without(other.add_modifier).union(other.sub_modifier),
+    }
+}

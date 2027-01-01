@@ -1,0 +1,201 @@
+/// The width of text in terminal cells: unicode-width 0.2.2, Unicode 17.0,
+/// without its `cjk` feature. Copyright The Rust Project Developers, MIT OR
+/// Apache-2.0; see blood/notices/unicode-crates.txt. `std.text` measures by
+/// other rules and a later Unicode, and a width that differs moves every row.
+namespace carrel_core.width
+
+// What the character after this one was, read from the end of the text. The
+// bits are the crate's: the top four mark a presentation or a ligature.
+const DEFAULT: u16 = 0
+const LINE_FEED: u16 = 0x0001
+const EMOJI_MODIFIER: u16 = 0x0002
+const REGIONAL: u16 = 0x0003
+const SEVERAL_REGIONAL: u16 = 0x0004
+const EMOJI: u16 = 0x0005
+const ZWJ_EMOJI: u16 = 0x1006
+const VS16_ZWJ_EMOJI: u16 = 0x9006
+const KEYCAP_ZWJ_EMOJI: u16 = 0x1007
+const VS16_KEYCAP_ZWJ_EMOJI: u16 = 0x9007
+const REGIONAL_ZWJ: u16 = 0x0009
+const EVEN_REGIONAL_ZWJ: u16 = 0x000A
+const ODD_REGIONAL_ZWJ: u16 = 0x000B
+/// The end of a tag sequence, then one to three digits, then one to six letters.
+const TAG_END: u16 = 0x0010
+const TAG_D1: u16 = 0x0011
+const TAG_D3: u16 = 0x0013
+const TAG_A1: u16 = 0x0019
+const TAG_A3: u16 = 0x001B
+const TAG_A4: u16 = 0x001C
+const TAG_A6: u16 = 0x001E
+const KIRAT_RAI_E: u16 = 0x0020
+const KIRAT_RAI_AI: u16 = 0x0021
+const VS1_2_3: u16 = 0x0200
+const VS15: u16 = 0x4000
+const VS16: u16 = 0x8000
+const ALEF: u16 = 0x30FF
+const LAMED: u16 = 0x3800
+const ZWJ_LAMED: u16 = 0x3C00
+const BUGINESE_YA: u16 = 0x3801
+const ZWJ_BUGINESE_YA: u16 = 0x3C01
+const BUGINESE_I_ZWJ_YA: u16 = 0x3C02
+const TIFINAGH: u16 = 0x3803
+const ZWJ_TIFINAGH: u16 = 0x3C03
+const JOINED_TIFINAGH: u16 = 0x3C04
+const LISU_TONE: u16 = 0x3C05
+const ORKHON_I: u16 = 0x3806
+const ZWJ_ORKHON_I: u16 = 0x3C06
+const KHMER_COENG: u16 = 0x3C07
+
+const LIGATURE_MASK: u16 = 0x2000
+
+@derive(Copy)
+priv struct Step { add: i64, info: u16 }
+
+priv fn to(add: i64, info: u16) -> Step { Step { add: add, info: info } }
+
+priv fn has(info: u16, bits: u16) -> bool { info & bits == bits }
+
+priv fn within(c: u32, lo: u32, hi: u32) -> bool { c >= lo && c <= hi }
+
+/// `info` seen through a variation selector: kept with `bit` set in a
+/// ligature (or, for VS16, a joined emoji), replaced by it anywhere else.
+/// The crate's own masks bind to `bit` alone and so clear nothing.
+priv fn select(info: u16, bit: u16) -> u16 {
+    if has(info, LIGATURE_MASK) || (bit == VS16 && info & 0x9000 == 0x1000) { info | bit } else { bit }
+}
+
+priv fn props(c: u32) -> u8 {
+    let run = PROPS_ROOT[c >> 12].to_u32() * 64 + ((c >> 6) & 63)
+    PROPS_LEAF[PROPS_MID[run].to_u32() * 64 + (c & 63)]
+}
+
+/// `c` with nothing after it that matters.
+priv fn alone(c: u32, p: u8) -> Step {
+    let w = p & 3
+    if w < 3 { return to(w.to_i64(), DEFAULT) }
+    if c == 0x0A { return to(1, LINE_FEED) }
+    if c == 0x05DC { return to(1, LAMED) }
+    if within(c, 0x0622, 0x0882) { return to(1, ALEF) }
+    if within(c, 0x1780, 0x17AF) { return to(1, KHMER_COENG) }
+    if c == 0x17D8 { return to(3, DEFAULT) }
+    if c == 0x1A10 { return to(1, BUGINESE_YA) }
+    if within(c, 0x2D31, 0x2D6F) { return to(1, TIFINAGH) }
+    if within(c, 0xA4FC, 0xA4FD) { return to(1, LISU_TONE) }
+    if c == 0xFE01 { return to(0, VS1_2_3) }
+    if c == 0xFE0E { return to(0, VS15) }
+    if c == 0xFE0F { return to(0, VS16) }
+    if c == 0x10C03 { return to(1, ORKHON_I) }
+    if c == 0x16D67 { return to(1, KIRAT_RAI_E) }
+    if c == 0x16D68 { return to(1, KIRAT_RAI_AI) }
+    if within(c, 0x1F1E6, 0x1F1FF) { return to(1, REGIONAL) }
+    if within(c, 0x1F3FB, 0x1F3FF) { return to(2, EMOJI_MODIFIER) }
+    to(2, EMOJI)
+}
+
+/// `c` before a character that left `info`, where the pair is more than its
+/// parts; the crate's `match (next_info, c)`, arm for arm.
+priv fn paired(c: u32, p: u8, info: u16) -> Option<Step> {
+    let regional = within(c, 0x1F1E6, 0x1F1FF)
+    let digit = within(c, 0xE0030, 0xE0039)
+    let letter = within(c, 0xE0061, 0xE007A)
+    // Arabic lam-alef.
+    if info == ALEF {
+        if c == 0x0644 || within(c, 0x06B5, 0x06B8) || c == 0x076A || c == 0x08A6 || c == 0x08C7 { return .Some(to(0, DEFAULT)) }
+        if alone(c, p).add == 0 && p & NOT_TRANSPARENT == 0 { return .Some(to(0, ALEF)) }
+    }
+    if info == ZWJ_LAMED && c == 0x05D0 { return .Some(to(0, DEFAULT)) }
+    if info == KHMER_COENG && c == 0x17D2 { return .Some(to(-1, DEFAULT)) }
+    if info == ZWJ_BUGINESE_YA && c == 0x1A17 { return .Some(to(0, BUGINESE_I_ZWJ_YA)) }
+    if info == BUGINESE_I_ZWJ_YA && c == 0x1A15 { return .Some(to(0, DEFAULT)) }
+    if (info == TIFINAGH || info == ZWJ_TIFINAGH) && c == 0x2D7F { return .Some(to(1, JOINED_TIFINAGH)) }
+    if within(c, 0x2D31, 0x2D65) || c == 0x2D6F {
+        if info == ZWJ_TIFINAGH { return .Some(to(0, DEFAULT)) }
+        if info == JOINED_TIFINAGH { return .Some(to(-1, DEFAULT)) }
+    }
+    if info == LISU_TONE && within(c, 0xA4F8, 0xA4FB) { return .Some(to(0, DEFAULT)) }
+    if info == ZWJ_ORKHON_I && c == 0x10C32 { return .Some(to(0, DEFAULT)) }
+    if info == EMOJI_MODIFIER && p & MODIFIER_BASE != 0 { return .Some(to(0, EMOJI)) }
+    if (info == REGIONAL || info == SEVERAL_REGIONAL) && regional { return .Some(to(1, SEVERAL_REGIONAL)) }
+
+    // Emoji joined by ZWJ, read from the last one back.
+    let joins = info == EMOJI || info == SEVERAL_REGIONAL || info == EVEN_REGIONAL_ZWJ || info == ODD_REGIONAL_ZWJ || info == EMOJI_MODIFIER
+    if joins && c == 0x200D { return .Some(to(0, ZWJ_EMOJI)) }
+    if info == ZWJ_EMOJI && c == 0x20E3 { return .Some(to(0, KEYCAP_ZWJ_EMOJI)) }
+    if info == VS16_ZWJ_EMOJI && p & STARTS_EMOJI != 0 { return .Some(to(0, EMOJI)) }
+    if info == VS16_KEYCAP_ZWJ_EMOJI && (within(c, '0', '9') || c == '#' || c == '*') { return .Some(to(0, EMOJI)) }
+    if regional {
+        if info == ZWJ_EMOJI { return .Some(to(1, REGIONAL_ZWJ)) }
+        if info == REGIONAL_ZWJ || info == ODD_REGIONAL_ZWJ { return .Some(to(-1, EVEN_REGIONAL_ZWJ)) }
+        if info == EVEN_REGIONAL_ZWJ { return .Some(to(3, ODD_REGIONAL_ZWJ)) }
+    }
+    if info == ZWJ_EMOJI && within(c, 0x1F3FB, 0x1F3FF) { return .Some(to(0, EMOJI_MODIFIER)) }
+
+    // A subdivision flag: a cancel, letters, digits, and the black flag.
+    if info == ZWJ_EMOJI && c == 0xE007F { return .Some(to(0, TAG_END)) }
+    if letter {
+        if info == TAG_END { return .Some(to(0, TAG_A1)) }
+        if info >= TAG_A1 && info < TAG_A6 { return .Some(to(0, info + 1)) }
+    }
+    if digit {
+        if info == TAG_END || (info >= TAG_A1 && info <= TAG_A4) { return .Some(to(0, TAG_D1)) }
+        if info >= TAG_D1 && info < TAG_D3 { return .Some(to(0, info + 1)) }
+    }
+    if c == 0x1F3F4 && ((info >= TAG_A3 && info <= TAG_A6) || info == TAG_D3) { return .Some(to(0, EMOJI)) }
+    if info == ZWJ_EMOJI && alone(c, p).info == EMOJI { return .Some(to(0, EMOJI)) }
+
+    if info == KIRAT_RAI_E {
+        if c == 0x16D63 || c == 0x16D69 { return .Some(to(0, DEFAULT)) }
+        if c == 0x16D67 { return .Some(to(0, KIRAT_RAI_AI)) }
+        if c == 0x16D68 { return .Some(to(1, KIRAT_RAI_E)) }
+    }
+    if info == KIRAT_RAI_AI && c == 0x16D63 { return .Some(to(0, DEFAULT)) }
+    .None
+}
+
+/// The cells `c` adds before a character that left `after`, and what it leaves.
+priv fn step(c: u32, after: u16) -> Step {
+    let info = after
+    let p = props(c)
+    if has(info, VS16) {
+        if p & STARTS_EMOJI != 0 { return to(if info & 0xB000 == 0x9000 { 0 } else { 2 }, EMOJI) }
+        info = if has(info, LIGATURE_MASK) { info & ~VS16 } else { DEFAULT }
+    }
+    if c <= 0xA0 {
+        if c == 0x0A { return to(1, LINE_FEED) }
+        return to(if c == 0x0D && info == LINE_FEED { 0 } else { 1 }, DEFAULT)
+    }
+    if info != DEFAULT {
+        if c == 0xFE0F { return to(0, select(info, VS16)) }
+        if c == 0xFE01 { return to(0, select(info, VS1_2_3)) }
+        if c == 0xFE0E { return to(0, select(info, VS15)) }
+        if has(info, VS15) {
+            if p & STARTS_TEXT != 0 { return to(1, DEFAULT) }
+            info = info & ~VS15
+        } else if has(info, VS1_2_3) {
+            if c == 0x2018 || c == 0x2019 || c == 0x201C || c == 0x201D { return to(2, DEFAULT) }
+            info = info & ~VS1_2_3
+        }
+        // Transparent to ligatures: the character is passed through.
+        if has(info, 0x0800) {
+            if c == 0x200D { return to(0, info | 0x0400) }
+            if p & LIGATURE_TRANSPARENT != 0 { return to(0, info) }
+        }
+        if paired(c, p, info) is .Some(s) { return s }
+    }
+    alone(c, p)
+}
+
+/// The cells `text` takes, counted from its end as the crate counts them.
+pub fn str_width(text: str) -> u64 {
+    let sum: i64 = 0
+    let info = DEFAULT
+    let at = text.len()
+    while at > 0 {
+        at = std.text.char_start_before(text, at)
+        let s = step(carrel_core.text.scalar_at(text, at).c, info)
+        sum += s.add
+        info = s.info
+    }
+    // The crate's sum is unsigned and wraps.
+    sum.to_u64()
+}

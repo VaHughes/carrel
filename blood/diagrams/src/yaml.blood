@@ -1,0 +1,605 @@
+/// The YAML that opens a diagram or describes a shape, read into settings.
+///
+/// merman-core reads it with a whole YAML parser. This one knows block and flow
+/// collections, quoted, plain and folded text, and comments. Anchors, aliases,
+/// tags and keys that are collections are refused, as malformed text is.
+namespace diagram_art
+
+/// Collections deeper than this are refused.
+const MAX_CONFIG_NESTING: u64 = 256
+
+priv fn text_value(raw: str) -> Value {
+    match raw {
+        "" | "~" | "null" | "Null" | "NULL" => .Null
+        "true" | "True" | "TRUE" => .Flag(true)
+        "false" | "False" | "FALSE" => .Flag(false)
+        _ => if yaml_number(raw) is .Some(n) { .Number(n) } else { .Text(raw.clone()) }
+    }
+}
+
+priv fn digits_end(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    i
+}
+
+/// A number as serde_json writes it, if `raw` is one.
+priv fn yaml_number(raw: str) -> Option<str> {
+    let s = raw.replace("_", "")
+    if s.is_empty() { return .None }
+    let at: u64 = if s.byte(0) == '-' || s.byte(0) == '+' { 1 } else { 0 }
+    let sign = if s.byte(0) == '-' { "-" } else { "" }
+    if at == s.len() { return .None }
+    if s.len() > at + 2 && s.byte(at) == '0' && std.text.is_ascii_alpha(s.byte(at + 1)) {
+        let radix: u8 = match s.byte(at + 1) {
+            'x' | 'X' => 16
+            'o' | 'O' => 8
+            'b' | 'B' => 2
+            _ => return .None
+        }
+        let end = at + 2
+        let bytes = std.bytes.of_str(s)
+        let n = std.bytes.parse_i64(bytes, radix, mut end) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+        return if end == s.len() { .Some("$sign$n") } else { .None }
+    }
+    let whole = digits_end(s, at)
+    if whole == s.len() {
+        while at + 1 < s.len() && s.byte(at) == '0' { at += 1 }
+        let n = s[at..s.len()]
+        return .Some("$sign$n")
+    }
+    let i = whole
+    if s.byte(i) == '.' {
+        i = digits_end(s, i + 1)
+        if whole == at && i == whole + 1 { return .None }
+    } else if whole == at {
+        return .None
+    }
+    if i < s.len() && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        i += 1
+        if i < s.len() && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }
+        let end = digits_end(s, i)
+        if end == i { return .None }
+        i = end
+    }
+    if i < s.len() { return .None }
+    let n = std.num.parse_f64(s[at..s.len()]) catch { std.Malformed { .. } => return .None }
+    .Some("$sign$n")
+}
+
+@derive(Copy)
+priv struct Yaml {
+    at: u64 = 0,
+    depth: u64 = 0,
+    /// Lines inside brackets have to start to the right of this column.
+    floor: i64 = -1,
+}
+
+pub fn parse_yaml(s: view str) -> Value fails { Refused } {
+    let y = Yaml {}
+    let col = next_line(s, mut y)?
+    if y.at < s.len() && s.matches_at(y.at, "---") && col == 0 && gap_at(s, y.at + 3) {
+        y.at += 3
+        spaces(s, mut y)
+        if y.at < s.len() && line_done(s, y.at) { col = next_line(s, mut y)? }
+    }
+    if y.at >= s.len() { return .Null }
+    let v = block_node(s, mut y, col, -1)?
+    let _ = next_line(s, mut y)?
+    if y.at < s.len() {
+        if !(s.matches_at(y.at, "...") && gap_at(s, y.at + 3)) { fail Refused.NotDrawable }
+        y.at += 3
+        let _ = next_line(s, mut y)?
+        if y.at < s.len() { fail Refused.NotDrawable }
+    }
+    v
+}
+
+priv fn gap_at(s: view str, at: u64) -> bool {
+    at >= s.len() || s.byte(at) == ' ' || s.byte(at) == '\t' || s.byte(at) == '\n'
+}
+
+priv fn spaces(s: view str, mut y: Yaml) {
+    while y.at < s.len() && (s.byte(y.at) == ' ' || s.byte(y.at) == '\t') { y.at += 1 }
+}
+
+/// Nothing but a comment is left on the line. A comment follows a space.
+priv fn line_done(s: view str, at: u64) -> bool {
+    if at >= s.len() || s.byte(at) == '\n' { return true }
+    s.byte(at) == '#' && (at == 0 || gap_at(s, at - 1))
+}
+
+/// Moves to the next thing written and answers its column.
+priv fn next_line(s: view str, mut y: Yaml) -> i64 fails { Refused } {
+    loop {
+        let start = y.at
+        while start > 0 && s.byte(start - 1) != '\n' { start -= 1 }
+        let fresh = s[start..y.at].is_empty()
+        let tabbed = false
+        while y.at < s.len() && (s.byte(y.at) == ' ' || s.byte(y.at) == '\t') {
+            if s.byte(y.at) == '\t' { tabbed = true }
+            y.at += 1
+        }
+        if y.at >= s.len() { return 0 }
+        if s.byte(y.at) == '#' && line_done(s, y.at) {
+            while y.at < s.len() && s.byte(y.at) != '\n' { y.at += 1 }
+        }
+        if y.at >= s.len() { return 0 }
+        if s.byte(y.at) == '\n' {
+            y.at += 1
+            continue
+        }
+        if fresh && tabbed && s.byte(y.at) != '{' && s.byte(y.at) != '[' && s.byte(y.at) != '}' && s.byte(y.at) != ']' { fail Refused.NotDrawable }
+        return s[start..y.at].char_count().to_i64()
+    }
+}
+
+/// YAML gives a key 1024 characters to reach its colon.
+priv fn overlong(s: view str, from: u64, colon: u64) -> bool {
+    colon - from > 1024 && s[from..colon].char_count() > 1024
+}
+
+/// Is there a `key:` at `at`? If so, where its colon is.
+priv fn key_end(s: view str, at: u64) -> Option<u64> {
+    let i = at
+    if s.byte(i) == '"' || s.byte(i) == '\'' {
+        let quote = s.byte(i)
+        i += 1
+        loop {
+            if i >= s.len() || s.byte(i) == '\n' { return .None }
+            if s.byte(i) == '\\' && quote == '"' {
+                i += 2
+                continue
+            }
+            if s.byte(i) == quote {
+                if quote == '\'' && i + 1 < s.len() && s.byte(i + 1) == quote {
+                    i += 2
+                    continue
+                }
+                break
+            }
+            i += 1
+        }
+        i += 1
+        while i < s.len() && s.byte(i) == ' ' { i += 1 }
+        return if i < s.len() && s.byte(i) == ':' && gap_at(s, i + 1) && !overlong(s, at, i) { .Some(i) } else { .None }
+    }
+    if s.byte(i) == '{' || s.byte(i) == '[' { return .None }
+    while i < s.len() && s.byte(i) != '\n' {
+        if s.byte(i) == ':' && gap_at(s, i + 1) { return if overlong(s, at, i) { .None } else { .Some(i) } }
+        if s.byte(i) == '#' && line_done(s, i) { return .None }
+        i += 1
+    }
+    .None
+}
+
+priv fn marked_at(s: view str, at: u64, mark: u8) -> bool { at < s.len() && s.byte(at) == mark && gap_at(s, at + 1) }
+
+priv fn dash_at(s: view str, at: u64) -> bool { at < s.len() && s.byte(at) == '-' && gap_at(s, at + 1) }
+
+/// The node written at `y.at`, in column `col`, inside one in `parent`.
+priv fn block_node(s: view str, mut y: Yaml, col: i64, parent: i64) -> Value fails { Refused } {
+    if y.depth >= MAX_CONFIG_NESTING { fail Refused.NotDrawable }
+    y.depth += 1
+    let v = if dash_at(s, y.at) {
+        block_list(s, mut y, col)?
+    } else if marked_at(s, y.at, '?') || key_end(s, y.at) is .Some(_) {
+        block_table(s, mut y, col)?
+    } else {
+        inline_node(s, mut y, parent)?
+    }
+    y.depth -= 1
+    v
+}
+
+priv fn block_list(s: view str, mut y: Yaml, col: i64) -> Value fails { Refused } {
+    let items: Vec<Value> = []
+    loop {
+        y.at += 1
+        spaces(s, mut y)
+        if y.at >= s.len() || line_done(s, y.at) {
+            let c = next_line(s, mut y)?
+            if y.at < s.len() && c > col { items.push(block_node(s, mut y, c, col)?) } else { items.push(.Null) }
+        } else {
+            let start = y.at
+            while start > 0 && s.byte(start - 1) != '\n' { start -= 1 }
+            let c = s[start..y.at].char_count().to_i64()
+            items.push(block_node(s, mut y, c, col)?)
+        }
+        let c = next_line(s, mut y)?
+        if y.at >= s.len() || c < col || (c == col && !dash_at(s, y.at)) { break }
+        if c > col { fail Refused.NotDrawable }
+    }
+    .List(move items)
+}
+
+priv fn block_table(s: view str, mut y: Yaml, col: i64) -> Value fails { Refused } {
+    let fields: Vec<Field> = []
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    loop {
+        if s.matches_at(y.at, "---") && gap_at(s, y.at + 3) && col == 0 { fail Refused.NotDrawable }
+        if marked_at(s, y.at, '?') || marked_at(s, y.at, ':') {
+            let key: Value = .Null
+            if s.byte(y.at) == '?' { key = marked_node(s, mut y, col)? }
+            let value: Value = .Null
+            if marked_at(s, y.at, ':') { value = marked_node(s, mut y, col)? }
+            // A key that is itself a list or a table names nothing.
+            if !key.is_nested() {
+                if !seen.insert(key.shown()) { fail Refused.NotDrawable }
+                fields.push(Field { key: key.shown(), value: move value })
+            }
+            let c = column(s, y.at)
+            if y.at >= s.len() || c < col { break }
+            if c > col { fail Refused.NotDrawable }
+            continue
+        }
+        let .Some(colon) = key_end(s, y.at) else { fail Refused.NotDrawable }
+        let key = key_text(s[y.at..colon])?
+        if !seen.insert(key.clone()) { fail Refused.NotDrawable }
+        y.at = colon + 1
+        spaces(s, mut y)
+        let value: Value = .Null
+        if y.at >= s.len() || line_done(s, y.at) {
+            let c = next_line(s, mut y)?
+            if y.at < s.len() && (c > col || (c == col && dash_at(s, y.at))) { value = block_node(s, mut y, c, col)? }
+        } else {
+            value = inline_node(s, mut y, col)?
+        }
+        fields.push(Field { key: move key, value: move value })
+        let c = next_line(s, mut y)?
+        if y.at >= s.len() || c < col { break }
+        if c > col { fail Refused.NotDrawable }
+        if s.matches_at(y.at, "...") && gap_at(s, y.at + 3) { break }
+    }
+    .Table(move fields)
+}
+
+/// The node after a `?` or `:` that stands on its own, and then the next line.
+priv fn marked_node(s: view str, mut y: Yaml, col: i64) -> Value fails { Refused } {
+    y.at += 1
+    spaces(s, mut y)
+    let v: Value = .Null
+    if y.at >= s.len() || line_done(s, y.at) {
+        let c = next_line(s, mut y)?
+        if y.at < s.len() && (c > col || (c == col && dash_at(s, y.at))) { v = block_node(s, mut y, c, col)? } else { return move v }
+    } else {
+        v = block_node(s, mut y, column(s, y.at), col)?
+    }
+    let _ = next_line(s, mut y)?
+    v
+}
+
+priv fn column(s: view str, at: u64) -> i64 {
+    let start = at
+    while start > 0 && s.byte(start - 1) != '\n' { start -= 1 }
+    s[start..at].char_count().to_i64()
+}
+
+priv fn key_text(raw: view str) -> str fails { Refused } {
+    let s = trim_back(raw).to_owned()
+    if s.is_empty() { return "null" }
+    if s.byte(0) == '"' || s.byte(0) == '\'' {
+        let y = Yaml {}
+        return quoted(s, mut y)?
+    }
+    // Alone, a mark is a key: `::` is one called `:`.
+    if starts_oddly(s, 0) && !(s == "-" || s == "?" || s == ":") { fail Refused.NotDrawable }
+    match text_value(s) {
+        .Null => "null"
+        .Flag(b) => if b { "true" } else { "false" }
+        .Number(n) => n
+        _ => s.clone()
+    }
+}
+
+/// Plain text may not start with one of these.
+priv fn starts_oddly(s: view str, at: u64) -> bool {
+    let b = s.byte(at)
+    match b {
+        '&' | '*' | '!' | '|' | '>' | '%' | '@' | '`' | '"' | '\'' | '{' | '}' | '[' | ']' | ',' | '#' => true
+        '-' | '?' | ':' => gap_at(s, at + 1)
+        _ => false
+    }
+}
+
+/// A value on the rest of the line, with the lines that continue it.
+priv fn inline_node(s: view str, mut y: Yaml, parent: i64) -> Value fails { Refused } {
+    let b = s.byte(y.at)
+    if b == '|' || b == '>' { return .Text(block_text(s, mut y, parent)?) }
+    if b == '{' || b == '[' {
+        y.floor = parent
+        let v = flow_node(s, mut y)?
+        return ended(s, mut y, move v)?
+    }
+    if b == '"' || b == '\'' {
+        let from = y.at
+        let v: Value = .Text(quoted(s, mut y)?)
+        for i in from..y.at {
+            if s.byte(i) != '\n' { continue }
+            let next = i + 1
+            while next < y.at && (s.byte(next) == ' ' || s.byte(next) == '\t') { next += 1 }
+            if next + 1 < y.at && s.byte(next) != '\n' && column(s, next) <= parent { fail Refused.NotDrawable }
+        }
+        return ended(s, mut y, move v)?
+    }
+    if starts_oddly(s, y.at) { fail Refused.NotDrawable }
+    let out = plain_line(s, mut y)?
+    loop {
+        // Further lines belong to it while they are deeper than its parent.
+        let mark = y.at
+        let blank: u64 = 0
+        let i = y.at
+        if i < s.len() && s.byte(i) != '\n' { break }
+        while i < s.len() {
+            if s.byte(i) == '\n' { blank += 1 } else if s.byte(i) != ' ' && s.byte(i) != '\t' { break }
+            i += 1
+        }
+        if i >= s.len() { break }
+        let start = i
+        while s.byte(start - 1) != '\n' { start -= 1 }
+        if (i - start).to_i64() <= parent || s.byte(i) == '#' { break }
+        if (i == start) && (s.matches_at(i, "---") || s.matches_at(i, "...")) && gap_at(s, i + 3) { break }
+        y.at = i
+        let more = plain_line(s, mut y)?
+        if blank == 1 { out.push(" ") }
+        for _ in 1..blank { out.push("\n") }
+        out.push(more)
+        if y.at == mark { break }
+    }
+    text_value(out)
+}
+
+priv fn plain_line(s: view str, mut y: Yaml) -> str fails { Refused } {
+    let from = y.at
+    while y.at < s.len() && s.byte(y.at) != '\n' {
+        if s.byte(y.at) == ':' && gap_at(s, y.at + 1) { fail Refused.NotDrawable }
+        if s.byte(y.at) == '#' && line_done(s, y.at) { break }
+        y.at += 1
+    }
+    let line = s[from..y.at]
+    trim_back(line).to_owned()
+}
+
+priv fn ended(s: view str, mut y: Yaml, move v: Value) -> Value fails { Refused } {
+    spaces(s, mut y)
+    if !line_done(s, y.at) { fail Refused.NotDrawable }
+    move v
+}
+
+priv fn block_text(s: view str, mut y: Yaml, parent: i64) -> str fails { Refused } {
+    let folded = s.byte(y.at) == '>'
+    y.at += 1
+    let keep: i64 = 0
+    let deep: i64 = 0
+    while y.at < s.len() && !gap_at(s, y.at) {
+        let b = s.byte(y.at)
+        if b == '-' { keep = -1 } else if b == '+' { keep = 1 } else if b >= '1' && b <= '9' { deep = b.to_i64() - 48 } else { fail Refused.NotDrawable }
+        y.at += 1
+    }
+    spaces(s, mut y)
+    if !line_done(s, y.at) { fail Refused.NotDrawable }
+    while y.at < s.len() && s.byte(y.at) != '\n' { y.at += 1 }
+    let lines: Vec<str> = []
+    let indent: i64 = if deep > 0 { std.num.max(parent, 0) + deep } else { -1 }
+    while y.at < s.len() {
+        // At a line feed: look at the line after it.
+        let from = y.at + 1
+        let to = from
+        while to < s.len() && s.byte(to) != '\n' { to += 1 }
+        let lead = from
+        while lead < to && s.byte(lead) == ' ' { lead += 1 }
+        let width = (lead - from).to_i64()
+        if lead < to {
+            if width <= parent { break }
+            if indent < 0 { indent = width }
+            if width < indent { break }
+            lines.push(s[from + indent.to_u64()..to].clone())
+        } else {
+            lines.push("")
+        }
+        y.at = to
+    }
+    let tail: u64 = 0
+    while lines.len() > 0 && lines[lines.len() - 1].is_empty() {
+        lines.truncate(lines.len() - 1)
+        tail += 1
+    }
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 {
+            let plain = folded && !lines[i].is_empty() && !lines[i].starts_with(" ") && !lines[i - 1].starts_with(" ")
+            if !plain { out.push("\n") } else if !lines[i - 1].is_empty() { out.push(" ") }
+        }
+        out.push(lines[i])
+    }
+    if !lines.is_empty() && keep >= 0 { out.push("\n") }
+    if keep > 0 { for _ in 0..tail { out.push("\n") } }
+    move out
+}
+
+/// Text in quotes. Lines are folded as YAML folds them.
+priv fn quoted(s: view str, mut y: Yaml) -> str fails { Refused } {
+    let quote = s.byte(y.at)
+    y.at += 1
+    let out = ""
+    loop {
+        if y.at >= s.len() { fail Refused.NotDrawable }
+        let b = s.byte(y.at)
+        if b == quote {
+            y.at += 1
+            if quote == '\'' && y.at < s.len() && s.byte(y.at) == '\'' {
+                out.push("'")
+                y.at += 1
+                continue
+            }
+            return move out
+        }
+        if b == '\\' && quote == '"' {
+            y.at += 1
+            if y.at >= s.len() { fail Refused.NotDrawable }
+            if s.byte(y.at) == '\n' {
+                y.at += 1
+                spaces(s, mut y)
+                continue
+            }
+            escaped(s, mut y, mut out)?
+            continue
+        }
+        if b == '\n' {
+            let lines: u64 = 0
+            while y.at < s.len() && (s.byte(y.at) == '\n' || s.byte(y.at) == ' ' || s.byte(y.at) == '\t') {
+                if s.byte(y.at) == '\n' { lines += 1 }
+                y.at += 1
+            }
+            let kept = out.trim_end()
+            out = move kept
+            if lines == 1 { out.push(" ") }
+            for _ in 1..lines { out.push("\n") }
+            continue
+        }
+        let d = std.text.decode_char(s, y.at)
+        std.text.push_scalar(mut out, d.c)
+        y.at += d.len
+    }
+}
+
+priv fn escaped(s: view str, mut y: Yaml, mut out: str) fails { Refused } {
+    let b = s.byte(y.at)
+    y.at += 1
+    let c: u32 = match b {
+        '0' => 0
+        'a' => 7
+        'b' => 8
+        't' | '\t' => 9
+        'n' => 10
+        'v' => 11
+        'f' => 12
+        'r' => 13
+        'e' => 27
+        ' ' | '"' | '/' | '\\' => b.to_u32()
+        'N' => 0x85
+        '_' => 0xA0
+        'L' => 0x2028
+        'P' => 0x2029
+        'x' => hex_digits(s, mut y.at, 2)?
+        'u' => hex_digits(s, mut y.at, 4)?
+        'U' => hex_digits(s, mut y.at, 8)?
+        _ => fail Refused.NotDrawable
+    }
+    if c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { fail Refused.NotDrawable }
+    std.text.push_scalar(mut out, c)
+}
+
+priv fn hex_digits(s: view str, mut at: u64, n: u64) -> u32 fails { Refused } {
+    let v: u32 = 0
+    for _ in 0..n {
+        if at >= s.len() || !std.text.is_ascii_hexdigit(s.byte(at)) || v >= 0x10000000 { fail Refused.NotDrawable }
+        let b = s.byte(at).to_u32()
+        v = v * 16 + if b <= '9' { b - 48 } else { (b | 32) - 87 }
+        at += 1
+    }
+    v
+}
+
+priv fn flow_gap(s: view str, mut y: Yaml) fails { Refused } {
+    let from = y.at
+    while y.at < s.len() {
+        let b = s.byte(y.at)
+        if b == ' ' || b == '\t' || b == '\n' {
+            y.at += 1
+        } else if b == '#' && line_done(s, y.at) {
+            while y.at < s.len() && s.byte(y.at) != '\n' { y.at += 1 }
+        } else {
+            break
+        }
+    }
+    flow_floor(s, from, y)?
+}
+
+/// The line that `y.at` is on, if it is not the one `from` was on, may not
+/// start too far left. A closing bracket may.
+priv fn flow_floor(s: view str, from: u64, y: Yaml) fails { Refused } {
+    if y.at >= s.len() || s.byte(y.at) == ']' || s.byte(y.at) == '}' { return }
+    let col = column(s, y.at)
+    if col <= y.floor && s[from..y.at].contains("\n") { fail .NotDrawable }
+}
+
+priv fn flow_node(s: view str, mut y: Yaml) -> Value fails { Refused } {
+    if y.at >= s.len() || y.depth >= MAX_CONFIG_NESTING { fail Refused.NotDrawable }
+    let b = s.byte(y.at)
+    if b == '"' || b == '\'' { return .Text(quoted(s, mut y)?) }
+    if b != '{' && b != '[' { return text_value(flow_plain(s, mut y)?) }
+    y.depth += 1
+    y.at += 1
+    let items: Vec<Value> = []
+    let fields: Vec<Field> = []
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let close: u8 = if b == '{' { '}' } else { ']' }
+    loop {
+        flow_gap(s, mut y)?
+        if y.at >= s.len() { fail Refused.NotDrawable }
+        if s.byte(y.at) == close { break }
+        let was_quoted = s.byte(y.at) == '"' || s.byte(y.at) == '\''
+        let nested = s.byte(y.at) == '{' || s.byte(y.at) == '['
+        let from = y.at
+        let first = flow_node(s, mut y)?
+        flow_gap(s, mut y)?
+        let value: Option<Value> = .None
+        if y.at < s.len() && s.byte(y.at) == ':' && (was_quoted || nested || gap_at(s, y.at + 1) || closes(s, y.at + 1)) {
+            if overlong(s, from, y.at) { fail Refused.NotDrawable }
+            y.at += 1
+            flow_gap(s, mut y)?
+            value = if y.at < s.len() && closes(s, y.at) { .Some(.Null) } else { .Some(flow_node(s, mut y)?) }
+            flow_gap(s, mut y)?
+        }
+        if b == '{' {
+            if !nested {
+                let key = first.shown()
+                if !seen.insert(key.clone()) { fail Refused.NotDrawable }
+                fields.push(Field { key: move key, value: value ?? .Null })
+            }
+        } else if value is .Some(v) {
+            items.push(.Table([Field { key: first.shown(), value: v.clone() }]))
+        } else {
+            items.push(move first)
+        }
+        if y.at >= s.len() { fail Refused.NotDrawable }
+        if s.byte(y.at) == ',' { y.at += 1 } else if s.byte(y.at) != close { fail Refused.NotDrawable }
+    }
+    y.at += 1
+    y.depth -= 1
+    if b == '{' { .Table(move fields) } else { .List(move items) }
+}
+
+priv fn closes(s: view str, at: u64) -> bool {
+    at < s.len() && (s.byte(at) == ',' || s.byte(at) == '}' || s.byte(at) == ']')
+}
+
+priv fn ends_flow(s: view str, at: u64) -> bool {
+    at < s.len() && (s.byte(at) == ',' || s.byte(at) == '}' || s.byte(at) == ']' || s.byte(at) == '{' || s.byte(at) == '[')
+}
+
+priv fn flow_plain(s: view str, mut y: Yaml) -> str fails { Refused } {
+    if s.byte(y.at) != ':' && starts_oddly(s, y.at) { fail Refused.NotDrawable }
+    if s.byte(y.at) == ':' && (gap_at(s, y.at + 1) || closes(s, y.at + 1)) { return "" }
+    let out = ""
+    loop {
+        let from = y.at
+        while y.at < s.len() && s.byte(y.at) != '\n' && !ends_flow(s, y.at) {
+            if s.byte(y.at) == ':' && (gap_at(s, y.at + 1) || closes(s, y.at + 1)) { break }
+            if s.byte(y.at) == '#' && line_done(s, y.at) { break }
+            y.at += 1
+        }
+        let line = s[from..y.at]
+        out.push(trim_back(line))
+        if y.at >= s.len() || s.byte(y.at) != '\n' { return move out }
+        let lines: u64 = 0
+        while y.at < s.len() && (s.byte(y.at) == '\n' || s.byte(y.at) == ' ' || s.byte(y.at) == '\t') {
+            if s.byte(y.at) == '\n' { lines += 1 }
+            y.at += 1
+        }
+        if y.at >= s.len() || ends_flow(s, y.at) || s.byte(y.at) == ':' || s.byte(y.at) == '#' { return move out }
+        if lines == 1 { out.push(" ") }
+        for _ in 1..lines { out.push("\n") }
+    }
+}

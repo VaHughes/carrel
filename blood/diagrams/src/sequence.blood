@@ -1,0 +1,477 @@
+/// A sequence diagram's statements and what they mean: merman-core's
+/// `sequence_grammar.lalrpop` and `sequence/db.rs`, with merman-ascii's
+/// `sequence/{model,validate}.rs`. Copyright (c) 2026 merman contributors, MIT
+/// OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.sequence
+
+@derive(Copy, Eq, Show)
+priv enum Block { Loop, Opt, Break, Alt, Par, Critical, Rect, ParOver }
+
+priv fn word_for(b: Block) -> str {
+    match b {
+        .Loop => "loop", .Opt => "opt", .Break => "break", .Alt => "alt", .Par => "par",
+        .Critical => "critical", .Rect => "rect", .ParOver => "par_over",
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Side { Left, Right, Over }
+
+priv enum Event {
+    Message { from: u64, to: u64, label: str, wrap: bool, arrow: Arrow },
+    Note { from: u64, to: u64, label: str, wrap: bool, side: Side },
+    Wake(u64), Sleep(u64),
+    Open(Block, str), Close, Split(str),
+    /// Not drawn, though it counts: the numbering, or something unsupported.
+    Quiet,
+}
+
+priv struct Person {
+    id: str,
+    label: str,
+    wrap: bool = false,
+    kind: str = "participant",
+    boxed: Option<u64> = .None,
+    awake: i64 = 0,
+    /// The event that brings it in, and the one that takes it away.
+    made: Option<u64> = .None,
+    ended: Option<u64> = .None,
+}
+
+priv struct Group { name: str, wrap: bool, members: Vec<u64> = [] }
+
+priv struct Scene {
+    /// How deep the blocks nest.
+    deepest: u64 = 0,
+    title: str = "",
+    people: Vec<Person> = [],
+    groups: Vec<Group> = [],
+    events: Vec<Event> = [],
+    priv index: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    priv wrap: bool = false,
+    /// Something in it has no drawing.
+    priv odd: bool = false,
+    priv notes: u64 = 0,
+    priv longest: u64 = 0,
+    priv made: Option<u64> = .None,
+    priv ended: Option<str> = .None,
+    priv count: Option<f64> = .None,
+    priv step: f64 = 1.0,
+    priv boxing: bool = false,
+    /// Whom `destroy` named, perhaps before they were there, and when.
+    priv endings: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    /// Those woken before they were there: how often, and at which events.
+    priv unnamed: Vec<Unnamed> = [],
+    priv ghosts: std.BTreeMap<str, i64> = std.BTreeMap.new(),
+}
+
+priv struct Unnamed { event: u64, id: str, wakes: bool }
+
+priv struct Reader { toks: Vec<Tok>, at: u64 = 0 }
+
+priv fn is_word(r: Reader, w: Word) -> bool {
+    if r.at >= r.toks.len() { return false }
+    match r.toks[r.at] { .Word(x) => x == w, _ => false }
+}
+
+priv fn take(mut r: Reader, t: Tok) -> bool {
+    if r.at >= r.toks.len() || r.toks[r.at] != t { return false }
+    r.at += 1
+    true
+}
+
+priv fn take_word(mut r: Reader, w: Word) -> bool {
+    if !is_word(r, w) { return false }
+    r.at += 1
+    true
+}
+
+priv fn who(mut r: Reader) -> str fails { diagram_art.Refused } {
+    if r.at >= r.toks.len() { fail .NotDrawable }
+    r.at += 1
+    match r.toks[r.at - 1] { .Name(s) | .Num(s) => s.clone(), _ => fail .NotDrawable }
+}
+
+priv fn text(mut r: Reader) -> str fails { diagram_art.Refused } {
+    if r.at >= r.toks.len() { fail .NotDrawable }
+    r.at += 1
+    match r.toks[r.at - 1] { .Text(s) => s.clone(), _ => fail .NotDrawable }
+}
+
+priv fn rest(mut r: Reader) -> str fails { diagram_art.Refused } {
+    if r.at >= r.toks.len() { fail .NotDrawable }
+    r.at += 1
+    match r.toks[r.at - 1] { .Rest(s) => s.clone(), _ => fail .NotDrawable }
+}
+
+/// The art of a sequence diagram.
+pub fn draw(s: diagram_art.Source) -> str fails { diagram_art.Refused } {
+    let scene = scene_of(s)?
+    scene.fits()?
+    scene.supported()?
+    drawn(scene)?
+}
+
+priv fn scene_of(s: diagram_art.Source) -> Scene fails { diagram_art.Refused } {
+    let scene = Scene { wrap: s.config.flag("wrap") ?? s.config.flag("sequence.wrap") ?? false }
+    let r = Reader { toks: read_words(s.code)? }
+    while take(mut r, .Newline) {}
+    if !take_word(mut r, .Diagram) { fail .NotDrawable }
+    while take(mut r, .Newline) {}
+    let open: Vec<Block> = []
+    let deepest: u64 = 0
+    while r.at < r.toks.len() {
+        if take(mut r, .Newline) { continue }
+        if statement(mut r, mut scene, mut open)? { continue }
+        deepest = std.num.max(deepest, open.len())
+        // A statement ends its line, and in a block the line has to end.
+        if !take(mut r, .Newline) && (r.at < r.toks.len() || !open.is_empty()) { fail .NotDrawable }
+    }
+    if !open.is_empty() { fail .NotDrawable }
+    for e in scene.endings.entries_cloned() {
+        if scene.index.get_cloned(e.0) is .Some(p) { scene.people[p].ended = .Some(e.1) } else { scene.odd = true }
+    }
+    for u in scene.unnamed {
+        if scene.index.get_cloned(u.id) is .Some(p) { scene.events[u.event] = if u.wakes { .Wake(p) } else { .Sleep(p) } } else { scene.odd = true }
+    }
+    scene.title = diagram_art.sanitized(scene.title, s.config)
+    scene.deepest = deepest
+    scene
+}
+
+/// One statement. True if more may follow it on its line: the head of a block
+/// does not end one.
+priv fn statement(mut r: Reader, mut s: Scene, mut open: Vec<Block>) -> bool fails { diagram_art.Refused } {
+    match r.toks[r.at] {
+        .Word(w) => {
+            r.at += 1
+            return word_statement(w, mut r, mut s, mut open)?
+        }
+        .Name(_) | .Num(_) => signal(mut r, mut s)?
+        .Title(t) => {
+            s.title = t.clone()
+            r.at += 1
+        }
+        .Quiet => { r.at += 1 }
+        _ => fail .NotDrawable
+    }
+    false
+}
+
+priv fn word_statement(w: Word, mut r: Reader, mut s: Scene, mut open: Vec<Block>) -> bool fails { diagram_art.Refused } {
+    let block: Block = .Loop
+    match w {
+        .Participant | .Actor => {
+            declare(w, false, mut r, mut s)?
+            return false
+        }
+        .Create => {
+            let kind: Word = if take_word(mut r, .Actor) { .Actor } else { .Participant }
+            if kind == .Participant && !take_word(mut r, .Participant) { fail .NotDrawable }
+            declare(kind, true, mut r, mut s)?
+            return false
+        }
+        .Destroy => {
+            let id = who(mut r)?
+            let at = s.events.len()
+            s.endings.insert(id.clone(), at)
+            s.ended = .Some(move id)
+            return false
+        }
+        .Box => {
+            boxed(mut r, mut s)?
+            return false
+        }
+        .Note => {
+            note(mut r, mut s)?
+            return false
+        }
+        .Links | .Link | .Properties | .Details => {
+            let _ = s.person(who(mut r)?)
+            let t = text(mut r)?
+            // A participant with properties is not drawn.
+            if w == .Properties && has_members(t) { s.odd = true }
+            return false
+        }
+        .Autonumber => {
+            autonumber(mut r, mut s)
+            return false
+        }
+        .Activate => {
+            let id = who(mut r)?
+            s.wake(id)
+            return false
+        }
+        .Deactivate => {
+            let id = who(mut r)?
+            s.sleep(id)?
+            return false
+        }
+        .End => {
+            if open.try_pop() is .None { fail .NotDrawable }
+            s.events.push(.Close)
+            return false
+        }
+        .Else | .And | .Option => {
+            let top: Block = if w == .Else { .Alt } else if w == .And { .Par } else { .Critical }
+            if open.is_empty() || open[open.len() - 1] != top { fail .NotDrawable }
+            let t = s.message(rest(mut r)?)
+            s.events.push(.Split(t.0))
+            return true
+        }
+        .Loop => {}
+        .Rect => { block = .Rect }
+        .Opt => { block = .Opt }
+        .Alt => { block = .Alt }
+        .Par => { block = .Par }
+        .ParOver => { block = .ParOver }
+        .Critical => { block = .Critical }
+        .Break => { block = .Break }
+        _ => fail .NotDrawable
+    }
+    let t = s.message(rest(mut r)?)
+    open.push(block)
+    let label = t.0.clone()
+    if block == .Rect && diagram_art.paint_of(label) != .Not { label = "" }
+    s.events.push(.Open(block, move label))
+    true
+}
+
+/// Is it a JSON object with something in it?
+priv fn has_members(raw: str) -> bool {
+    let s = raw.replace("&equals;", "=").replace("&amp;", "&")
+    let v = std.json.Value.parse(s) catch { std.json.Bad { .. } => return false }
+    match v { .Object { keys, values: _ } => keys.len() > 0, _ => false }
+}
+
+priv fn Scene.person(mut s: Scene, id: str) -> u64 {
+    if s.index.get_cloned(id) is .Some(p) { return p }
+    s.index.insert(id.clone(), s.people.len())
+    s.people.push(Person { id: id.clone(), label: id.clone(), wrap: s.wrap })
+    s.people.len() - 1
+}
+
+/// Text without its `wrap:` or `nowrap:`, and whether to wrap it.
+priv fn Scene.message(mut s: Scene, raw: str) -> (str, bool) {
+    let t = diagram_art.trimmed(raw).to_owned()
+    let wrap = s.wrap
+    for head in [":wrap:", "wrap:", ":nowrap:", "nowrap:"] {
+        if starts(t, 0, head) {
+            wrap = !head.contains("no")
+            let left = diagram_art.trimmed(t[head.len()..t.len()]).to_owned()
+            t = move left
+            break
+        }
+    }
+    s.longest = std.num.max(s.longest, t.len())
+    (move t, wrap)
+}
+
+priv fn declare(w: Word, new: bool, mut r: Reader, mut s: Scene) fails { diagram_art.Refused } {
+    let id = who(mut r)?
+    let kind = if w == .Actor { "actor" } else { "participant" }
+    let alias: Option<str> = .None
+    if r.at < r.toks.len() && r.toks[r.at] is .Config(c) {
+        r.at += 1
+        let text = if c.contains("\n") { "$c\n" } else { "{\n$c\n}" }
+        let v = diagram_art.parse_yaml(text)?
+        if v.at("type") is .Some(t) { if !t.is_nested() && !(t is .Null) { kind = t.shown() } }
+        if v.at("alias") is .Some(t) { if !t.is_nested() && !(t is .Null) { alias = .Some(t.shown()) } }
+    }
+    if take_word(mut r, .As) { alias = .Some(rest(mut r)?) }
+    let group: Option<u64> = if s.boxing { .Some(s.groups.len() - 1) } else { .None }
+    let before = s.longest
+    let label = match alias { .Some(a) => s.message(a), .None => (id.clone(), s.wrap) }
+    s.longest = before
+    let known = s.index.contains(id)
+    if known && new { fail .NotDrawable }
+    let p = s.person(id)
+    if s.people[p].boxed is .Some(old) { if group is .Some(g) { if g != old { fail .NotDrawable } } }
+    s.people[p].label = label.0.clone()
+    s.people[p].wrap = label.1
+    s.people[p].kind = move kind
+    if group is .Some(g) {
+        s.people[p].boxed = .Some(g)
+        s.groups[g].members.push(p)
+    }
+    if new {
+        s.made = .Some(p)
+        s.people[p].made = .Some(s.events.len())
+    }
+}
+
+/// `box` with a color or a name or both, and the participants in it.
+priv fn boxed(mut r: Reader, mut s: Scene) fails { diagram_art.Refused } {
+    let head = rest(mut r)?
+    let before = s.longest
+    let named = s.message(box_title(head))
+    s.longest = before
+    s.groups.push(Group { name: named.0, wrap: named.1 })
+    s.boxing = true
+    if !take(mut r, .Newline) { fail .NotDrawable }
+    loop {
+        while take(mut r, .Newline) {}
+        if take_word(mut r, .End) { break }
+        let w: Word = if take_word(mut r, .Actor) { .Actor } else { .Participant }
+        if w == .Participant && !take_word(mut r, .Participant) { fail .NotDrawable }
+        declare(w, false, mut r, mut s)?
+        if !take(mut r, .Newline) { fail .NotDrawable }
+    }
+    s.boxing = false
+}
+
+priv fn box_title(head: str) -> str {
+    let lower = std.text.ascii_lower_str(head)
+    for name in ["rgba", "rgb", "hsla", "hsl"] {
+        if lower.starts_with(name) {
+            let .Some(end) = head.find_sub_in(0, head.len(), ")") else { break }
+            return if lower.matches_at(name.len(), "(") || (name.len() == 3 && lower.matches_at(3, "a(")) { head[end + 1..head.len()].clone() } else { head.clone() }
+        }
+    }
+    let end: u64 = 0
+    while end < head.len() && (std.text.is_ascii_alnum(head.byte(end)) || head.byte(end) == '_') { end += 1 }
+    let first = head[0..end].clone()
+    if first.is_empty() || lower[0..end] == "transparent" || diagram_art.is_css_name(first) { return head[end..head.len()].clone() }
+    head.clone()
+}
+
+priv fn note(mut r: Reader, mut s: Scene) fails { diagram_art.Refused } {
+    let side: Side = if take_word(mut r, .LeftOf) { .Left } else if take_word(mut r, .RightOf) { .Right } else { .Over }
+    if side == .Over && !take_word(mut r, .Over) { fail .NotDrawable }
+    let from = s.person(who(mut r)?)
+    let to = from
+    if side == .Over && take(mut r, .Comma) { to = s.person(who(mut r)?) }
+    let t = s.message(text(mut r)?)
+    s.notes += 1
+    s.events.push(.Note { from: from, to: to, label: t.0, wrap: t.1, side: side })
+}
+
+priv fn autonumber(mut r: Reader, mut s: Scene) {
+    s.events.push(.Quiet)
+    if take_word(mut r, .Off) {
+        s.count = .None
+        return
+    }
+    let given: Vec<f64> = []
+    while given.len() < 2 && r.at < r.toks.len() {
+        let .Num(n) = r.toks[r.at] else { break }
+        given.push(std.num.parse_f64(n) ?? 0.0)
+        r.at += 1
+    }
+    s.count = .Some(if given.len() > 0 { given[0] } else { 1.0 })
+    s.step = if given.len() > 1 { given[1] } else { 1.0 }
+}
+
+priv fn Scene.wake(mut s: Scene, id: str) {
+    if s.index.get_cloned(id) is .Some(p) {
+        s.people[p].awake += 1
+        s.events.push(.Wake(p))
+    } else {
+        // Nobody by that name yet.
+        s.unnamed.push(Unnamed { event: s.events.len(), id: id.clone(), wakes: true })
+        s.events.push(.Quiet)
+        s.ghosts.insert(id.clone(), (s.ghosts.get_cloned(id) ?? 0) + 1)
+    }
+}
+
+priv fn Scene.sleep(mut s: Scene, id: str) fails { diagram_art.Refused } {
+    let ghost = s.ghosts.get_cloned(id) ?? 0
+    if s.index.get_cloned(id) is .Some(p) {
+        if s.people[p].awake + ghost < 1 { fail .NotDrawable }
+        s.people[p].awake -= 1
+        s.events.push(.Sleep(p))
+        return
+    }
+    if ghost < 1 { fail .NotDrawable }
+    s.ghosts.insert(id.clone(), ghost - 1)
+    s.unnamed.push(Unnamed { event: s.events.len(), id: id.clone(), wakes: false })
+    s.events.push(.Quiet)
+}
+
+priv fn signal(mut r: Reader, mut s: Scene) fails { diagram_art.Refused } {
+    let from_id = who(mut r)?
+    let central = take(mut r, .Central)
+    if r.at >= r.toks.len() { fail .NotDrawable }
+    let .Arrow(arrow) = r.toks[r.at] else { fail .NotDrawable }
+    r.at += 1
+    let wake = false
+    let sleep = false
+    let middle = take(mut r, .Central)
+    if !central && !middle {
+        wake = take(mut r, .Plus)
+        sleep = !wake && take(mut r, .Minus)
+    }
+    let to_id = who(mut r)?
+    let raw = text(mut r)?
+    let from = s.person(from_id)
+    let to = s.person(to_id)
+    if s.made is .Some(p) {
+        if p != to { fail .NotDrawable }
+        s.made = .None
+    } else if s.ended is .Some(id) {
+        if id != from_id && id != to_id { fail .NotDrawable }
+        s.ended = .None
+    }
+    let t = s.message(raw)
+    let label = t.0.clone()
+    if s.count is .Some(n) {
+        let number = diagram_art.plain_number(n)
+        label = if label.is_empty() { move number } else { "$number. $label" }
+        s.count = .Some(hundredths(n + s.step))
+    }
+    s.events.push(.Message { from: from, to: to, label: move label, wrap: t.1, arrow: arrow })
+    if arrow == .Other || central || middle { s.odd = true }
+    // Each end that meets the middle of a lifeline is a message of its own.
+    if central { s.events.push(.Quiet) }
+    if middle { s.events.push(.Quiet) }
+    if wake { s.wake(to_id) }
+    if sleep { s.sleep(from_id)? }
+}
+
+priv fn hundredths(n: f64) -> f64 { std.f64.round(n * 100.0) / 100.0 }
+
+/// The model's own limits, and the grid's.
+priv fn Scene.fits(s: Scene) fails { diagram_art.Refused } {
+    let weight = diagram_art.Weight { items: s.people.len() + s.groups.len() + s.events.len() + s.notes, depth: s.deepest }
+    weight.check()?
+    if sequence_cells(s) > diagram_art.MAX_SEQUENCE_CELLS { fail .TooLarge }
+}
+
+/// The cells of the grid that the drawing takes, or more.
+priv fn sequence_cells(s: Scene) -> u64 {
+    let wide: u64 = 24 + s.deepest * 12 + s.title.len()
+    for p in s.people { wide += std.num.max(p.label.len(), s.longest) + 14 }
+    wide * ((s.events.len() + s.notes) * 6 + 16)
+}
+
+/// Refuses what merman-ascii has no drawing for.
+priv fn Scene.supported(s: Scene) fails { diagram_art.Refused } {
+    if s.odd || s.people.is_empty() { fail .NotDrawable }
+    for i in 0..s.people.len() {
+        match s.people[i].kind {
+            "participant" | "actor" | "boundary" | "control" | "entity" | "database" | "collections" | "queue" => {}
+            _ => fail .NotDrawable
+        }
+        let made: i64 = -1
+        if s.people[i].made is .Some(at) {
+            if at >= s.events.len() { fail .NotDrawable }
+            let good = match s.events[at] {
+                .Message { from: _, to, label: _, wrap: _, arrow: _ } => to == i
+                .Note { from: _, to, label: _, wrap: _, side: _ } => to == i
+                _ => false
+            }
+            if !good { fail .NotDrawable }
+            made = at.to_i64()
+        }
+        if s.people[i].ended is .Some(at) {
+            if at >= s.events.len() || at.to_i64() <= made { fail .NotDrawable }
+            let good = match s.events[at] {
+                .Message { from, to, label: _, wrap: _, arrow: _ } => from == i || to == i
+                .Note { from, to, label: _, wrap: _, side: _ } => from == i || to == i
+                .Wake(p) | .Sleep(p) => p == i
+                _ => false
+            }
+            if !good { fail .NotDrawable }
+        }
+    }
+}

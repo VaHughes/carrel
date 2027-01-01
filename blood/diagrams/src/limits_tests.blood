@@ -1,0 +1,244 @@
+/// The tests of Rust's `diagrams.rs`, but for those of the worker and of what
+/// one document may ask for, which are not here yet. Where Rust asks merman
+/// for a count, these say what it is.
+namespace diagram_art
+
+priv fn each(n: u64, line: u64 -> str) -> str {
+    let s = ""
+    for i in 0..n { s.push(line(i)) }
+    s
+}
+
+priv fn rep(s: str, n: u64) -> str { std.text.repeat(s, n) }
+
+priv fn drawn(src: str) -> bool {
+    let a = art_of(src)
+    a != "-" && a != "too large"
+}
+
+priv fn too_large(src: str) -> bool { art_of(src) == "too large" }
+
+test "an unknown kind and a broken diagram say nothing" {
+    for src in ["pie\n \"A\" : 40\n", "graph TD\n a --> --> b\n", "not mermaid\n"] { assert art_of(src) == "-" }
+    assert Refused.NotDrawable.caption() is .None
+    assert Refused.TooLarge.caption() == .Some("too large to draw — shown as text")
+}
+
+/// The numbers that stand in for the hand that drew these.
+@derive(Copy)
+priv struct Lcg { state: u64 }
+
+priv fn Lcg.below(mut r: Lcg, n: u64) -> u64 {
+    r.state = std.u64.wrapping_add(std.u64.wrapping_mul(r.state, 6364136223846793005), 1442695040888963407)
+    (r.state >> 33) % n
+}
+
+/// Services in a random tree, with cross edges up to `edges` in all.
+priv fn service_map(dir: str, nodes: u64, edges: u64) -> str {
+    let r = Lcg { state: 7 }
+    let s = "flowchart $dir\n"
+    for i in 0..nodes { s.push(" n$i[Service $i]\n") }
+    for i in 0..nodes - 1 { s.push(" n${r.below(i + 1)} --> n${i + 1}\n") }
+    for _k in 0..edges + 1 - nodes {
+        let a = r.below(nodes)
+        let b = r.below(nodes)
+        s.push(" n$a --> n${if a == b { (b + 1) % nodes } else { b }}\n")
+    }
+    s
+}
+
+priv fn conversation(people: u64, messages: u64, label: u64) -> str {
+    let r = Lcg { state: 11 }
+    let s = "sequenceDiagram\n"
+    for i in 0..people { s.push(" participant P$i\n") }
+    for _k in 0..messages {
+        let a = r.below(people)
+        let b = (a + 1 + r.below(people - 1)) % people
+        s.push(" P$a->>P$b: ${rep("m", label)}\n")
+    }
+    s
+}
+
+test "ordinary flowcharts and conversations are drawn whatever their width" {
+    for m in [(80u64, 110u64), (150u64, 200u64), (150u64, 260u64), (190u64, 200u64), (210u64, 220u64), (300u64, 320u64), (380u64, 410u64)] { assert drawn(service_map("TD", m.0, m.1)) }
+    assert drawn(service_map("LR", 300, 320))
+    let wide: i64 = 0
+    for line in render(service_map("TD", 300, 320))? { wide = std.num.max(wide, line.char_count().to_i64()) }
+    assert wide > 900
+    assert drawn(conversation(12, 100, 40)) && drawn(conversation(15, 60, 60)) && drawn(conversation(8, 200, 20))
+    assert drawn(conversation(5, 300, 10)) && drawn(conversation(20, 40, 10))
+}
+
+test "ordinary diagrams of the other shapes are drawn" {
+    let s = "flowchart LR\n"
+    for g in 0u64..10 { s.push(" subgraph G$g[Group $g]\n${each(15, { i => "  g${g}_$i[svc $g.$i]\n" })} end\n") }
+    for g in 0u64..9 { s.push(each(15, { i => " g${g}_$i --> g${g + 1}_${(i + 1) % 15}\n" })) }
+    assert drawn(s)
+    assert drawn("flowchart LR\n s0 & s1 & s2 & s3 & s4 & s5 & s6 & s7 --> t0 & t1 & t2 & t3 & t4 & t5 & t6 & t7\n")
+    assert drawn("graph TD\n a[alpha]-->b[beta]\n${each(330, { i => "%% comment line number $i explaining the design at length\n" })}")
+    assert drawn("classDiagram\n${each(40, { i => " class C$i{\n  +field$i\n  +method$i()\n }\n" })}${each(39, { i => " C${(i + 1) / 3} <|-- C${i + 1}\n" })}")
+    assert drawn("erDiagram\n${each(29, { i => " T${(i + 1) / 2} ||--o{ T${i + 1} : has\n" })}${each(30, { i => " T$i {\n  int id\n  string name\n }\n" })}")
+    assert drawn("gantt\n dateFormat YYYY-MM-DD\n${each(120, { i => " Task $i :t$i, 2024-01-${if 1 + i % 28 < 10 { "0" } else { "" }}${1 + i % 28}, ${1 + i % 9}d\n" })}")
+    let mind = "mindmap\n  root((root))\n"
+    for i in 0u64..8 {
+        mind.push("    Topic $i\n")
+        for j in 0u64..4 { mind.push("      Sub $i.$j\n${each(3, { k => "        Leaf $i.$j.$k\n" })}") }
+    }
+    assert drawn(mind)
+    assert drawn("gitGraph\n commit\n${each(25, { i => " branch f$i\n checkout f$i\n commit\n commit\n checkout main\n merge f$i\n" })}")
+}
+
+test "a conversation of thousands of people stays source" {
+    for n in [3000u64, 400u64, 160u64] { assert too_large("sequenceDiagram\n${each(n, { i => "P$i->>P${i + 1}: m\n" })}") }
+    assert drawn("sequenceDiagram\n${each(30, { i => "P$i->>P${i + 1}: m\n" })}")
+}
+
+test "source at the byte limit is drawn, one byte more is not, and comments are free" {
+    let head = "graph TD\n a[alpha]-->b[beta]\n"
+    let at = "$head${rep(" ", MAX_SOURCE_BYTES - head.len() - 1)}\n"
+    assert effective_len(at) == MAX_SOURCE_BYTES && drawn(at)
+    let over = "$head${rep(" ", MAX_SOURCE_BYTES - head.len())}\n"
+    assert effective_len(over) == MAX_SOURCE_BYTES + 1 && too_large(over)
+    let commented = "$head${rep("  %% a comment line explaining the design at some length\n", 3500)}"
+    assert commented.len() > 3 * MAX_SOURCE_BYTES
+    assert effective_len(commented) == head.len() && drawn(commented)
+    let directive = "%%{init: {'theme': 'dark'}}%%\ngraph TD\n a-->b\n"
+    assert effective_len(directive) == directive.len() && drawn(directive)
+}
+
+test "items at the limit are drawn and one more is not" {
+    for more in [0u64, 1u64] {
+        let src = "gantt\n dateFormat YYYY-MM-DD\n${each(MAX_ITEMS + more, { i => " t$i :t$i, 2024-01-01, 1d\n" })}"
+        assert if more == 0 { drawn(src) } else { too_large(src) }
+    }
+}
+
+test "nesting at the limit is drawn and one level more is not" {
+    for more in [0u64, 1u64] {
+        let depth = MAX_NESTING + more
+        let src = "graph TD\n${each(depth, { i => "subgraph s$i\n" })} a-->b\n${rep("end\n", depth)}"
+        assert if more == 0 { drawn(src) } else { too_large(src) }
+    }
+}
+
+priv fn namespaces(depth: u64) -> str { "classDiagram\n${each(depth, { i => "namespace N$i {\n" })}class A\n${rep("}\n", depth)}" }
+
+test "nested braces are bounded before the parse" {
+    assert brace_depth(namespaces(MAX_NESTING)) == MAX_NESTING
+    assert admits(namespaces(MAX_NESTING)) && !admits(namespaces(MAX_NESTING + 1)) && !admits(namespaces(1700))
+    assert brace_depth(rep("class A {\n +x\n}\n", 500)) == 1
+    assert brace_depth(rep("%% {{{{{{{{{{\n", 100)) == 0
+    assert brace_depth("graph TD\n a{{hex}} --> b{rhombus}\n") == 2
+    // Crow's feet are braces that never close, and are no levels.
+    let feet = each(300, { i => " T$i ||--o{ T${i + 1} : has\n" })
+    for head in ["erDiagram\n", "\n%% the schema\n  erDiagram\n", "---\ntitle: Schema {draft\n---\n%%{init: {'theme': 'dark'}}%%\nerDiagram\n"] {
+        assert brace_depth("$head$feet") == 0 && drawn("$head$feet")
+    }
+    assert brace_depth("classDiagram\n$feet") == 300
+    // Front matter does not name the kind.
+    assert brace_depth("---\nx: erDiagram\n---\nclassDiagram\n$feet") == 300
+}
+
+priv fn list(p: str, k: u64) -> str {
+    let all: Vec<str> = []
+    for i in 0..k { all.push("$p$i") }
+    joined(all, " & ")
+}
+
+priv fn product(k: u64) -> str { "graph TD\n ${list("a", k)} --> ${list("b", k)}\n" }
+
+test "ampersand lists are bounded before the parse" {
+    assert fan_out(product(22)) == 1849 && drawn(product(22))
+    assert fan_out(product(23)) == 2025 && too_large(product(23))
+    assert product(1000).len() < MAX_SOURCE_BYTES && !admits(product(1000))
+    for k in [2u64, 5u64, 11u64, 14u64] {
+        assert fan_out(product(k)) >= k * k
+        assert fan_out(product(k).replace(" --> ", "\n --> ")) >= k * k
+        assert fan_out("graph TD\n ${list("a", k)} --> ${list("b", k)}\n --> ${list("c", k)}\n") >= 2 * k * k
+    }
+    assert drawn("graph TD\n a & b --> c & d\n e[R & D] --> f[Q & A]\n")
+}
+
+test "an ampersand list cannot go on in the next line" {
+    for src in ["graph TD\n a &\n b --> c\n", "graph TD\n a\n & b --> c\n", "graph TD\n a &\r b --> c\n"] { assert art_of(src) == "-" }
+}
+
+priv fn fan(dir: str, n: u64) -> str { "graph $dir\n${each(n, { i => " root-->n$i\n" })}" }
+
+test "a flowchart at each of its limits is drawn and just past it is not" {
+    assert drawn("graph TD\n${each(MAX_FLOW_NODES, { i => " n$i\n" })}")
+    assert too_large("graph TD\n${each(MAX_FLOW_NODES + 1, { i => " n$i\n" })}")
+    let ranks = "graph TD\n${each(200, { i => " a$i-->b${i * 7 % 200}\n a$i-->b${(i * 13 + 5) % 200}\n" })}"
+    assert 400 * 400 == MAX_FLOW_WORK && drawn(ranks)
+    assert too_large("$ranks a0-->a1\n")
+    assert drawn(fan("TD", 199)) && too_large(fan("TD", 200))
+    assert too_large(fan("LR", 499)) && too_large(fan("LR", 1500))
+}
+
+/// `n` classes or tables that all relate to the first, `e` times in all.
+priv fn star(er: bool, n: u64, e: u64) -> str {
+    if er { return "erDiagram\n${each(e, { i => " E0 ||--o{ E${1 + i % (n - 1)} : has\n" })}" }
+    "classDiagram\n${each(e, { i => " C0 --> C${1 + i % (n - 1)} : uses\n" })}"
+}
+
+/// `e` relations at random.
+priv fn tangle(er: bool, n: u64, e: u64) -> str {
+    let r = Lcg { state: 7 }
+    let s = if er { "erDiagram\n" } else { "classDiagram\n" }
+    for _k in 0..e {
+        let a = r.below(n)
+        let b = r.below(n)
+        s.push(if er { " E$a ||--o{ E$b : has\n" } else { " C$a --> C$b : uses\n" })
+    }
+    s
+}
+
+test "classes and tables at their work limit are drawn and one relation more is not" {
+    assert relation_work(200, 500) == MAX_RELATION_WORK && relation_work(200, 501) > MAX_RELATION_WORK
+    for er in [false, true] {
+        assert drawn(star(er, 200, 500)) && too_large(star(er, 200, 501))
+        assert too_large(tangle(er, 300, 1600))
+    }
+    assert drawn(tangle(false, 100, 150))
+    // A tree is no tangle.
+    assert relation_work(400, 399) == 0
+    assert drawn("classDiagram\n${each(399, { i => " C${i / 2} <|-- C${i + 1}\n" })}")
+}
+
+priv fn chain(label: u64) -> str { "graph TD\n n0[${rep("x", label)}]-->n1\n${each(99, { i => " n${i + 1}-->n${i + 2}\n" })}" }
+
+test "art at the cell limit is kept and one column more is not" {
+    let lines = render(chain(991))?
+    let wide: u64 = 0
+    for l in lines { wide = std.num.max(wide, l.char_count()) }
+    assert lines.len() == 1005 && wide == 995
+    assert too_large(chain(992))
+}
+
+test "a YAML key may be 1024 characters long" {
+    for n in [1024u64, 1025u64] {
+        let src = "---\nconfig:\n  ${rep("é", n)}: 1\n---\ngraph TD\n a@{ ${rep("k", n)}: 1 }\n"
+        assert drawn(src) == (n == 1024)
+    }
+}
+
+/// Groups that hold each other's nodes, tied together at random.
+priv fn tangled_groups(groups: u64, nodes: u64, edges: u64) -> str {
+    let r = Lcg { state: 7 }
+    let s = "graph LR\n"
+    for g in 0..groups {
+        s.push("subgraph S$g\ndirection ${if g % 2 == 0 { "TB" } else { "LR" }}\n")
+        for _k in 0u64..6 { s.push("n${r.below(nodes)}\n") }
+        s.push("end\n")
+    }
+    for _k in 0..edges {
+        if r.below(2) == 0 { s.push("S${r.below(groups)} --> n${r.below(nodes)}\n") } else { s.push("n${r.below(nodes)} --> S${r.below(groups)}\n") }
+    }
+    s
+}
+
+test "groups that keep pushing one another away end in an answer" {
+    assert drawn(tangled_groups(20, 60, 80)) && drawn(tangled_groups(20, 40, 60))
+    // Rust needs more than twelve seconds for either.
+    assert too_large(tangled_groups(40, 120, 160)) && too_large(tangled_groups(40, 60, 100))
+}

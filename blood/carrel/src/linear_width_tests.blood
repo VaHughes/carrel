@@ -1,0 +1,324 @@
+/// `tests/linear_width.rs`: `--plain` and `--render` against the width they were
+/// given. No word is divided and no character is added. Every line fits, except
+/// one that holds a single unbreakable run which, with the row's indent, bars
+/// and prefix, is wider than the width. That run has a line of its own.
+///
+/// A soft hyphen is no place to break in plain output. Styled output keeps the
+/// same lines, but divides a run wider than the row as the screen does and marks
+/// the place faintly.
+namespace carrel.ansi
+
+/// 48 characters with no place to break: a hash.
+priv const HASH: str = "0123456789abcdef0123456789abcdef0123456789abcdef"
+/// The marks that styled output may add.
+priv const FAINT_HYPHEN: str = "\x1b[2m-\x1b[0m"
+priv const FAINT_CUT: str = "\x1b[2m↩\x1b[0m"
+
+priv fn plain(src: str, width: u16) -> str { carrel.plain.render(carrel_core.Document.parse(src), width) }
+
+priv fn width_of(line: str) -> u64 { carrel_core.layout.display_width(line).to_u64() }
+
+/// `out` as `str::lines` splits it.
+priv fn lines(out: str) -> Vec<str> {
+    let got = [l.clone() for l in out.split("\n")]
+    if out.is_empty() || out.ends_with("\n") { got.truncate(got.len() - 1) }
+    got
+}
+
+/// Does every line fit `width` but those of `overhangs`, and is each of those there?
+priv fn fits_except(out: str, width: u64, overhangs: [str]) -> bool {
+    let all = lines(out)
+    for line in all {
+        if width_of(line) > width && !has(overhangs, line) { return false }
+    }
+    for want in overhangs {
+        if !has(all, want) { return false }
+    }
+    true
+}
+
+priv fn has(list: [str], s: str) -> bool {
+    for x in list {
+        if x == s { return true }
+    }
+    false
+}
+
+priv fn repeated(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+/// A Hangul filler, and a medial or final jamo with no consonant to lead it, take
+/// no cell on the screen and measure none, but a terminal handed one draws it.
+/// Output leaves out what the screen leaves out.
+test "a blank the screen does not show is not printed" {
+    provide { carrel_state.RealDisk } {
+        for blank in ["\u{3164}", "\u{FFA0}", "\u{1160}", "\u{1161}\u{11AB}", "\u{D7B0}"] {
+            let src = "${repeated(blank, 100)}\n\nab${blank}cd $blank ef \u{1112}\u{1161}\u{11AB}$blank\u{AC00}\u{11AB}\n"
+            // The words around it close up, and a whole syllable keeps its jamo.
+            let want = "abcd  ef \u{1112}\u{1161}\u{11AB}\u{AC00}\u{11AB}"
+            assert carrel.trim(plain(src, 20)) == want
+            assert carrel.trim(visible(styled(src, 20))) == want
+        }
+    }
+}
+
+test "an overlong token mid paragraph stands alone and the text after it wraps" {
+    let out = plain("A hash $HASH and https://example.com/some/long/path more words follow.\n", 30)
+    assert fits_except(out, 30, [HASH])
+    let got = lines(out)
+    assert got[0] == "A hash" && got[1] == HASH && got[2].starts_with("and ")
+}
+
+test "an overlong token opening or closing a paragraph stands alone" {
+    let out = plain("$HASH then words that wrap along\n", 30)
+    assert fits_except(out, 30, [HASH]) && out.starts_with("$HASH\nthen ")
+    let closing = plain("Words that come first and then $HASH\n", 30)
+    assert fits_except(closing, 30, [HASH]) && closing.ends_with("\n$HASH\n")
+    assert plain("$HASH\n", 30) == "$HASH\n"
+}
+
+test "a soft hyphenated word that fits moves to the next line whole" {
+    // At 20 cells `Twelve chars ` leaves room for `super` and its hyphen, where
+    // the screen divides it, and where plain output must not.
+    let out = plain("Twelve chars super&shy;cali&shy;fragi&shy;listic end.\n", 20)
+    assert !out.contains("\u{AD}") && fits_except(out, 20, [])
+    assert out.contains("supercalifragilistic") && out.starts_with("Twelve chars\n")
+}
+
+test "a soft hyphenated word wider than the row stands alone whole" {
+    let out = plain("One super&shy;cali&shy;fragi&shy;listic&shy;expi&shy;ali&shy;docious two\n", 20)
+    assert out == "One\nsupercalifragilisticexpialidocious\ntwo\n"
+}
+
+test "a list item's prefix and indent count toward the width" {
+    let out = plain("- item with $HASH tail words\n", 30)
+    assert fits_except(out, 30, ["  $HASH"]) && out == "- item with\n  $HASH\n  tail words\n"
+    // One that fits the width, but not beside the indent, overhangs by the indent.
+    let run = HASH[..29]
+    let over = plain("- $run after\n", 30)
+    assert fits_except(over, 30, ["- $run"]) && over == "- $run\n  after\n"
+    // One that fits beside it is no overhang.
+    assert fits_except(plain("- ${HASH[..28]} after\n", 30), 30, [])
+}
+
+test "quote bars count toward the width" {
+    let out = plain("> quoted $HASH tail of the quote\n", 30)
+    assert fits_except(out, 30, ["> $HASH"]) && out == "> quoted\n> $HASH\n> tail of the quote\n"
+    let nested = plain("> > nested $HASH tail\n", 30)
+    assert fits_except(nested, 30, ["> > $HASH"]) && nested.ends_with("> > tail\n")
+}
+
+test "wide clusters are measured in cells" {
+    // `©️` is two cells and does not break, so fifteen of them are one run of thirty.
+    let run = repeated("©️", 15)
+    let out = plain("An emoji $run run and 日本語のテキストです。😀 text\n", 21)
+    let got = lines(out)
+    assert fits_except(out, 21, [run.clone()]) && got[0] == "An emoji" && got[1] == run
+    // Ten are twenty cells, which fit.
+    let ten = repeated("©️", 10)
+    assert plain("ab $ten cd\n", 21) == "ab\n$ten\ncd\n"
+}
+
+test "a heading divides no word either" {
+    assert plain("# Title with $HASH tail words\n", 30) == "Title with\n$HASH\ntail words\n"
+}
+
+test "a code token is never cut in linear output" {
+    provide { carrel_state.RealDisk } {
+        let lit = "\"$HASH\";"
+        let src = "```\nlet x = $lit foo bar\n```\n"
+        let out = plain(src, 30)
+        let whole = false
+        for l in lines(out) {
+            let alone = carrel.trim(l) == lit
+            whole = whole || alone
+            assert alone || width_of(l) <= 30
+        }
+        assert whole
+        // The screen marks a cut code line in cells that plain output gives to the
+        // code's own indentation, so styled output keeps the plain lines.
+        assert visible(styled(src, 30)) == out
+    }
+}
+
+/// What the tests above use.
+priv fn fixtures() -> Vec<str> {
+    [
+        "A hash $HASH and https://example.com/some/long/path more words.\n",
+        "$HASH then words\n\nWords and then $HASH\n",
+        "Twelve chars super&shy;cali&shy;fragi&shy;listic end.\n",
+        "One super&shy;cali&shy;fragi&shy;listic&shy;expi&shy;ali&shy;docious two\n",
+        "- item with $HASH tail words\n\n> quoted $HASH tail\n",
+        "An emoji ${repeated("©️", 15)} run and 日本語のテキストです。😀 text\n",
+        "# Title with $HASH tail words\n",
+        "```\nlet x = \"$HASH\"; foo bar\n```\n",
+        "**bold $HASH words** and [a link $HASH](https://e.x) after\n",
+    ]
+}
+
+test "no color render is plain byte for byte" {
+    provide { carrel_state.RealDisk } {
+        for src in fixtures() {
+            let doc = carrel_core.Document.parse(src)
+            for w in [20u16, 30, 41, 80] { assert render_with(doc, w, false) == carrel.plain.render(doc, w) }
+        }
+    }
+}
+
+priv fn all_fit(out: str, width: u64) -> bool {
+    for l in lines(out) {
+        if width_of(visible(l)) > width { return false }
+    }
+    true
+}
+
+test "styled output cuts an overlong run with a faint mark" {
+    provide { carrel_state.RealDisk } {
+        let out = styled("A hash $HASH and more words.\n", 30)
+        assert all_fit(out, 30) && out.contains("$FAINT_CUT\n")
+        // The mark is the only thing added.
+        assert visible(out.replace("$FAINT_CUT\n", "")).contains(HASH)
+        assert out.starts_with("A hash\n")
+    }
+}
+
+test "styled output divides an overlong word at its soft hyphens" {
+    provide { carrel_state.RealDisk } {
+        // `supercalifragilistic` is twenty cells and its hyphen another, so the last
+        // place that fits is the one before `listic`.
+        let out = styled("One super&shy;cali&shy;fragi&shy;listic&shy;expi&shy;ali&shy;docious two\n", 20)
+        assert out == "One\nsupercalifragi$FAINT_HYPHEN\nlisticexpialidocious\ntwo\n"
+        // One that fits is not divided at all.
+        let fits = styled("Twelve chars super&shy;cali&shy;fragi&shy;listic end.\n", 20)
+        assert !fits.contains(FAINT_HYPHEN) && fits.starts_with("Twelve chars\n")
+    }
+}
+
+test "styled headings and quotes mark their cuts too" {
+    provide { carrel_state.RealDisk } {
+        let out = styled("# Title with $HASH tail\n", 30)
+        assert out.contains(FAINT_CUT) && all_fit(out, 30)
+        let quoted = styled("> quoted $HASH tail\n", 30)
+        assert quoted.contains(FAINT_CUT) && all_fit(quoted, 30)
+        for l in lines(quoted) { assert visible(l).starts_with("> ") }
+    }
+}
+
+/// A paragraph, list item or quote of made-up words, and those words without
+/// their soft hyphens.
+priv struct Case { src: str, words: Vec<str>, structure: u64 }
+
+priv const LETTERS: str = "abcdefghijklmnopqrstuvwxyz0123456789"
+priv const WIDE: [str; 5] = ["日", "本", "語", "😀", "👨‍👩‍👧"]
+
+priv fn letters(mut rng: std.rand.Rng, n: u64, mut out: str) {
+    for _ in 0..n {
+        let i = rng.below(LETTERS.len())
+        out.push(LETTERS[i..i + 1])
+    }
+}
+
+/// Letters and digits never break between them, so such a word is one run. A
+/// wide cluster breaks on both sides.
+priv fn word(mut rng: std.rand.Rng) -> str {
+    let out = ""
+    let kind = rng.below(6)
+    if kind == 0 {
+        let n = 20 + rng.below(41)
+        letters(mut rng, n, mut out)
+    } else if kind == 1 {
+        for _ in 0..1 + rng.below(11) { out.push(WIDE[rng.below(WIDE.len)]) }
+    } else {
+        for i in 0..1 + rng.below(5) {
+            if i > 0 { out.push("\u{AD}") }
+            let n = 1 + rng.below(9)
+            letters(mut rng, n, mut out)
+        }
+    }
+    out
+}
+
+priv fn case(mut rng: std.rand.Rng) -> Case {
+    let opens = ["", "- ", "> "][rng.below(3)]
+    let c = Case { src: opens.clone(), words: Vec.new(), structure: opens.len() }
+    for i in 0..1 + rng.below(29) {
+        let w = word(mut rng)
+        if i > 0 { c.src.push(" ") }
+        c.src.push(w)
+        c.words.push(w.replace("\u{AD}", ""))
+    }
+    c.src.push("\n")
+    c
+}
+
+priv fn is_ascii(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if b >= 0x80 { return false }
+    }
+    true
+}
+
+/// Is every ASCII word of `c` whole in `seen`, and is nothing lost or added?
+priv fn is_all_there(c: Case, seen: str) -> bool {
+    let tokens = [t.clone() for t in seen.split(" ") if !t.is_empty()]
+    for w in c.words {
+        if is_ascii(w) && !has(tokens, w) { return false }
+    }
+    let all = ""
+    for w in c.words { all.push(w) }
+    seen.replace(" ", "") == all
+}
+
+test "plain lines fit or hold one unbreakable run" {
+    let rng = std.rand.seeded(11)
+    let overhangs = 0u32
+    provide { carrel_state.RealDisk } {
+        for _ in 0..400 {
+            let c = case(mut rng)
+            let width = 20 + rng.below(41)
+            let doc = carrel_core.Document.parse(c.src)
+            let out = carrel.plain.render(doc, width.to_u16())
+            assert render_with(doc, width.to_u16(), false) == out
+            let seen = ""
+            for line in lines(out) {
+                let rest = line[std.num.min(c.structure, line.len())..]
+                if width_of(line) > width {
+                    overhangs += 1
+                    assert is_ascii(rest) && has(c.words, rest) && c.structure + rest.len() > width
+                }
+                seen.push(rest)
+                seen.push(" ")
+            }
+            assert is_all_there(c, seen)
+        }
+    }
+    assert overhangs > 100
+}
+
+test "styled lines always fit and add only faint marks" {
+    let rng = std.rand.seeded(12)
+    let marks = 0u32
+    provide { carrel_state.RealDisk } {
+        for _ in 0..400 {
+            let c = case(mut rng)
+            let width = 20 + rng.below(41)
+            let out = styled(c.src, width.to_u16())
+            assert all_fit(out, width)
+            let seen = ""
+            for line in lines(out) {
+                let end = line.len()
+                for mark in [FAINT_HYPHEN, FAINT_CUT] {
+                    if line.ends_with(mark) { end = line.len() - mark.len() }
+                }
+                let shown = visible(line[..end])
+                seen.push(shown[std.num.min(c.structure, shown.len())..])
+                if end == line.len() { seen.push(" ") } else { marks += 1 }
+            }
+            assert is_all_there(c, seen)
+        }
+    }
+    assert marks > 100
+}

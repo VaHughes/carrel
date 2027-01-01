@@ -1,0 +1,84 @@
+/// Letter case as Rust's standard library answers it. `std.text` has one lower
+/// form per character and no question for "is this a lowercase letter"; a file
+/// name found by one build must be found by the other, so the rest is here.
+///
+/// `std.text.lower_char` follows Unicode 18.0 and the Rust side 17.0. The
+/// twenty capitals that 18.0 added are left as they are, as Rust leaves them.
+namespace carrel_state.cased
+
+/// Is `c` in `table`, a sorted list of `lo, hi` pairs?
+fn holds(table: [u32], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = table.len / 2
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if c < table[mid * 2] {
+            hi = mid
+        } else if c > table[mid * 2 + 1] {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// `char::is_lowercase`.
+pub fn is_lowercase(c: u32) -> bool { holds(LOWERCASE, c) }
+
+/// `char::is_uppercase`.
+pub fn is_uppercase(c: u32) -> bool { holds(UPPERCASE, c) }
+
+/// The first character of `char::to_lowercase`.
+pub fn lower_first(c: u32) -> u32 { if newer(c) { c } else { std.text.lower_char(std.text.Char(c)) } }
+
+/// Is `c` where Unicode 18.0 added capitals? Drop this when Rust follows it.
+priv fn newer(c: u32) -> bool {
+    match c {
+        0xA7DD | 0xA7E2 | 0xAB6C | 0xAB6D => true,
+        _ => c >= 0x1DF40 && c <= 0x1DF7E,
+    }
+}
+
+/// `str::to_lowercase`: every character's full lower form, and a sigma at the
+/// end of a word in its final form.
+pub fn lower(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if d.c == 0x3A3 {
+            std.text.push_scalar(mut out, if is_final(s, at, at + d.len) { 0x3C2 } else { 0x3C3 })
+        } else if d.c == 0x130 {
+            // The one letter whose lower form is two characters.
+            out.push("i")
+            std.text.push_scalar(mut out, 0x307)
+        } else {
+            std.text.push_scalar(mut out, lower_first(d.c))
+        }
+        at += d.len
+    }
+    out
+}
+
+/// Is the sigma at `s[from..to]` the last letter of its word?
+priv fn is_final(s: str, from: u64, to: u64) -> bool {
+    let at = from
+    let after_letter = false
+    while at > 0 {
+        at = std.text.char_start_before(s, at)
+        let c = std.text.decode_char(s, at).c
+        if !holds(IGNORABLE, c) {
+            after_letter = holds(CASED, c)
+            break
+        }
+    }
+    if !after_letter { return false }
+    at = to
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !holds(IGNORABLE, d.c) { return !holds(CASED, d.c) }
+        at += d.len
+    }
+    true
+}

@@ -1,0 +1,3507 @@
+/// Documents and the events the crate gives for them, in the form `describe`
+/// writes. The events were written by pulldown-cmark 0.13.6 itself; do not
+/// change them to make a test pass. The documents are from its own test suite
+/// and from random markup, picked so that each common pair of events in a row
+/// is here.
+namespace cmark
+
+priv fn same(options: Options, text: str, events: str) {
+    // Each starts on the line after its opening quotes.
+    assert describe(text, options) == events[1..]
+}
+
+test "documents give the events the crate gives, part 1" {
+    let c = carrel()
+    let m = with_metadata()
+    same(c, "> [!IMPORTANT]\n> Important blockquote\n", r##"
+0..38 +blockquote important
+17..38 +paragraph
+17..37 text @17..37
+17..38 -paragraph
+0..38 -blockquote important
+"##)
+    same(c, "> [!CAUTION]\n", r##"
+0..13 +blockquote caution
+0..13 -blockquote caution
+"##)
+    same(c, "a\nb\\\nc\n\n:   foo\n", r##"
+0..16 +definition_list
+0..7 +definition_title
+0..1 text @0..1
+1..2 soft_break
+2..3 text @2..3
+3..5 hard_break
+5..6 text @5..6
+0..7 -definition_title
+8..16 +definition
+12..16 +paragraph
+12..15 text @12..15
+12..16 -paragraph
+8..16 -definition
+0..16 -definition_list
+"##)
+    same(c, "[^foo\n]: https://rust-lang.org\n\n[^foo\n]\n", r##"
+0..30 def "^foo" @9..30 -
+32..40 +paragraph
+32..39 +link shortcut @9..30 "" "^foo"
+33..34 text @33..34
+34..37 text @34..37
+37..38 soft_break
+32..39 -link
+32..40 -paragraph
+"##)
+    same(c, "- ![node logo](https://nodejs.org/static/images/logo.svg)\n- $$x$$\n", r##"
+0..64 +list -
+0..58 +item
+2..57 +image inline @15..56 "" ""
+4..13 text @4..13
+2..57 -image
+0..58 -item
+58..64 +item
+60..63 inline_math @61..62
+58..64 -item
+0..64 -list bullet
+"##)
+    same(c, "$$a<b$$\n\n$$$$a<b$$$$\n", r##"
+0..6 +paragraph
+0..5 inline_math @1..4
+0..6 -paragraph
+7..15 +paragraph
+7..14 display_math @9..12
+7..15 -paragraph
+"##)
+    same(c, "[$$a$$](x)\n", r##"
+0..9 +paragraph
+0..8 +link inline @6..7 "" ""
+1..4 inline_math @2..3
+0..8 -link
+0..9 -paragraph
+"##)
+    same(c, "[<foo>](url)\n", r##"
+0..13 +paragraph
+0..12 +link inline @8..11 "" ""
+1..6 inline_html @1..6
+0..12 -link
+0..13 -paragraph
+"##)
+    same(c, "> `\n> `\n", r##"
+0..8 +blockquote -
+2..8 +paragraph
+2..7 code " "
+2..8 -paragraph
+0..8 -blockquote -
+"##)
+    same(c, "*~~__emphasis strike strong__~~* ~~*__strike emphasis strong__*~~\n", r##"
+0..66 +paragraph
+0..32 +emphasis
+1..31 +strikethrough
+3..29 +strong
+5..27 text @5..27
+3..29 -strong
+1..31 -strikethrough
+0..32 -emphasis
+32..33 text @32..33
+33..65 +strikethrough
+35..63 +emphasis
+36..62 +strong
+38..60 text @38..60
+36..62 -strong
+35..63 -emphasis
+33..65 -strikethrough
+0..66 -paragraph
+"##)
+    same(c, "**~~`strong strike code`~~** ~~*__`strike emphasis strong code`__*~~\n", r##"
+0..69 +paragraph
+0..28 +strong
+2..26 +strikethrough
+4..24 code @5..23
+2..26 -strikethrough
+0..28 -strong
+28..29 text @28..29
+29..68 +strikethrough
+31..66 +emphasis
+32..65 +strong
+34..63 code @35..62
+32..65 -strong
+31..66 -emphasis
+29..68 -strikethrough
+0..69 -paragraph
+"##)
+    same(c, "### \n", r##"
+0..5 +heading 3
+0..5 -heading 3
+"##)
+    same(c, "[foo]: https://example.com\n'[foo]'bar\n", r##"
+0..26 def "foo" @7..26 -
+27..38 +paragraph
+27..28 text "\xe2\x80\x99"
+28..33 +link shortcut @7..26 "" @29..32
+29..32 text @29..32
+28..33 -link
+33..34 text "\xe2\x80\x99"
+34..37 text @34..37
+27..38 -paragraph
+"##)
+    same(c, "![^1]\n\n[^1]: foo\n", r##"
+0..6 +paragraph
+0..1 text "!"
+1..5 footnote_reference @3..4
+0..6 -paragraph
+7..17 +footnote_definition @9..10
+13..17 +paragraph
+13..16 text @13..16
+13..17 -paragraph
+7..17 -footnote_definition
+"##)
+    same(c, "* *_\n  #\n  N*\n", r##"
+0..14 +list -
+0..14 +item
+2..3 text @2..3
+3..4 text @3..4
+7..9 +heading 1
+7..9 -heading 1
+11..12 text @11..12
+12..13 text @12..13
+0..14 -item
+0..14 -list bullet
+"##)
+    same(c, "\n <foo>\n", r##"
+2..8 +html_block
+2..2 text " "
+2..8 html @2..8
+2..8 -html_block
+"##)
+    same(c, "* <foo>\n\t<bar>\n", r##"
+0..15 +list -
+0..15 +item
+2..15 +html_block
+2..8 html @2..8
+9..9 text "  "
+9..15 html @9..15
+2..15 -html_block
+0..15 -item
+0..15 -list bullet
+"##)
+    same(c, "-     test\n  test2\n", r##"
+0..19 +list -
+0..19 +item
+6..11 +code_block indented
+6..11 text @6..11
+6..11 -code_block
+13..18 text @13..18
+0..19 -item
+0..19 -list bullet
+"##)
+    same(c, " ---\n--\n---\n", r##"
+1..5 rule
+5..12 +heading 2
+5..7 text "\xe2\x80\x93"
+5..12 -heading 2
+"##)
+    same(c, ">\t\tfoo\n", r##"
+0..7 +blockquote -
+3..7 +code_block indented
+3..3 text "  "
+3..7 text @3..7
+3..7 -code_block
+0..7 -blockquote -
+"##)
+    same(c, "[foo]\n\n[foo]: /bar\\* \"ti\\*tle\"\n", r##"
+7..30 def "foo" "/bar*" "ti*tle"
+0..6 +paragraph
+0..5 +link shortcut "/bar*" "ti*tle" @1..4
+1..4 text @1..4
+0..5 -link
+0..6 -paragraph
+"##)
+    same(c, "# foo\n## foo\n### foo\n#### foo\n##### foo\n###### foo\n", r##"
+0..6 +heading 1
+2..5 text @2..5
+0..6 -heading 1
+6..13 +heading 2
+9..12 text @9..12
+6..13 -heading 2
+13..21 +heading 3
+17..20 text @17..20
+13..21 -heading 3
+21..30 +heading 4
+26..29 text @26..29
+21..30 -heading 4
+30..40 +heading 5
+36..39 text @36..39
+30..40 -heading 5
+40..51 +heading 6
+47..50 text @47..50
+40..51 -heading 6
+"##)
+    same(c, "## \n#\n### ###\n", r##"
+0..4 +heading 2
+0..4 -heading 2
+4..6 +heading 1
+4..6 -heading 1
+6..14 +heading 3
+6..14 -heading 3
+"##)
+    same(c, "    foo\n---\n", r##"
+4..8 +code_block indented
+4..8 text @4..8
+4..8 -code_block
+8..12 rule
+"##)
+    same(c, "```\n", r##"
+0..4 +code_block fenced @3..3
+0..4 -code_block
+"##)
+    same(c, "> <div>\n> foo\n\nbar\n", r##"
+0..14 +blockquote -
+2..14 +html_block
+2..8 html @2..8
+10..14 html @10..14
+2..14 -html_block
+0..14 -blockquote -
+15..19 +paragraph
+15..18 text @15..18
+15..19 -paragraph
+"##)
+    same(c, "  <div>\n\n    <div>\n", r##"
+2..8 +html_block
+2..2 text "  "
+2..8 html @2..8
+2..8 -html_block
+13..19 +code_block indented
+13..19 text @13..19
+13..19 -code_block
+"##)
+    same(c, "0. ok\n", r##"
+0..6 +list 0
+0..6 +item
+3..5 text @3..5
+0..6 -item
+0..6 -list ordered
+"##)
+    same(c, "`\u{a0}`\n`  `\n", r##"
+0..10 +paragraph
+0..4 code @1..3
+4..5 soft_break
+5..9 code @6..8
+0..10 -paragraph
+"##)
+    same(c, "***foo***\n", r##"
+0..10 +paragraph
+0..9 +emphasis
+1..8 +strong
+3..6 text @3..6
+1..8 -strong
+0..9 -emphasis
+0..10 -paragraph
+"##)
+    same(c, "[link](\\(foo\\))\n", r##"
+0..16 +paragraph
+0..15 +link inline "(foo)" "" ""
+1..5 text @1..5
+0..15 -link
+0..16 -paragraph
+"##)
+    same(c, "[foo][bar]\n\n[bar]: /url \"title\"\n", r##"
+12..31 def "bar" @19..23 @25..30
+0..11 +paragraph
+0..10 +link reference @19..23 @25..30 @6..9
+1..4 text @1..4
+0..10 -link
+0..11 -paragraph
+"##)
+    same(c, "[foo *bar [baz][ref]*][ref]\n\n[ref]: /uri\n", r##"
+29..40 def "ref" @36..40 -
+0..28 +paragraph
+0..1 text @0..1
+1..5 text @1..5
+5..21 +emphasis
+6..10 text @6..10
+10..20 +link reference @36..40 "" @16..19
+11..14 text @11..14
+10..20 -link
+5..21 -emphasis
+21..22 text @21..22
+22..27 +link shortcut @36..40 "" @23..26
+23..26 text @23..26
+22..27 -link
+0..28 -paragraph
+"##)
+    same(c, "[\u{1e9e}]\n\n[SS]: /url\n", r##"
+7..17 def "SS" @13..17 -
+0..6 +paragraph
+0..5 +link shortcut @13..17 "" @1..4
+1..4 text @1..4
+0..5 -link
+0..6 -paragraph
+"##)
+    same(c, "[foo]\n\n[foo]: /url \"title\"\n", r##"
+7..26 def "foo" @14..18 @20..25
+0..6 +paragraph
+0..5 +link shortcut @14..18 @20..25 @1..4
+1..4 text @1..4
+0..5 -link
+0..6 -paragraph
+"##)
+    same(c, "[foo][bar]\n\n[foo]: /url1\n[bar]: /url2\n", r##"
+12..24 def "foo" @19..24 -
+25..37 def "bar" @32..37 -
+0..11 +paragraph
+0..10 +link reference @32..37 "" @6..9
+1..4 text @1..4
+0..10 -link
+0..11 -paragraph
+"##)
+    same(c, "[foo][]\n\n[foo]: /url1\n", r##"
+9..21 def "foo" @16..21 -
+0..8 +paragraph
+0..5 +link collapsed @16..21 "" @1..4
+1..4 text @1..4
+0..5 -link
+0..8 -paragraph
+"##)
+    same(c, "![foo ![bar](/url)](/url2)\n", r##"
+0..27 +paragraph
+0..26 +image inline @20..25 "" ""
+2..6 text @2..6
+6..18 +image inline @13..17 "" ""
+8..11 text @8..11
+6..18 -image
+0..26 -image
+0..27 -paragraph
+"##)
+    same(c, "![foo [bar](/url)](/url2)\n", r##"
+0..26 +paragraph
+0..25 +image inline @19..24 "" ""
+2..6 text @2..6
+6..17 +link inline @12..16 "" ""
+7..10 text @7..10
+6..17 -link
+0..25 -image
+0..26 -paragraph
+"##)
+    same(c, "![foo][bar]\n\n[bar]: /url\n", r##"
+13..24 def "bar" @20..24 -
+0..12 +paragraph
+0..11 +image reference @20..24 "" @7..10
+2..5 text @2..5
+0..11 -image
+0..12 -paragraph
+"##)
+    same(c, "![foo]\n\n[foo]: /url \"title\"\n", r##"
+8..27 def "foo" @15..19 @21..26
+0..7 +paragraph
+0..6 +image shortcut @15..19 @21..26 @2..5
+2..5 text @2..5
+0..6 -image
+0..7 -paragraph
+"##)
+    same(c, "\\![foo]\n\n[foo]: /url \"title\"\n", r##"
+9..28 def "foo" @16..20 @22..27
+0..8 +paragraph
+1..2 text @1..2
+2..7 +link shortcut @16..20 @22..27 @3..6
+3..6 text @3..6
+2..7 -link
+0..8 -paragraph
+"##)
+    same(c, "<a+b+c:d>\n", r##"
+0..10 +paragraph
+0..9 +link autolink @1..8 "" ""
+1..8 text @1..8
+0..9 -link
+0..10 -paragraph
+"##)
+    same(c, "~~This is *stricken out*~~\n", r##"
+0..27 +paragraph
+0..26 +strikethrough
+2..10 text @2..10
+10..24 +emphasis
+11..23 text @11..23
+10..24 -emphasis
+0..26 -strikethrough
+0..27 -paragraph
+"##)
+    same(c, "^This is super^ ~This is sub~\n", r##"
+0..30 +paragraph
+0..15 +superscript
+1..14 text @1..14
+0..15 -superscript
+15..16 text @15..16
+16..29 +subscript
+17..28 text @17..28
+16..29 -subscript
+0..30 -paragraph
+"##)
+    same(c, "[[link|]]\n", r##"
+0..10 +paragraph
+0..9 +link wikilink-pothole @2..6 "" ""
+7..7 text @7..7
+0..9 -link
+0..10 -paragraph
+"##)
+    same(m, "``` foo\\+bar\r\nfoo\r\n```\r\n", r##"
+0..22 +code_block fenced "foo+bar"
+14..17 text @14..17
+18..19 text @18..19
+0..22 -code_block
+"##)
+    same(m, "*\r\n", r##"
+0..3 +list -
+0..3 +item
+0..3 -item
+0..3 -list bullet
+"##)
+    same(c, "****\"****\"", r##"
+0..10 +paragraph
+0..9 +strong
+2..7 +strong
+4..5 text "\xe2\x80\x9c"
+2..7 -strong
+0..9 -strong
+9..10 text "\xe2\x80\x9d"
+0..10 -paragraph
+"##)
+    same(m, "~--~]~", r##"
+0..6 +paragraph
+0..4 +subscript
+1..3 text "\xe2\x80\x93"
+0..4 -subscript
+4..5 text @4..5
+5..6 text @5..6
+0..6 -paragraph
+"##)
+    same(m, "\n[a b]: x\n[b][][a b]", r##"
+1..9 def "a b" @8..9 -
+10..20 +paragraph
+10..11 text @10..11
+11..12 text @11..12
+12..13 text @12..13
+13..20 +link reference @8..9 "" @16..19
+13..20 -link
+10..20 -paragraph
+"##)
+    same(m, "`[[a\\|b]]", r##"
+0..9 +paragraph
+0..1 text @0..1
+1..9 +link wikilink-pothole @3..5 "" ""
+6..7 text @6..7
+1..9 -link
+0..9 -paragraph
+"##)
+    same(m, "b c![](u)", r##"
+0..9 +paragraph
+0..3 text @0..3
+3..9 +image inline @7..8 "" ""
+3..9 -image
+0..9 -paragraph
+"##)
+    same(c, "\n__^\"\n------^", r##"
+1..13 +paragraph
+1..2 text @1..2
+2..3 text @2..3
+3..13 +superscript
+4..5 text "\xe2\x80\x9c"
+5..6 soft_break
+6..12 text "\xe2\x80\x94\xe2\x80\x94"
+3..13 -superscript
+1..13 -paragraph
+"##)
+    same(c, "-----~~-----~~", r##"
+0..14 +paragraph
+0..5 text "\xe2\x80\x94\xe2\x80\x93"
+5..14 +strikethrough
+7..12 text "\xe2\x80\x94\xe2\x80\x93"
+5..14 -strikethrough
+0..14 -paragraph
+"##)
+    same(m, "+++\n---+++\n+++\n ----\n\u{b}\n--- \n> \u{e9}\n---\n> ---\n\r\n---", r##"
+0..14 +metadata pluses
+4..11 text @4..11
+0..14 -metadata pluses
+16..21 rule
+23..36 +metadata yaml
+28..33 text @28..33
+23..36 -metadata yaml
+37..43 +blockquote -
+39..43 rule
+37..43 -blockquote -
+45..48 rule
+"##)
+    same(m, "---\n[^a]: ", r##"
+0..4 rule
+4..10 +footnote_definition @6..7
+4..10 -footnote_definition
+"##)
+    same(c, ">> [!NOTE]\n\n```\n1.a [X]\n", r##"
+0..11 +blockquote -
+1..11 +blockquote note
+1..11 -blockquote note
+0..11 -blockquote -
+12..24 +code_block fenced @15..15
+16..24 text @16..24
+12..24 -code_block
+"##)
+    same(m, "`\r> [!warning]  \n123456789. ", r##"
+0..2 +paragraph
+0..1 text @0..1
+0..2 -paragraph
+2..17 +blockquote warning
+2..17 -blockquote warning
+17..28 +list 123456789
+17..28 +item
+17..28 -item
+17..28 -list ordered
+"##)
+    same(c, "~~|~~~~\n~~||||\n|~~\n||||", r##"
+0..23 +paragraph
+0..1 text @0..1
+1..2 text @1..2
+2..7 text @2..7
+7..8 soft_break
+8..18 +strikethrough
+10..14 text @10..14
+14..15 soft_break
+15..16 text @15..16
+8..18 -strikethrough
+18..19 soft_break
+19..23 text @19..23
+0..23 -paragraph
+"##)
+}
+
+test "documents give the events the crate gives, part 2" {
+    let c = carrel()
+    let m = with_metadata()
+    same(c, "***\n   ```\n\t", r##"
+0..4 rule
+7..12 +code_block fenced @10..10
+12..12 text " "
+7..12 -code_block
+"##)
+    same(m, "xx...\n--- \n+++\na: b\n+++\nx+++\n", r##"
+0..11 +heading 2
+0..2 text @0..2
+2..5 text "\xe2\x80\xa6"
+0..11 -heading 2
+11..23 +metadata pluses
+15..20 text @15..20
+11..23 -metadata pluses
+24..29 +paragraph
+24..28 text @24..28
+24..29 -paragraph
+"##)
+    same(m, "|a|\n|-|\n\n\n[^a]: \r\n```\n---\n\n\n<div>\n\n\n", r##"
+0..8 +table n
+0..4 +table_head
+1..2 +table_cell
+1..2 text @1..2
+1..2 -table_cell
+0..4 -table_head
+0..8 -table
+10..18 +footnote_definition @12..13
+10..18 -footnote_definition
+18..36 +code_block fenced @21..21
+22..36 text @22..36
+18..36 -code_block
+"##)
+    same(c, "|a|\n|-|\n\r\n\n\n:\n\n\n: : \r\n", r##"
+0..8 +table n
+0..4 +table_head
+1..2 +table_cell
+1..2 text @1..2
+1..2 -table_cell
+0..4 -table_head
+0..8 -table
+12..22 +definition_list
+12..14 +definition_title
+12..13 text @12..13
+12..14 -definition_title
+16..22 +definition
+18..22 +paragraph
+18..19 text @18..19
+18..22 -paragraph
+16..22 -definition
+12..22 -definition_list
+"##)
+    same(m, "---\n*T*\n:\n:   b\n- ", r##"
+0..4 rule
+4..16 +definition_list
+4..8 +definition_title
+4..7 +emphasis
+5..6 text @5..6
+4..7 -emphasis
+4..8 -definition_title
+8..10 +definition
+8..10 -definition
+10..16 +definition
+14..15 text @14..15
+10..16 -definition
+4..16 -definition_list
+16..18 +list -
+16..18 +item
+16..18 -item
+16..18 -list bullet
+"##)
+    same(m, "|a|\n|-|\n# h\n", r##"
+0..8 +table n
+0..4 +table_head
+1..2 +table_cell
+1..2 text @1..2
+1..2 -table_cell
+0..4 -table_head
+0..8 -table
+8..12 +heading 1
+10..11 text @10..11
+8..12 -heading 1
+"##)
+    same(c, "<div>\n\n*T*\n```\n# h\n```\n<div>\n\n\n```\n```\n", r##"
+0..6 +html_block
+0..6 html @0..6
+0..6 -html_block
+7..11 +paragraph
+7..10 +emphasis
+8..9 text @8..9
+7..10 -emphasis
+7..11 -paragraph
+11..22 +code_block fenced @14..14
+15..19 text @15..19
+11..22 -code_block
+23..29 +html_block
+23..29 html @23..29
+23..29 -html_block
+31..38 +code_block fenced @34..34
+31..38 -code_block
+"##)
+    same(m, "a\r\n[x](a\\|b \"t\\\\|u\")", r##"
+0..20 +paragraph
+0..1 text @0..1
+1..3 soft_break
+3..20 +link inline "a|b" "t\x5c|u" ""
+4..5 text @4..5
+3..20 -link
+0..20 -paragraph
+"##)
+    same(c, "> [a]: [a]\n[ss]: /s &amp; \\*\n![a]", r##"
+2..10 def "a" @7..10 -
+0..33 +blockquote -
+11..33 +paragraph
+11..12 text @11..12
+12..14 text @12..14
+14..15 text @14..15
+15..20 text @15..20
+20..25 text "&"
+25..26 text @25..26
+27..28 text @27..28
+28..29 soft_break
+29..33 +image shortcut @7..10 "" @31..32
+31..32 text @31..32
+29..33 -image
+11..33 -paragraph
+0..33 -blockquote -
+"##)
+    same(m, "\r\n><b c=\"d\n> e\"></a >", r##"
+2..21 +blockquote -
+3..21 +paragraph
+3..16 inline_html "<b c=\x22d\x0ae\x22>"
+16..21 inline_html @16..21
+3..21 -paragraph
+2..21 -blockquote -
+"##)
+    same(c, "*\"*~", r##"
+0..4 +paragraph
+0..3 +emphasis
+1..2 text "\xe2\x80\x9c"
+0..3 -emphasis
+3..4 text @3..4
+0..4 -paragraph
+"##)
+    same(m, "$$$$$$$$$$$$$$$$$$a$$$$$$$$$$", r##"
+0..15 +paragraph
+0..4 display_math @2..2
+4..8 display_math @6..6
+8..11 inline_math @9..10
+11..15 display_math @13..13
+0..15 -paragraph
+"##)
+    same(m, "\n\n[a]: /u\n<div>\n\n<div>\n\n[a]: /u\n- ```\n", r##"
+2..9 def "a" @7..9 -
+10..16 +html_block
+10..16 html @10..16
+10..16 -html_block
+17..23 +html_block
+17..23 html @17..23
+17..23 -html_block
+32..38 +list -
+32..38 +item
+34..38 +code_block fenced @37..37
+34..38 -code_block
+32..38 -item
+32..38 -list bullet
+"##)
+    same(m, "\r\n> ---\n+++> a: b\n---\n", r##"
+2..8 +blockquote -
+4..8 +metadata yaml
+4..8 -metadata yaml
+2..8 -blockquote -
+8..22 +heading 2
+8..17 text @8..17
+8..22 -heading 2
+"##)
+    same(c, "# h\n*T*\n: [^a]:     [a]: /u\n\n```\nU===\n:\n# h\n", r##"
+20..27 def "a" @25..27 -
+0..4 +heading 1
+2..3 text @2..3
+0..4 -heading 1
+4..29 +definition_list
+4..8 +definition_title
+4..7 +emphasis
+5..6 text @5..6
+4..7 -emphasis
+4..8 -definition_title
+8..29 +definition
+10..29 +footnote_definition @12..13
+10..29 -footnote_definition
+8..29 -definition
+4..29 -definition_list
+29..44 +code_block fenced @32..32
+33..44 text @33..44
+29..44 -code_block
+"##)
+    same(m, "* ===\n- [x] ***\n\r> [!NOTE]\n1) \n\n-  --\n> [!NOTE]\n", r##"
+0..6 +list -
+0..6 +item
+2..5 text @2..5
+0..6 -item
+0..6 -list bullet
+6..17 +list -
+6..17 +item
+8..11 task true
+12..15 text @12..15
+6..17 -item
+6..17 -list bullet
+17..27 +blockquote note
+17..27 -blockquote note
+27..32 +list 1
+27..31 +item
+27..31 -item
+27..32 -list ordered
+32..38 rule
+38..48 +blockquote note
+38..48 -blockquote note
+"##)
+    same(m, "[^a]: ```\n> ", r##"
+0..10 +footnote_definition @2..3
+6..10 +code_block fenced @9..9
+6..10 -code_block
+0..10 -footnote_definition
+10..12 +blockquote -
+10..12 -blockquote -
+"##)
+    same(c, "\n[a b]: x\n[a]: `\n[ss]: /s &amp; \\*\n[^b][a b][A]", r##"
+1..9 def "a b" @8..9 -
+10..16 def "a" @15..16 -
+17..47 +paragraph
+17..18 text @17..18
+18..20 text @18..20
+20..21 text @20..21
+21..26 text @21..26
+26..31 text "&"
+31..32 text @31..32
+33..34 text @33..34
+34..35 soft_break
+35..44 +link reference @8..9 "" @40..43
+36..37 text @36..37
+37..38 text @37..38
+35..44 -link
+44..47 +link shortcut @15..16 "" @45..46
+45..46 text @45..46
+44..47 -link
+17..47 -paragraph
+"##)
+    same(m, "  1. [^a]: # h\n\r\n  # h\n[^a]: ", r##"
+0..17 +list 1
+0..17 +item
+5..17 +footnote_definition @7..8
+11..15 +heading 1
+13..14 text @13..14
+11..15 -heading 1
+5..17 -footnote_definition
+0..17 -item
+0..17 -list ordered
+19..23 +heading 1
+21..22 text @21..22
+19..23 -heading 1
+23..29 +footnote_definition @25..26
+23..29 -footnote_definition
+"##)
+    same(c, "> [!NOTE]\nxb\n  ***\n", r##"
+0..13 +blockquote note
+10..13 +paragraph
+10..12 text @10..12
+10..13 -paragraph
+0..13 -blockquote note
+15..19 rule
+"##)
+    same(c, "--\n`   ``--\n`", r##"
+0..13 +paragraph
+0..2 text "\xe2\x80\x93"
+2..3 soft_break
+3..13 code "  ``--"
+0..13 -paragraph
+"##)
+    same(m, "1. \n\n[a]: /u\n---\n", r##"
+5..12 def "a" @10..12 -
+0..5 +list 1
+0..4 +item
+0..4 -item
+0..5 -list ordered
+13..17 rule
+"##)
+    same(c, "- &amp;[x](a\\|b \"t\\\\|u\")&amp;", r##"
+0..29 +list -
+0..29 +item
+2..7 text "&"
+7..24 +link inline "a|b" "t\x5c|u" ""
+8..9 text @8..9
+7..24 -link
+24..29 text "&"
+0..29 -item
+0..29 -list bullet
+"##)
+    same(m, "*~~***~~*~~~~~~***----***----\u{1d49c}*----", r##"
+0..38 +paragraph
+0..4 +emphasis
+1..2 text @1..2
+2..3 text @2..3
+0..4 -emphasis
+4..16 +emphasis
+5..9 +emphasis
+6..7 text @6..7
+7..8 text @7..8
+5..9 -emphasis
+9..15 text @9..15
+4..16 -emphasis
+16..24 +strong
+18..22 text "\xe2\x80\x93\xe2\x80\x93"
+16..24 -strong
+24..34 +emphasis
+25..29 text "\xe2\x80\x93\xe2\x80\x93"
+29..33 text @29..33
+24..34 -emphasis
+34..38 text "\xe2\x80\x93\xe2\x80\x93"
+0..38 -paragraph
+"##)
+    same(m, "a: b\n\r\n---\r\n> # h\n...\n", r##"
+0..5 +paragraph
+0..4 text @0..4
+0..5 -paragraph
+7..21 +metadata yaml
+12..18 text @12..18
+7..21 -metadata yaml
+"##)
+    same(c, "\n[b]: /v \"t\"\nx[a][b]", r##"
+1..12 def "b" @6..8 @10..11
+13..20 +paragraph
+13..14 text @13..14
+14..20 +link reference @6..8 @10..11 @18..19
+15..16 text @15..16
+14..20 -link
+13..20 -paragraph
+"##)
+    same(c, "[^a]: \n- [ ] ", r##"
+0..7 +footnote_definition @2..3
+0..7 -footnote_definition
+7..13 +list -
+7..13 +item
+9..12 task false
+7..13 -item
+7..13 -list bullet
+"##)
+    same(m, "![a][b]\n[a]: /u\n\n[b]: /v \"t\"\n[a]: [ss]\n\n", r##"
+17..28 def "b" @22..24 @26..27
+29..38 def "a" @34..38 -
+0..16 +paragraph
+0..7 +image reference @22..24 @26..27 @5..6
+2..3 text @2..3
+0..7 -image
+7..8 soft_break
+8..11 +link shortcut @34..38 "" @9..10
+9..10 text @9..10
+8..11 -link
+11..15 text @11..15
+0..16 -paragraph
+"##)
+    same(m, "  x- \r***\n\t b\n- > [!warning]  \nx    ", r##"
+2..6 +paragraph
+2..4 text @2..4
+2..6 -paragraph
+6..10 rule
+11..14 +code_block indented
+11..14 text @11..14
+11..14 -code_block
+14..36 +list -
+14..36 +item
+16..36 +blockquote warning
+31..36 +paragraph
+31..32 text @31..32
+31..36 -paragraph
+16..36 -blockquote warning
+14..36 -item
+14..36 -list bullet
+"##)
+    same(m, "---*\u{1d49c}*", r##"
+0..9 +paragraph
+0..3 text "\xe2\x80\x94"
+3..9 +emphasis
+4..8 text @4..8
+3..9 -emphasis
+0..9 -paragraph
+"##)
+    same(m, "\n[^A]: n\n\n[b]: /v \"t\"\n\n[^a]: note\n[^b][b][]", r##"
+10..21 def "b" @15..17 @19..20
+1..10 +footnote_definition @3..4
+7..9 +paragraph
+7..8 text @7..8
+7..9 -paragraph
+1..10 -footnote_definition
+23..43 +footnote_definition @25..26
+29..43 +paragraph
+29..33 text @29..33
+33..34 soft_break
+34..41 +link reference @15..17 @19..20 @39..40
+35..36 text @35..36
+36..37 text @36..37
+34..41 -link
+41..42 text @41..42
+42..43 text @42..43
+29..43 -paragraph
+23..43 -footnote_definition
+"##)
+    same(m, "[![[\\<$$\\|![\n]]", r##"
+0..14 +paragraph
+0..1 text @0..1
+1..14 +image wikilink-pothole @5..8 "" ""
+9..11 text @9..11
+11..12 soft_break
+1..14 -image
+0..14 -paragraph
+"##)
+    same(m, "    :\n[^a]: ===\n        [^a]: ", r##"
+4..6 +code_block indented
+4..6 text @4..6
+4..6 -code_block
+6..30 +footnote_definition @8..9
+12..30 +paragraph
+12..15 text @12..15
+15..16 soft_break
+24..28 footnote_reference @26..27
+28..29 text @28..29
+12..30 -paragraph
+6..30 -footnote_definition
+"##)
+    same(m, "`[[](u)](u)\\|`](u)>[[`a](u)\\|](u)`](u)>", r##"
+0..39 +paragraph
+0..14 code @1..13
+14..15 text @14..15
+15..19 text @15..19
+19..20 text @19..20
+20..38 +link inline @36..37 "" ""
+21..34 code @22..33
+20..38 -link
+38..39 text @38..39
+0..39 -paragraph
+"##)
+    same(m, "x\n: # h\n[a]: /u\n|a|\n|-|\n", r##"
+8..15 def "a" @13..15 -
+0..8 +definition_list
+0..2 +definition_title
+0..1 text @0..1
+0..2 -definition_title
+2..8 +definition
+4..8 +heading 1
+6..7 text @6..7
+4..8 -heading 1
+2..8 -definition
+0..8 -definition_list
+16..24 +table n
+16..20 +table_head
+17..18 +table_cell
+17..18 text @17..18
+17..18 -table_cell
+16..20 -table_head
+16..24 -table
+"##)
+    same(m, "\r\n[b]: /v \"t\"\r\n\r\n> [a]: /q\r\n> \"z\"\r\n\r\n> [a]: /q\r\n> \"z\"\r\n===\r\n[b][]", r##"
+2..13 def "b" @7..9 @11..12
+19..33 def "a" @24..26 @31..32
+17..35 +blockquote -
+17..35 -blockquote -
+37..65 +blockquote -
+55..65 +paragraph
+55..58 text @55..58
+58..60 soft_break
+60..63 +link collapsed @7..9 @11..12 @61..62
+61..62 text @61..62
+60..63 -link
+55..65 -paragraph
+37..65 -blockquote -
+"##)
+    same(m, ":\n|a|\n|-|\n<div>\n- [ ] x\n- [ ] T\n\n---\n1. T\n```\n", r##"
+0..2 +paragraph
+0..1 text @0..1
+0..2 -paragraph
+2..10 +table n
+2..6 +table_head
+3..4 +table_cell
+3..4 text @3..4
+3..4 -table_cell
+2..6 -table_head
+2..10 -table
+10..32 +html_block
+10..16 html @10..16
+16..24 html @16..24
+24..32 html @24..32
+10..32 -html_block
+33..37 rule
+37..42 +list 1
+37..42 +item
+40..41 text @40..41
+37..42 -item
+37..42 -list ordered
+42..46 +code_block fenced @45..45
+42..46 -code_block
+"##)
+    same(c, "[[a\\|b]]a|b\n-|-\n", r##"
+0..16 +table nn
+0..12 +table_head
+0..9 +table_cell
+0..8 +link wikilink-pothole @2..4 "" ""
+5..6 text @5..6
+0..8 -link
+8..9 text @8..9
+0..9 -table_cell
+10..11 +table_cell
+10..11 text @10..11
+10..11 -table_cell
+0..12 -table_head
+0..16 -table
+"##)
+    same(m, "\n[a]: /u (t\\)&lt;)\n*![a]", r##"
+1..18 def "a" @6..8 "t)<"
+19..24 +paragraph
+19..20 text @19..20
+20..24 +image shortcut @6..8 "t)<" @22..23
+22..23 text @22..23
+20..24 -image
+19..24 -paragraph
+"##)
+    same(c, "!\n\\\n(1\t", r##"
+0..7 +paragraph
+0..1 text @0..1
+1..2 soft_break
+2..4 hard_break
+4..6 text @4..6
+0..7 -paragraph
+"##)
+    same(m, " \ta: b\nxa: b\n\u{b}\n---\n\n---\n - ---\n+++\n----\n+++\n- ...\n---\n----\n", r##"
+2..7 +code_block indented
+2..7 text @2..7
+2..7 -code_block
+7..19 +heading 2
+7..12 text @7..12
+12..13 soft_break
+7..19 -heading 2
+20..53 +metadata yaml
+24..50 text @24..50
+20..53 -metadata yaml
+54..59 rule
+"##)
+    same(c, "123456789. -```\n#>\t```\n> [!warning]  \n> ", r##"
+0..23 +list 123456789
+0..23 +item
+11..12 text @11..12
+12..22 code " #>\x09"
+0..23 -item
+0..23 -list ordered
+23..40 +blockquote warning
+23..40 -blockquote warning
+"##)
+    same(m, "----\n+++\n...\n+++\n+++\n---\n \t---\n", r##"
+0..5 rule
+5..16 +metadata pluses
+9..13 text @9..13
+5..16 -metadata pluses
+17..25 +heading 2
+17..20 text @17..20
+17..25 -heading 2
+27..31 +code_block indented
+27..31 text @27..31
+27..31 -code_block
+"##)
+    same(m, "---\n\t----\n+++\n...\n\r\n---\n+++    ---\n+++\n- --- \n---\n", r##"
+0..17 +metadata yaml
+4..14 text @4..14
+0..17 -metadata yaml
+20..49 +metadata yaml
+24..46 text @24..46
+20..49 -metadata yaml
+"##)
+    same(m, "|a|\n|-|\n\t    c\n: <div>\n", r##"
+0..23 +table n
+0..4 +table_head
+1..2 +table_cell
+1..2 text @1..2
+1..2 -table_cell
+0..4 -table_head
+13..15 +table_row
+13..14 +table_cell
+13..14 text @13..14
+13..14 -table_cell
+13..15 -table_row
+15..23 +table_row
+15..22 +table_cell
+15..17 text @15..17
+17..22 inline_html @17..22
+15..22 -table_cell
+15..23 -table_row
+0..23 -table
+"##)
+    same(m, " - [x]   --\n  ", r##"
+0..14 +list -
+0..14 +item
+3..6 task true
+9..11 text "\xe2\x80\x93"
+0..14 -item
+0..14 -list bullet
+"##)
+    same(m, "> ---\n    --- \n---\n+++\n--- \nx", r##"
+0..6 +blockquote -
+2..6 +metadata yaml
+2..6 -metadata yaml
+0..6 -blockquote -
+10..15 +code_block indented
+10..15 text @10..15
+10..15 -code_block
+15..27 +metadata yaml
+19..23 text @19..23
+15..27 -metadata yaml
+28..29 +paragraph
+28..29 text @28..29
+28..29 -paragraph
+"##)
+    same(c, "1) #\t--\n a", r##"
+0..9 +list 1
+0..8 +item
+3..8 +heading 1
+5..7 text "\xe2\x80\x93"
+3..8 -heading 1
+0..8 -item
+0..9 -list ordered
+9..10 +paragraph
+9..10 text @9..10
+9..10 -paragraph
+"##)
+    same(m, "b\n> [!NOTE]\n> \n\n--\n", r##"
+0..2 +paragraph
+0..1 text @0..1
+0..2 -paragraph
+2..15 +blockquote note
+2..15 -blockquote note
+16..19 +paragraph
+16..18 text "\xe2\x80\x93"
+16..19 -paragraph
+"##)
+    same(m, "- [ ] ===\n\t:\n# h\n<div>\n    c\n", r##"
+0..13 +list -
+0..13 +item
+6..13 +definition_list
+6..10 +definition_title
+2..5 task false
+6..9 text @6..9
+6..10 -definition_title
+11..13 +definition
+11..13 -definition
+6..13 -definition_list
+0..13 -item
+0..13 -list bullet
+13..17 +heading 1
+15..16 text @15..16
+13..17 -heading 1
+17..29 +html_block
+17..23 html @17..23
+23..29 html @23..29
+17..29 -html_block
+"##)
+    same(c, "\n\n\n[b]: /v \"t\"\n[ss]![a][b]", r##"
+3..14 def "b" @8..10 @12..13
+15..26 +paragraph
+15..16 text @15..16
+16..18 text @16..18
+18..19 text @18..19
+19..26 +image reference @8..10 @12..13 @24..25
+21..22 text @21..22
+19..26 -image
+15..26 -paragraph
+"##)
+    same(c, "![[a]]]", r##"
+0..7 +paragraph
+0..6 +image wikilink @3..4 "" ""
+3..4 text @3..4
+0..6 -image
+6..7 text @6..7
+0..7 -paragraph
+"##)
+    same(c, "> [!NOTE]\n```\n", r##"
+0..10 +blockquote note
+0..10 -blockquote note
+10..14 +code_block fenced @13..13
+10..14 -code_block
+"##)
+    same(m, "> ---\t\n---\n> ---\t\n\n--- \n    \u{e9}\n    ", r##"
+0..7 +blockquote -
+2..7 rule
+0..7 -blockquote -
+7..23 +metadata yaml
+11..19 text @11..19
+7..23 -metadata yaml
+28..31 +code_block indented
+28..31 text @28..31
+28..31 -code_block
+"##)
+    same(m, "\n|\n$$$$a\n|$$$$$$\n\n", r##"
+1..12 +paragraph
+1..2 text @1..2
+2..3 soft_break
+3..10 display_math "a\x0a|"
+10..11 text @10..11
+1..12 -paragraph
+"##)
+    same(m, "\n\n\n`\n`--\n\n\n", r##"
+3..9 +paragraph
+3..6 code " "
+6..8 text "\xe2\x80\x93"
+3..9 -paragraph
+"##)
+    same(m, "    c\n|a|\n|-|\n\n\n|a|\n|-|\n", r##"
+4..6 +code_block indented
+4..6 text @4..6
+4..6 -code_block
+6..14 +table n
+6..10 +table_head
+7..8 +table_cell
+7..8 text @7..8
+7..8 -table_cell
+6..10 -table_head
+6..14 -table
+16..24 +table n
+16..20 +table_head
+17..18 +table_cell
+17..18 text @17..18
+17..18 -table_cell
+16..20 -table_head
+16..24 -table
+"##)
+    same(m, "[a]: /u\n# h\n    <div>\n# h\n# h\n", r##"
+0..7 def "a" @5..7 -
+8..12 +heading 1
+10..11 text @10..11
+8..12 -heading 1
+16..22 +code_block indented
+16..22 text @16..22
+16..22 -code_block
+22..26 +heading 1
+24..25 text @24..25
+22..26 -heading 1
+26..30 +heading 1
+28..29 text @28..29
+26..30 -heading 1
+"##)
+    same(c, "x1234567&\r\n```&amp;)", r##"
+0..11 +paragraph
+0..9 text @0..9
+0..11 -paragraph
+11..20 +code_block fenced "&)"
+11..20 -code_block
+"##)
+    same(m, "''[[a\\|b]][[a\\|b]][x](a\\|b \"t\\\\|u\")", r##"
+0..35 +paragraph
+0..1 text "\xe2\x80\x98"
+1..2 text "\xe2\x80\x99"
+2..10 +link wikilink-pothole @4..6 "" ""
+7..8 text @7..8
+2..10 -link
+10..18 +link wikilink-pothole @12..14 "" ""
+15..16 text @15..16
+10..18 -link
+18..35 +link inline "a|b" "t\x5c|u" ""
+19..20 text @19..20
+18..35 -link
+0..35 -paragraph
+"##)
+}
+
+test "documents give the events the crate gives, part 3" {
+    let c = carrel()
+    let m = with_metadata()
+    same(m, "[a]: XAMP00f&amp;\n12345678a", r##"
+0..17 def "a" "XAMP00f&" -
+18..27 +paragraph
+18..27 text @18..27
+18..27 -paragraph
+"##)
+    same(c, "\n[b]: /v \"t\"\n(> ![b][]\"", r##"
+1..12 def "b" @6..8 @10..11
+13..23 +paragraph
+13..16 text @13..16
+16..20 +image collapsed @6..8 @10..11 @18..19
+18..19 text @18..19
+16..20 -image
+22..23 text "\xe2\x80\x9c"
+13..23 -paragraph
+"##)
+    same(m, ":   b\n<div>\n\r\n\r\nx\n===\n\n\n[a]: /u\n```\n\t1. <div>\n- [a]: /u\n: a\n\t:     f\n", r##"
+24..31 def "a" @29..31 -
+0..6 +paragraph
+0..5 text @0..5
+0..6 -paragraph
+6..12 +html_block
+6..12 html @6..12
+6..12 -html_block
+16..22 +heading 1
+16..17 text @16..17
+16..22 -heading 1
+32..69 +code_block fenced @35..35
+36..69 text @36..69
+32..69 -code_block
+"##)
+    same(c, "\"\"^~~~~^\"^", r##"
+0..10 +paragraph
+0..1 text "\xe2\x80\x9c"
+1..2 text "\xe2\x80\x9d"
+2..8 +superscript
+3..7 text @3..7
+2..8 -superscript
+8..9 text "\xe2\x80\x9c"
+9..10 text @9..10
+0..10 -paragraph
+"##)
+    same(c, "1. \n\n\n\n|a|\n|-|\n", r##"
+0..7 +list 1
+0..4 +item
+0..4 -item
+0..7 -list ordered
+7..15 +table n
+7..11 +table_head
+8..9 +table_cell
+8..9 text @8..9
+8..9 -table_cell
+7..11 -table_head
+7..15 -table
+"##)
+    same(c, "> <b c=\"d\n> e\">b", r##"
+0..16 +blockquote -
+2..16 +paragraph
+2..15 inline_html "<b c=\x22d\x0ae\x22>"
+15..16 text @15..16
+2..16 -paragraph
+0..16 -blockquote -
+"##)
+    same(c, "----\n\u{e9}\n---\n\u{e9}\n----\n- +++\n", r##"
+0..5 rule
+5..12 +heading 2
+5..7 text @5..7
+5..12 -heading 2
+12..20 +heading 2
+12..14 text @12..14
+12..20 -heading 2
+20..26 +list -
+20..26 +item
+22..25 text @22..25
+20..26 -item
+20..26 -list bullet
+"##)
+    same(c, ":   b\n===\n- [ ] ---\n", r##"
+0..10 +heading 1
+0..5 text @0..5
+0..10 -heading 1
+10..20 +list -
+10..20 +item
+12..15 task false
+16..19 text "\xe2\x80\x94"
+10..20 -item
+10..20 -list bullet
+"##)
+    same(m, "\n> \n|$$|\n|-|\n|\n$$}", r##"
+1..4 +blockquote -
+1..4 -blockquote -
+4..12 +table n
+4..8 +table_head
+5..6 +table_cell
+5..6 text @5..6
+5..6 -table_cell
+4..8 -table_head
+4..12 -table
+12..16 +paragraph
+12..13 text @12..13
+13..14 soft_break
+14..15 text @14..15
+15..16 text @15..16
+12..16 -paragraph
+"##)
+    same(m, "$$]\n_$$", r##"
+0..5 +paragraph
+0..5 inline_math "]\x0a_"
+0..5 -paragraph
+"##)
+    same(c, "** [x](a\\|b \"t\\\\|u\")``|``$$\n", r##"
+0..27 +paragraph
+0..3 text @0..3
+3..20 +link inline "a|b" "t\x5c|u" ""
+4..5 text @4..5
+3..20 -link
+20..25 code @22..23
+25..26 text @25..26
+0..27 -paragraph
+"##)
+    same(m, "> - </pre>\t<STYLE><b c=\"d\n> e\">", r##"
+0..31 +blockquote -
+2..31 +list -
+2..31 +item
+4..10 inline_html @4..10
+10..11 text @10..11
+11..18 inline_html @11..18
+18..31 inline_html "<b c=\x22d\x0ae\x22>"
+2..31 -item
+2..31 -list bullet
+0..31 -blockquote -
+"##)
+    same(m, "    c\n1. \r\n:\n---\nT\n:   b\n\n\t:     f\n# h\n", r##"
+4..6 +code_block indented
+4..6 text @4..6
+4..6 -code_block
+6..11 +list 1
+6..11 +item
+6..11 -item
+6..11 -list ordered
+11..17 +heading 2
+11..12 text @11..12
+11..17 -heading 2
+17..35 +definition_list
+17..19 +definition_title
+17..18 text @17..18
+17..19 -definition_title
+19..35 +definition
+23..35 +definition_list
+23..25 +definition_title
+23..24 text @23..24
+23..25 -definition_title
+27..35 +definition
+33..35 +code_block indented
+33..35 text @33..35
+33..35 -code_block
+27..35 -definition
+23..35 -definition_list
+19..35 -definition
+17..35 -definition_list
+35..39 +heading 1
+37..38 text @37..38
+35..39 -heading 1
+"##)
+    same(m, "# h\n---\n+++\n...", r##"
+0..4 +heading 1
+2..3 text @2..3
+0..4 -heading 1
+4..15 +metadata yaml
+8..12 text @8..12
+4..15 -metadata yaml
+"##)
+    same(m, "----~-------~-------", r##"
+0..20 +paragraph
+0..4 text "\xe2\x80\x93\xe2\x80\x93"
+4..13 +subscript
+5..12 text "\xe2\x80\x94\xe2\x80\x93\xe2\x80\x93"
+4..13 -subscript
+13..20 text "\xe2\x80\x94\xe2\x80\x93\xe2\x80\x93"
+0..20 -paragraph
+"##)
+    same(m, "* `a\ta`", r##"
+0..7 +list -
+0..7 +item
+2..7 code @3..6
+0..7 -item
+0..7 -list bullet
+"##)
+    same(m, "- [ ] <div>\n  \r\n  ---\n", r##"
+0..22 +list -
+0..22 +item
+6..12 +paragraph
+2..5 task false
+6..11 inline_html @6..11
+6..12 -paragraph
+18..22 rule
+0..22 -item
+0..22 -list bullet
+"##)
+    same(c, "- [ ] *T*\n\r\n|a|\n|-|\n- [ ] :   b\n", r##"
+0..12 +list -
+0..12 +item
+2..5 task false
+6..9 +emphasis
+7..8 text @7..8
+6..9 -emphasis
+0..12 -item
+0..12 -list bullet
+12..20 +table n
+12..16 +table_head
+13..14 +table_cell
+13..14 text @13..14
+13..14 -table_cell
+12..16 -table_head
+12..20 -table
+20..32 +list -
+20..32 +item
+22..25 task false
+26..31 text @26..31
+20..32 -item
+20..32 -list bullet
+"##)
+    same(m, "\n[a]: /u (t\\)&lt;)\n![a]", r##"
+1..18 def "a" @6..8 "t)<"
+19..23 +paragraph
+19..23 +image shortcut @6..8 "t)<" @21..22
+21..22 text @21..22
+19..23 -image
+19..23 -paragraph
+"##)
+    same(c, "\n---\n|a|\n|-|\n1. ", r##"
+1..5 rule
+5..13 +table n
+5..9 +table_head
+6..7 +table_cell
+6..7 text @6..7
+6..7 -table_cell
+5..9 -table_head
+5..13 -table
+13..16 +list 1
+13..16 +item
+13..16 -item
+13..16 -list ordered
+"##)
+    same(m, "> ?>?>> <b c=\"d\n> e\">", r##"
+0..21 +blockquote -
+2..21 +paragraph
+2..8 text @2..8
+8..21 inline_html "<b c=\x22d\x0ae\x22>"
+2..21 -paragraph
+0..21 -blockquote -
+"##)
+    same(m, "\n[b]: /v \"t\"\n\n[a]: /u (t\\)&lt;)\n- \n[b]: /v \"t\"\n- ", r##"
+1..12 def "b" @6..8 @10..11
+14..31 def "a" @19..21 "t)<"
+32..49 +heading 2
+32..33 text @32..33
+34..35 soft_break
+35..38 +link shortcut @6..8 @10..11 @36..37
+36..37 text @36..37
+35..38 -link
+38..43 text @38..43
+43..44 text "\xe2\x80\x9c"
+44..45 text @44..45
+45..46 text "\xe2\x80\x9d"
+32..49 -heading 2
+"##)
+    same(c, "$$$$$$\n$$$$", r##"
+0..6 +paragraph
+0..1 text @0..1
+1..6 display_math "\x0a"
+0..6 -paragraph
+"##)
+    same(c, "[^a]: <div>\n[a]: /u\n---\n\r\n", r##"
+12..19 def "a" @17..19 -
+0..12 +footnote_definition @2..3
+6..12 +html_block
+6..12 html @6..12
+6..12 -html_block
+0..12 -footnote_definition
+20..24 rule
+"##)
+    same(m, "\n[a b]: x\n\n[b]: <v w>\n\"t\nu\"\n[a]: \"", r##"
+1..9 def "a b" @8..9 -
+11..27 def "b" @17..20 "t\x0au"
+28..34 def "a" @33..34 -
+"##)
+    same(c, "* - 1. >\t```\n\t", r##"
+0..14 +list -
+0..14 +item
+2..14 +list -
+2..14 +item
+4..14 +list 1
+4..14 +item
+7..13 +blockquote -
+9..13 +code_block fenced @12..12
+9..13 -code_block
+7..13 -blockquote -
+4..14 -item
+4..14 -list ordered
+2..14 -item
+2..14 -list bullet
+0..14 -item
+0..14 -list bullet
+"##)
+    same(m, "\t\u{e9}\n\u{b}\n\u{e9}\n\u{b}\n\u{b}\n\t", r##"
+1..4 +code_block indented
+1..4 text @1..4
+1..4 -code_block
+6..13 +paragraph
+6..8 text @6..8
+8..9 soft_break
+10..11 soft_break
+6..13 -paragraph
+"##)
+    same(m, "*T*\n: *T*\n<div>\n<div>\n", r##"
+0..10 +definition_list
+0..4 +definition_title
+0..3 +emphasis
+1..2 text @1..2
+0..3 -emphasis
+0..4 -definition_title
+4..10 +definition
+6..9 +emphasis
+7..8 text @7..8
+6..9 -emphasis
+4..10 -definition
+0..10 -definition_list
+10..22 +html_block
+10..16 html @10..16
+16..22 html @16..22
+10..22 -html_block
+"##)
+    same(m, "- [a]: [[a]: \n[b]: /v \"t\"\n", r##"
+2..12 def "a" @7..12 -
+14..25 def "b" @19..21 @23..24
+0..26 +list -
+0..26 +item
+0..26 -item
+0..26 -list bullet
+"##)
+    same(c, "|a|\n|-|\n---\n> ", r##"
+0..8 +table n
+0..4 +table_head
+1..2 +table_cell
+1..2 text @1..2
+1..2 -table_cell
+0..4 -table_head
+0..8 -table
+8..12 rule
+12..14 +blockquote -
+12..14 -blockquote -
+"##)
+    same(m, ":\n===\n\r\n|a|\n|-|\n*T*\n", r##"
+0..6 +heading 1
+0..1 text @0..1
+0..6 -heading 1
+8..20 +table n
+8..12 +table_head
+9..10 +table_cell
+9..10 text @9..10
+9..10 -table_cell
+8..12 -table_head
+16..20 +table_row
+16..19 +table_cell
+16..19 +emphasis
+17..18 text @17..18
+16..19 -emphasis
+16..19 -table_cell
+16..20 -table_row
+8..20 -table
+"##)
+    same(c, "x\n\t    c\n- :    e\n\t[^a]: \n\nx\n:   b\n", r##"
+0..9 +paragraph
+0..1 text @0..1
+1..2 soft_break
+7..8 text @7..8
+0..9 -paragraph
+9..27 +list -
+9..27 +item
+11..17 text @11..17
+19..27 +footnote_definition @21..22
+19..27 -footnote_definition
+9..27 -item
+9..27 -list bullet
+27..35 +definition_list
+27..29 +definition_title
+27..28 text @27..28
+27..29 -definition_title
+29..35 +definition
+33..34 text @33..34
+29..35 -definition
+27..35 -definition_list
+"##)
+    same(m, "---\n\t---\n---\n*T*\n---\n---\n\t", r##"
+0..12 +metadata yaml
+4..9 text @4..9
+0..12 -metadata yaml
+13..21 +heading 2
+13..16 +emphasis
+14..15 text @14..15
+13..16 -emphasis
+13..21 -heading 2
+21..25 rule
+"##)
+    same(c, "\r\n[b]: /v \"t\"\r\n[^a][^a]\r\n[^A]: n\r\n\r\n]===\r\n===\r\n===\r\n", r##"
+2..13 def "b" @7..9 @11..12
+15..25 +paragraph
+15..19 footnote_reference @17..18
+19..23 footnote_reference @21..22
+15..25 -paragraph
+25..36 +footnote_definition @27..28
+31..34 +paragraph
+31..32 text @31..32
+31..34 -paragraph
+25..36 -footnote_definition
+36..47 +heading 1
+36..37 text @36..37
+37..40 text @37..40
+36..47 -heading 1
+47..52 +paragraph
+47..50 text @47..50
+47..52 -paragraph
+"##)
+    same(m, "\n[a]: /u (t\\)&lt;)\n\n[b]: /v \"t\"\n[[^b]]", r##"
+1..18 def "a" @6..8 "t)<"
+20..31 def "b" @25..27 @29..30
+32..38 +paragraph
+32..38 +link wikilink @34..36 "" ""
+34..36 text @34..36
+32..38 -link
+32..38 -paragraph
+"##)
+    same(m, "[--](u)\u{3000}", r##"
+0..10 +paragraph
+0..7 +link inline @5..6 "" ""
+1..3 text "\xe2\x80\x93"
+0..7 -link
+7..10 text @7..10
+0..10 -paragraph
+"##)
+    same(c, "![[[^a]]]&amp;\\|a|\n|-|\n||>", r##"
+0..26 +table n
+0..19 +table_head
+0..17 +table_cell
+0..2 text @0..2
+2..8 +link wikilink @4..6 "" ""
+4..6 text @4..6
+2..8 -link
+8..9 text @8..9
+9..14 text "&"
+15..17 text @15..17
+0..17 -table_cell
+0..19 -table_head
+23..26 +table_row
+24..24 +table_cell
+24..24 -table_cell
+23..26 -table_row
+0..26 -table
+"##)
+    same(c, "\\\n[a]: /u\n\n[a]: /u\n", r##"
+11..18 def "a" @16..18 -
+0..10 +paragraph
+0..2 hard_break
+2..5 +link shortcut @16..18 "" @3..4
+3..4 text @3..4
+2..5 -link
+5..9 text @5..9
+0..10 -paragraph
+"##)
+    same(c, "[a]: #\\)", r##"
+0..8 def "a" "#)" -
+"##)
+    same(m, "|^\\||^\n\\|", r##"
+0..9 +paragraph
+0..1 text @0..1
+1..6 +superscript
+3..5 text @3..5
+1..6 -superscript
+6..7 soft_break
+8..9 text @8..9
+0..9 -paragraph
+"##)
+    same(c, "*$$------a\\-$$'$$*a$$$$*\\\\*$$*------", r##"
+0..30 +paragraph
+0..24 +emphasis
+1..12 inline_math @2..11
+12..13 text "\xe2\x80\x99"
+13..17 inline_math @14..16
+17..23 inline_math @18..22
+0..24 -emphasis
+24..30 text "\xe2\x80\x94\xe2\x80\x94"
+0..30 -paragraph
+"##)
+    same(m, "* \r> [!warning]  \n\r", r##"
+0..3 +list -
+0..3 +item
+0..3 -item
+0..3 -list bullet
+3..18 +blockquote warning
+3..18 -blockquote warning
+"##)
+    same(m, "\n[a]: /u (t\\)&lt;)\n\n[^A]: n\n\n\n[b]: <v w>\n\"t\nu\"\n", r##"
+1..18 def "a" @6..8 "t)<"
+30..46 def "b" @36..39 "t\x0au"
+20..30 +footnote_definition @22..23
+26..28 +paragraph
+26..27 text @26..27
+26..28 -paragraph
+20..30 -footnote_definition
+"##)
+    same(c, "<![[*]]", r##"
+0..7 +paragraph
+0..1 text @0..1
+1..7 +image wikilink @4..5 "" ""
+4..5 text @4..5
+1..7 -image
+0..7 -paragraph
+"##)
+    same(m, "[\u{1e9e}]][ a  b ]\r\n===\r\n\r\n[a b]: x\r\n", r##"
+23..31 def "a b" @30..31 -
+0..21 +heading 1
+0..1 text @0..1
+1..4 text @1..4
+4..5 text @4..5
+5..6 text @5..6
+6..14 +link shortcut @30..31 "" "a b"
+7..13 text @7..13
+6..14 -link
+0..21 -heading 1
+"##)
+    same(m, "- [x](a\\|b \"t\\\\|u\")", r##"
+0..19 +list -
+0..19 +item
+2..19 +link inline "a|b" "t\x5c|u" ""
+3..4 text @3..4
+2..19 -link
+0..19 -item
+0..19 -list bullet
+"##)
+    same(c, "- [x] x\n\n- * * *\n", r##"
+0..17 +list -
+0..9 +item
+6..8 +paragraph
+2..5 task true
+6..7 text @6..7
+6..8 -paragraph
+0..9 -item
+9..17 +item
+11..17 rule
+9..17 -item
+0..17 -list bullet
+"##)
+    same(m, "&amp;`]`&amp;]", r##"
+0..14 +paragraph
+0..5 text "&"
+5..8 code @6..7
+8..13 text "&"
+13..14 text @13..14
+0..14 -paragraph
+"##)
+    same(c, "- [ ] ===\n  ---\nx\n*T*\n", r##"
+0..16 +list -
+0..16 +item
+6..16 +heading 2
+2..5 task false
+6..9 text @6..9
+6..16 -heading 2
+0..16 -item
+0..16 -list bullet
+16..22 +paragraph
+16..17 text @16..17
+17..18 soft_break
+18..21 +emphasis
+19..20 text @19..20
+18..21 -emphasis
+16..22 -paragraph
+"##)
+    same(m, "* * *\n- [X]\n- > [!NOTE]\n", r##"
+0..6 rule
+6..24 +list -
+6..12 +item
+8..11 task true
+6..12 -item
+12..24 +item
+14..24 +blockquote note
+14..24 -blockquote note
+12..24 -item
+6..24 -list bullet
+"##)
+    same(c, "\n\n:\n---\n1. ---\n: a\n:\n[^a]:     \n", r##"
+2..8 +heading 2
+2..3 text @2..3
+2..8 -heading 2
+8..15 +list 1
+8..15 +item
+11..15 rule
+8..15 -item
+8..15 -list ordered
+15..21 +definition_list
+15..19 +definition_title
+15..18 text @15..18
+15..19 -definition_title
+19..21 +definition
+19..21 -definition
+15..21 -definition_list
+21..32 +footnote_definition @23..24
+21..32 -footnote_definition
+"##)
+    same(m, "\n[b]: <v w>\n\"t\nu\"\n\n[ss]![b][]\n\n", r##"
+1..17 def "b" @7..10 "t\x0au"
+19..30 +paragraph
+19..20 text @19..20
+20..22 text @20..22
+22..23 text @22..23
+23..27 +image collapsed @7..10 "t\x0au" @25..26
+25..26 text @25..26
+23..27 -image
+19..30 -paragraph
+"##)
+    same(m, "[x](a\\|b \"t\\\\|u\")|_^\n|-|-|\n```\n\\\\|-  \\\\", r##"
+0..27 +table nn
+0..21 +table_head
+0..17 +table_cell
+0..17 +link inline "a|b" "t|u" ""
+1..2 text @1..2
+0..17 -link
+0..17 -table_cell
+18..20 +table_cell
+18..19 text @18..19
+19..20 text @19..20
+18..20 -table_cell
+0..21 -table_head
+0..27 -table
+27..39 +code_block fenced @30..30
+31..39 text @31..39
+27..39 -code_block
+"##)
+    same(m, "$$$$\n$$$$}$$$$}$$$$`$$$$``", r##"
+0..16 +paragraph
+0..5 display_math "\x0a"
+5..6 text @5..6
+6..7 text @6..7
+7..8 text @7..8
+8..9 text @8..9
+9..14 display_math @11..12
+14..16 text @14..16
+0..16 -paragraph
+"##)
+    same(m, "* * *\n> [!warning]  \n+ ", r##"
+0..6 rule
+6..21 +blockquote warning
+6..21 -blockquote warning
+21..23 +list -
+21..23 +item
+21..23 -item
+21..23 -list bullet
+"##)
+    same(c, " [A]\n---\n\n> [a]: /q\n> \"z\"\n", r##"
+12..25 def "a" @17..19 @23..24
+1..9 +heading 2
+1..4 +link shortcut @17..19 @23..24 @2..3
+2..3 text @2..3
+1..4 -link
+1..9 -heading 2
+10..26 +blockquote -
+10..26 -blockquote -
+"##)
+    same(m, "   > > [!warning]  \n#", r##"
+3..20 +blockquote -
+5..20 +blockquote warning
+5..20 -blockquote warning
+3..20 -blockquote -
+20..21 +heading 1
+20..21 -heading 1
+"##)
+    same(c, "---\n[a]: /u\n*T*\n===\nU---\n", r##"
+4..11 def "a" @9..11 -
+0..4 rule
+12..20 +heading 1
+12..15 +emphasis
+13..14 text @13..14
+12..15 -emphasis
+12..20 -heading 1
+20..25 +paragraph
+20..21 text @20..21
+21..24 text "\xe2\x80\x94"
+20..25 -paragraph
+"##)
+    same(m, "|\n\n[a b]: x\n===\n[ a  b ]", r##"
+3..11 def "a b" @10..11 -
+0..2 +paragraph
+0..1 text @0..1
+0..2 -paragraph
+12..24 +paragraph
+12..15 text @12..15
+15..16 soft_break
+16..24 +link shortcut @10..11 "" "a b"
+17..23 text @17..23
+16..24 -link
+12..24 -paragraph
+"##)
+    same(c, "{|$$|\n|-|\n|$$$${\n\n\\\n- ", r##"
+0..14 +paragraph
+0..2 text @0..2
+2..11 inline_math "|\x0a|-|\x0a|"
+11..12 text @11..12
+12..13 text @12..13
+0..14 -paragraph
+15..19 +heading 2
+15..16 text @15..16
+15..19 -heading 2
+"##)
+}
+
+test "documents give the events the crate gives, part 4" {
+    let c = carrel()
+    let m = with_metadata()
+    same(m, "[^a]: > 1.     c\n[^a]: ---\n", r##"
+0..17 +footnote_definition @2..3
+6..17 +blockquote -
+8..17 +list 1
+8..17 +item
+15..17 +code_block indented
+15..17 text @15..17
+15..17 -code_block
+8..17 -item
+8..17 -list ordered
+6..17 -blockquote -
+0..17 -footnote_definition
+17..27 +footnote_definition @19..20
+23..27 rule
+17..27 -footnote_definition
+"##)
+    same(m, "|a|\n|-|\n\n---\n- # h\n---\n# h\n[a]: /u\n> ", r##"
+27..34 def "a" @32..34 -
+0..8 +table n
+0..4 +table_head
+1..2 +table_cell
+1..2 text @1..2
+1..2 -table_cell
+0..4 -table_head
+0..8 -table
+9..22 +metadata yaml
+13..19 text @13..19
+9..22 -metadata yaml
+23..27 +heading 1
+25..26 text @25..26
+23..27 -heading 1
+35..37 +blockquote -
+35..37 -blockquote -
+"##)
+    same(m, "\n---\n\n- \n===\n[\n](u)", r##"
+1..5 rule
+6..9 +list -
+6..9 +item
+6..9 -item
+6..9 -list bullet
+9..19 +paragraph
+9..12 text @9..12
+12..13 soft_break
+13..19 +link inline @17..18 "" ""
+14..15 soft_break
+13..19 -link
+9..19 -paragraph
+"##)
+    same(m, "\u{e9}|&amp;\n|-|-|\n", r##"
+0..15 +table nn
+0..9 +table_head
+0..2 +table_cell
+0..2 text @0..2
+0..2 -table_cell
+3..8 +table_cell
+3..8 text "&"
+3..8 -table_cell
+0..9 -table_head
+0..15 -table
+"##)
+    same(c, "# ***\n  \r2. a\r>", r##"
+0..6 +heading 1
+2..5 text @2..5
+0..6 -heading 1
+9..14 +list 2
+9..14 +item
+12..13 text @12..13
+9..14 -item
+9..14 -list ordered
+14..15 +blockquote -
+14..15 -blockquote -
+"##)
+    same(m, "- +++\n---\n+++\n---\n- ", r##"
+0..6 +list -
+0..6 +item
+2..6 +metadata pluses
+2..6 -metadata pluses
+0..6 -item
+0..6 -list bullet
+6..17 +metadata yaml
+10..14 text @10..14
+6..17 -metadata yaml
+18..20 +list -
+18..20 +item
+18..20 -item
+18..20 -list bullet
+"##)
+    same(c, "> [!warning]  \n* * *\n* * *\n", r##"
+0..15 +blockquote warning
+0..15 -blockquote warning
+15..21 rule
+21..27 rule
+"##)
+    same(c, "&#65;<a>\n\n: <x y>", r##"
+0..17 +definition_list
+0..9 +definition_title
+0..5 text "A"
+5..8 inline_html @5..8
+0..9 -definition_title
+10..17 +definition
+12..17 +html_block
+12..17 html @12..17
+12..17 -html_block
+10..17 -definition
+0..17 -definition_list
+"##)
+    same(m, "[^x]: \n### vertical tab\u{b}\n> \n", r##"
+0..7 +footnote_definition @2..3
+0..7 -footnote_definition
+7..25 +heading 3
+11..24 text @11..24
+7..25 -heading 3
+25..28 +blockquote -
+25..28 -blockquote -
+"##)
+    same(m, "^^^^\"b\"^^^^", r##"
+0..11 +paragraph
+0..11 +superscript
+2..9 +superscript
+4..5 text "\xe2\x80\x9c"
+5..6 text @5..6
+6..7 text "\xe2\x80\x9d"
+2..9 -superscript
+0..11 -superscript
+0..11 -paragraph
+"##)
+    same(m, "****<b>**", r##"
+0..9 +paragraph
+0..1 text @0..1
+1..2 text @1..2
+2..9 +strong
+4..7 inline_html @4..7
+2..9 -strong
+0..9 -paragraph
+"##)
+    same(c, "1. \n> [!NOTE]\n\n* > \n[^x]: \n", r##"
+0..4 +list 1
+0..4 +item
+0..4 -item
+0..4 -list ordered
+4..14 +blockquote note
+4..14 -blockquote note
+15..20 +list -
+15..20 +item
+17..20 +blockquote -
+17..20 -blockquote -
+15..20 -item
+15..20 -list bullet
+20..27 +footnote_definition @22..23
+20..27 -footnote_definition
+"##)
+    same(m, "$$\\$$$$\n1) $$$$y~~ x$$$$\n", r##"
+0..5 +paragraph
+0..4 inline_math @1..3
+0..5 -paragraph
+5..18 +list 1
+5..18 +item
+8..17 display_math @10..15
+5..18 -item
+5..18 -list ordered
+"##)
+    same(m, "This is a cute \\(\n![[dog.png]]\n", r##"
+0..31 +paragraph
+0..15 text @0..15
+16..17 text @16..17
+17..18 soft_break
+18..30 +image wikilink @21..28 "" ""
+21..28 text @21..28
+18..30 -image
+0..31 -paragraph
+"##)
+    same(m, "\n\n**foo [*bar*](/url)**\n> [^5]: * test [^5]\n", r##"
+2..24 +paragraph
+2..23 +strong
+4..8 text @4..8
+8..21 +link inline @16..20 "" ""
+9..14 +emphasis
+10..13 text @10..13
+9..14 -emphasis
+8..21 -link
+2..23 -strong
+2..24 -paragraph
+24..44 +blockquote -
+26..44 +footnote_definition @28..29
+32..44 +list -
+32..44 +item
+34..39 text @34..39
+39..43 footnote_reference @41..42
+32..44 -item
+32..44 -list bullet
+26..44 -footnote_definition
+24..44 -blockquote -
+"##)
+    same(m, "> [!tip]\n</a>###</a>", r##"
+0..20 +blockquote tip
+9..20 +paragraph
+9..13 inline_html @9..13
+13..16 text @13..16
+16..20 inline_html @16..20
+9..20 -paragraph
+0..20 -blockquote tip
+"##)
+    same(c, "*foo**bar**<pre>", r##"
+0..16 +paragraph
+0..1 text @0..1
+1..4 text @1..4
+4..11 +strong
+6..9 text @6..9
+4..11 -strong
+11..16 inline_html @11..16
+0..16 -paragraph
+"##)
+    same(m, "</DIV>\n\nH1\n  \"bar\"\ntitle: example\n![<http://example.com>](http://example.com/logo.png)\n---\n", r##"
+0..7 +html_block
+0..7 html @0..7
+0..7 -html_block
+8..91 +heading 2
+8..10 text @8..10
+10..11 soft_break
+13..14 text "\xe2\x80\x9c"
+14..17 text @14..17
+17..18 text "\xe2\x80\x9d"
+18..19 soft_break
+19..33 text @19..33
+33..34 soft_break
+34..86 +image inline @58..85 "" ""
+36..56 +link autolink @37..55 "" ""
+37..55 text @37..55
+36..56 -link
+34..86 -image
+8..91 -heading 2
+"##)
+    same(m, "\\\r\n_::f?oo_\n", r##"
+0..12 +paragraph
+0..3 hard_break
+3..11 +emphasis
+4..10 text @4..10
+3..11 -emphasis
+0..12 -paragraph
+"##)
+    same(m, "<b>`\n  ..!\r\u{7f} \"t\"===</a>_\\`<a><a@b.c>", r##"
+0..36 +paragraph
+0..3 inline_html @0..3
+3..26 code "   ..! \x7f \x22t\x22===</a>_\x5c"
+26..29 inline_html @26..29
+29..36 +link email @30..35 "" ""
+30..35 text @30..35
+29..36 -link
+0..36 -paragraph
+"##)
+    same(m, "\u{7f}...\r\n: <a href=\"b\">&copy<a@b.c>\r", r##"
+0..33 +definition_list
+0..6 +definition_title
+0..1 text @0..1
+1..4 text "\xe2\x80\xa6"
+0..6 -definition_title
+6..33 +definition
+8..20 inline_html @8..20
+20..25 text @20..25
+25..32 +link email @26..31 "" ""
+26..31 text @26..31
+25..32 -link
+6..33 -definition
+0..33 -definition_list
+"##)
+    same(m, "baz*\r\n: \r\n   > \r\n  bar\r\n1. \r\n", r##"
+0..24 +definition_list
+0..6 +definition_title
+0..3 text @0..3
+3..4 text @3..4
+0..6 -definition_title
+6..24 +definition
+13..17 +blockquote -
+13..17 -blockquote -
+19..22 text @19..22
+6..24 -definition
+0..24 -definition_list
+24..29 +list 1
+24..29 +item
+24..29 -item
+24..29 -list ordered
+"##)
+    same(m, "\t-\t\tfoo\n   > ### foo ###     \n\n", r##"
+1..8 +code_block indented
+1..8 text @1..8
+1..8 -code_block
+11..30 +blockquote -
+13..30 +heading 3
+17..20 text @17..20
+13..30 -heading 3
+11..30 -blockquote -
+"##)
+    same(m, "\\\n<http://a.b>##b", r##"
+0..17 +paragraph
+0..2 hard_break
+2..14 +link autolink @3..13 "" ""
+3..13 text @3..13
+2..14 -link
+14..17 text @14..17
+0..17 -paragraph
+"##)
+    same(m, "_</pre>_foo __b\u{0}r__ baz<a>__\nword? ", r##"
+0..35 +paragraph
+0..28 +emphasis
+1..7 inline_html @1..7
+7..27 +emphasis
+8..12 text @8..12
+12..19 +strong
+14..17 text @14..17
+12..19 -strong
+19..23 text @19..23
+23..26 inline_html @23..26
+7..27 -emphasis
+0..28 -emphasis
+28..29 soft_break
+29..34 text @29..34
+0..35 -paragraph
+"##)
+    same(m, "\u{e9}![foo][bar]\n\n[BAR]: /u&copyrl\n", r##"
+15..31 def "BAR" @22..31 -
+0..14 +paragraph
+0..2 text @0..2
+2..13 +image reference @22..31 "" @9..12
+4..7 text @4..7
+2..13 -image
+0..14 -paragraph
+"##)
+    same(m, "1. *\n\t)\n   > \n\n\n\n", r##"
+0..17 +list 1
+0..17 +item
+3..6 +list -
+3..5 +item
+3..5 -item
+3..6 -list bullet
+6..7 text @6..7
+11..14 +blockquote -
+11..14 -blockquote -
+0..17 -item
+0..17 -list ordered
+"##)
+    same(c, "\t\n\n#### ~~H4~~ {#id4}\n", r##"
+3..22 +heading 4
+8..14 +strikethrough
+10..12 text @10..12
+8..14 -strikethrough
+14..21 text @14..21
+3..22 -heading 4
+"##)
+    same(m, "^^<b>^^", r##"
+0..7 +paragraph
+0..7 +superscript
+2..5 inline_html @2..5
+0..7 -superscript
+0..7 -paragraph
+"##)
+    same(m, "~~&#0;<http://a.b>~~&#0;", r##"
+0..24 +paragraph
+0..20 +strikethrough
+2..6 text "\xef\xbf\xbd"
+6..18 +link autolink @7..17 "" ""
+7..17 text @7..17
+6..18 -link
+0..20 -strikethrough
+20..24 text "\xef\xbf\xbd"
+0..24 -paragraph
+"##)
+    same(m, "\n- [x] <b><b>\n<b>", r##"
+1..17 +list -
+1..17 +item
+3..6 task true
+7..10 inline_html @7..10
+10..13 inline_html @10..13
+13..14 soft_break
+14..17 inline_html @14..17
+1..17 -item
+1..17 -list bullet
+"##)
+    same(m, ">> [!tip]\n", r##"
+0..10 +blockquote -
+1..10 +blockquote tip
+1..10 -blockquote tip
+0..10 -blockquote -
+"##)
+    same(m, "* foo\n    + bar?>\t    + baz\n```", r##"
+0..28 +list -
+0..28 +item
+2..5 text @2..5
+8..28 +list -
+8..28 +item
+12..27 text @12..27
+8..28 -item
+8..28 -list bullet
+0..28 -item
+0..28 -list bullet
+28..31 +code_block fenced @31..31
+28..31 -code_block
+"##)
+    same(m, "> foo# F\\(bar\n>:", r##"
+0..16 +blockquote -
+2..16 +definition_list
+2..14 +definition_title
+2..8 text @2..8
+9..13 text @9..13
+2..14 -definition_title
+15..16 +definition
+15..16 -definition
+2..16 -definition_list
+0..16 -blockquote -
+"##)
+    same(c, "   > \n  ### _H3_ {#id3}\nFoo\n\n\n__a<https://foo.bar/?q=__>\n", r##"
+3..6 +blockquote -
+3..6 -blockquote -
+8..24 +heading 3
+12..16 +emphasis
+13..15 text @13..15
+12..16 -emphasis
+16..23 text @16..23
+8..24 -heading 3
+24..28 +paragraph
+24..27 text @24..27
+24..28 -paragraph
+30..57 +paragraph
+30..31 text @30..31
+31..32 text @31..32
+32..33 text @32..33
+33..56 +link autolink @34..55 "" ""
+34..55 text @34..55
+33..56 -link
+30..57 -paragraph
+"##)
+    same(m, "__\\]ar)__+++\n\n\n: ", r##"
+0..17 +definition_list
+0..13 +definition_title
+0..9 +strong
+3..7 text @3..7
+0..9 -strong
+9..12 text @9..12
+0..13 -definition_title
+15..17 +definition
+15..17 -definition
+0..17 -definition_list
+"##)
+    same(m, "1. fo||bar\n3) baz\n<http://a.b>", r##"
+0..11 +list 1
+0..11 +item
+3..10 text @3..10
+0..11 -item
+0..11 -list ordered
+11..30 +list 3
+11..30 +item
+14..17 text @14..17
+17..18 soft_break
+18..30 +link autolink @19..29 "" ""
+19..29 text @19..29
+18..30 -link
+11..30 -item
+11..30 -list ordered
+"##)
+    same(m, "'`\n`|-|->", r##"
+0..9 +paragraph
+0..1 text "\xe2\x80\x99"
+1..4 code " "
+4..9 text @4..9
+0..9 -paragraph
+"##)
+    same(m, "[<http:fooone><pre><http://two>](url)\n", r##"
+0..38 +paragraph
+0..37 +link inline @33..36 "" ""
+1..14 +link autolink @2..13 "" ""
+2..13 text @2..13
+1..14 -link
+14..19 inline_html @14..19
+19..31 +link autolink @20..30 "" ""
+20..30 text @20..30
+19..31 -link
+0..37 -link
+0..38 -paragraph
+"##)
+    same(m, "[^x]: [foo]: /url \"title\"\n<table>\n* > |-\n\n", r##"
+6..25 def "foo" @13..17 @19..24
+0..26 +footnote_definition @2..3
+0..26 -footnote_definition
+26..41 +html_block
+26..34 html @26..34
+34..41 html @34..41
+26..41 -html_block
+"##)
+    same(m, "  bar)\n> [!CAUTION]\n", r##"
+2..7 +paragraph
+2..6 text @2..6
+2..7 -paragraph
+7..20 +blockquote caution
+7..20 -blockquote caution
+"##)
+    same(m, "-\n\n> [!tip]\n\n\n\n- x\n\n    -----\n", r##"
+0..3 +list -
+0..2 +item
+0..2 -item
+0..3 -list bullet
+3..12 +blockquote tip
+3..12 -blockquote tip
+15..30 +list -
+15..30 +item
+17..19 +paragraph
+17..18 text @17..18
+17..19 -paragraph
+24..30 rule
+15..30 -item
+15..30 -list bullet
+"##)
+    same(c, "> bar\n``` f&ouml;&ouml;\n- bar\n: second\n", r##"
+0..6 +blockquote -
+2..6 +paragraph
+2..5 text @2..5
+2..6 -paragraph
+0..6 -blockquote -
+6..39 +code_block fenced "f\xc3\xb6\xc3\xb6"
+24..39 text @24..39
+6..39 -code_block
+"##)
+    same(m, "> [link]: test \"\\\"\"\n[^x]: ## tabs {#myid2}\t\t\n{#myid}\n   ~This~is~nothing~\n This should fix:\n", r##"
+2..19 def "link" @10..14 "\x22"
+0..20 +blockquote -
+0..20 -blockquote -
+20..45 +footnote_definition @22..23
+26..45 +heading 2
+29..44 text @29..44
+26..45 -heading 2
+20..45 -footnote_definition
+45..92 +paragraph
+45..52 text @45..52
+52..53 soft_break
+56..73 +subscript
+57..72 text @57..72
+56..73 -subscript
+73..74 soft_break
+75..91 text @75..91
+45..92 -paragraph
+"##)
+    same(m, "<del>\n\n*foo*\nT\n: D\n</del>\n", r##"
+0..6 +html_block
+0..6 html @0..6
+0..6 -html_block
+7..26 +definition_list
+7..15 +definition_title
+7..12 +emphasis
+8..11 text @8..11
+7..12 -emphasis
+12..13 soft_break
+13..14 text @13..14
+7..15 -definition_title
+15..26 +definition
+17..18 text @17..18
+18..19 soft_break
+19..25 inline_html @19..25
+15..26 -definition
+7..26 -definition_list
+"##)
+    same(m, "## \npt\n#\n[a]: [a]]###\n", r##"
+9..21 def "a" @14..21 -
+0..4 +heading 2
+0..4 -heading 2
+4..7 +paragraph
+4..6 text @4..6
+4..7 -paragraph
+7..9 +heading 1
+7..9 -heading 1
+"##)
+    same(c, "`\\|`\n\n\n\\\r\n: ", r##"
+0..5 +paragraph
+0..4 code @1..3
+0..5 -paragraph
+7..12 +definition_list
+7..10 +definition_title
+7..8 text @7..8
+7..10 -definition_title
+10..12 +definition
+10..12 -definition
+7..12 -definition_list
+"##)
+    same(m, ">[!NOTE]\n<?\\]", r##"
+0..9 +blockquote note
+0..9 -blockquote note
+9..13 +html_block
+9..13 html @9..13
+9..13 -html_block
+"##)
+    same(m, "-\n``` f&ouml;&ouml;\n", r##"
+0..2 +list -
+0..2 +item
+0..2 -item
+0..2 -list bullet
+2..20 +code_block fenced "f\xc3\xb6\xc3\xb6"
+2..20 -code_block
+"##)
+    same(m, "$$$$\n: > \n|-\n**foo**\n: --\n>\n<DIV CLASS=\"foo\">\n", r##"
+0..24 +definition_list
+0..3 +definition_title
+0..1 text @0..1
+1..2 text @1..2
+0..3 -definition_title
+3..8 +definition
+5..8 +blockquote -
+5..8 -blockquote -
+3..8 -definition
+8..19 +definition_title
+8..10 text @8..10
+10..11 soft_break
+11..18 +strong
+13..16 text @13..16
+11..18 -strong
+8..19 -definition_title
+19..24 +definition
+21..23 text "\xe2\x80\x93"
+19..24 -definition
+0..24 -definition_list
+24..26 +blockquote -
+24..26 -blockquote -
+26..44 +html_block
+26..44 html @26..44
+26..44 -html_block
+"##)
+    same(m, "\\\r\n\\\r\n--\\\r\n\\\r\n", r##"
+0..14 +paragraph
+0..3 hard_break
+3..6 hard_break
+6..8 text "\xe2\x80\x93"
+8..11 hard_break
+11..12 text @11..12
+0..14 -paragraph
+"##)
+    same(m, "   > > [!CAUTION]\n[foo]: /url1\nfoo&#10;&#10;bar\n", r##"
+18..30 def "foo" @25..30 -
+3..48 +blockquote -
+5..48 +blockquote caution
+31..48 +paragraph
+31..34 text @31..34
+34..39 text "\x0a"
+39..44 text "\x0a"
+44..47 text @44..47
+31..48 -paragraph
+5..48 -blockquote caution
+3..48 -blockquote -
+"##)
+    same(c, "- a\n  1. `", r##"
+0..10 +list -
+0..10 +item
+2..3 text @2..3
+6..10 +list 1
+6..10 +item
+9..10 text @9..10
+6..10 -item
+6..10 -list ordered
+0..10 -item
+0..10 -list bullet
+"##)
+    same(c, "- <http://a.b><http://a.b>", r##"
+0..26 +list -
+0..26 +item
+2..14 +link autolink @3..13 "" ""
+3..13 text @3..13
+2..14 -link
+14..26 +link autolink @15..25 "" ""
+15..25 text @15..25
+14..26 -link
+0..26 -item
+0..26 -list bullet
+"##)
+    same(m, "-\n\n    -#***\n x\n\n\n: ++\n    -\n", r##"
+0..3 +list -
+0..2 +item
+0..2 -item
+0..3 -list bullet
+7..13 +code_block indented
+7..13 text @7..13
+7..13 -code_block
+14..29 +definition_list
+14..16 +definition_title
+14..15 text @14..15
+14..16 -definition_title
+18..29 +definition
+20..29 +heading 2
+20..22 text @20..22
+20..29 -heading 2
+18..29 -definition
+14..29 -definition_list
+"##)
+    same(m, "$$$$$$$$<b>", r##"
+0..7 +paragraph
+0..4 display_math @2..2
+4..7 inline_html @4..7
+0..7 -paragraph
+"##)
+    same(c, "title: x\n[[firs<div>cond]]  \n", r##"
+0..29 +paragraph
+0..8 text @0..8
+8..9 soft_break
+9..26 +link wikilink @11..24 "" ""
+11..24 text @11..24
+9..26 -link
+0..29 -paragraph
+"##)
+    same(m, "   ***foo* bar**\n  math$$\n-----\n", r##"
+3..31 +heading 2
+3..16 +strong
+5..10 +emphasis
+6..9 text @6..9
+5..10 -emphasis
+10..14 text @10..14
+3..16 -strong
+16..17 soft_break
+19..23 text @19..23
+23..24 text @23..24
+3..31 -heading 2
+"##)
+    same(m, "[foo *bar| a | b |\n][\u{c}ref]*\n\n[ref]: /uri\n", r##"
+29..40 def "ref" @36..40 -
+0..28 +paragraph
+0..26 +link reference @36..40 "" "ref"
+1..5 text @1..5
+5..6 text @5..6
+6..18 text @6..18
+18..19 soft_break
+0..26 -link
+26..27 text @26..27
+0..28 -paragraph
+"##)
+    same(m, "+++\n^[^", r##"
+0..7 +paragraph
+0..3 text @0..3
+3..4 soft_break
+4..7 +superscript
+5..6 text @5..6
+4..7 -superscript
+0..7 -paragraph
+"##)
+}
+
+test "documents give the events the crate gives, part 5" {
+    let c = carrel()
+    let m = with_metadata()
+    same(m, "\n| Wait, what? | `\\\\\\|`    |\n:-: | -----------:\n>\n\n   > ==\nfoo\\\\\n\n", r##"
+1..48 +table cr
+1..29 +table_head
+2..15 +table_cell
+3..14 text @3..14
+2..15 -table_cell
+16..27 +table_cell
+17..23 code "\x5c\x5c|"
+16..27 -table_cell
+1..29 -table_head
+1..48 -table
+48..50 +blockquote -
+48..50 -blockquote -
+54..65 +blockquote -
+56..65 +paragraph
+56..58 text @56..58
+58..59 soft_break
+59..62 text @59..62
+63..64 text @63..64
+56..65 -paragraph
+54..65 -blockquote -
+"##)
+    same(m, "\\\r\n&copy\\\r\n\n\n: ~~~\u{c} #", r##"
+0..21 +definition_list
+0..11 +definition_title
+0..3 hard_break
+3..9 text @3..9
+0..11 -definition_title
+13..21 +definition
+15..21 +code_block fenced @20..21
+15..21 -code_block
+13..21 -definition
+0..21 -definition_list
+"##)
+    same(m, "<a@b.c>\\\r <a@b.c>\\\r \n", r##"
+0..19 +paragraph
+0..7 +link email @1..6 "" ""
+1..6 text @1..6
+0..7 -link
+7..9 hard_break
+10..17 +link email @11..16 "" ""
+11..16 text @11..16
+10..17 -link
+17..18 text @17..18
+0..19 -paragraph
+"##)
+    same(c, "[^x]: -----\n## My subsection\n", r##"
+0..12 +footnote_definition @2..3
+6..12 rule
+0..12 -footnote_definition
+12..29 +heading 2
+15..28 text @15..28
+12..29 -heading 2
+"##)
+    same(m, "foo ___\n- *a `*`*\n- ---\n\n[](./target.md)\n$$a$$$$$$b$$$$\n", r##"
+0..8 +paragraph
+0..7 text @0..7
+0..8 -paragraph
+8..18 +list -
+8..18 +item
+10..17 +emphasis
+11..13 text @11..13
+13..16 code @14..15
+10..17 -emphasis
+8..18 -item
+8..18 -list bullet
+18..24 rule
+25..50 +paragraph
+25..40 +link inline @28..39 "" ""
+25..40 -link
+40..41 soft_break
+41..44 inline_math @42..43
+44..49 display_math @46..47
+25..50 -paragraph
+"##)
+    same(c, "- \n## form feed (U+000C) {#ff\u{c}-       <div>\n   ```\n   > | --- | --- |\n\n", r##"
+0..3 +list -
+0..3 +item
+0..3 -item
+0..3 -list bullet
+3..44 +heading 2
+6..38 text @6..38
+38..43 inline_html @38..43
+3..44 -heading 2
+47..71 +code_block fenced @50..50
+54..71 text @54..71
+47..71 -code_block
+"##)
+    same(m, "_*foo*_<a>", r##"
+0..10 +paragraph
+0..7 +emphasis
+1..6 +emphasis
+2..5 text @2..5
+1..6 -emphasis
+0..7 -emphasis
+7..10 inline_html @7..10
+0..10 -paragraph
+"##)
+    same(c, "\n\n: \n\n: \n\n: \n\n: ", r##"
+2..10 +definition_list
+2..5 +definition_title
+2..3 text @2..3
+2..5 -definition_title
+6..9 +definition
+6..9 -definition
+2..10 -definition_list
+10..16 +definition_list
+10..13 +definition_title
+10..11 text @10..11
+10..13 -definition_title
+14..16 +definition
+14..16 -definition
+10..16 -definition_list
+"##)
+    same(m, ">> + <a@b.c>", r##"
+0..12 +blockquote -
+1..12 +blockquote -
+3..12 +list -
+3..12 +item
+5..12 +link email @6..11 "" ""
+6..11 text @6..11
+5..12 -link
+3..12 -item
+3..12 -list bullet
+1..12 -blockquote -
+0..12 -blockquote -
+"##)
+    same(c, "- [x]   ***\n   ***\n", r##"
+0..19 +list -
+0..19 +item
+2..5 task true
+8..11 text @8..11
+15..19 rule
+0..19 -item
+0..19 -list bullet
+"##)
+    same(m, "<b>[^a]<script  \n[^a]:::: #", r##"
+0..17 +paragraph
+0..3 inline_html @0..3
+3..7 footnote_reference @5..6
+7..8 text @7..8
+8..14 text @8..14
+0..17 -paragraph
+17..27 +footnote_definition @19..20
+22..27 +paragraph
+22..27 text @22..27
+22..27 -paragraph
+17..27 -footnote_definition
+"##)
+    same(m, "* ::\n  <!X", r##"
+0..10 +list -
+0..10 +item
+2..4 text @2..4
+7..10 +html_block
+7..10 html @7..10
+7..10 -html_block
+0..10 -item
+0..10 -list bullet
+"##)
+    same(c, "<a>a|b\n-|-\n\t*\t     [a]: <a>> ~~ #*", r##"
+0..11 +table nn
+0..7 +table_head
+0..4 +table_cell
+0..3 inline_html @0..3
+3..4 text @3..4
+0..4 -table_cell
+5..6 +table_cell
+5..6 text @5..6
+5..6 -table_cell
+0..7 -table_head
+0..11 -table
+12..34 +code_block indented
+12..34 text @12..34
+12..34 -code_block
+"##)
+    same(m, "$$&alpha;$$\n$$}$$$$$$$$\naaa\n\n\n    - baz\n", r##"
+0..21 +paragraph
+0..9 inline_math @1..8
+9..10 soft_break
+10..11 text @10..11
+11..12 text @11..12
+12..16 display_math @14..14
+16..17 soft_break
+17..20 text @17..20
+0..21 -paragraph
+27..33 +code_block indented
+27..33 text @27..33
+27..33 -code_block
+"##)
+    same(m, "### ###\n+ ", r##"
+0..8 +heading 3
+0..8 -heading 3
+8..10 +list -
+8..10 +item
+8..10 -item
+8..10 -list bullet
+"##)
+    same(m, "  | baz | alef |\r\n\t\r\n### \r\n     [^baz]: x\r\n", r##"
+2..18 +paragraph
+2..16 text @2..16
+2..18 -paragraph
+21..27 +heading 3
+21..27 -heading 3
+31..43 +code_block indented
+31..41 text @31..41
+42..43 text @42..43
+31..43 -code_block
+"##)
+    same(m, "<b><b><b>---\n: ---\n---\n<b>", r##"
+0..19 +definition_list
+0..13 +definition_title
+0..3 inline_html @0..3
+3..6 inline_html @3..6
+6..9 inline_html @6..9
+9..12 text "\xe2\x80\x94"
+0..13 -definition_title
+13..19 +definition
+15..19 rule
+13..19 -definition
+0..19 -definition_list
+19..23 rule
+23..26 +html_block
+23..26 html @23..26
+23..26 -html_block
+"##)
+    same(m, "\n##### [text](uri) {#id5}\n\n", r##"
+1..26 +heading 5
+7..18 +link inline @14..17 "" ""
+8..12 text @8..12
+7..18 -link
+18..25 text @18..25
+1..26 -heading 5
+"##)
+    same(m, "- [x] \u{e9}~~This ~is stricken.~~\n", r##"
+0..31 +list -
+0..31 +item
+2..5 task true
+6..8 text @6..8
+8..30 +strikethrough
+10..15 text @10..15
+15..16 text @15..16
+16..28 text @16..28
+8..30 -strikethrough
+0..31 -item
+0..31 -list bullet
+"##)
+    same(m, "[^a]: 10. > [!tip]\r\n", r##"
+0..20 +footnote_definition @2..3
+6..20 +list 10
+6..20 +item
+10..20 +blockquote tip
+10..20 -blockquote tip
+6..20 -item
+6..20 -list ordered
+0..20 -footnote_definition
+"##)
+    same(m, "- x\n### foo ### b\n", r##"
+0..4 +list -
+0..4 +item
+2..3 text @2..3
+0..4 -item
+0..4 -list bullet
+4..18 +heading 3
+8..17 text @8..17
+4..18 -heading 3
+"##)
+    same(m, "   > # foo\n- **$$a$$ equals $$b$$**\n", r##"
+3..11 +blockquote -
+5..11 +heading 1
+7..10 text @7..10
+5..11 -heading 1
+3..11 -blockquote -
+11..32 +list -
+11..32 +item
+13..31 +strong
+15..18 inline_math @16..17
+18..26 text @18..26
+26..29 inline_math @27..28
+13..31 -strong
+11..32 -item
+11..32 -list bullet
+"##)
+    same(m, "> \n<https://example.com/\\[\\>\n:   1. Para one\n", r##"
+0..3 +blockquote -
+0..3 -blockquote -
+3..45 +definition_list
+3..29 +definition_title
+3..28 +link autolink @4..27 "" ""
+4..27 text @4..27
+3..28 -link
+3..29 -definition_title
+29..45 +definition
+33..45 +list 1
+33..45 +item
+36..44 text @36..44
+33..45 -item
+33..45 -list ordered
+29..45 -definition
+3..45 -definition_list
+"##)
+    same(m, "1. \n[^x]: [*foo* bar]: /url \"title\"\n1. a\n", r##"
+10..35 def "*foo* bar" @23..27 @29..34
+0..4 +list 1
+0..4 +item
+0..4 -item
+0..4 -list ordered
+4..36 +footnote_definition @6..7
+4..36 -footnote_definition
+36..41 +list 1
+36..41 +item
+39..40 text @39..40
+36..41 -item
+36..41 -list ordered
+"##)
+    same(c, "[a](< | url>)\n: \n## Example\n[foo]: /url1\n[^x]:   bar\n", r##"
+28..40 def "foo" @35..40 -
+0..17 +definition_list
+0..14 +definition_title
+0..13 +link inline @5..11 "" ""
+1..2 text @1..2
+0..13 -link
+0..14 -definition_title
+14..17 +definition
+14..17 -definition
+0..17 -definition_list
+17..28 +heading 2
+20..27 text @20..27
+17..28 -heading 2
+41..53 +footnote_definition @43..44
+49..53 +paragraph
+49..52 text @49..52
+49..53 -paragraph
+41..53 -footnote_definition
+"##)
+    same(m, "[^3]: test | test [^3]\nbbb\n\n\n", r##"
+0..29 +footnote_definition @2..3
+6..27 +paragraph
+6..18 text @6..18
+18..22 footnote_reference @20..21
+22..23 soft_break
+23..26 text @23..26
+6..27 -paragraph
+0..29 -footnote_definition
+"##)
+    same(m, "</tr>\n\n> \n", r##"
+0..6 +html_block
+0..6 html @0..6
+0..6 -html_block
+7..10 +blockquote -
+7..10 -blockquote -
+"##)
+    same(m, "\\- ![foo]\n\n[foo]: /url \"title\"\n", r##"
+11..30 def "foo" @18..22 @24..29
+0..10 +paragraph
+1..3 text @1..3
+3..9 +image shortcut @18..22 @24..29 @5..8
+5..8 text @5..8
+3..9 -image
+0..10 -paragraph
+"##)
+    same(m, "> [!tip]\n<div>)", r##"
+0..9 +blockquote tip
+0..9 -blockquote tip
+9..15 +html_block
+9..15 html @9..15
+9..15 -html_block
+"##)
+    same(m, "<b>\\\r\n<b>", r##"
+0..9 +paragraph
+0..3 inline_html @0..3
+3..6 hard_break
+6..9 inline_html @6..9
+0..9 -paragraph
+"##)
+    same(c, "## <a href=\"b\">```` | ````| | ", r##"
+0..30 +heading 2
+3..15 inline_html @3..15
+15..26 code @20..21
+26..29 text @26..29
+0..30 -heading 2
+"##)
+    same(c, "</i>\n\n[^x]: ---\n", r##"
+0..5 +html_block
+0..5 html @0..5
+0..5 -html_block
+6..16 +footnote_definition @8..9
+12..16 rule
+6..16 -footnote_definition
+"##)
+    same(m, "* \\\ne&s\n<?def text \"b\"def text\n", r##"
+0..8 +list -
+0..8 +item
+2..4 hard_break
+4..7 text @4..7
+0..8 -item
+0..8 -list bullet
+8..31 +html_block
+8..31 html @8..31
+8..31 -html_block
+"##)
+    same(m, "##   \n<?", r##"
+0..6 +heading 2
+0..6 -heading 2
+6..8 +html_block
+6..8 html @6..8
+6..8 -html_block
+"##)
+    same(m, "    Foo\n[a]: --\n\n    : ", r##"
+8..15 def "a" @13..15 -
+4..8 +code_block indented
+4..8 text @4..8
+4..8 -code_block
+21..23 +code_block indented
+21..23 text @21..23
+21..23 -code_block
+"##)
+    same(m, "[baz]: rstr\n-   | foo | bar  |\n> foo\n   > -\n1.  ### foo\n-\n1. \n\n\n", r##"
+0..11 def "baz" @7..11 -
+12..31 +list -
+12..31 +item
+16..30 text @16..30
+12..31 -item
+12..31 -list bullet
+31..44 +blockquote -
+33..44 +heading 2
+33..36 text @33..36
+33..44 -heading 2
+31..44 -blockquote -
+44..56 +list 1
+44..56 +item
+48..56 +heading 3
+52..55 text @52..55
+48..56 -heading 3
+44..56 -item
+44..56 -list ordered
+56..58 +list -
+56..58 +item
+56..58 -item
+56..58 -list bullet
+58..64 +list 1
+58..64 +item
+58..64 -item
+58..64 -list ordered
+"##)
+    same(m, "```  ```\r\n:      aaa\r\n    ```\r\n", r##"
+0..31 +definition_list
+0..10 +definition_title
+0..8 code @3..5
+0..10 -definition_title
+10..31 +definition
+16..22 +code_block indented
+16..20 text @16..20
+21..22 text @21..22
+16..22 -code_block
+26..31 +code_block fenced @29..29
+26..31 -code_block
+10..31 -definition
+0..31 -definition_list
+"##)
+    same(m, "\\[&#65;**x**", r##"
+0..12 +paragraph
+1..2 text @1..2
+2..7 text "A"
+7..12 +strong
+9..10 text @9..10
+7..12 -strong
+0..12 -paragraph
+"##)
+    same(c, "</pre>**foo*bar_***\n", r##"
+0..20 +paragraph
+0..6 inline_html @0..6
+6..19 +strong
+8..11 text @8..11
+11..17 +emphasis
+12..15 text @12..15
+15..16 text @15..16
+11..17 -emphasis
+6..19 -strong
+0..20 -paragraph
+"##)
+    same(m, "[a]: /url (title\\))\n- *foo\\\n\t~~~~\n", r##"
+0..19 def "a" @5..9 "title)"
+20..34 +list -
+20..34 +item
+22..23 text @22..23
+23..27 text @23..27
+29..34 +code_block fenced @33..33
+29..34 -code_block
+20..34 -item
+20..34 -list bullet
+"##)
+    same(m, "\n    ````\n\n[b]: /u \"t\"", r##"
+11..22 def "b" @16..18 @20..21
+5..10 +code_block indented
+5..10 text @5..10
+5..10 -code_block
+"##)
+    same(c, "[^a]: title: x \u{a0}&amp;[^a]-->\r\n\r\n", r##"
+0..33 +footnote_definition @2..3
+6..31 +paragraph
+6..17 text @6..17
+17..22 text "&"
+22..26 footnote_reference @24..25
+26..28 text "\xe2\x80\x93"
+28..29 text @28..29
+6..31 -paragraph
+0..33 -footnote_definition
+"##)
+    same(m, "# <pre>  \n---\n", r##"
+0..10 +heading 1
+2..7 inline_html @2..7
+0..10 -heading 1
+10..14 rule
+"##)
+    same(m, "- [Documentation](https://docs.rs/pulldown-cmark/)\n<foo@bar.example.com>\n", r##"
+0..73 +list -
+0..73 +item
+2..50 +link inline @18..49 "" ""
+3..16 text @3..16
+2..50 -link
+50..51 soft_break
+51..72 +link email @52..71 "" ""
+52..71 text @52..71
+51..72 -link
+0..73 -item
+0..73 -list bullet
+"##)
+    same(c, "``![[foo``<x y>\n", r##"
+0..16 +paragraph
+0..10 code @2..8
+10..15 inline_html @10..15
+0..16 -paragraph
+"##)
+    same(m, "\n<!-- foo -->\n1. \n\n  \n    - b\n", r##"
+1..14 +html_block
+1..14 html @1..14
+1..14 -html_block
+14..22 +list 1
+14..18 +item
+14..18 -item
+14..22 -list ordered
+26..30 +code_block indented
+26..30 text @26..30
+26..30 -code_block
+"##)
+    same(m, "2. \t```\\$$\u{b}+++\r\n<![CDATA[]![\u{1e9e}\t\"b\"\\\\|\"b\" \"t\"\\$$[^a]\u{c}[^a]<![CDATA[{- [ ] <![CDATA[", r##"
+0..15 +list 2
+0..15 +item
+4..15 +code_block fenced "$\x0b+++"
+4..15 -code_block
+0..15 -item
+0..15 -list ordered
+15..80 +html_block
+15..80 html @15..80
+15..80 -html_block
+"##)
+    same(m, "<https://../>\n#### {} {}\na\n", r##"
+0..14 +paragraph
+0..13 +link autolink @1..12 "" ""
+1..12 text @1..12
+0..13 -link
+0..14 -paragraph
+14..25 +heading 4
+19..24 text @19..24
+14..25 -heading 4
+25..27 +paragraph
+25..26 text @25..26
+25..27 -paragraph
+"##)
+    same(m, "> [!tip]\n~~~", r##"
+0..9 +blockquote tip
+0..9 -blockquote tip
+9..12 +code_block fenced @12..12
+9..12 -code_block
+"##)
+    same(m, "  (```\n\u{1e9e}\u{1e9e}```\n$$$$..\\[$$$$\"b\"\t\t", r##"
+2..30 +paragraph
+2..3 text @2..3
+3..16 code " \xe1\xba\x9e\xe1\xba\x9e"
+16..17 soft_break
+17..25 display_math @19..23
+25..26 text "\xe2\x80\x9c"
+26..27 text @26..27
+27..28 text "\xe2\x80\x9d"
+2..30 -paragraph
+"##)
+    same(m, "...[![moon](moon.jpg)](/uri)\n", r##"
+0..29 +paragraph
+0..3 text "\xe2\x80\xa6"
+3..28 +link inline @23..27 "" ""
+4..21 +image inline @12..20 "" ""
+6..10 text @6..10
+4..21 -image
+3..28 -link
+0..29 -paragraph
+"##)
+    same(m, "[^[^<a href=\"b\">", r##"
+0..16 +paragraph
+0..1 text @0..1
+1..4 +superscript
+2..3 text @2..3
+1..4 -superscript
+4..16 inline_html @4..16
+0..16 -paragraph
+"##)
+    same(m, "Foo\n\n\n: -\nbar\n", r##"
+0..14 +definition_list
+0..4 +definition_title
+0..3 text @0..3
+0..4 -definition_title
+6..10 +definition
+8..10 +list -
+8..10 +item
+8..10 -item
+8..10 -list bullet
+6..10 -definition
+0..14 -definition_list
+10..14 +paragraph
+10..13 text @10..13
+10..14 -paragraph
+"##)
+    same(c, ">~~~ \\|\r\n", r##"
+0..9 +blockquote -
+1..9 +code_block fenced "|"
+1..9 -code_block
+0..9 -blockquote -
+"##)
+    same(m, "&amp;$$$$     \\|]($$$$```\n.\u{0}", r##"
+0..24 +paragraph
+0..5 text "&"
+5..18 display_math @7..16
+18..21 text @18..21
+21..22 soft_break
+22..24 text @22..24
+0..24 -paragraph
+"##)
+    same(m, "  \"<a@b.c><a@b.c>\r\n", r##"
+2..19 +paragraph
+2..3 text "\xe2\x80\x9c"
+3..10 +link email @4..9 "" ""
+4..9 text @4..9
+3..10 -link
+10..17 +link email @11..16 "" ""
+11..16 text @11..16
+10..17 -link
+2..19 -paragraph
+"##)
+    same(m, ": \n[[WikiLink|![dog](dog.png)]]\n*$$*alpha.\n", r##"
+0..42 +paragraph
+0..1 text @0..1
+2..3 soft_break
+3..31 +link wikilink-pothole @5..13 "" ""
+14..29 +image inline @21..28 "" ""
+16..19 text @16..19
+14..29 -image
+3..31 -link
+31..32 soft_break
+32..33 text @32..33
+33..34 text @33..34
+34..35 text @34..35
+35..41 text @35..41
+0..42 -paragraph
+"##)
+    same(m, "  /\n > [!tip]\n\n:a\n", r##"
+2..4 +paragraph
+2..3 text @2..3
+2..4 -paragraph
+5..14 +blockquote tip
+5..14 -blockquote tip
+15..18 +paragraph
+15..17 text @15..17
+15..18 -paragraph
+"##)
+    same(c, "[^a]: \n\n: \n\n: ", r##"
+0..8 +footnote_definition @2..3
+0..8 -footnote_definition
+8..14 +definition_list
+8..11 +definition_title
+8..9 text @8..9
+8..11 -definition_title
+12..14 +definition
+12..14 -definition
+8..14 -definition_list
+"##)
+}
+
+test "an underline outside the quote ends a definition in it" {
+    same(carrel(), "> [a]:\n===\n/u", r##"
+0..13 +blockquote -
+2..13 +paragraph
+2..3 text @2..3
+3..4 text @3..4
+4..5 text @4..5
+5..6 text @5..6
+6..7 soft_break
+7..10 text @7..10
+10..11 soft_break
+11..13 text @11..13
+2..13 -paragraph
+0..13 -blockquote -
+"##)
+}

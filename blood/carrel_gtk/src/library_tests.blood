@@ -1,0 +1,172 @@
+/// The Rust reader's own tests of its library.
+namespace carrel_gtk
+
+priv fn t(secs: i64) -> carrel_state.scan.Time { carrel_state.scan.Time { secs, nanos: 0 } }
+priv fn b(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+fn lib(paths: [str]) -> Library {
+    let found: Vec<Found> = []
+    for i in 0..paths.len { found.push(Found { path: b("/r/${paths[i]}"), modified: t(1000 + i.to_i64()), bytes: 1200 }) }
+    Library.new(b("/r"), found, .None)
+}
+fn row_words(l: Library, rows: [Row]) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows {
+        out.push(match r {
+            .Folder { folder, depth } => "${" ".repeat(depth)}${l.folders[folder].name}/",
+            .Doc { doc, depth } => "${" ".repeat(depth)}${l.docs[doc].name}",
+        })
+    }
+    out
+}
+
+test "folders come first and everything below is indented" {
+    let l = lib(["b.md", "a.md", "docs/x.md", "docs/deep/y.md", "Ark/z.md"])
+    assert row_words(l, l.rows_under(0, l.first_open())) == ["Ark/", " z.md", "docs/", " deep/", "  y.md", " x.md", "a.md", "b.md"]
+    assert row_words(l, l.rows_under(0, std.Set.new())) == ["Ark/", "docs/", "a.md", "b.md"]
+    let .Some(docs) = l.folder_at(b("/r/docs")) else { assert false; return }
+    assert l.folders[docs].total == 2
+    // One folder's own rows, at the depth they have in the whole tree.
+    assert row_words(l, l.rows_under(docs, std.Set.new())) == [" deep/", " x.md"]
+}
+
+fn start_of(l: Library) -> str { match l.start() { .Some(i) => l.docs[i].rel.clone(), .None => "-" } }
+test "the place to start is the readme, else the newest" {
+    assert start_of(lib(["a/README.md", "ReadMe.md", "z.md"])) == "ReadMe.md"
+    assert start_of(lib(["a/README.md", "z.md"])) == "z.md"
+    assert start_of(lib([])) == "-"
+}
+
+test "a big folder starts closed and a small one open" {
+    let many: Vec<str> = []
+    for i in 0..200 { many.push("d${i % 9}/n$i.md") }
+    let l = lib(many)
+    assert l.rows_under(0, l.first_open()).len() == 9
+    assert !lib(["a/b.md"]).first_open().is_empty()
+}
+
+test "very deep folders neither recurse nor overflow" {
+    let l = lib(["${"d/".repeat(1500)}end.md"])
+    assert l.rows_under(0, l.every_folder()).len() == 1501
+}
+
+test "numbers in names sort as numbers and case does not matter" {
+    let l = lib(["10.md", "2.md", "Zed.md", "alpha.md", "02.md"])
+    assert row_words(l, l.rows_under(0, std.Set.new())) == ["02.md", "2.md", "10.md", "alpha.md", "Zed.md"]
+    assert natural("a10b", "a9c") is .Greater && natural("0", "00") is .Less && natural("İ", "i") is .Greater
+}
+
+test "a folder and a file of like names each keep their own" {
+    // `a-b` sorts between `a` and `a/x` as bytes, and after both by parts.
+    let l = lib(["a-b/x.md", "a/x.md", "a/b/x.md", "a-b/y.md", "a/y.md"])
+    assert l.folders.len() == 4 && l.folders[0].total == 5
+    assert row_words(l, l.rows_under(0, l.every_folder())) == ["a/", " b/", "  x.md", " x.md", " y.md", "a-b/", " x.md", " y.md"]
+}
+
+test "a file outside the folder is not in it" {
+    let l = Library.new(b("/r"), [Found { path: b("/elsewhere/a.md"), modified: t(5), bytes: 1 }], .None)
+    assert l.is_empty() && l.rows_under(0, std.Set.new()).is_empty() && l.overview(t(5)).spines.is_empty()
+}
+
+test "the filter ranks and stops at its cap" {
+    let l = lib(["docs/readme.md", "r/m/d/notes.md", "README.md", "other.md"])
+    let hits: Vec<str> = []
+    for i in l.matching(" readme ", 9) { hits.push(l.docs[i].rel.clone()) }
+    assert hits == ["README.md", "docs/readme.md"]
+    assert l.matching("m", 2).len() == 2 && l.matching("zzz", 9).is_empty()
+    // Every word counts, in any order.
+    assert l.matching("readme zzz", 9).is_empty()
+    for q in ["docs readme", "readme docs"] { assert l.matching(q, 9) == l.matching("docs/readme", 9) }
+}
+
+test "the shelf keeps the fullest folders in name order" {
+    let paths: Vec<str> = ["loose.md"]
+    for f in 0..20 { for d in 0..f + 1 { paths.push("f$f/$d.md") } }
+    let l = lib(paths)
+    let o = l.overview(t(5000))
+    // Folders, and only folders, are hidden.
+    assert o.spines.len() == MAX_SPINES && o.hidden == 5
+    assert o.spines[0].name == "f5" && o.spines[14].name == "f19"
+    // One page keeps its place.
+    assert o.spines[15].folder == 0 && o.spines[15].count == 1
+    assert o.docs == 211 && o.folders == 20 && o.changed == 211 && o.minutes == 211
+    assert l.overview(t(9_000_000)).changed == 0
+    assert l.docs[l.newest(1)[0]].name == "19.md"
+}
+
+test "visits join places and openings and drop what is gone" {
+    provide { Real } {
+        in_temp { dir =>
+            let state = at(dir, "state")
+            for n in ["a.md", "b.md", "c.md"] { put(at(dir, n), "# T\n\ntext here")? }
+            let doc = carrel_core.Document.parse("one\n\ntwo")
+            let place = carrel_state.place.Place.kept(doc, carrel_core.DocByte { raw: 5 })
+            carrel_state.state.save_position_in(state, at(dir, "a.md"), .Some(place), 400, 900)?
+            for n in ["a.md", "b.md", "c.md"] { carrel_state.state.note_viewed_in(state, at(dir, n))? }
+            carrel_state.remove(at(dir, "c.md"))?
+            let v = visits(state, 9)
+            assert v.len() == 2
+            for x in v {
+                if x.path == at(dir, "a.md") { assert x.permille == .Some(400) && x.words == .Some(900) } else {
+                    assert x.path == at(dir, "b.md") && x.permille is .None
+                }
+            }
+            assert visits(state, 1).len() == 1
+        }?
+    }
+}
+
+test "a glance is the title and the first prose" {
+    provide { Real } {
+        in_temp { dir =>
+            let p = at(dir, "n.md")
+            put(p, "# The *Plan*\n\n![Logo](x.png)\n\n```\ncode\n```\n\nFirst **words** go\nhere.\n\n- item\n")?
+            assert glance(p) == Glance { title: "The Plan", excerpt: "First words go here. item" }
+            put(p, "")?
+            assert glance(p).title == "n.md" && glance(at(dir, "gone.md")).title == "gone.md"
+            put(p, "One two ${"é ".repeat(400)}")?
+            assert chars_in(glance(p).excerpt) == 320
+        }?
+    }
+}
+
+test "only the stretch that differs is replaced" {
+    for (old, new) in [
+        ("", ""), ("abc", "abc"), ("", "abc"), ("abc", ""), ("abc", "axxc"), ("aa", "aaa"), ("aaa", "aa"), ("abcabc", "abc"), ("xabc", "abcy"),
+    ] {
+        let o = b(old)
+        let n = b(new)
+        let (keep, go, come) = changed(o, n)
+        let got = o[..keep].to_vec()
+        got.push_bytes(n[keep..keep + come])
+        got.push_bytes(o[keep + go..])
+        assert got == n
+    }
+    assert changed([1u8, 2, 3], [1u8, 9, 3]) == (1, 1, 1)
+}
+
+test "the root is never among the open folders" {
+    let l = lib(["a/b/c/d.md", "e.md"])
+    assert l.first_open().len() == 3 && !l.first_open().contains(b("/r"))
+    let .Some(c) = l.folder_at(b("/r/a/b/c")) else { assert false; return }
+    assert l.above(c) == [b("/r/a/b"), b("/r/a")] && l.above(0).is_empty()
+}
+
+test "times and counts read as words" {
+    let day: u64 = 86_400
+    for (s, want) in [
+        (0u64, "just now"), (60, "1 minute ago"), (7200, "2 hours ago"), (day, "yesterday"), (3 * day, "3 days ago"),
+        (15 * day, "2 weeks ago"), (70 * day, "2 months ago"), (800 * day, "2 years ago"),
+    ] { assert ago(10_000_000_000 - s, 10_000_000_000) == want }
+    // A clock that ran ahead.
+    assert ago(50, 10) == "just now"
+    assert count(1, "document", "documents") == "1 document" && count(12_345, "document", "documents") == "12,345 documents"
+    assert reading_time(0) == ("<1", "minute of reading") && reading_time(45) == ("45", "minutes of reading")
+    assert reading_time(121) == ("3", "hours of reading") && greeting(2) == "Burning the late lamp."
+}
+
+test "places are named as people write them" {
+    let home = Option.Some(b("/home/me"))
+    assert place_name(b("/home/me"), home) == "Home" && place_name(b("/home/me/docs"), home) == "docs" && place_name(b("/"), home) == "/"
+    assert place_path(b("/home/me"), home) == "~" && place_path(b("/home/me/a/b"), home) == "~/a/b" && place_path(b("/home/men"), home) == "/home/men"
+    assert place_path(b("/home/me/a"), .None) == "/home/me/a"
+}

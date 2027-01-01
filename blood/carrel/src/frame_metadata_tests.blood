@@ -1,0 +1,139 @@
+/// The card of a document's frontmatter. From tests/metadata.rs.
+namespace carrel.frames
+
+test "the card has its keys in one column and its values in another" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("---\ntitle: My Note\ntags: a, b\n---\n\n# Heading\n", 40, 10)
+        let s = shot(mut r)
+        assert s.text().contains("╭") && s.text().contains("╰")
+        let title = s.find("title") ?? (0, 0)
+        let value = s.find("My Note") ?? (0, 0)
+        assert value.1 == title.1 && value.0 > title.0
+        assert (s.find("tags") ?? (99, 0)).0 == title.0
+        assert (s.find("a, b") ?? (99, 0)).0 == value.0
+        // The fences are structure and no content.
+        assert !s.text().contains("---")
+    }
+}
+
+test "a line that is no key and value stands as it is" {
+    provide { carrel_state.RealDisk } {
+        let r = carrel.fixture.reader("---\ntags:\n  - a\n  - b\n---\n\ntext\n", 40, 10)
+        let text = shot(mut r).text()
+        assert text.contains("- a") && text.contains("- b")
+    }
+}
+
+/// Long values, a list of tags, a key past the cap, CJK, an address too long for
+/// any narrow row, and a nested list.
+priv const CARD: str = "---\ntitle: A rather long title that will not fit on one narrow row at all\ntags: [alpha, beta, gamma, delta, epsilon, zeta, eta, theta, iota, kappa]\na_key_wider_than_the_cap: value\nsummary: 日本語の文章がここにあります、とても長いです\nurl: https://example.com/a/very/long/path/that/cannot/break/anywhere/at/all\naliases:\n  - one\n  - two\n---\n\n# Heading\n\nbody\n"
+
+priv const WIDTHS: [u16; 10] = [100, 80, 60, 50, 40, 34, 28, 24, 20, 16]
+
+priv fn card_rows(r: carrel.fixture.Rig) -> u16 {
+    r.app.layout.content_height(r.app.doc, carrel_core.BlockIdx { raw: 0 }).to_u16()
+}
+
+/// Every cell shows the byte that a click on it finds. The mark where a long key
+/// is cut is the one painted cell without a byte.
+test "every cell of the card is the byte that a click finds" {
+    provide { carrel_state.RealDisk } {
+        for cols in WIDTHS {
+            let r = bare(CARD, cols, 60)
+            let s = shot(mut r)
+            let checked: u64 = 0
+            for y in r.app.text_y()..r.app.text_y() + card_rows(r) {
+                for x in 0u16..cols {
+                    let .Some((from, to)) = r.app.doc_span_at(mut r.words, x, y) else { continue }
+                    let shows = s.buf.symbol(x, y)
+                    if shows == " " || shows.is_empty() || (shows == carrel.render.SPLIT_MARK && from == to) { continue }
+                    assert r.app.doc.text[from.to_u64()..to.to_u64()] == shows
+                    checked += 1
+                }
+            }
+            assert checked > 50
+        }
+    }
+}
+
+test "every tag of the card is a button on its own word" {
+    provide { carrel_state.RealDisk } {
+        for cols in WIDTHS {
+            let r = bare(CARD, cols, 60)
+            let s = shot(mut r)
+            let words: Vec<str> = []
+            for t in s.painted.targets.as_slice() { if t.action is .Do(.TagOpen(_)) { words.push(s.label(t.zone)) } }
+            words.sort()
+            assert words == ["alpha", "beta", "delta", "epsilon", "eta", "gamma", "iota", "kappa", "theta", "zeta"]
+        }
+    }
+}
+
+test "the card is followed by one blank row and its rule is unbroken" {
+    provide { carrel_state.RealDisk } {
+        for cols in WIDTHS {
+            let r = bare(CARD, cols, 80)
+            let s = shot(mut r)
+            let open = s.row_of("╭") ?? 0
+            let close = s.row_of("╰") ?? 0
+            assert close > open
+            assert s.row_of("Heading") == .Some(close + 2)
+            for y in open + 1..close { assert s.line(y).contains("│") }
+        }
+    }
+}
+
+/// A blank line at the end of the frontmatter is a row like any other. A card of
+/// one row has neither top nor bottom.
+test "the card's rule closes once on its last row" {
+    provide { carrel_state.RealDisk } {
+        for (src, want) in [
+            ("---\nk: v\n\n# c\nkk: w\n   \n---\n\nbody\n", "╭│││╰"),
+            ("---\nk: v\nkk: w\n\n---\n\nbody\n", "╭│╰"),
+            ("---\nk: v\nkk: w\n---\n\nbody\n", "╭╰"),
+            ("---\nk: v\n---\n\nbody\n", "╶"),
+        ] {
+            let r = bare(src, 40, 40)
+            let s = shot(mut r)
+            let got = ""
+            for y in r.app.text_y()..r.app.text_y() + card_rows(r) {
+                // Without the scrollbar's column.
+                for c in ["╭", "│", "╰", "╶"] { if s.span(y, 0, 39).contains(c) { got.push(c) } }
+            }
+            assert got == want
+        }
+    }
+}
+
+/// Not the value beside it, nor the rows that a value goes on over.
+test "only the keys of the card are bold" {
+    provide { carrel_state.RealDisk } {
+        for cols in [80u16, 40, 20] {
+            let r = bare(CARD, cols, 60)
+            let s = shot(mut r)
+            let bold = ""
+            for y in 0u16..60 { for x in 0u16..cols { if s.is(x, y, term.BOLD) { bold.push(s.buf.symbol(x, y)) } } }
+            // A key too long for its row is bold on both.
+            assert bold.starts_with("titletagsa_key_wider_than_the_capsummaryurlaliases")
+        }
+    }
+}
+
+test "a match in the card is lit on its word" {
+    provide { carrel_state.RealDisk } {
+        let theme = carrel.theme.Theme.new()
+        for cols in [80u16, 24] {
+            let r = bare(CARD, cols, 60)
+            r.app.matches = .Some(r.app.doc.search("epsilon", true))
+            let s = shot(mut r)
+            let lit = ""
+            for y in 0u16..60 {
+                for x in 0u16..cols {
+                    let bg = s.style(x, y).bg
+                    if bg == theme.match_normal().bg || bg == theme.match_current().bg { lit.push(s.buf.symbol(x, y)) }
+                }
+            }
+            assert lit == "epsilon"
+        }
+    }
+}

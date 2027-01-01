@@ -1,0 +1,127 @@
+/// A decoded image, with its samples as the file had them.
+///
+/// The Rust crates keep a gray image gray and 16 bits 16, and what a picture
+/// counts for against a document's budget, how it is shrunk and how it rounds
+/// to 8 bits all follow from that. So this does too, though the screen is
+/// given 8-bit color in the end.
+///
+/// Conversions are a port of the `image` crate 0.25.10 (MIT OR Apache-2.0;
+/// see `notices/images.txt`).
+namespace images
+
+/// What a pixel is made of.
+@derive(Copy, Eq, Show)
+pub enum Color { L8, La8, Rgb8, Rgba8, L16, La16, Rgb16, Rgba16 }
+
+/// Samples to a pixel.
+pub fn Color.channels(c: Color) -> u64 {
+    match c {
+        .L8 | .L16 => 1,
+        .La8 | .La16 => 2,
+        .Rgb8 | .Rgb16 => 3,
+        .Rgba8 | .Rgba16 => 4,
+    }
+}
+
+pub fn Color.is_wide(c: Color) -> bool {
+    match c {
+        .L16 | .La16 | .Rgb16 | .Rgba16 => true,
+        _ => false,
+    }
+}
+
+pub fn Color.has_alpha(c: Color) -> bool { c.channels() % 2 == 0 }
+
+/// Bytes to a pixel.
+pub fn Color.bytes(c: Color) -> u64 { if c.is_wide() { c.channels() * 2 } else { c.channels() } }
+
+/// The color with so many channels.
+pub fn color_of(channels: u64, wide: bool) -> Color {
+    match channels {
+        1 => if wide { Color.L16 } else { Color.L8 },
+        2 => if wide { Color.La16 } else { Color.La8 },
+        3 => if wide { Color.Rgb16 } else { Color.Rgb8 },
+        _ => if wide { Color.Rgba16 } else { Color.Rgba8 },
+    }
+}
+
+/// Rows from the top with nothing between them; a 16-bit sample has its low
+/// byte first.
+@derive(Eq)
+pub struct Picture { pub color: Color, pub width: u32, pub height: u32, pub data: Vec<u8> }
+
+/// A picture that is all zeros.
+pub fn Picture.blank(color: Color, width: u32, height: u32) -> Picture {
+    Picture { color, width, height, data: Vec.filled(width.to_u64() * height.to_u64() * color.bytes(), 0) }
+}
+
+/// Why a file gives no picture.
+@derive(Eq, Show)
+pub enum Refused {
+    /// In words for the reader, which are the Rust crates'.
+    Because(str),
+    /// Whoever asked no longer wants it.
+    Left,
+}
+
+/// 8 bits of 16, to the nearest.
+@inline
+fn narrow(v: u32) -> u8 { ((v + 128) / 257).to_u8() }
+
+/// 8 bits of 16 as the crate makes gray into color: through a fraction.
+fn narrow_gray(v: u32) -> u8 { std.f32.round((v.to_f32() / 65535.0f32) * 255.0f32).to_u8() }
+
+@inline
+fn sample16(d: [u8], i: u64) -> u32 { d[i].to_u32() | (d[i + 1].to_u32() << 8) }
+
+/// 8-bit color with the alpha dropped, so a transparent pixel shows whatever
+/// color lies behind it. As the Rust does.
+pub fn Picture.to_rgb8(p: Picture) -> Vec<u8> {
+    let n = p.width.to_u64() * p.height.to_u64()
+    let out = Vec.filled(n * 3, 0u8)
+    let d = p.data.view_of()
+    let step = p.color.bytes()
+    for i in 0..n {
+        let at = i * step
+        let to = i * 3
+        match p.color {
+            .L8 | .La8 => for c in 0..3 { out[to + c] = d[at] },
+            .Rgb8 | .Rgba8 => for c in 0..3 { out[to + c] = d[at + c] },
+            .L16 | .La16 => {
+                let v = narrow_gray(sample16(d, at))
+                for c in 0..3 { out[to + c] = v }
+            },
+            .Rgb16 | .Rgba16 => for c in 0..3 { out[to + c] = narrow(sample16(d, at + c * 2)) },
+        }
+    }
+    out
+}
+
+/// 8-bit color and alpha.
+pub fn Picture.to_rgba8(p: Picture) -> Vec<u8> {
+    let n = p.width.to_u64() * p.height.to_u64()
+    let d = p.data.view_of()
+    if p.color == .Rgba8 { return d.to_vec() }
+    let out = Vec.filled(n * 4, 255u8)
+    let step = p.color.bytes()
+    for i in 0..n {
+        let at = i * step
+        let to = i * 4
+        match p.color {
+            .L8 | .La8 => for c in 0..3 { out[to + c] = d[at] },
+            .Rgb8 | .Rgba8 => for c in 0..3 { out[to + c] = d[at + c] },
+            .L16 | .La16 => {
+                let v = narrow_gray(sample16(d, at))
+                for c in 0..3 { out[to + c] = v }
+            },
+            .Rgb16 | .Rgba16 => for c in 0..3 { out[to + c] = narrow(sample16(d, at + c * 2)) },
+        }
+        match p.color {
+            .La8 => out[to + 3] = d[at + 1],
+            .La16 => out[to + 3] = narrow_gray(sample16(d, at + 2)),
+            .Rgba16 => out[to + 3] = narrow(sample16(d, at + 6)),
+            _ => {},
+        }
+    }
+    out
+}

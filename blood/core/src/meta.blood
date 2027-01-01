@@ -1,0 +1,68 @@
+/// Where a line of frontmatter splits into key and value. `document` aligns a
+/// card with it and `layout` hangs a wrapped value by it.
+namespace carrel_core
+
+/// Which fences opened a frontmatter block, so which separator its keys use.
+@derive(Copy, Eq, Show)
+pub enum MetaFormat {
+    /// `---` fences: `key: value`.
+    Yaml,
+    /// `+++` fences: `key = value`.
+    Toml,
+}
+
+/// A key line's parts, as byte offsets into the line.
+@derive(Copy, Eq, Show)
+pub struct MetaLine {
+    /// End of the key, its trailing whitespace excluded.
+    pub key_end: u64,
+    /// Just past the separator.
+    pub sep_end: u64,
+    /// Where the value starts, past the blanks after the separator; the line's
+    /// end (or its newline) when there is none.
+    pub value: u64,
+}
+
+/// The first `want` in `line` at or after `from`.
+priv fn find_byte(line: str, want: u8, from: u64) -> Option<u64> {
+    for i in from..line.len() {
+        if line.byte(i) == want { return .Some(i) }
+    }
+    .None
+}
+
+/// Split a frontmatter line at its separator, or `.None` for a line that is no
+/// `key: value`: indented, a comment, a list item, or without a separator.
+/// Not a YAML parse. A plain key may hold a `:` that no blank follows, and a
+/// quoted key may hold anything.
+pub fn meta_split(line: str, format: MetaFormat) -> Option<MetaLine> {
+    if line.is_empty() { return .None }
+    let head = line.byte(0)
+    if head == ' ' || head == '\t' || head == '#' || head == '-' { return .None }
+    let from: u64 = 0
+    if head == '"' || head == '\'' {
+        // An unclosed quote is not a key.
+        let .Some(close) = find_byte(line, head, 1) else { return .None }
+        from = close + 1
+    }
+    let sep = from
+    if format is .Toml {
+        let .Some(at) = find_byte(line, '=', from) else { return .None }
+        sep = at
+    } else {
+        loop {
+            let .Some(at) = find_byte(line, ':', sep) else { return .None }
+            let next = if at + 1 < line.len() { line.byte(at + 1) } else { ' ' }
+            if next == ' ' || next == '\t' || next == '\n' || next == '\r' {
+                sep = at
+                break
+            }
+            sep = at + 1
+        }
+    }
+    let key_end = carrel_core.text.space_tail(line[..sep], 0)
+    if key_end == 0 { return .None }
+    let value = sep + 1
+    while value < line.len() && (line.byte(value) == ' ' || line.byte(value) == '\t') { value += 1 }
+    .Some(MetaLine { key_end: key_end, sep_end: sep + 1, value: value })
+}

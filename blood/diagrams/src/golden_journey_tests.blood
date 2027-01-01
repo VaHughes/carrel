@@ -1,0 +1,382 @@
+// Made by blood/diagrams/tools/oracle/golden.py in the tag rust-final.
+namespace diagram_art
+
+priv const GOLDEN_JOURNEY: str = r##"%%%%
+journey
+  section  A: b
+  section 
+  section  A
+section A: b
+title   a#b 👨‍👩‍👧 fam one<br/>two
+  accDescr{}
+
+%%%%
+a
+section:  A
+section: 
+section:  A
+section: A
+%%%%
+journey
+  accDescr : #35;1 one<br/>two <b>b</b>
+  éx éx: 7: Cat
+  
+  漢字を書く: -1e30: a b, Cat, 
+  title 👨‍👩‍👧 fam 漢字を書く has one<br/>two "q" a:b
+
+%%%%
+👨‍👩‍👧 fam 漢字を書く has one<br/>two "q" a:b
+accDescr: ﬂ°°35¶ß1 one<br/>two <b>b</b>
+actors: , Cat, a b
+  - éx éx [score 7] (Cat)
+  - 漢字を書く [score -9223372036854775808] (a b, Cat, )
+%%%%
+journey
+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx a long description here that goes on and on one<br/>two: 
+  a long description here that goes on and on: abc: , 
+  %%{init: {}}%%
+	tab ﬁ nb 👨‍👩‍👧 fam x\ny a: b 漢字を書く: abc: a,,b,
+  accTitle:漢字を書く has xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  👨‍👩‍👧 fam: 1
+title 
+  has: 4: a: b
+  has a:b: 6: a: b
+
+%%%%
+accTitle: 漢字を書く has xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+actors: , 6, a, abc
+  - xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    xxxxxxxxxxxxxx
+    a long description here that goes on and on one<br/>two [score 0]
+  - a long description here that goes on and on [score NaN] (, )
+  - tab ﬁ nb 👨‍👩‍👧 fam x\ny a [score NaN] (abc)
+  - 👨‍👩‍👧 fam [score 1]
+  - has [score 4] (a)
+  - has a [score NaN] (6)
+%%%%
+journey
+title Adding journey diagram functionality to mermaid
+section Documentation
+A task: 5: Alice, Bob, Charlie
+B task: 3:Bob, Charlie
+C task: 5
+D task: 5: Charlie, Alice
+E task: 5:
+section Another section
+P task: 5:
+Q task: 5:
+R task: 5:
+
+%%%%
+Adding journey diagram functionality to mermaid
+actors: , Alice, Bob, Charlie
+section: Documentation
+  - A task [score 5] (Alice, Bob, Charlie)
+  - B task [score 3] (Bob, Charlie)
+  - C task [score 5]
+  - D task [score 5] (Charlie, Alice)
+  - E task [score 5] ()
+section: Another section
+  - P task [score 5] ()
+  - Q task [score 5] ()
+  - R task [score 5] ()
+%%%%
+journey
+  %% c
+  title   👨‍👩‍👧 fam
+section B
+has: 5: a: b
+
+%%%%
+👨‍👩‍👧 fam
+actors: a
+section: B
+  - has [score 5] (a)
+%%%%
+journey
+  Section A
+  sectionA: b
+
+%%%%
+section: A
+  - sectionA [score NaN]
+%%%%
+journey
+has: -2
+éx: 6: , Me
+accDescr  { }
+%%%%
+actors: , Me
+  - has [score -2]
+  - éx [score 6] (, Me)
+%%%%
+journey
+  Section A
+accDescr : one<br/>two
+
+%%%%
+accDescr: one<br/>two
+section: A
+%%%%
+journey
+  title   a;b
+title has ﬁ nb
+  sectionA: b
+  éx a long description here that goes on and on tail  x\ny places  two xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 0:
+  漢字を書く 漢字を書く a long description here that goes on and on: 0
+
+%%%%
+has ﬁ nb
+actors: 
+  - sectionA [score NaN]
+  - éx a long description here that goes on and on tail x\ny places two
+    xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    xxxxxxxxxxxxxx
+    [score 0] ()
+  - 漢字を書く 漢字を書く a long description here that goes on and on [score 0]
+%%%%
+journey
+one<br/>two: 7:
+%% c
+  one<br/>two : 7: 漢
+  section  A
+
+%%%%
+actors: , 漢
+section:  A
+  - one<br/>two [score 7] ()
+  - one<br/>two [score 7] (漢)
+%%%%
+journey
+  %%{init: {}}%%
+accDescr  { 
+%% c
+ a # b ; c
+}
+section B
+  %%{init: {}}%%
+  has: 7: 漢, Me
+  a long description here that goes on and on: 6: a: b
+%%%%
+accDescr: a # b ; c
+actors: Me, a, 漢
+section: B
+  - has [score 7] (漢, Me)
+  - a long description here that goes on and on [score 6] (a)
+%%%%
+journey
+accDescr: A user journey for family shopping
+title Adding journey diagram functionality to mermaid
+section Order from website
+
+%%%%
+Adding journey diagram functionality to mermaid
+accDescr: A user journey for family shopping
+section: Order from website
+%%%%
+journey
+  éx one<br/>two: .5
+éx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx one<br/>two has a long description here that goes on and on 漢字を書く: 3: 漢
+  section A
+  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 4:
+has: 5: a: b
+  accDescr : has
+
+%%%%
+accDescr: has
+actors: , a, 漢
+section: A
+  - xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    xxxxxxxxxxxxxx
+    [score 4] ()
+  - has [score 5] (a)
+  - éx one<br/>two [score 0]
+  - éx
+    xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    xxxxxxxxxxxxxx
+    one<br/>two has a long description here that goes on and on 漢字を書く
+    [score 3] (漢)
+%%%%
+journey
+    title Test
+    section S
+        Task: 5: Actor
+%%%%
+Test
+actors: Actor
+section: S
+  - Task [score 5] (Actor)
+%%%%
+journey
+  Section A
+# x
+one<br/>two: 7: 漢
+  has 50% it's: NaN: a b, 漢, a b
+  éx: 2:
+  éx: -1e30:
+
+%%%%
+actors: , a b, 漢
+section: A
+  - one<br/>two [score 7] (漢)
+  - has 50% it's [score NaN] (a b, 漢, a b)
+  - éx [score 2] ()
+  - éx [score -9223372036854775808] ()
+%%%%
+journey
+  漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢 one<br/>two éx: 7:
+%%%%
+actors: 
+  - 漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢
+    漢漢漢漢漢漢漢
+    one<br/>two éx [score 7] ()
+%%%%
+journey
+  漢字を書く <b>b</b>: 0:
+  title   a long description here that goes on and on
+  %%{init: {}}%%
+  title 漢字を書く %%c &amp;
+  section B
+title one<br/>two
+  👨‍👩‍👧 fam "q" "q": 4
+
+%%%%
+one<br/>two
+actors: 
+section: B
+  - 👨‍👩‍👧 fam "q" "q" [score 4]
+  - 漢字を書く <b>b</b> [score 0] ()
+%%%%
+journey
+  <script>x</script>ok one<br/>two  Unicode 名前 with several words to wrap over the line end now 漢字を書く it's: : Cat
+%%%%
+actors: Cat
+  - <script>x</script>ok one<br/>two Unicode 名前 with several words to wrap
+    over the line end now 漢字を書く it's [score 0] (Cat)
+%%%%
+journey
+  has one<br/>two 50% has one<br/>two has: 1:
+  Unicode 名前 with several words to wrap over the line end now tail : -1e30: Me, Cat, 漢
+section B
+  accDescr{}
+  a long description here that goes on and on one<br/>two a long description here that goes on and on: 0x1: a,,b,
+  ; x
+%%%%
+actors: , Cat, Me, a, b, 漢
+section: B
+  - a long description here that goes on and on one<br/>two a long description
+    here that goes on and on [score NaN] (a, , b, )
+  - has one<br/>two 50% has one<br/>two has [score 1] ()
+  - Unicode 名前 with several words to wrap over the line end now tail [score
+    -9223372036854775808] (Me, Cat, 漢)
+%%%%
+journey
+it's: 1: 漢
+title 
+
+%%%%
+actors: 漢
+  - it's [score 1] (漢)
+%%%%
+journey ;
+  one<br/>two 👨‍👩‍👧 fam has has a;b has: 4: Cat, a b, 漢, Me
+👨‍👩‍👧 fam: 0
+
+%%%%
+-
+%%%%
+journey
+  
+  👨‍👩‍👧 fam: 1: Me
+  accDescr{
+  two
+
+   lines  x
+}
+  éx éx one<br/>two %%c a;b &amp;: 2: a: b
+
+%%%%
+-
+%%%%
+journey
+  accDescr : has
+  éx: 7: a: b
+  👨‍👩‍👧 fam &amp; 漢字を書く 👨‍👩‍👧 fam 漢字を書く 	tab: 6: 漢, Cat, , Me
+  50% 👨‍👩‍👧 fam: NaN:
+%%%%
+-
+%%%%
+journey
+  x\ny 👨‍👩‍👧 fam: 3: a,,b,
+  title   it's
+accTitle:éx
+  %%c: 3: a,,b,
+<b>b</b> a &lt; b: 3: a,,b,
+Section A
+
+%%%%
+-
+%%%%
+journey %% c
+  sectionB
+section 👨‍👩‍👧 fam
+  section  
+
+%%%%
+-
+%%%%
+journey
+
+%%%%
+-
+%%%%
+journey
+  titlex
+  title has
+  title one<br/>two
+  Section A: b
+has one<br/>two 👨‍👩‍👧 fam #35;1 a#b : 0: a,,b,
+  ﬁ nb: 7: a,,b,
+  section  
+
+%%%%
+-
+%%%%
+journey
+%%%%
+-
+%%%%
+journey
+  éx: 0
+  : 3: Me, Me
+  éx one<br/>two: 0: a: b
+  éx: 4
+
+%%%%
+-
+%%%%
+journey
+section Checkout
+Broken task
+
+%%%%
+-
+%%%%
+journey ;
+
+%%%%
+-
+%%%%
+journey
+  one<br/>two: inf: a,,b,
+section  👨‍👩‍👧 fam
+  漢字を書く one<br/>two {x}: 7: Cat, 
+  : 1
+👨‍👩‍👧 fam: 0: a: b
+  one<br/>two: 3: a: b
+
+%%%%
+-
+"##
+
+test "journey: the art is the Rust renderer's" { assert_golden(GOLDEN_JOURNEY) }

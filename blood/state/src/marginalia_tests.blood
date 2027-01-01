@@ -1,0 +1,380 @@
+namespace carrel_state.marginalia
+
+priv const TEXT: str = "alpha beta gamma delta"
+
+priv fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
+priv fn span(start: u32, end: u32) -> carrel_core.Span { carrel_core.Span { start, end } }
+
+/// A note known to stand on `text[start..end]`.
+priv fn note(text: str, start: u32, end: u32, said: str) -> Annotation {
+    Annotation.new(text, span(start, end), said)
+        ?? Annotation { range: .None, quote: "", note: "bad range", before: "", after: "" }
+}
+/// A note on the first `quote` in `TEXT`.
+priv fn on(quote: str, said: str) -> Annotation {
+    let start = (std.text.find(TEXT, quote) ?? 99).to_u32()
+    note(TEXT, start, start + quote.len().to_u32(), said)
+}
+priv fn said(list: [Annotation]) -> str {
+    let out: Vec<str> = []
+    for a in list { out.push("${a.quote}=${a.note}") }
+    std.text.join(out, " | ")
+}
+
+test "unicode multiline notes round trip without touching the source" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "文\t档\n\\.md")
+            let source = "# Café\n\n你好 friends"
+            carrel_state.put(file, source)?
+            let text = "Café\n你好 friends"
+            let a = note(text, 6, 12, "one\ntwo\t\\three\r 🦀")
+            save_in(dir, file, [a.clone()])?
+            assert load_in(dir, file, text)? == [a.clone()].to_vec()
+            assert carrel_state.text(file)? == source
+        }?
+    }
+}
+
+test "reanchors unique quotes and retains deleted passages" {
+    let a = note("before café after", 7, 12, "note")
+    a.reanchor("inserted before café after")
+    assert a.range == Option.Some(span(16, 21))
+    a.reanchor("nothing remains")
+    assert a.range is .None
+    assert a.quote == "café"
+    a.reanchor("café returns")
+    assert a.range == Option.Some(span(0, 5))
+}
+
+test "repeated passages require unique context even at the old offset" {
+    let a = note("cat", 0, 3, "")
+    a.reanchor("cat cat")
+    assert a.range is .None
+    let b = note("red cat blue", 4, 7, "")
+    b.reanchor("gray cat white; red cat blue")
+    assert b.range == Option.Some(span(20, 23))
+    b.reanchor("red cat blue; red cat blue")
+    assert b.range is .None
+}
+
+test "overlapping matches are ambiguous" {
+    let a = note("aa", 0, 2, "")
+    a.reanchor("aaa")
+    assert a.range is .None
+}
+
+test "invalid ranges are rejected" {
+    for r in [span(0, 0), span(4, 2), span(0, 99), span(1, 2)] {
+        assert Annotation.new("école", r, "") is .None
+    }
+}
+
+test "context is thirty-two characters, not bytes" {
+    let text = "${"é".repeat(40)}word${"—".repeat(40)}"
+    let a = note(text, 80, 84, "")
+    assert a.before == "é".repeat(32) && a.after == "—".repeat(32)
+}
+
+test "documents are independent and an empty save clears only one" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let first = at(dir, "first.md")
+            let second = at(dir, "second.md")
+            let a = note("word", 0, 4, "note")
+            assert load_in(dir, first, "word")?.is_empty()
+            save_in(dir, first, [a.clone()])?
+            save_in(dir, second, [a.clone()])?
+            save_in(dir, first, [])?
+            assert load_in(dir, first, "word")?.is_empty()
+            assert load_in(dir, second, "word")? == [a.clone()].to_vec()
+        }?
+    }
+}
+
+test "corruption and failures are reported without overwriting" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "a.md")
+            save_in(dir, file, [])?
+            let path = identity(dir, file)?.path
+            assert carrel_state.mode_of(path)? == 0o600
+            carrel_state.put(path, "broken")?
+            assert (try load_in(dir, file, "")).is_err()
+            assert (try save_in(dir, file, [])).is_err()
+            assert (try sync_in(dir, file, "", [], [])).is_err()
+            assert carrel_state.text(path)? == "broken"
+            carrel_state.put(at(dir, "blocked"), "file")?
+            assert (try save_in(at(dir, "blocked"), file, [])).is_err()
+        }?
+    }
+}
+
+@timeout(ms: 5000)
+test "a fifo where notes should be is refused without blocking" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = "/some/root/a.md"
+            save_in(dir, file, [])?
+            let path = identity(dir, file)?.path
+            carrel_state.remove(path)?
+            carrel_state.make_fifo(path)?
+            assert (try load_in(dir, file, "word")).is_err()
+            assert (try save_in(dir, file, [])).is_err()
+            assert (try sync_in(dir, file, "word", [], [note("word", 0, 4, "n")])).is_err()
+            assert carrel_state.kind_of(path)? is .Other
+        }?
+    }
+}
+
+@timeout(ms: 5000)
+test "a fifo where the lock should be refuses a note's save" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            carrel_state.make_fifo(at(dir, ".lock"))?
+            assert (try sync_in(dir, "/tmp/x.md", "word", [], [note("word", 0, 4, "n")])).is_err()
+        }?
+    }
+}
+
+test "an export writes under the state directory and reports a failure" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "source.md")
+            carrel_state.put(file, "word")?
+            let a = note("word", 0, 4, "a note")
+            let state = at(dir, "state")
+            let export = export_in(state, file, [a.clone()])?
+            assert carrel_state.path.parent(export) == Option.Some(at(state, "exports"))
+            assert std.text.from_utf8_lossy(export).contains("/source-notes-")
+            assert carrel_state.path.extension(export) == Option.Some(carrel_state.bytes("md"))
+            assert carrel_state.text(export)? == export_markdown(file, [a])
+            assert carrel_state.text(file)? == "word"
+            carrel_state.remove(export)?
+            carrel_state.make_dirs(export)?
+            assert (try export_in(state, file, [])).is_err()
+        }?
+    }
+}
+
+test "exports are named for their document and never collide" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let state = at(dir, "state")
+            carrel_state.make_dirs(at(dir, "one"))?
+            carrel_state.make_dirs(at(dir, "two"))?
+            let a = export_in(state, at(dir, "one/README.md"), [])?
+            let b = export_in(state, at(dir, "two/README.md"), [])?
+            assert a != b
+            for p in [a.clone(), b.clone()] {
+                assert std.text.from_utf8_lossy(p).contains("/README-notes-")
+            }
+            let hostile = at(dir, "a\tb\n\u{1b}[31m${"x".repeat(200)}.md")
+            let name = std.text.from_utf8_lossy(
+                carrel_state.path.file_name(export_in(state, hostile, [])?) ?? Vec.new(),
+            )
+            assert name.starts_with("a_b__[31mxxx")
+            assert name.len() < 100
+        }?
+    }
+}
+
+test "symlink spellings share annotations" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "source.md")
+            carrel_state.put(file, "word")?
+            carrel_state.link(file, at(dir, "alias.md"))?
+            let a = note("word", 0, 4, "note")
+            save_in(dir, file, [a.clone()])?
+            assert load_in(dir, at(dir, "alias.md"), "word")? == [a.clone()].to_vec()
+        }?
+    }
+}
+
+test "unresolved annotations round trip and export quote and note" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "a.md")
+            let a = note("first\nsecond", 0, 12, "my\nnote")
+            a.reanchor("")
+            save_in(dir, file, [a.clone()])?
+            assert load_in(dir, file, "")? == [a.clone()].to_vec()
+            let exported = export_markdown(file, [a])
+            assert exported.contains("Unresolved")
+            assert exported.contains("> first\\\n> second\n\nmy\\\nnote\n")
+        }?
+    }
+}
+
+/// The notes are read back through carrel's own parser. A hard break is a new
+/// line in the display text, and so is what parts two paragraphs, so a blank
+/// line in the note is one there. The markdown keeps it.
+test "an exported note reads back as the text that was typed" {
+    for note in [
+        "keep the <details> tag and <br> here", "first line\nsecond line\nthird",
+        "*not emphasis* and _not_ either, `not code`", "# not a heading", "- not a list\n+ nor this\n1. nor this\n2) nor this",
+        "> not a quote", ": not a definition", "[[not a wiki link]] and [not](a link) and ![not](an image)",
+        "a & b &amp; c, ~~not struck~~, x^2^, $$not math$$, a | b", "        not code, just indented",
+        "a backslash \\ and one at the end\\", "one paragraph\n\nand another", "3.14 is a number, and so is 10",
+        "e.g. this, i.e. that", "don't \"quote\" -- dash... end", "<!-- c -->", "Setext\n---", "a --- b ---- c .... d",
+    ] {
+        let md = literal(note)
+        assert md.contains("\n\n") == note.contains("\n\n")
+        let shown = carrel_core.Document.parse(md).text
+        while shown.ends_with("\n") { shown = shown[0..shown.len() - 1].clone() }
+        assert shown == note.replace("\n\n", "\n")
+    }
+    // A leading tab is kept as one: the parser would read it as an indent.
+    assert literal("\tindented") == "&#9;indented"
+    // Prose with no syntax in it is left as it was typed.
+    assert literal("e.g. this, i.e. that") == "e.g. this, i.e. that"
+}
+
+test "typed text is escaped exactly as Rust escapes it" {
+    for c in golden_literal() { assert literal(c.0) == c.1 }
+}
+
+test "sync merges each note three ways" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "a.md")
+            let base = [on("alpha", "a"), on("beta", "b"), on("gamma", "g")].to_vec()
+            save_in(dir, file, base)?
+            // Another session edits alpha, deletes beta, adds delta.
+            save_in(dir, file, [on("alpha", "a2"), on("gamma", "g"), on("delta", "d")])?
+            // This one edits gamma, still holds beta, highlights "be".
+            let mine = [on("alpha", "a"), on("beta", "b"), on("gamma", "g2"), on("be", "")].to_vec()
+            let merged = sync_in(dir, file, TEXT, base, mine)?
+            assert said(merged) == "alpha=a2 | gamma=g2 | be= | delta=d"
+            for a in merged { assert a.range is .Some(_) }
+            assert load_in(dir, file, TEXT)? == merged
+            assert sync_in(dir, file, TEXT, merged, merged)? == merged
+        }?
+    }
+}
+
+test "sync never drops text either side wrote" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "a.md")
+            let base = [on("alpha", "a"), on("beta", "b"), on("gamma", "g")].to_vec()
+            save_in(dir, file, [on("alpha", "a!"), on("gamma", "theirs")])?
+            let merged = sync_in(dir, file, TEXT, base, [on("beta", "b!"), on("gamma", "mine")])?
+            assert said(merged) == "beta=b! | gamma=mine\n\ntheirs | alpha=a!"
+            // Both adding a bare highlight on one passage is one highlight.
+            save_in(dir, file, [on("alpha", ""), on("beta", "")])?
+            let both_new = sync_in(dir, file, TEXT, [], [on("alpha", ""), on("beta", "note")])?
+            assert said(both_new) == "alpha= | beta=note"
+        }?
+    }
+}
+
+/// One reader of one document: the list it shows and the one it last saw.
+priv struct Session { priv shown: Vec<Annotation>, priv loaded: Vec<Annotation> }
+
+priv fn session(dir: [u8], file: [u8]) -> Session needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let shown = load_in(dir, file, TEXT)?
+    Session { loaded: shown.clone(), shown }
+}
+
+/// Rewrite the note on "alpha", adding it if there is none, and save.
+priv fn write(mut s: Session, dir: [u8], file: [u8], said: str)
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    let mine = s.shown.clone()
+    let had = false
+    for i in 0..mine.len() {
+        if !had && mine[i].quote == "alpha" {
+            mine[i].note = said.clone()
+            had = true
+        }
+    }
+    if !had { mine.push(on("alpha", said)) }
+    s.shown = sync_in(dir, file, TEXT, s.loaded, mine)?
+    s.loaded = s.shown.clone()
+}
+
+priv fn note_of(s: Session) -> str {
+    for a in s.shown { if a.quote == "alpha" { return a.note.clone() } }
+    ""
+}
+
+test "a joined note is joined once and then edited like any other" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "a.md")
+            save_in(dir, file, [on("alpha", "seed")])?
+            let a = session(dir, file)?
+            let b = session(dir, file)?
+            write(mut a, dir, file, "from A")?
+            write(mut b, dir, file, "from B")?
+            assert note_of(b) == "from B\n\nfrom A"
+            // A has not seen the join; its revision replaces its own text only.
+            write(mut a, dir, file, "from A, revised")?
+            assert note_of(a) == "from A, revised\n\nfrom B"
+            write(mut b, dir, file, "B again")?
+            assert note_of(b) == "B again\n\nfrom A, revised"
+            write(mut a, dir, file, "A alone")?
+            assert note_of(a) == "A alone\n\nB again"
+            write(mut b, dir, file, "settled")?
+            assert note_of(b) == "settled\n\nA alone"
+            // What a reader has seen it edits plainly.
+            write(mut b, dir, file, "B only")?
+            assert note_of(b) == "B only"
+            write(mut a, dir, file, "A alone\n\nB again")?
+            assert note_of(a) == "B only"
+            let c = session(dir, file)?
+            write(mut a, dir, file, "same")?
+            write(mut c, dir, file, "same")?
+            assert note_of(c) == "same"
+        }?
+    }
+}
+
+/// Any run of edits by three readers: does the note hold only what was typed,
+/// nothing twice, and always the newest paragraph?
+priv fn edits_hold(dir: [u8], file: [u8], ops: [(u64, u64)]) -> bool
+    needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    save_in(dir, file, [])?
+    let readers = [session(dir, file)?, session(dir, file)?, session(dir, file)?].to_vec()
+    let typed: Vec<str> = []
+    let size: u64 = 0
+    for n in 0..ops.len {
+        let who = ops[n].0
+        let fresh = "p$n by $who"
+        let seen = paragraphs(note_of(readers[who]))
+        match ops[n].1 {
+            0 => { seen = [fresh.clone()].to_vec() },
+            1 => seen.push(fresh.clone()),
+            2 => seen.insert(0, fresh.clone()) ?? (),
+            _ => {
+                if !seen.is_empty() { let _ = seen.remove(0) ?? "" }
+                seen.push(fresh.clone())
+            },
+        }
+        typed.push(fresh.clone())
+        size += fresh.len() + 2
+        write(mut readers[who], dir, file, std.text.join(seen, "\n\n"))?
+        let now = note_of(readers[who])
+        let got = paragraphs(now)
+        for i in 0..got.len() {
+            if !typed.contains(got[i]) { return false }
+            for j in 0..i { if got[j] == got[i] { return false } }
+        }
+        if !got.contains(fresh) || now.len() > size { return false }
+    }
+    true
+}
+
+test "a note never holds a paragraph twice or outgrows what was typed" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { dir =>
+            let file = at(dir, "a.md")
+            verify.property(seed: 77, trials: 100) { mut t =>
+                let ops: Vec<(u64, u64)> = []
+                for _ in 0..1 + t.pick(39) { ops.push((t.pick(3), t.pick(4))) }
+                (try edits_hold(dir, file, ops)) == Result.Ok(true)
+            }
+        }?
+    }
+}

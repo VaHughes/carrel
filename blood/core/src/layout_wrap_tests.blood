@@ -1,0 +1,380 @@
+namespace carrel_core.layout
+
+/// The hyphen a frontend paints, here where an author's own cannot be mistaken
+/// for it, and the mark on a row cut inside a run.
+const SOFT: str = "¬"
+const MARK: str = "↩"
+
+@derive(Copy, Eq)
+priv enum Words { None, English, German }
+
+@derive(Copy)
+priv struct How {
+    width: u16,
+    words: Words = .None,
+    code: bool = false,
+    division: Division = .Fill,
+    meta: Option<MetaCol> = .None,
+    /// The run of a style that must not divide.
+    fixed: carrel_core.Span = carrel_core.Span { start: 0, end: 0 },
+}
+
+/// Every chunk of `text` in turn, as the block walk over a document does.
+priv fn wrap_all(text: str, how: How) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let first = true
+    let counted: u32 = 0
+    for chunk in 0..chunk_starts(text).len() {
+        let r = chunk_range(text, chunk)
+        let at = Slice {
+            doc_base: r.start,
+            block: carrel_core.BlockIdx { raw: 0 },
+            width: how.width,
+            code: how.code,
+            meta: how.meta,
+            division: how.division,
+        }
+        counted += wrap_slice(text[r.start.to_u64()..r.end.to_u64()], at, { g => cluster_width(g) }, mut first, { row => out.push(row) }, { s =>
+            match how.words {
+                .None => .None
+                .English => english_word(s)
+                .German => german_word(s)
+            }
+        }, { s => if how.words is .German { german_points(s) } else { english_points(s) } }, { s =>
+            s.start < how.fixed.end && how.fixed.start < s.end
+        })
+    }
+    // The height pass and the row pass are one function, and agree.
+    assert counted.to_u64() == out.len()
+    out
+}
+priv fn row_text(text: str, r: Row) -> str { text[r.doc.start.to_u64()..r.doc.end.to_u64()] }
+
+/// Rows as text, with `SOFT` or `MARK` where a frontend paints one.
+priv fn painted(text: str, how: How) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in wrap_all(text, how) {
+        assert !(r.hyphen && r.split)
+        out.push("${row_text(text, r)}${if r.hyphen { SOFT } else if r.split { MARK } else { "" }}")
+    }
+    out
+}
+priv fn english(text: str, width: u16) -> Vec<str> { painted(text, How { width: width, words: .English }) }
+priv fn plain(text: str, width: u16) -> Vec<str> { painted(text, How { width: width }) }
+priv fn count_ending(rows: [str], mark: str) -> u64 {
+    let n: u64 = 0
+    for r in rows { if r.ends_with(mark) { n += 1 } }
+    n
+}
+
+const PROSE: str = "the reader keeps documentation readable when the terminal becomes uncomfortably narrow for ordinary paragraphs"
+
+/// A card's rows as `indent:text`.
+priv fn card_rows(text: str, value_col: u16, format: carrel_core.MetaFormat, width: u16) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in wrap_all(text, How { width: width, meta: .Some(MetaCol { value_col: value_col, format: format }) }) {
+        out.push("${r.indent}:${std.text.trim_end_view(row_text(text, r))}")
+    }
+    out
+}
+
+// The card tests are the Rust's, given the text and column its parse makes of
+// each source, and the width less the card's own two cells of indent.
+test "a wrapped frontmatter value hangs under the value column" {
+    assert card_rows("title: one two three four five\nid:    x\n", 7, .Yaml, 22) == ["0:title: one two three", "7:four five", "0:id:    x"]
+}
+test "a wrapped value hangs under the card column whatever its gap" {
+    assert card_rows("longer = x\na=       one two three four five six\n", 9, .Toml, 22) == ["0:longer = x", "0:a=       one two three", "9:four five six"]
+}
+test "too narrow for a value column, the key stacks over its value" {
+    assert card_rows("title: one two three four\nid:    x\n", 7, .Yaml, 12) == ["0:title:", "0:one two", "0:three four", "0:id:    x"]
+}
+
+test "a narrow paragraph divides words to fill its rows" {
+    assert english(PROSE, 22) == ["the reader keeps docu¬", "mentation readable", "when the terminal be¬", "comes uncomfortably", "narrow for ordinary", "paragraphs"]
+}
+
+test "the hyphen is in no text and no byte is lost" {
+    let joined = ""
+    let divided = true
+    for r in wrap_all(PROSE, How { width: 22, words: .English }) {
+        if !divided { joined.push(" ") }
+        joined.push(row_text(PROSE, r))
+        divided = r.hyphen
+    }
+    assert joined == PROSE
+}
+
+test "a divided row still fits with its hyphen" {
+    for width in 8..NARROW_BELOW {
+        for row in english(PROSE, width) { assert display_width(row) <= width }
+    }
+}
+
+test "a full measure is never hyphenated" {
+    let text = "$PROSE$PROSE$PROSE$PROSE"
+    for width in [NARROW_BELOW, 80, 90, 120] { assert count_ending(english(text, width), SOFT) == 0 }
+    assert count_ending(english(text, NARROW_BELOW - 1), SOFT) > 0
+}
+
+test "plain wrapping never divides" { assert count_ending(plain(PROSE, 22), SOFT) == 0 }
+
+test "names are never divided" {
+    for text in [
+        "aaaa bbbb cccc Documentation dddd eeee ffff",
+        "aaaa bbbb cccc docs/documentation dddd eeee",
+        "aaaa bbbb cccc documentation_index dddd eeee",
+        "aaaa bbbb cccc self-documentation dddd eeee",
+        "aaaa bbbb cccc documentation-first dddd eee",
+        "aaaa bbbb cccc xx\u{2014}documentation dddd eeee",
+        "aaaa bbbb cccc documentation\u{2014}xx dddd eeee",
+    ] {
+        assert count_ending(english(text, 22), SOFT) == 0
+    }
+    // Inline code and a superscript, as the runs the document will report.
+    let word = "aaaa bbbb cccc documentation dddd eeee ffff"
+    let styled = How { width: 22, words: .English, fixed: carrel_core.Span { start: 15, end: 28 } }
+    assert count_ending(painted(word, styled), SOFT) == 0
+    // The control: the plain word does divide.
+    assert count_ending(english(word, 22), SOFT) > 0
+}
+
+const HASH: str = "3f2a9c4e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39"
+
+test "a run wider than the row is cut with a mark that fits" {
+    let text = "commit $HASH landed"
+    let rows = wrap_all(text, How { width: 16 })
+    let shown = plain(text, 16)
+    assert count_ending(shown, MARK) >= 2
+    assert count_ending(shown, SOFT) == 0
+    for s in shown { assert display_width(s) <= 16 }
+    // The mark is in no text: cut rows meet with no gap, and their pieces are
+    // the run as written.
+    let pieces = ""
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if r.split { assert r.doc.end == rows[i + 1].doc.start }
+        let from = std.num.max(r.doc.start, 7)
+        let to = std.num.min(r.doc.end, 47)
+        if from < to { pieces.push(text[from.to_u64()..to.to_u64()]) }
+        // The last piece is not marked: the run ends there.
+        if r.doc.start < 47 && r.doc.end >= 47 { assert !r.split }
+    }
+    assert pieces == HASH
+}
+
+test "a cut code line is left to its own continuation marker" {
+    let rows = painted("let id = \"$HASH\";", How { width: 20, code: true })
+    assert rows.len() >= 3
+    assert count_ending(rows, MARK) == 0
+}
+
+test "a row too narrow to give up a cell is cut unmarked" {
+    assert plain("abcdef", 1) == ["a", "b", "c", "d", "e", "f"]
+    // At two cells there is room: one letter and its mark.
+    assert plain("abcdef", 2)[0] == "a↩"
+}
+
+const COMPOUND: str = "Donaudampfschifffahrtsgesellschaft"
+
+test "a word longer than the row is divided where its language allows" {
+    let text = "Die $COMPOUND fährt."
+    let points = german_points(COMPOUND)
+    let inside: u32 = 0
+    for r in wrap_all(text, How { width: 16, words: .German }) {
+        if r.doc.end <= 4 || r.doc.end >= 38 { continue }
+        inside += 1
+        assert r.hyphen
+        assert points.any({ p => p.byte + 4 == r.doc.end })
+        assert display_width(row_text(text, r)) < 16
+    }
+    assert inside >= 2
+    // The control: with no language the same word is cut and marked.
+    let off = plain(text, 16)
+    assert count_ending(off, MARK) > 0 && count_ending(off, SOFT) == 0
+}
+
+test "a compound the author divided breaks only where the author said" {
+    let text = "Auf der Donau\u{AD}dampf\u{AD}schiff\u{AD}fahrts\u{AD}gesellschaft fährt man."
+    let from: u32 = 8
+    let to = (text.find(" fährt") ?? 0).to_u32()
+    assert to > from
+    let shown: u32 = 0
+    for width in 8..40u16 {
+        for r in wrap_all(text, How { width: width, words: .German }) {
+            let s = row_text(text, r)
+            assert display_width(s) + (if r.hyphen { 1 } else { 0 }) <= width
+            if r.hyphen && r.doc.end > from && r.doc.end < to {
+                assert s.ends_with("\u{AD}")
+                shown += 1
+            }
+            // A row that ends at one always shows its hyphen.
+            assert !(s.ends_with("\u{AD}") && !r.hyphen && r.doc.end < to)
+        }
+    }
+    assert shown > 10
+}
+
+test "a declared language does not reach a styled run" {
+    let text = "Run configurationdocumentation and international documentation follows."
+    let how = How { width: 20, words: .English, fixed: carrel_core.Span { start: 4, end: 30 } }
+    for row in painted(text, how) { assert !(row.contains("configurat") && row.ends_with(SOFT)) }
+    let divided = false
+    for width in 14..40u16 {
+        if count_ending(english("the documentation reader becomes uncomfortably international", width), SOFT) > 0 { divided = true }
+    }
+    assert divided
+}
+
+test "Never places a run wider than the row whole and alone" {
+    let text = "ab 0123456789abcdef cd ef"
+    assert painted(text, How { width: 8, division: .Never }) == ["ab", "0123456789abcdef", "cd ef"]
+    assert count_ending(plain(text, 8), MARK) > 0
+}
+
+test "linear layouts do not break at a soft hyphen" {
+    let text = "aaaa bb\u{AD}cc dd"
+    assert plain(text, 8)[0] == "aaaa bb\u{AD}¬"
+    for d in [Division.Overwide, Division.Never] {
+        assert painted(text, How { width: 8, division: d }) == ["aaaa", "bb\u{AD}cc dd"]
+    }
+}
+
+test "Overwide cuts at the latest soft hyphen that fits and marks the rest" {
+    let rows = painted("x super\u{AD}cali\u{AD}fragilistic y", How { width: 10, division: .Overwide })
+    assert rows == ["x", "super\u{AD}cali\u{AD}¬", "fragilist↩", "ic y"]
+}
+
+test "a code line is never cut in a linear layout" {
+    let text = "let x = \"0123456789abcdef\";"
+    let literal = "\"0123456789abcdef\";"
+    for d in [Division.Overwide, Division.Never] {
+        let rows = painted(text, How { width: 10, code: true, division: d })
+        assert count_ending(rows, MARK) + count_ending(rows, SOFT) == 0
+        assert rows.any({ r => r == literal })
+    }
+    // The screen does cut it: its marker says so on the next row.
+    assert !painted(text, How { width: 10, code: true }).any({ r => r == literal })
+}
+
+test "a chunk boundary never falls at a soft hyphen" {
+    let text = ""
+    for _ in 0..32_767 { text.push("a ") }
+    text.push("xx\u{AD}yy zz")
+    assert text.len().to_u32() > CHUNK_BYTES
+    assert chunk_starts(text) == [0, 65_541]
+    assert painted(text, How { width: 80, division: .Never }).any({ r => r.contains("xx\u{AD}yy") })
+}
+
+test "a code line continues under its own indentation" {
+    let rows = wrap_all("    let result = compute(alpha, beta);", How { width: 30, code: true })
+    assert rows.len() > 1
+    assert rows[0].indent == 0
+    for r in rows[1..] { assert r.indent == 4 + CONTINUATION_COLS && r.continued }
+}
+
+test "a prose continuation gets no reservation" {
+    let rows = wrap_all("alpha beta gamma delta epsilon", How { width: 12 })
+    assert rows.len() > 1
+    for r in rows { assert r.indent == 0 }
+}
+
+test "an indent wider than the viewport still shows content" {
+    let rows = wrap_all("                    deeply indented and long enough to wrap", How { width: 24, code: true })
+    assert !rows.is_empty()
+    for r in rows { assert r.indent < 24 }
+}
+
+test "a line separator starts a fresh logical line with fresh state" {
+    let rows = wrap_all("    alpha beta gamma delta\u{2028}omega", How { width: 16, code: true })
+    let last = rows[rows.len() - 1]
+    assert last.indent == 0 && !last.continued
+}
+
+test "a row that continues a long line is marked as such" {
+    let rows = wrap_all("alpha beta gamma delta", How { width: 11 })
+    assert rows.len() > 1
+    assert rows[0].first_in_block && !rows[0].continued && !rows[0].hyphen && !rows[0].split
+    for r in rows[1..] { assert r.continued }
+}
+
+test "a hard newline starts a new logical line, not a continuation" {
+    let rows = wrap_all("a\nb\nc", How { width: 80 })
+    assert rows.len() == 3
+    for r in rows { assert !r.continued }
+}
+
+test "plain rows" {
+    assert plain("the quick brown fox", 10) == ["the quick", "brown fox"]
+    assert plain("a\nb\nc", 80) == ["a", "b", "c"]
+    // The space after `def` is elided, so it does not force an early wrap.
+    assert plain("abc def ", 7) == ["abc def"]
+    // A wide cluster never splits, and overhangs at width one.
+    assert plain("日本語", 1) == ["日", "本", "語"]
+    assert plain("", 80) == [""]
+}
+
+test "rows are ordered with gaps only at elided spaces" {
+    let rows = wrap_all("alpha beta gamma delta", How { width: 12 })
+    for i in 1..rows.len() { assert rows[i - 1].doc.end <= rows[i].doc.start }
+}
+
+test "a word longer than the viewport is broken to fit" {
+    let joined = ""
+    for r in wrap_all("supercalifragilistic", How { width: 5 }) {
+        let s = row_text("supercalifragilistic", r)
+        assert display_width(s) <= 5
+        joined.push(s)
+    }
+    assert joined == "supercalifragilistic"
+}
+
+// `wrap_all` itself asserts that the count and the rows agree.
+test "the height pass and the row pass agree" {
+    for width in 1..=40u16 {
+        assert !wrap_all("the quick brown fox jumps over the lazy dog 日本語 supercalifragilistic", How { width: width }).is_empty()
+    }
+}
+
+test "a slice in the middle of a block is laid out at its own indent" {
+    // `beta gamma delta`, wrapped narrow with a four-cell inset.
+    let text = "alpha beta gamma delta"
+    let rows: Vec<Row> = []
+    let first = false
+    let at = Slice { doc_base: 6, block: carrel_core.BlockIdx { raw: 0 }, width: 14, indent: 4 }
+    let n = wrap_slice(text[6..], at, { g => cluster_width(g) }, mut first, { r => rows.push(r) }, { _ => .None }, { _ => [] }, { _ => false })
+    assert n >= 2
+    assert rows[0].doc.start == 6 && rows[0].indent == 4
+    assert !rows[0].first_in_block && !rows[0].continued && !rows[0].hyphen && !rows[0].split
+    assert rows[1].continued
+    assert rows[rows.len() - 1].doc.end == 22
+}
+
+test "a forced cut in a run of spaces cuts at the spaces" {
+    let cases = ["\u{2014}  \u{2014}", "\u{2014}  \u{2014}", "\u{2014}   \u{2014}", "x \u{2014}  \u{2014}\u{2014} y", "\u{2014}\u{2014}  \u{2014}\u{2014}"]
+    let widths: Vec<u16> = [2, 3, 2, 2, 3]
+    let dashes: Vec<u64> = [2, 2, 2, 3, 4]
+    for i in 0..cases.len() {
+        for words in [Words.None, Words.English] {
+            let seen: u64 = 0
+            for r in wrap_all(cases[i], How { width: widths[i], words: words }) {
+                let s = row_text(cases[i], r)
+                assert content_len(s) > 0
+                assert !(r.split && s.ends_with(" "))
+                // The dash is the only character here with a 0x94 byte.
+                for b in 0..s.len() { if s.byte(b) == 0x94 { seen += 1 } }
+            }
+            assert seen == dashes[i]
+        }
+    }
+}
+
+test "ascii takes the quick way to the answer the slow one gives" {
+    for b in 0u8..0x80 {
+        assert is_blank_byte(b) == is_space(std.text.Char(b.to_u32()))
+        let s = "a"
+        std.text.push_scalar(mut s, b.to_u32())
+        s.push("c")
+        assert line_end(s, 0) == (if ends_line(b.to_u32()) { 2u64 } else { 3 })
+    }
+}

@@ -1,0 +1,84 @@
+/// Pictures, which are asked for before a file outside of the folder is opened.
+namespace program_tests
+
+/// A PNG of one color, `COLOR`: eight bits a pixel, each the number of a color.
+fn picture(w: u32, h: u32) -> Vec<u8> { png(w, h, 3, [201, 41, 43], Vec.filled((w.to_u64() + 1) * h.to_u64(), 0u8)) }
+/// A PNG of `rows`, each with a zero before it; `kind` says what a pixel is.
+fn png(w: u32, h: u32, kind: u8, palette: [u8], rows: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'])
+    let size = std.bytes.Bytes.new()
+    size.push_u32_be(w)
+    size.push_u32_be(h)
+    size.push_bytes([8u8, kind, 0, 0, 0])
+    for (name, data) in [("IHDR", size.view_of().to_vec()), ("PLTE", palette.to_vec()), ("IDAT", std.compress.deflate.deflate_zlib(rows)), ("IEND", Vec.new<u8>())] {
+        if name == "PLTE" && data.is_empty() { continue }
+        out.push_u32_be(data.len().to_u32())
+        let from = out.len()
+        out.push_bytes(name)
+        out.push_bytes(data)
+        out.push_u32_be(std.hash.crc32(out.view_of()[from..]))
+    }
+    out.view_of().to_vec()
+}
+/// What of it is seen where it was opened and painted.
+const COLOR: str = "201;41;43"
+
+/// Two folders beside each other: the document's, and one with a picture.
+fn two_folders(d: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(d, "lib/doc.md", text)?
+    std.sys.Fs.make_dir_all("$d/out")?
+    put_named("$d/out", name, picture(64, 64))?
+}
+
+/// Enter opens the lightbox, which asks; the second Enter shows it.
+@tag("program")
+test "a second enter shows a picture from outside of the folder" {
+    provide { Live } {
+        for shows in [false, true] {
+            in_temp { d =>
+                two_folders(d, "y.png", "![why](../out/y.png)\n")?
+                let p = start("$d/lib", on(["doc.md"]))?
+                defer p.end()
+                // The block is a button.
+                p.shows("click to show")?
+                p.send("\r")?
+                p.shows("Enter or [show]")?
+                if shows {
+                    p.send("\r")?
+                    p.writes(COLOR)?
+                }
+                p.frames(3)?
+                let e = p.quit("Q")?
+                check(e.raw.contains(COLOR) == shows, "opened: $shows", e.shown())?
+            }?
+        }
+    }
+}
+
+/// The alt text is the document's to choose, and a target acts on the press: one
+/// meant to begin a selection, on what reads as prose, consented before the name of
+/// a file was on the screen.
+@tag("program")
+test "a press on alt text like prose names the file and opens nothing" {
+    let prose = "This paragraph reads like ordinary prose and wraps over several rows, so a reader who presses on it to start selecting a sentence never sees a file name before carrel opens a file from outside the folder"
+    provide { Live } {
+        for shows in [false, true] {
+            in_temp { d =>
+                two_folders(d, "secret.png", "# Notes\n\n![$prose](../out/secret.png)\n\nend\n")?
+                let p = start("$d/lib", on(["doc.md"]))?
+                defer p.end()
+                p.shows("ordinary prose")?
+                p.click(10, 5)?
+                p.shows("secret.png")?
+                if shows {
+                    p.send("\r")?
+                    p.writes(COLOR)?
+                }
+                p.frames(3)?
+                let e = p.quit("Q")?
+                check(e.raw.contains(COLOR) == shows, "opened: $shows", e.shown())?
+            }?
+        }
+    }
+}

@@ -1,0 +1,255 @@
+namespace carrel_state.scan
+
+priv fn at(dir: [u8], name: str) -> Vec<u8> { carrel_state.path.join(dir, name) }
+
+/// Two `.md` files, one `.txt`, one inside an ignored folder, one nested.
+priv fn fixture(d: [u8]) needs { carrel_state.Disk } fails { carrel_state.Fault } {
+    carrel_state.put(at(d, "a.md"), "# a")?
+    carrel_state.put(at(d, "b.md"), "# b")?
+    carrel_state.put(at(d, "c.txt"), "not markdown")?
+    carrel_state.put(at(d, ".gitignore"), "skipped/\n")?
+    carrel_state.make_dirs(at(d, "skipped"))?
+    carrel_state.put(at(d, "skipped/d.md"), "# d")?
+    carrel_state.make_dirs(at(d, "sub"))?
+    carrel_state.put(at(d, "sub/e.md"), "# e")?
+}
+
+priv fn names(entries: [Entry]) -> str {
+    let out: Vec<str> = []
+    for e in entries { out.push(std.text.from_utf8_lossy(carrel_state.path.file_name(e.path) ?? Vec.new())) }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+priv fn one(path: str, secs: i64) -> Entry { Entry { path: carrel_state.bytes(path), mtime: Time { secs, nanos: 0 } } }
+
+test "a walk can be stopped where there is no markdown" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(at(d, "a.txt"), "x")?
+            assert walk_until(d, std.sync.Atomic.new(false), { move _e => true })
+            assert !walk_until(d, std.sync.Atomic.new(true), { move _e => true })
+        }?
+    }
+}
+
+test "a walk stops when told" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            for i in 0..20 { carrel_state.put(at(d, "n$i.md"), "x\n")? }
+            let seen: u64 = 0
+            let whole = walk_while(d, { move _e =>
+                seen += 1
+                seen < 3
+            })
+            assert !whole && seen == 3
+        }?
+    }
+}
+
+test "finds markdown and nothing else, and honors a gitignore outside a repository" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            fixture(d)?
+            let f = walk_blocking(d)
+            assert names(f.entries) == "a.md b.md e.md" && f.unreadable == 0
+            for e in f.entries { assert e.mtime.secs > 1_700_000_000 }
+        }?
+    }
+}
+
+test "the user's own git ignore file hides nothing" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let home = at(d, "home")
+            let root = at(d, "root")
+            carrel_state.make_dirs(home)?
+            carrel_state.make_dirs(root)?
+            fixture(root)?
+            carrel_state.put(at(home, ".gitconfig"), "[core]\n  excludesFile = \"~/mine\"\n")?
+            carrel_state.put(at(home, "mine"), "b.md\n")?
+            let env = std.sys.EnvMap.from([("HOME", std.text.from_utf8_lossy(home))])?
+            provide { std.sys.Env.Fixed(move env) } {
+                assert names(walk_blocking(root).entries) == "a.md b.md e.md"
+            }
+        }?
+    }
+}
+
+test "a missing root yields nothing" {
+    provide { carrel_state.OnDisk } {
+        let f = walk_blocking("/nonexistent/xyzzy")
+        assert f.entries.is_empty() && f.unreadable == 1
+    }
+}
+
+test "the background walk finds the same files and always ends with done" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            fixture(d)?
+            let w = spawn(d)?
+            let found: Vec<Entry> = []
+            let done: u64 = 0
+            while w.next() is .Some(m) {
+                match move m {
+                    .Found { entry } => found.push(entry),
+                    .Done { .. } => { done += 1 },
+                }
+            }
+            w.end()
+            assert done == 1 && names(found) == "a.md b.md e.md"
+        }?
+    }
+}
+
+test "a walk that is left ends without being read" {
+    provide { carrel_state.OnDisk, std.sys.Threads.Live } {
+        carrel_state.in_temp { d =>
+            for i in 0..200 { carrel_state.put(at(d, "n$i.md"), "x\n")? }
+            let w = spawn(d)?
+            w.leave()
+            w.end()
+        }?
+    }
+}
+
+test "an ignore file above the root is not read" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { outer =>
+            carrel_state.put(at(outer, ".gitignore"), "*.md\nnotes/\n")?
+            let root = at(outer, "vault")
+            carrel_state.make_dirs(at(root, "notes"))?
+            carrel_state.put(at(root, "kept.md"), "# kept")?
+            carrel_state.put(at(root, "notes/also.md"), "# also")?
+            assert names(walk_blocking(root).entries) == "also.md kept.md"
+        }?
+    }
+}
+
+test "a symlink out of the root is never followed" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.make_dirs(at(d, "outside"))?
+            carrel_state.put(at(d, "outside/escaped.md"), "# secret")?
+            let root = at(d, "root")
+            carrel_state.make_dirs(root)?
+            fixture(root)?
+            carrel_state.link(at(d, "outside"), at(root, "away"))?
+            carrel_state.link(at(d, "outside/escaped.md"), at(root, "file.md"))?
+            assert names(walk_blocking(root).entries) == "a.md b.md e.md"
+        }?
+    }
+}
+
+@timeout(ms: 5000)
+test "a fifo named like a rule file or a document does not hold the walk" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.put(at(d, "a.md"), "x")?
+            carrel_state.make_fifo(at(d, ".gitignore"))?
+            carrel_state.make_fifo(at(d, "pipe.md"))?
+            assert names(walk_blocking(d).entries) == "a.md"
+            assert head_of(at(d, "pipe.md")) is .None
+        }?
+    }
+}
+
+test "an unreadable folder is counted and the rest is found" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            fixture(d)?
+            carrel_state.chmod(at(d, "sub"), 0)?
+            let f = walk_blocking(d)
+            carrel_state.chmod(at(d, "sub"), 0o755)?
+            assert names(f.entries) == "a.md b.md" && f.unreadable == 1
+        }?
+    }
+}
+
+test "the cache round trips, one file for each root" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let root = "/some/root"
+            assert load_cache_in(d, root).is_empty()
+            let entries = [
+                one("/r/a.md", 1_700_000_000), one("/r/with\ttab.md", 9), one("/r/with\nnewline.md", 9),
+                one("/r/with\\a.md", 9),
+            ].to_vec()
+            save_cache_in(d, root, entries)
+            assert load_cache_in(d, root) == entries
+            assert load_cache_in(d, "/other").is_empty()
+        }?
+    }
+}
+
+test "the cache name is stable across builds" {
+    assert cache_name("/some/root") == "index-1-ba0024f154c745cf"
+    assert cache_name("/a") == "index-1-07d66707b49cd92d"
+    assert cache_name("/b") == "index-1-07d66407b49cd414"
+}
+
+test "the cache folder is capped and evicts the oldest" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            for i in 0..CACHE_CAP + 12 { save_cache_in(d, "/root$i", [one("/x.md", 0)]) }
+            assert carrel_state.names(d)?.len() == CACHE_CAP
+            assert load_cache_in(d, "/root${CACHE_CAP + 11}") == [one("/x.md", 0)].to_vec()
+        }?
+    }
+}
+
+test "a corrupt cache is no cache" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let file = at(d, cache_name("/r"))
+            carrel_state.put(file, "\u{0}not a cache\nnope")?
+            assert load_cache_in(d, "/r").is_empty()
+            carrel_state.put(file, b"7\t/a.md\n8\t/\xff.md\n")?
+            assert load_cache_in(d, "/r").is_empty()
+        }?
+    }
+}
+
+@timeout(ms: 5000)
+test "a fifo where the cache should be is no cache" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            carrel_state.make_fifo(at(d, cache_name("/r")))?
+            assert load_cache_in(d, "/r").is_empty()
+            save_cache_in(d, "/r", [one("/x.md", 0)])
+            assert carrel_state.kind_of(at(d, cache_name("/r")))? is .Other
+        }?
+    }
+}
+
+test "a cached time no clock can hold costs only its line" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let file = at(d, cache_name("/r"))
+            carrel_state.put(
+                file,
+                "1700000000\t/a.md\n18446744073709551615\t/b.md\n9223372036854775808\t/c.md\n-1\t/d.md\n7\t/e.md\n",
+            )?
+            let kept = load_cache_in(d, "/r")
+            assert kept == [one("/a.md", 1_700_000_000), one("/e.md", 7)].to_vec()
+            save_cache_in(d, "/r", kept)
+            assert load_cache_in(d, "/r") == kept
+        }?
+    }
+}
+
+test "a preview is whole lines of a longer file" {
+    provide { carrel_state.OnDisk } {
+        carrel_state.in_temp { d =>
+            let file = at(d, "a.md")
+            let line = "${"x".repeat(99)}\n"
+            carrel_state.put(file, line.repeat(100))?
+            assert head_of(file) == Option.Some(line.repeat(81))
+            // One that ends exactly at the read was not cut.
+            let whole = "a\n${"y".repeat(HEAD_BYTES - 2)}"
+            carrel_state.put(file, whole)?
+            assert head_of(file) == Option.Some(whole)
+            assert head_of(d) is .None && head_of(at(d, "gone.md")) is .None
+        }?
+    }
+}

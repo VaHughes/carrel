@@ -1,0 +1,410 @@
+/// Will what we publish still work for the person downstream?
+///
+/// Nothing else builds most of the recipes before a user does. carrel-bin once
+/// named five files the archive did not hold, and .SRCINFO a tag two releases old.
+namespace scripts.packaging
+
+pub const HELP: str = """
+    asks whether what we publish still works downstream
+
+      check-packaging                  the recipes, the notices, the versions and
+                                       the pins against each other. CI runs it on
+                                       every push; it needs no network.
+      check-packaging ARCHIVE.tar.xz   carrel-bin and the .deb against a REAL
+                                       release archive, and the archive itself.
+      check-packaging PACKAGE.deb      a built .deb. deb.yml runs it before
+                                       uploading.
+
+    Run break-checks after changing a rule.
+    """
+
+/// Five files of recipes, and what else a rule is about, read once.
+priv struct Recipes {
+    /// PKGBUILD-carrel-bin, PKGBUILD-carrel, SRCINFO-carrel.
+    bin: str,
+    src: str,
+    info: str,
+    spec: str,
+    nix: str,
+    /// dist.toml and dist-workspace.toml.
+    dist: str,
+    workspace: str,
+    packed: Vec<scripts.deb.Packed>,
+}
+
+pub fn run(args: Vec<str>) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    if args.len() > 1 { fail scripts.Stop { why: "usage: check-packaging [ARCHIVE.tar.xz | PACKAGE.deb]" } }
+    let repo = scripts.repo.here()?
+    let given: Option<str> = if args.is_empty() { .None } else { .Some(repo.whole(args[0])) }
+    let report = scripts.report.new()
+    check(repo, given, scripts.deb.packed(), mut report)?
+    report.finish("What we publish matches.", "Something above would break for someone downstream: see the ✗ lines.")?
+}
+
+/// `packed` is what the .deb holds: `break-checks` hands in a shorter list.
+pub fn check(repo: scripts.repo.Repo, given: Option<str>, packed: Vec<scripts.deb.Packed>, mut report: scripts.report.Report)
+    needs { scripts.repo.Needs } fails { scripts.Stop }
+{
+    let r = Recipes {
+        bin: repo.read("contrib/packaging/PKGBUILD-carrel-bin")?,
+        src: repo.read("contrib/packaging/PKGBUILD-carrel")?,
+        info: repo.read("contrib/packaging/SRCINFO-carrel")?,
+        spec: repo.read("contrib/packaging/carrel.spec")?,
+        nix: repo.read("contrib/packaging/carrel-package.nix")?,
+        dist: repo.read("dist.toml")?,
+        workspace: repo.read("dist-workspace.toml")?,
+        packed: packed.clone(),
+    }
+    let archived = given is .Some(g) && !g.ends_with(".deb")
+    let present = if archived { scripts.shipped.archive(repo, given ?? "", mut report)? } else { to_be_archived(repo, r, mut report) }
+    repacked(r, present, mut report)
+    if given is .Some(deb) && !archived { scripts.shipped.deb(repo, deb, r.packed, mut report)? }
+    generated(repo, mut report)?
+    one_version(repo, r, mut report)?
+    flags(repo, mut report)?
+    report.part("the man page and the README, against what the program does")
+    scripts.man_page.check(repo.root, mut report)?
+    one_toolchain(repo, r, mut report)?
+    installed(repo, r, mut report)?
+    licenses(repo, r, mut report)
+    flattened(repo, r, mut report)?
+    links(repo, mut report)?
+}
+
+/// What dist puts in every archive without being told.
+priv const ALWAYS: [str; 4] = ["README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+/// The names in a release archive, by what dist is told to include. It FLATTENS
+/// every entry to the archive's root, so `contrib/carrel.1` arrives as `carrel.1`
+/// and recipes must use the flat names.
+priv fn to_be_archived(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) -> Vec<str> needs { std.sys.Fs } {
+    report.part("a release archive, from dist-workspace.toml")
+    let files = quoted(block(r.workspace, { l => l.starts_with("include = [") }, { l => l.contains("]") }))
+    for f in ALWAYS { files.push(f.clone()) }
+    let present: Vec<str> = ["carrel"]
+    for f in files {
+        if scripts.files.has_content("${repo.root}/$f") { report.ok(f) } else { report.note("$f is to be in it, and is not in the tree") }
+        present.push(scripts.files.name(f))
+    }
+    scripts.text.sorted(move present)
+}
+
+/// The lines from the first that `opens` to the next that `closes`, both with them.
+priv fn block(text: str, opens: str -> bool, closes: str -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in scripts.text.lines(text) {
+        if out.is_empty() && !opens(line) { continue }
+        out.push(line.clone())
+        if closes(line) { break }
+    }
+    out
+}
+
+/// Everything in double quotes.
+priv fn quoted(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        let parts = line.split("\"")
+        for i in 0..parts.len() {
+            if i % 2 == 1 { out.push(parts[i].clone()) }
+        }
+    }
+    out
+}
+
+priv fn repacked(r: Recipes, present: Vec<str>, mut report: scripts.report.Report) {
+    report.part("what is repacked from it")
+    let bin: Vec<str> = []
+    for line in scripts.text.lines(r.bin) {
+        if !line.contains("install -Dm") { continue }
+        let at = line.find("\"$$dir/") ?? continue
+        bin.push(scripts.text.between(line[at..].clone(), "\"$$dir/", "\"") ?? "")
+    }
+    let deb: Vec<str> = [f.name.clone() for f in r.packed]
+    for (who, files) in [("PKGBUILD-carrel-bin installs", bin.clone()), ("build-deb packs", deb.clone())] {
+        if files.len() < 10 { report.note("$who only: ${std.text.join(files, " ")}. Has its shape changed?") }
+    }
+    let all = bin.clone()
+    all.append_cloned(deb)
+    for f in scripts.text.sorted(move all) {
+        let who: Vec<str> = []
+        if bin.contains(f) { who.push("carrel-bin") }
+        if deb.contains(f) { who.push(".deb") }
+        let users = std.text.join(who, " ")
+        if present.contains(f) { report.ok("$f ($users)") } else { report.note("$f: $users installs it, the archive does not hold it") }
+    }
+    // And the other way: what goes with the program has to reach its users.
+    for f in present {
+        if f == "README.md" || f == "CHANGELOG.md" { continue }
+        if !bin.contains(f) { report.note("$f is in the archive, and carrel-bin leaves it out") }
+        if !deb.contains(f) { report.note("$f is in the archive, and .deb leaves it out") }
+    }
+}
+
+priv fn generated(repo: scripts.repo.Repo, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    report.part("what `generate` writes from the files here")
+    for verb in scripts.generated.VERBS {
+        match try scripts.generated.stale(repo.root, verb) {
+            .Ok(files) => if files.is_empty() { report.ok(verb) } else { report.note("${std.text.join(files, " ")} is stale: blood run generate.main -- $verb") },
+            .Err(e) => report.note(e.why),
+        }
+    }
+}
+
+priv fn one_version(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    let version = repo.version.clone()
+    report.part("blood/VERSION, $version")
+    report.same("dist.toml", scripts.text.value(r.dist, "version = \"", "\""), version)
+    for page in ["carrel.1", "carrel-gtk.1"] { report.same(page, scripts.text.man_version(repo.read("contrib/$page")?), version) }
+    report.same("PKGBUILD-carrel", scripts.text.value(r.src, "pkgver=", ""), version)
+    report.same("PKGBUILD-carrel-bin", scripts.text.value(r.bin, "pkgver=", ""), version)
+    report.same("carrel.spec", scripts.text.value(r.spec, "Version:", "").trim(), version)
+    report.same("carrel.spec's newest %changelog entry", newest_entry(r.spec), version)
+    report.same("carrel-package.nix", scripts.text.value(r.nix, "  version = \"", "\";"), version)
+}
+
+/// The version of `* Sat Dec 26 2026 NAME - 2026.12.26-1`, the first after
+/// `%changelog`.
+priv fn newest_entry(spec: str) -> str {
+    for line in block(spec, { l => l == "%changelog" }, { _ => false }) {
+        if !line.starts_with("* ") { continue }
+        let at = std.text.rfind(line, " - ") ?? continue
+        let parts = line[at + 3..].clone().split("-")
+        if parts.len() == 2 { return parts[0].clone() }
+    }
+    ""
+}
+
+/// Every flag, wherever flags are listed.
+priv fn flags(repo: scripts.repo.Repo, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    report.part("the flags of carrel --help")
+    let known = flags_in(repo.read("blood/carrel/text/usage.txt")?)
+    if known.len() < 8 { report.note("blood/carrel/text/usage.txt names only: ${std.text.join(known, " ")}. Has its shape changed?") }
+    for f in ["contrib/carrel.1", "contrib/completions/carrel.bash", "contrib/completions/carrel.zsh", "contrib/completions/carrel.fish"] {
+        // A man page writes \-\-flag, and fish's completions `-l flag`.
+        let text = repo.read(f)?.replace("\\-", "-").replace("-l ", "--")
+        let missing = known.filter { k => !scripts.man_page.names_flag(text, k) }
+        if missing.is_empty() { report.ok(f) } else { report.note("$f lacks: ${std.text.join(missing, " ")}") }
+    }
+}
+
+/// Every `--flag` that starts a word of the usage text.
+priv fn flags_in(usage: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in std.text.split_whitespace(usage.replace(",", " ").replace("|", " ").replace("[", " ").replace("(", " ")) {
+        if !word.starts_with("--") { continue }
+        let end: u64 = 2
+        while end < word.len() && ((word.byte(end) >= 'a' && word.byte(end) <= 'z') || word.byte(end) == '-') { end += 1 }
+        if end > 2 { out.push(word[0..end].clone()) }
+    }
+    scripts.text.sorted(move out)
+}
+
+priv fn one_toolchain(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    let pin = repo.toolchain.clone()
+    report.part("Blood $pin, which blood/workspace.blood pins")
+    report.same("workspace.blood", scripts.repo.pinned(repo.read("workspace.blood")?), pin)
+    report.same("PKGBUILD-carrel", scripts.text.value(r.src, "_blood=", ""), pin)
+    report.same("carrel.spec", scripts.text.value(r.spec, "%global blood ", ""), pin)
+    report.same("carrel-package.nix", scripts.text.value(r.nix, "  bloodVersion = \"", "\";"), pin)
+    let refs: Vec<str> = []
+    for line in scripts.text.lines(repo.read("blood/package.lock")?) {
+        if scripts.text.between(line.trim(), "ref: \"refs/tags/v", "\"") is .Some(v) { refs.push(v.clone()) }
+    }
+    report.same("blood/package.lock's packages", std.text.join(scripts.text.sorted(move refs), " "), pin)
+    let sums = repo.read("blood/toolchain.sha256")?
+    let x86 = sum_of(sums, "blood-$pin-linux-x86_64.tar.gz")
+    let arm = sum_of(sums, "blood-$pin-linux-arm64.tar.gz")
+    report.same("PKGBUILD-carrel, x86_64 sum", scripts.text.value(r.src, "sha256sums_x86_64=('", "')"), x86)
+    report.same("PKGBUILD-carrel, aarch64 sum", scripts.text.value(r.src, "sha256sums_aarch64=('", "')"), arm)
+    let nix = scripts.text.lines(r.nix)
+    for host in ["linux-x86_64", "linux-arm64", "macos-arm64"] {
+        let at = nix.find_index { l => l.trim() == "name = \"$host\";" }
+        let below = if at is .Some(i) && i + 1 < nix.len() { nix[i + 1].trim() } else { "" }
+        report.same("carrel-package.nix, $host sum", scripts.text.between(below, "sha256 = \"", "\";") ?? "", sum_of(sums, "blood-$pin-$host.tar.gz"))
+    }
+}
+
+/// The sum of `name` in a list as sha256sum(1) writes it.
+priv fn sum_of(sums: str, name: str) -> str {
+    for line in scripts.text.lines(sums) {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 2 && words[1] == name { return words[0].clone() }
+    }
+    ""
+}
+
+priv fn installed(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) needs { scripts.repo.Needs } fails { scripts.Stop } {
+    report.part("what `install` installs, which the source recipes package")
+    let work = scripts.files.temporary()?
+    defer scripts.files.remove(work)
+    for name in ["carrel", "carrel-gtk"] { scripts.files.put("$work/built/$name", b"x", 0o755)? }
+    scripts.files.put(scripts.install.built_library(repo, "$work/built"), b"x", 0o755)?
+    for (name, title) in [("carrel", "files"), ("carrel-gtk", "files gtk")] {
+        let places = scripts.install.Places { destdir: "$work/$name", prefix: "/usr" }
+        match try scripts.install.install(repo, places, name == "carrel-gtk", "$work/built") {
+            .Ok(_) => (),
+            .Err(e) => {
+                report.note("`install` of $name: ${e.why}")
+                continue
+            },
+        }
+        let files = scripts.files.under("$work/$name")?
+        report.ok("$name: ${files.len()} files")
+        // The spec lists files and rpm fails on one too few or too many, but only COPR
+        // runs rpm, after the tag.
+        let made = scripts.text.sorted([in_spec(f) for f in files])
+        let listed = listed_in(r.spec, title)
+        if made == listed { report.ok("carrel.spec lists just those") } else { report.note("carrel.spec's %$title and `install` differ: ${difference(listed, made)}") }
+    }
+    has(mut report, "PKGBUILD-carrel", r.src, "DESTDIR=\"$$pkgdir\" PREFIX=/usr blood run -- install", "installs with `install`")
+    has(mut report, "carrel.spec", r.spec, "export DESTDIR=%{buildroot} PREFIX=%{_prefix}\nblood run -- install", "installs with `install`")
+    has(mut report, "carrel-package.nix", r.nix, "export PREFIX=$$out\n    blood run -- install", "installs with `install`")
+    for (name, text) in [("PKGBUILD-carrel", r.src.clone()), ("carrel.spec", r.spec.clone()), ("carrel-package.nix", r.nix.clone())] {
+        has(mut report, name, text, "blood run -- test", "runs the tests")
+        has(mut report, name, text, "CARREL_PACKAGES=", "builds without a network")
+    }
+}
+
+priv fn has(mut report: scripts.report.Report, file: str, text: str, wanted: str, what: str) {
+    if text.contains(wanted) { report.ok("$file $what") } else { report.note("$file does not: it $what") }
+}
+
+/// A file's place as the spec lists it, which names the folder of the licenses and
+/// that of the library.
+priv fn in_spec(file: str) -> str {
+    if file.starts_with("usr/lib/carrel-gtk/") { return "/usr/lib/carrel-gtk/" }
+    let parts = file.split("/")
+    if file.starts_with("usr/share/licenses/") && parts.len() > 4 { "/usr/share/licenses/${parts[3]}/" } else { "/$file" }
+}
+
+/// The paths under `%files` or `%files gtk`, their macros written out.
+priv fn listed_in(spec: str, title: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in block(spec, { l => l == "%$title" }, { l => l == "%endif" || l == "%changelog" || l.starts_with("%if") }) {
+        let path = line.replace("%license ", "")
+        if !path.starts_with("%{_") { continue }
+        out.push(
+            path.split(" ")[0].replace("%{_bindir}", "/usr/bin").replace("%{_datadir}", "/usr/share").replace("%{_mandir}", "/usr/share/man")
+                .replace("%{_prefix}", "/usr").replace("*", ""),
+        )
+    }
+    scripts.text.sorted(move out)
+}
+
+/// What only one of two lists has, as diff(1) marks it.
+priv fn difference(left: Vec<str>, right: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for l in left {
+        if !right.contains(l) { out.push("< $l") }
+    }
+    for r in right {
+        if !left.contains(r) { out.push("> $r") }
+    }
+    std.text.join(out, " ")
+}
+
+/// nixpkgs spells licenses its own way.
+priv const NIX_LICENSES: [str; 7] = ["mit", "asl20", "bsd3", "unicode-30", "unicode-dfs-2016", "fsfap", "knuth"]
+
+priv fn licenses(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) needs { std.sys.Fs } {
+    report.part("licenses and notices")
+    match try scripts.notices.check(repo.root) {
+        .Ok(_) => report.ok("THIRD-PARTY-NOTICES has every notice in blood/"),
+        .Err(e) => report.note(e.why),
+    }
+    let license = scripts.text.value(r.dist, "license = \"", "\"")
+    report.same("PKGBUILD-carrel", scripts.text.value(r.src, "license=('", "')"), license)
+    report.same("PKGBUILD-carrel-bin", scripts.text.value(r.bin, "license=('", "')"), license)
+    report.same("SRCINFO-carrel", scripts.text.value(r.info, "\tlicense = ", ""), license)
+    let spec: Vec<str> = []
+    for line in scripts.text.lines(r.spec) {
+        if scripts.text.between(line, "License:", "") is .Some(l) { spec.push(l.trim()) }
+    }
+    report.same("carrel.spec", spec.get(0) ?? "", license)
+    report.same("carrel.spec, gtk", spec.get(1) ?? "", "$license AND OFL-1.1")
+    let named = [l.trim() for l in block(r.nix, { l => l.contains("with lib.licenses;") }, { l => l.contains("]") })]
+    let missing = NIX_LICENSES.to_vec().filter { l => !named.contains(l) }
+    if missing.is_empty() { report.ok("carrel-package.nix covers the expression") } else { report.note("carrel-package.nix lacks: ${std.text.join(missing, " ")}") }
+}
+
+/// What of a PKGBUILD a .SRCINFO repeats, that can go stale.
+priv const FIELDS: str = "pkgver pkgrel makedepends depends options noextract source source_x86_64 source_aarch64 sha256sums sha256sums_x86_64 sha256sums_aarch64"
+
+/// Prints them as a .SRCINFO has them. A PKGBUILD is a script for bash, and only
+/// bash knows what one says.
+priv const FLATTEN: str = """
+    CARCH=x86_64; . "$$1"
+    for f in $$2; do declare -n v=$$f; for x in "$${v[@]}"; do echo "$$f = $$x"; done; done
+    """
+
+/// .SRCINFO is a flattened PKGBUILD. makepkg expands $$pkgver when it writes one, so
+/// editing pkgver alone leaves the sources at the last tag.
+priv fn flattened(repo: scripts.repo.Repo, r: Recipes, mut report: scripts.report.Report) needs { std.sys.Process } fails { scripts.Stop } {
+    report.part(".SRCINFO against its PKGBUILD")
+    let script = "${repo.root}/contrib/packaging/PKGBUILD-carrel"
+    let said = scripts.files.output(scripts.files.command("bash", ["-c", FLATTEN.clone(), "_", script, FIELDS.clone()], ""))?
+    let pkgbuild = scripts.text.lines(said)
+    pkgbuild.sort()
+    let fields = FIELDS.split(" ")
+    let srcinfo: Vec<str> = []
+    for line in scripts.text.lines(r.info) {
+        if fields.contains(line.trim().split(" = ")[0]) { srcinfo.push(line.trim()) }
+    }
+    srcinfo.sort()
+    if !pkgbuild.is_empty() && pkgbuild == srcinfo {
+        report.ok("${srcinfo.len()} lines agree")
+    } else {
+        report.note("they differ; run makepkg --printsrcinfo: ${difference(pkgbuild, srcinfo)}")
+    }
+}
+
+/// The README's links into this repository. Absolute, as the README also goes where
+/// there is no repository around it.
+priv fn links(repo: scripts.repo.Repo, mut report: scripts.report.Report) needs { std.sys.Fs } fails { scripts.Stop } {
+    report.part("README links")
+    let lines = scripts.text.lines(repo.read("README.md")?)
+    let relative: Vec<str> = []
+    let named: Vec<str> = []
+    for i in 0..lines.len() {
+        if has_relative_link(lines[i]) { relative.push("${i + 1}") }
+        named.append_move(files_linked(lines[i]))
+    }
+    if relative.is_empty() { report.ok("every one is absolute") } else { report.note("relative, on lines ${std.text.join(relative, " ")}") }
+    for f in scripts.text.sorted(move named) {
+        if scripts.files.exists("${repo.root}/$f") { report.ok(f) } else { report.note("README.md links to $f, which is not in the tree") }
+    }
+}
+
+/// Does a link, or the source of an image, start with none of what makes one
+/// whole?
+priv fn has_relative_link(line: str) -> bool {
+    let starts: Vec<str> = []
+    let after = line.split("](")
+    for i in 1..after.len() { starts.push(after[i].clone()) }
+    let images = line.split("<img")
+    for i in 1..images.len() {
+        let parts = images[i].split(" src=\"")
+        if parts.len() > 1 && !parts[0].contains(">") { starts.push(parts[1].clone()) }
+    }
+    starts.any { s => !(s.starts_with("http:") || s.starts_with("https:") || s.starts_with("#") || s.starts_with("mailto:")) }
+}
+
+/// The files on `main` of this repository that a line links to.
+priv fn files_linked(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = line.split("com/VaHughes/carrel/")
+    for i in 1..parts.len() {
+        if !(parts[i - 1].ends_with("github.") || parts[i - 1].ends_with("githubusercontent.")) { continue }
+        for branch in ["blob/main/", "raw/main/", "main/"] {
+            let path = scripts.text.between(parts[i], branch, "") ?? continue
+            let end: u64 = 0
+            while end < path.len() && !is_link_end(path.byte(end)) { end += 1 }
+            if end > 0 { out.push(path[0..end].clone()) }
+            break
+        }
+    }
+    out
+}
+
+priv fn is_link_end(c: u8) -> bool { c == ')' || c == '"' || c == '#' || c == ' ' }

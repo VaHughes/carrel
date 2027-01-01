@@ -1,0 +1,389 @@
+/// The loop: it owns the terminal and everything that is not `App`, and is the
+/// only place that waits, paints and starts work.
+///
+/// One loop serves the page and the file list. What is done in the background is
+/// a value with a `turn` that looks at which screen is up, so nothing can work
+/// in a document opened one way and not in one opened the other.
+namespace carrel.main_loop
+
+/// What the loop asks of the system.
+pub bundle Needs = {
+    carrel_state.Disk, std.sys.Env, std.sys.Stdio, std.sys.Threads, std.sys.Tty, std.sys.Fs, std.sys.Poll, std.sys.Signals,
+    std.sys.Process, std.os.ExitCleanup, std.os.EpollSys, std.sys.ProcSys,
+}
+
+/// How long to wait for input: while something is on its way, and else.
+priv const BUSY_NS: u64 = 16 * carrel.pointer.MS
+priv const IDLE_NS: u64 = 100 * carrel.pointer.MS
+/// How often the desktop's palette is read, while it is worn.
+priv const PALETTE_POLL_NS: u64 = 1_000 * carrel.pointer.MS
+
+/// How to run, from the command line.
+@derive(Copy)
+pub struct Options { pub mouse: bool = true, pub diff: Option<bool> = .None }
+
+/// Everything the loop owns beside `App`.
+priv linear struct Stage {
+    session: term.Session,
+    screen: term.Screen,
+    around: carrel.start.Surroundings,
+    options: Options,
+    theme: carrel.theme.Theme,
+    words: hyphen.Hyphenators,
+    highlighter: carrel_core.highlight.Highlighter,
+    tokens: carrel_core.Tokens,
+    /// The parse `tokens` are of, by `App.parses`.
+    tokens_of: Option<u64>,
+    painted: carrel.render.Painted,
+    /// Input that is read but not acted on yet.
+    queue: Vec<term.Event>,
+    next: u64,
+    keys: carrel.keys.Keys,
+    ptr: carrel.pointer.Pointer,
+    clocks: carrel.clocks.Clocks,
+    tidy: carrel.clocks.Tidy,
+    resize: carrel.resize.Resize,
+    reloader: carrel.nearby.Reloader,
+    /// The file list was in front at the last turn.
+    was_home: bool,
+    palette_read: u64,
+    gallery: carrel.art.Gallery,
+    pictures: images.Pictures,
+    diagrams: carrel.art.Diagrams,
+    pipe: carrel.pipe.Pipe,
+    scan: carrel.scanning.Scan,
+    grep: carrel.searches.Grep,
+    tags: carrel.searches.TagScan,
+    backlinks: carrel.searches.BacklinkScan,
+    siblings: carrel.nearby.Siblings,
+    preview: carrel.glance.Preview,
+}
+
+/// The status for a terminal that is there and takes nothing.
+priv const UNWRITTEN: u8 = 1
+
+@derive(Copy)
+priv enum Next {
+    Go,
+    /// Nothing changed.
+    Same,
+    Leave(u8),
+}
+
+/// Look around: the folders, and what the environment says.
+priv fn look_around() -> (carrel.start.Surroundings, images.Picker) needs { carrel_state.Disk, std.sys.Env, std.sys.Tty } {
+    let screen = std.os.from_raw(1)
+    let font = match try std.sys.Tty.winsize(screen) {
+        .Ok(w) => images.font_of(w.cols, w.rows, w.x_pixels, w.y_pixels),
+        .Err(_) => images.USUAL_FONT,
+    }
+    let _ = std.os.into_raw(move screen)
+    let picker = images.Picker.from_env(font, { name => text_of(name) })
+    let cwd = (try carrel_state.canonicalize(".")).ok()
+    let palette: Option<Vec<u8>> = match carrel_state.store.base_dir("XDG_STATE_HOME", ".local/state") {
+        .Some(d) => .Some(carrel_state.path.join(d, "omarchy/current/theme/colors.toml")),
+        .None => .None,
+    }
+    let around = carrel.start.Surroundings {
+        config_dir: carrel_state.config.config_dir(),
+        state_dir: carrel_state.state.state_dir(),
+        cache_dir: carrel_state.scan.cache_dir(),
+        cwd,
+        user_home: carrel_state.store.env("HOME"),
+        palette,
+        mono: !carrel_state.store.env("NO_COLOR").is_empty(),
+        font_px: (picker.font.width, picker.font.height),
+        image_kind: picker.protocol.name(),
+    }
+    (around, picker)
+}
+
+priv fn text_of(name: str) -> Option<str> needs { std.sys.Env } {
+    let b = carrel_state.store.env(name)
+    if std.bytes.is_valid_utf8(b) { .Some(std.text.from_utf8_lossy(b)) } else { .None }
+}
+
+/// Read, until the reader leaves; the program's exit code. It fails when there
+/// is no terminal to be had.
+pub fn run(what: carrel.start.Opening, options: Options, move pipe: carrel.pipe.Pipe) -> u8
+    needs { Needs } fails { std.sys.IoError } {
+    let (around, picker) = look_around()
+    if picker.tmux { let_pictures_through() }
+    let theme = carrel.theme.Theme.new()
+    let note = carrel.start.dress(mut theme, around)
+    let session = match try term.Session.open(options.mouse && carrel.start.wants_mouse(around)) {
+        .Ok(s) => move s,
+        .Err(e) => {
+            pipe.end()
+            fail e
+        },
+    }
+    let size = session.size_now() ?? term.Size { cols: 80, rows: 24 }
+    let words = hyphen.Hyphenators.new()
+    let app = carrel.start.open(what, around, theme, note, options.diff, size, mut words)
+    let now = std.sys.Clock.now()
+    let s = Stage {
+        session: move session,
+        screen: term.Screen.new(size.cols, size.rows),
+        around, options, theme,
+        words: move words,
+        highlighter: carrel_core.highlight.Highlighter.new(),
+        tokens: carrel_core.Tokens.new(),
+        tokens_of: .None,
+        painted: carrel.render.Painted.new(),
+        queue: [],
+        next: 0,
+        keys: carrel.keys.Keys.new(),
+        ptr: carrel.pointer.Pointer.new(),
+        clocks: carrel.clocks.Clocks.new(),
+        tidy: carrel.clocks.Tidy.new(),
+        resize: carrel.resize.Resize.new(),
+        reloader: carrel.nearby.Reloader.new(now),
+        was_home: app.is_home(),
+        palette_read: now,
+        gallery: carrel.art.Gallery.new(),
+        // Anything that another program in this terminal is unlikely to use.
+        pictures: images.Pictures.new(picker, (now & 0xFFFFFFFF).to_u32()),
+        diagrams: carrel.art.Diagrams.new(),
+        pipe: move pipe,
+        scan: carrel.scanning.Scan.new(),
+        grep: carrel.searches.Grep.new(),
+        tags: carrel.searches.TagScan.new(),
+        backlinks: carrel.searches.BacklinkScan.new(),
+        siblings: carrel.nearby.Siblings.new(now),
+        preview: carrel.glance.Preview.new(),
+    }
+    let status = s.turns(mut app)
+    s.finish(status)
+    status
+}
+
+/// tmux drops what it does not know unless told to hand it on. It is the one
+/// program that carrel ever starts, and only inside tmux.
+priv fn let_pictures_through() needs { std.sys.Process } {
+    let tmux = std.sys.command("tmux")
+    for a in ["set", "-p", "allow-passthrough", "on"] { std.sys.arg(mut tmux, a) }
+    let _ = try std.sys.run_bytes(tmux, 4096)
+}
+
+/// Round and round: one event each time, and a frame after each. What a key or a
+/// click means depends on what the one before it did, and a person who typed two
+/// keys at once may still want to see what the first one showed.
+priv fn Stage.turns(mut s: Stage, mut app: carrel.app.App) -> u8 needs { Needs } {
+    let same = false
+    loop {
+        s.work(mut app)
+        if !same && !s.resize.is_pending() && !s.paint(mut app) { return s.lost() }
+        if s.next == s.queue.len() {
+            s.queue.clear()
+            s.next = 0
+            match s.session.wait(s.patience(app), mut s.queue) {
+                .Leave(status) => return status,
+                .Resumed => {
+                    // Whatever is there now is the shell's.
+                    let out = std.bytes.Bytes.new()
+                    s.screen.clear(mut out)
+                    if !term.send(out.view_of()) { return s.lost() }
+                },
+                .Events => {},
+            }
+        }
+        same = false
+        if s.next < s.queue.len() {
+            let e = s.queue[s.next].clone()
+            s.next += 1
+            match s.on_event(mut app, e) {
+                .Leave(status) => return status,
+                .Go => {},
+                // The pointer crosses many cells where nothing changes. The
+                // event that waits brings the frame.
+                .Same => { same = s.next < s.queue.len() },
+            }
+        }
+        if s.tick(mut app) is .Leave(status) { return status }
+    }
+}
+
+/// The terminal took nothing. If it is gone that is a hang-up, whichever of the
+/// two was noticed first.
+priv fn Stage.lost(s: Stage) -> u8 needs { Needs } { if std.sys.Stdio.is_tty(1) { UNWRITTEN } else { 129 } }
+
+/// How long to wait for input.
+priv fn Stage.patience(mut s: Stage, app: carrel.app.App) -> u64 needs { Needs } {
+    let now = std.sys.Clock.now()
+    let busy = s.scan.is_busy(app) || s.tags.is_busy() || s.preview.is_busy() || s.backlinks.is_busy() || (app.is_home() && s.grep.is_busy())
+        || s.pictures.is_busy() || s.diagrams.is_busy()
+    let most = if busy { BUSY_NS } else { IDLE_NS }
+    std.num.min(std.num.min(most, s.pipe.timeout(now)), std.num.min(s.resize.timeout(now), s.clocks.timeout(mut s.ptr, app, now)))
+}
+
+/// Take in what is done in the background, and start what is wanted.
+priv fn Stage.work(mut s: Stage, mut app: carrel.app.App) needs { Needs } {
+    s.pipe.turn(mut app, mut s.words)
+    let now = std.sys.Clock.now()
+    let home = app.is_home()
+    if home && !s.was_home { carrel.glance.came_home(mut app) }
+    s.was_home = home
+    if s.scan.turn(mut app, s.grep.is_busy(), now) { carrel.glance.load_progress(mut app) }
+    s.grep.turn(mut app, now)
+    s.tags.turn(mut app, mut s.words)
+    s.preview.turn(mut app)
+    s.siblings.turn(mut app, now, carrel.nearby.time(std.sys.Clock.wall()))
+    s.backlinks.turn(mut app)
+    s.gallery.turn(mut s.pictures, mut app, mut s.words)
+    s.diagrams.turn(mut app, mut s.words)
+    carrel.glance.fill_titles(mut app)
+}
+
+/// Draw a frame and send it; whether the terminal took it.
+priv fn Stage.paint(mut s: Stage, mut app: carrel.app.App) -> bool needs { Needs } {
+    let out = std.bytes.Bytes.new()
+    if s.resize.take_dirty() { s.screen.clear(mut out) }
+    if s.tokens_of != Option.Some(app.parses) {
+        s.tokens = carrel_core.Tokens.new()
+        s.tokens_of = .Some(app.parses)
+    }
+    s.screen.begin(app.cols, app.rows, mut out)
+    carrel.render.draw(app, s.theme, mut s.words, mut s.tokens, mut s.highlighter, mut s.pictures, mut s.screen.frame, mut s.painted)
+    s.screen.finish(s.painted.links, mut out)
+    term.send(out.view_of())
+}
+
+/// Where things are on the screen is no longer known.
+priv fn Stage.forget_geometry(mut s: Stage) {
+    s.painted.targets.clear()
+    s.ptr.forget_geometry()
+}
+
+priv fn Stage.on_event(mut s: Stage, mut app: carrel.app.App, e: term.Event) -> Next needs { Needs } {
+    let now = std.sys.Clock.now()
+    if e is .Resize { cols, rows } {
+        s.resize.schedule(term.Size { cols, rows }, now)
+        return .Go
+    }
+    let mouse = e is .Mouse { .. }
+    let size = s.session.size_now() ?? term.Size { cols: app.cols, rows: app.rows }
+    match s.resize.on_input(mut app, mut s.words, size, mouse) {
+        .Act => {},
+        .ActAnew => s.forget_geometry(),
+        .Drop => {
+            s.forget_geometry()
+            return .Go
+        },
+    }
+    let action: Option<carrel.Action> = match e {
+        .Key { key, mods, kind } => if kind is .Press { carrel.dispatch.key_action(mut s.keys, app, mut s.words, carrel.keys.Press.new(key, mods)) } else { .None },
+        .Mouse { kind, x, y, .. } => carrel.pointer.action(carrel.pointer.Mouse.new(kind, x, y), app, mut s.words, s.painted.targets, mut s.ptr, now),
+        .Paste(text) => {
+            let _ = carrel.app.paste_input(mut app, mut s.words, text)
+            .None
+        },
+        .Resize { .. } => .None,
+    }
+    if action is .None && e is .Mouse { kind: .Moved, .. } { return .Same }
+    if action is .Some(a) && s.act(mut app, a) { return .Leave(0) }
+    if !s.empty_outboxes(mut app) { return .Leave(s.lost()) }
+    .Go
+}
+
+/// Do `a`; whether it was to leave.
+priv fn Stage.act(mut s: Stage, mut app: carrel.app.App, a: carrel.Action) -> bool needs { Needs } {
+    carrel.app.update(mut app, mut s.words, a) is .Quit
+}
+
+/// Do what `update` could only ask for; whether the terminal is still there.
+priv fn Stage.empty_outboxes(mut s: Stage, mut app: carrel.app.App) -> bool needs { Needs } {
+    if std.Option.take(mut app.clipboard) is .Some(clip) {
+        let out = std.bytes.Bytes.new()
+        term.push_clipboard(mut out, clip.as_str())
+        if !term.send(out.view_of()) { return false }
+    }
+    if std.mem.replace(mut app.theme_cycle, false) {
+        let name = s.theme.cycle()
+        let saved = match s.around.config_dir { .Some(d) => (try carrel_state.config.save_theme_in(d, name)).is_ok(), .None => false }
+        app.setting_unsaved = !saved
+        app.set_note(if saved { "theme: $name" } else { "theme: $name — not saved, so only until you quit" })
+    }
+    // Always: the settings show it, and every way to change it would have to
+    // think of that.
+    app.theme_name = s.theme.name()
+    if std.Option.take(mut app.goto_home) is .Some(dir) { s.go_home(mut app, dir) }
+    true
+}
+
+/// Close the document and list the files around it, where there is no list to
+/// go back to.
+priv fn Stage.go_home(mut s: Stage, mut app: carrel.app.App, dir: [u8]) needs { Needs } {
+    end_pipe(std.mem.replace(mut s.pipe, carrel.pipe.Pipe.none()))
+    let searches = app.search_history.clone()
+    let root = carrel_state.path.join(s.around.cwd.clone() ?? std.bytes.of_str("."), dir)
+    let size = term.Size { cols: app.cols, rows: app.rows }
+    app = carrel.start.open(.List { root, note: .None }, s.around, s.theme, .None, s.options.diff, size, mut s.words)
+    app.search_history = move searches
+    // Another `App` counts its parses from one again.
+    s.tokens_of = .None
+    s.tidy = carrel.clocks.Tidy.new()
+    s.gallery.turn(mut s.pictures, mut app, mut s.words)
+    s.diagrams.turn(mut app, mut s.words)
+    s.reloader = carrel.nearby.Reloader.new(std.sys.Clock.now())
+    s.keys = carrel.keys.Keys.new()
+    s.was_home = true
+    s.forget_geometry()
+}
+priv fn end_pipe(move p: carrel.pipe.Pipe) { p.end() }
+
+/// What time brings, and no one asked for.
+priv fn Stage.tick(mut s: Stage, mut app: carrel.app.App) -> Next needs { Needs } {
+    let now = std.sys.Clock.now()
+    match s.reloader.poll(app.file, app.mtime, now) {
+        .Some(.Written) => {
+            if (try app.reload(mut s.words)).err() is .Some(e) { app.note = .Some("reload failed: ${e.text}") }
+        },
+        .Some(.Vanished) => { app.note = .Some("file removed — showing the last good copy") },
+        .None => {},
+    }
+    if s.theme.name() == carrel.theme.OMARCHY && now - s.palette_read >= PALETTE_POLL_NS {
+        s.palette_read = now
+        let _ = carrel.start.follow_desktop(mut s.theme, s.around)
+    }
+    if s.clocks.auto_tick(app, now) is .Some(a) && s.act(mut app, a) { return .Leave(0) }
+    if s.clocks.edge_tick(mut s.ptr, app, now) is .Some(a) && s.act(mut app, a) { return .Leave(0) }
+    if s.resize.settle(mut app, mut s.words, now) { s.forget_geometry() }
+    // Not the walk of the folder: it comes again and again, and needs little.
+    let large = s.grep.is_busy() || s.tags.is_busy() || s.backlinks.is_busy() || s.pictures.is_busy() || s.diagrams.is_busy()
+    if s.tidy.is_due(app.parses, large, now) { let _ = std.mem.trim_heap() }
+    .Go
+}
+
+/// Give the terminal back and let go of the rest.
+///
+/// Every worker has been told to stop, and does so within one file or a few rows
+/// of a picture. A diagram, or a file on a drive that does not answer, can take
+/// longer than anyone waits for a program that is gone from the screen: then the
+/// program ends without them. They only read.
+priv fn Stage.finish(move s: Stage, status: u8) needs { Needs } {
+    let Stage { session, pictures, diagrams, pipe, scan, grep, tags, backlinks, siblings, preview, .. } = move s
+    session.close()
+    if status == UNWRITTEN { std.sys.Stdio.eprintln("carrel: the terminal does not take what is written to it") }
+    pictures.clear()
+    diagrams.stop()
+    pipe.stop()
+    scan.stop()
+    grep.stop()
+    tags.stop()
+    backlinks.stop()
+    siblings.stop()
+    preview.stop()
+    let over = pictures.is_over() && diagrams.is_over() && pipe.is_over() && scan.is_over() && grep.is_over() && tags.is_over()
+        && backlinks.is_over() && siblings.is_over() && preview.is_over()
+    if !over { std.os.exit(status) }
+    pictures.end()
+    diagrams.end()
+    pipe.end()
+    scan.end()
+    grep.end()
+    tags.end()
+    backlinks.end()
+    siblings.end()
+    preview.end()
+}

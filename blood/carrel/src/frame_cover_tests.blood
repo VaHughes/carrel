@@ -1,0 +1,193 @@
+/// What lies over the page hides it: a cell of a pane, a menu or a box has the
+/// looks that were given to it there, and nothing of what it covers. The Rust
+/// leaves the page's attributes in such cells, and its colors in some.
+namespace carrel.frames
+
+/// Attributes and colors that no style of the reader has: in a frame that starts
+/// out full of them, a cell that still has one was not cleared.
+priv const STAIN: term.Modifier = term.Modifier { bits: 16 | 32 | 128 }
+
+priv fn stained(cols: u16, rows: u16) -> term.Buffer {
+    let buf = term.Buffer.empty(term.Rect.new(0, 0, cols, rows))
+    buf.set_style(buf.area, term.Style.new().fg(.Indexed(201)).bg(.Indexed(202)).add(STAIN))
+    buf
+}
+
+priv fn is_stained(s: term.Style) -> bool {
+    s.fg == .Some(.Indexed(201)) || s.bg == .Some(.Indexed(202)) || s.add_modifier.intersects(STAIN)
+}
+
+/// What is laid over the page or the file list. The prompt of a search is the
+/// status row itself, with nothing under it.
+priv fn covers(app: carrel.app.App, s: Shot) -> Vec<carrel.Zone> {
+    let out: Vec<carrel.Zone> = []
+    if app.pane() == .Some(.Search) { return out }
+    for t in s.painted.targets.as_slice() { if t.action == .Absorb && t.z >= carrel.render.Z_OVERLAY { out.push(t.zone) } }
+    out
+}
+
+/// Every palette that differs in what it leaves to the terminal, with and
+/// without color.
+priv fn looks() -> Vec<carrel.theme.Theme> {
+    let out: Vec<carrel.theme.Theme> = []
+    for name in ["terminal", "dracula", "gruvbox-light", "solarized-light"] {
+        for mono in [false, true] {
+            let t = carrel.theme.Theme.new()
+            assert t.set(name)
+            t.set_mono(mono)
+            out.push(t)
+        }
+    }
+    out
+}
+
+/// Prose in every style there is, with a footnote and a folder of links.
+priv fn loud() -> str {
+    let line = "**bold** *italic* ~~gone~~ `code` [a link](two.md) **[both ~~of it~~](https://e.com)** H~2~O #tag[^n]\n\n"
+    "# One\n\n${std.text.repeat(line, 12)}```rust\nfn main() { let x = 1; } // code\n```\n\n[^n]: A **note** with [a link](two.md) and ~~more~~.\n"
+}
+
+priv fn loud_reader(cols: u16, rows: u16) -> carrel.fixture.Rig needs { carrel_state.Disk } {
+    let r = carrel.fixture.reader(loud(), cols, rows)
+    r.app.matches = .Some(r.app.doc.search("o", false))
+    r
+}
+
+test "no cell of a pane keeps the looks it was painted over" {
+    provide { carrel.temp.OnDisk } {
+        let seen: u64 = 0
+        carrel.temp.in_temp { dir =>
+            for theme in looks() {
+                for (cols, rows) in [(60u16, 20u16), (34u16, 9u16), (20u16, 6u16)] {
+                    let faces = carrel.footer.every_pane_face(dir)?
+                    let peek = loud_reader(60, 20)
+                    let byte = peek.app.footnote_marks[0].start
+                    peek.resize(cols, rows)
+                    let _ = peek.act(.FootnotePeek { at: (4, 4), byte: byte })
+                    faces.push(carrel.footer.Face { pane: .Search, name: "footnote", rig: move peek })
+                    let pictures = no_pictures()
+                    for f in mut faces {
+                        if f.name != "footnote" { f.rig.resize(cols, rows) }
+                        let s = shot_over(mut f.rig, theme, mut pictures, stained(cols, rows))
+                        let over = covers(f.rig.app, s)
+                        if over.is_empty() && f.pane != .Search { assert f.name == "covers something" }
+                        let out: u64 = 0
+                        for y in 0u16..rows {
+                            for x in 0u16..cols {
+                                let covered = false
+                                for z in over { if z.contains(x, y) { covered = true } }
+                                if !covered {
+                                    if is_stained(s.style(x, y)) { out += 1 }
+                                    continue
+                                }
+                                seen += 1
+                                if is_stained(s.style(x, y)) { assert "${f.name} in ${theme.name()} ${cols}x$rows" == "stained at $x,$y" }
+                            }
+                        }
+                        // The stain does stay where nothing is cleared.
+                        if over.is_empty() { assert out > 0 }
+                    }
+                    pictures.end()
+                }
+            }
+        }?
+        assert seen > 50_000
+    }
+}
+
+/// The same pane over a page of styled text and over an empty one.
+test "a pane looks the same whatever it lies over" {
+    provide { carrel_state.RealDisk } {
+        let pictures = no_pictures()
+        let bold: u64 = 0
+        for theme in looks() {
+            for open in [carrel_state.intent.Intent.HelpToggle, .SettingsToggle, .NotesToggle] {
+                let r = loud_reader(80, 24)
+                let _ = r.go(open)
+                let plain = carrel.fixture.reader("x", 80, 24)
+                let _ = plain.go(open)
+                let s = shot_with(mut r, theme, mut pictures)
+                let want = shot_with(mut plain, theme, mut pictures)
+                let zones = covers(r.app, s)
+                assert zones == covers(plain.app, want)
+                for z in zones {
+                    for y in z.y..z.y + z.h {
+                        for x in z.x..z.x + z.w {
+                            let at = "$open in ${theme.name()}: $x,$y"
+                            assert "$at ${s.style(x, y)}" == "$at ${want.style(x, y)}"
+                            if s.is(x, y, term.BOLD) { bold += 1 }
+                        }
+                    }
+                }
+            }
+        }
+        pictures.end()
+        // Their own weight stays: the chosen setting, a key, a title.
+        assert bold > 100
+    }
+}
+
+/// A row that can be chosen, one that cannot, and the gap between two groups
+/// have the menu's ground. The lit row is a band of the page's own.
+test "every row of a menu has the menu's background" {
+    provide { carrel_state.RealDisk } {
+        let pictures = no_pictures()
+        for theme in looks() {
+            for at in [(3u16, 2u16), (30u16, 6u16)] {
+                let r = loud_reader(80, 30)
+                let _ = r.act(.MenuOpen { at: at, byte: .Some(0) })
+                let _ = r.act(.MenuMove(1))
+                let s = shot_with(mut r, theme, mut pictures)
+                let .Some(menu) = r.app.menu else { continue }
+                let z = menu.zone(80, r.app.menu_rows())
+                let gaps: u64 = 0
+                for i in 0..menu.items.len() {
+                    let y = z.y + 1 + i.to_u16()
+                    let lit = menu.selected == Option.Some(i)
+                    let ground = if lit { theme.body() } else { theme.status() }
+                    if menu.items[i].action is .None { gaps += 1 }
+                    for x in z.x + 1..z.x + z.w - 1 {
+                        let c = s.style(x, y)
+                        let row = "${theme.name()} row $i at $x"
+                        assert "$row ${c.bg}" == "$row ${Option.Some(ground.bg ?? term.Color.Reset)}"
+                        assert "$row ${c.add_modifier.contains(term.REVERSED)}" == "$row ${ground.add_modifier.contains(term.REVERSED)}"
+                        assert "$row ${c.add_modifier.intersects(term.UNDERLINED.union(term.CROSSED_OUT).union(term.ITALIC))}" == "$row false"
+                        assert "$row ${c.add_modifier.contains(term.BOLD)}" == "$row $lit"
+                    }
+                }
+                assert gaps > 0
+            }
+        }
+        pictures.end()
+    }
+}
+
+/// Without color, a row that is off would look like one that is on, for the
+/// ground was what told them apart.
+test "a menu row that is off looks it without color" {
+    provide { carrel_state.RealDisk } {
+        let pictures = no_pictures()
+        let theme = carrel.theme.Theme.new()
+        theme.set_mono(true)
+        let r = carrel.fixture.reader("Some words.\n", 80, 40)
+        let _ = r.act(.MenuOpen { at: (3, 2), byte: .None })
+        let s = shot_with(mut r, theme, mut pictures)
+        pictures.end()
+        let .Some((x, y)) = s.find("Back") else { assert "a row" == "Back"; return }
+        assert s.style(x, y).add_modifier == term.REVERSED.union(term.DIM)
+    }
+}
+
+/// What the pointer lights is laid over the pane on purpose.
+test "hover still lights a button of a pane" {
+    provide { carrel_state.RealDisk } {
+        let r = loud_reader(80, 24)
+        let _ = r.go(.SettingsToggle)
+        let before = shot(mut r)
+        let .Some((x, y)) = before.find(" × ") else { assert "a button" == "×"; return }
+        r.app.hover = .Some((x + 1, y))
+        let s = shot(mut r)
+        for i in 0u16..3 { assert s.is(x + i, y, term.BOLD.union(term.UNDERLINED)) }
+        assert !before.is(x + 1, y, term.UNDERLINED)
+    }
+}

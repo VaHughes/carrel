@@ -1,0 +1,657 @@
+/// From key presses to `Action`s, with vim's count.
+///
+/// Keys are bound here and nowhere else, so nothing after this file knows of a
+/// keyboard. What the keys are called, and what the help says of them, is data
+/// in `keymap.blood`.
+namespace carrel.keys
+
+/// A key press: what the maps go by.
+@derive(Copy, Eq, Show)
+pub struct Press { pub key: term.Key, pub mods: term.Mods }
+
+pub fn Press.new(key: term.Key, mods: term.Mods) -> Press { Press { key: key, mods: mods } }
+/// A key with no modifier held.
+pub fn Press.plain(key: term.Key) -> Press { Press { key: key, mods: term.NO_MODS } }
+
+priv fn Press.ctrl(p: Press) -> bool { p.mods.contains(term.CONTROL) }
+priv fn Press.alt(p: Press) -> bool { p.mods.contains(term.ALT) }
+/// The character, or 0 for a key that is none.
+priv fn Press.char(p: Press) -> u32 { match p.key { .Char(c) => c, _ => 0 } }
+
+/// What was typed and waits for more: a count, or the first of `gg` or `z?`.
+@derive(Copy, Default)
+pub struct Keys {
+    priv count: Option<u32>,
+    priv pending_g: bool,
+    priv pending_z: bool,
+}
+
+pub fn Keys.new() -> Keys { Keys { count: .None, pending_g: false, pending_z: false } }
+
+/// Forget a count and a first key. For a change of screen: a `g` typed on the
+/// file list must not swallow the reader's first key.
+pub fn Keys.reset(mut k: Keys) {
+    k.count = .None
+    k.pending_g = false
+    k.pending_z = false
+}
+
+/// The count typed, or 1, and forget it.
+priv fn Keys.take(mut k: Keys) -> i32 {
+    let n = k.count ?? 1
+    k.count = .None
+    if n > 2147483647 { 2147483647 } else { n.to_i32() }
+}
+
+priv fn do_(i: carrel_state.intent.Intent) -> Option<carrel.Action> { .Some(.Do(i)) }
+priv fn scroll(span: carrel_state.intent.Span, n: i32) -> Option<carrel.Action> { .Some(.Do(.Scroll(span, n))) }
+/// A character key's character, which a terminal never sends out of range.
+priv fn typed(p: Press) -> Option<carrel_state.intent.SearchKey> {
+    if p.key is .Char(_) && !p.is_chord() { .Some(.Char(std.text.Char(p.char()))) } else { .None }
+}
+
+/// The reader: `searching` when its search prompt is open.
+pub fn Keys.map(mut k: Keys, press: Press, searching: bool) -> Option<carrel.Action> {
+    if searching { return map_search(press) }
+    let p = press.esc_alias()
+    let c = p.char()
+    if k.pending_g {
+        k.pending_g = false
+        return if c == 'g' && !p.is_chord() { do_(.GoToStart) } else { .None }
+    }
+    if k.pending_z {
+        k.pending_z = false
+        return if p.is_chord() { .None } else { after_z(c) }
+    }
+    if p.is_stray(READER_CHORDS) { return .None }
+    if p.key is .Char(_) {
+        if p.ctrl() { return k.reader_chord(c) }
+        // `0` extends a count and is nothing by itself.
+        if c >= '1' && c <= '9' || c == '0' && k.count is .Some(_) {
+            k.count = .Some((k.count ?? 0).saturating_mul(10).saturating_add(c - '0'))
+            return .None
+        }
+        return k.reader_letter(c)
+    }
+    let shift = p.mods.contains(term.SHIFT)
+    match p.key {
+        .Left => if shift { do_(.TableScroll { block: .None, delta: -k.take() }) } else { do_(.Back) },
+        .Right => if shift { do_(.TableScroll { block: .None, delta: k.take() }) } else { do_(.LinkFollow) },
+        .Enter => do_(.LinkFollow),
+        .Backspace => do_(.Back),
+        .F(n) => if n == 1 { do_(.HelpToggle) } else if n == 3 { do_(.MatchStep(1)) } else { .None },
+        .Down => scroll(.Line, k.take()),
+        .Up => scroll(.Line, -k.take()),
+        .PageDown => scroll(.Page, k.take()),
+        .PageUp => scroll(.Page, -k.take()),
+        .Home => do_(.GoToStart),
+        .End => k.go_down(),
+        .Tab => do_(.LinkStep(k.take())),
+        .BackTab => do_(.LinkStep(-k.take())),
+        .Esc => {
+            k.reset()
+            do_(.Dismiss)
+        },
+        _ => .None,
+    }
+}
+
+priv fn after_z(c: u32) -> Option<carrel.Action> {
+    match c {
+        'z' => do_(.Recenter(.Middle)),
+        't' => do_(.Recenter(.Top)),
+        'b' => do_(.Recenter(.Bottom)),
+        'a' => do_(.FoldToggle),
+        'M' => do_(.FoldAll),
+        'R' => do_(.UnfoldAll),
+        _ => .None,
+    }
+}
+
+/// `{count}G`. Rows count from 1 for a reader and from 0 here.
+priv fn Keys.go_down(mut k: Keys) -> Option<carrel.Action> {
+    let .Some(n) = k.count else { return do_(.GoToEnd) }
+    k.count = .None
+    .Some(.GoToRow(if n > 0 { n - 1 } else { 0 }))
+}
+
+/// The letters the reader binds with Ctrl: quit, the six that scroll, and vim's
+/// way back.
+priv const READER_CHORDS: str = "cdufbeyo"
+
+priv fn Keys.reader_chord(mut k: Keys, c: u32) -> Option<carrel.Action> {
+    match c {
+        'c' => do_(.Quit),
+        'd' => scroll(.HalfPage, k.take()),
+        'u' => scroll(.HalfPage, -k.take()),
+        'f' => scroll(.Page, k.take()),
+        'b' => scroll(.Page, -k.take()),
+        'e' => scroll(.Line, k.take()),
+        'y' => scroll(.Line, -k.take()),
+        'o' => do_(.Back),
+        _ => .None,
+    }
+}
+
+priv fn Keys.reader_letter(mut k: Keys, c: u32) -> Option<carrel.Action> {
+    match c {
+        'j' => scroll(.Line, k.take()),
+        'k' => scroll(.Line, -k.take()),
+        ' ' => scroll(.Page, k.take()),
+        'b' => scroll(.Page, -k.take()),
+        'G' => k.go_down(),
+        '}' => do_(.BlockStep(k.take())),
+        '{' => do_(.BlockStep(-k.take())),
+        ']' => do_(.CodeStep(k.take())),
+        '[' => do_(.CodeStep(-k.take())),
+        'X' => do_(.TaskStep(k.take())),
+        'c' => do_(.ChangeStep(k.take())),
+        'n' => do_(.MatchStep(k.take())),
+        'N' => do_(.MatchStep(-k.take())),
+        'g' => {
+            k.pending_g = true
+            .None
+        },
+        'z' => {
+            k.pending_z = true
+            .None
+        },
+        // Every spelling of each sign: a beginner presses the one their
+        // keyboard shows.
+        '+' | '=' => .Some(.MeasureStep(1)),
+        '-' | '_' => .Some(.MeasureStep(-1)),
+        'T' => .Some(.ThemeCycle),
+        'H' => .Some(.HintsToggle),
+        'B' => .Some(.BreadcrumbToggle),
+        _ => reader_command(c),
+    }
+}
+
+/// The letters that take no count.
+priv fn reader_command(c: u32) -> Option<carrel.Action> {
+    .Some(.Do(match c {
+        'q' => .CloseFile,
+        'Q' => .Quit,
+        't' => .TableToggle,
+        'h' => .HelpToggle,
+        'I' => .InfoToggle,
+        'S' => .FocusToggle,
+        'r' => .RenderedToggle,
+        'm' => .MarkToggle,
+        '\'' => .MarkNext,
+        '"' => .MarkListToggle,
+        '%' => .FootnoteJump,
+        '#' => .HomeTags,
+        'F' => .FollowToggle,
+        'A' => .AutoToggle,
+        'L' => .BacklinksToggle,
+        'l' => .ForwardToggle,
+        'y' => .YankBlock,
+        'v' => .HighlightAdd,
+        'a' => .NoteEdit,
+        'V' => .NotesToggle,
+        'M' => .NoteNext,
+        ',' => .SettingsToggle,
+        '/' => .SearchOpen(.Forward),
+        '?' => .SearchOpen(.Backward),
+        'o' => .OutlineToggle,
+        _ => return .None,
+    }))
+}
+
+/// The reader's search prompt.
+pub fn map_search(press: Press) -> Option<carrel.Action> {
+    let p = press.erase_alias()
+    if p.is_stray("cwu") { return .None }
+    // A raw terminal sends no signal for Ctrl-C: every map must answer it.
+    if p.ctrl() && p.char() == 'c' { return do_(.Quit) }
+    if p.erase_chord() is .Some(e) { return do_(.SearchKey(e)) }
+    if typed(p) is .Some(t) { return do_(.SearchKey(t)) }
+    match p.key {
+        .Up => do_(.SearchKey(.Recall(.Backward))),
+        .Down => do_(.SearchKey(.Recall(.Forward))),
+        .Backspace => do_(.SearchKey(.Backspace)),
+        .Enter => do_(.SearchKey(.Accept)),
+        .Esc => do_(.SearchKey(.Cancel)),
+        _ => .None,
+    }
+}
+
+/// The file list. Three of its modes type, and there every letter belongs to
+/// the text: a path like `/home/jay` could not be typed otherwise. Arrows and
+/// Ctrl-N, P, J and K move in every mode. A raw terminal sends Enter as `\r`, so
+/// Ctrl-J is free.
+pub fn Keys.map_home(mut k: Keys, press: Press, mode: carrel.home.HomeMode) -> Option<carrel.Action> {
+    let normal = mode == .Normal
+    let p = if normal { press.esc_alias() } else { press.erase_alias() }
+    let c = p.char()
+    if k.pending_g {
+        k.pending_g = false
+        return if c == 'g' && !p.is_chord() { do_(.HomeGo(.First)) } else { .None }
+    }
+    if p.is_stray(if normal { "njpkc" } else { "njpkcwu" }) { return .None }
+    if p.ctrl() && p.key is .Char(_) {
+        if c == 'c' { return do_(.Quit) }
+        if p.step() is .Some(n) { return do_(.HomeMove(n)) }
+    }
+    match p.key {
+        .F(1) => return do_(.HelpToggle),
+        .Down => return do_(.HomeMove(1)),
+        .Up => return do_(.HomeMove(-1)),
+        .Enter => return if mode == .Picker { do_(.PickerChoose) } else { do_(.HomeOpen) },
+        _ => {},
+    }
+    if normal { return k.home_command(p) }
+    if p.erase_chord() is .Some(e) { return do_(.HomeKey(e)) }
+    if typed(p) is .Some(t) { return do_(.HomeKey(t)) }
+    match p.key {
+        .Backspace => do_(.HomeKey(.Backspace)),
+        .Esc => do_(.HomeKey(.Cancel)),
+        .Tab => match mode {
+            .Search => do_(.HomeOpenResults),
+            .Picker => do_(.PickerDescend),
+            .Filter | .Normal => .None,
+        },
+        .Right => if mode == .Picker { do_(.PickerDescend) } else { .None },
+        .Left => if mode == .Picker { do_(.PickerUp) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn Keys.home_command(mut k: Keys, p: Press) -> Option<carrel.Action> {
+    match p.key {
+        .Backspace => do_(.HomeUp),
+        .End => do_(.HomeGo(.Last)),
+        .Home => do_(.HomeGo(.First)),
+        .PageDown => do_(.HomePage(1)),
+        .PageUp => do_(.HomePage(-1)),
+        .Char(c) => match c {
+            'j' => do_(.HomeMove(1)),
+            'k' => do_(.HomeMove(-1)),
+            'h' => do_(.HelpToggle),
+            'q' | 'Q' => do_(.Quit),
+            'T' => .Some(.ThemeCycle),
+            'H' => .Some(.HintsToggle),
+            'd' => do_(.PickerOpen),
+            // The rows to continue reading are numbered on screen.
+            '1' | '2' | '3' => do_(.HomeResume((c - '1').to_u64())),
+            ',' => do_(.SettingsToggle),
+            'i' => do_(.HomeFilterMode),
+            '/' => do_(.HomeSearchMode),
+            '#' => do_(.HomeTags),
+            's' => do_(.HomeSort),
+            'G' => do_(.HomeGo(.Last)),
+            'g' => {
+                k.pending_g = true
+                .None
+            },
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// Highlights and notes: a list, or while `editing` a text.
+pub fn map_notes(press: Press, editing: bool) -> Option<carrel.Action> {
+    if editing { return note_text(press.erase_alias()) }
+    let p = press.esc_alias()
+    if p.is_stray("c") { return .None }
+    let c = p.char()
+    if p.ctrl() && c == 'c' { return do_(.Quit) }
+    match p.key {
+        .Esc => do_(.NotesToggle),
+        .Down => do_(.NoteMove(1)),
+        .Up => do_(.NoteMove(-1)),
+        .Enter => do_(.NoteJump),
+        .Delete => do_(.NoteDelete),
+        .Char(_) => match c {
+            'q' | 'V' => do_(.NotesToggle),
+            'j' => do_(.NoteMove(1)),
+            'k' => do_(.NoteMove(-1)),
+            'a' | 'e' => do_(.NoteEdit),
+            'd' => do_(.NoteDelete),
+            'E' => do_(.NotesExport),
+            'C' => do_(.NotesCopy),
+            'Q' => do_(.Quit),
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+priv fn note_text(p: Press) -> Option<carrel.Action> {
+    if p.is_stray("csjwu") { return .None }
+    let c = p.char()
+    do_(.NoteInput(match p.key {
+        .Esc => .Cancel,
+        .Enter => .Save,
+        .Backspace => .Backspace,
+        .Delete => .Delete,
+        .Left => .Left,
+        .Right => .Right,
+        .Home => .Home,
+        .End => .End,
+        .Char(_) => if !p.is_chord() { .Char(std.text.Char(c)) } else {
+            match c {
+                'c' => .Cancel,
+                's' => .Save,
+                'j' => .Newline,
+                'w' => .DeleteWord,
+                _ => .DeleteToLineStart,
+            }
+        },
+        _ => return .None,
+    }))
+}
+
+/// The image viewer.
+pub fn map_lightbox(press: Press) -> Option<carrel.Action> {
+    let p = press.esc_alias()
+    if p.is_stray("c") { return .None }
+    if p.ctrl() && p.char() == 'c' { return do_(.Quit) }
+    match p.key {
+        .Esc | .Enter | .Char('q') => do_(.Dismiss),
+        .Left | .Char('[') => do_(.ImageStep(-1)),
+        .Right | .Char(']') => do_(.ImageStep(1)),
+        .Char('Q') => do_(.Quit),
+        _ => .None,
+    }
+}
+
+/// The help sheet: letters narrow it, the arrows and the Ctrl pairs scroll it.
+/// The capitals that mean something behind the sheet keep their meaning; the
+/// filter ignores case, so nothing is lost by it.
+pub fn map_help(press: Press) -> Option<carrel.Action> {
+    let p = press.erase_alias()
+    if p.erase_chord() is .Some(e) { return .Some(.HelpKey(e)) }
+    if p.is_stray("cnjpk") { return .None }
+    if p.ctrl() && p.key is .Char(_) {
+        if p.char() == 'c' { return do_(.Quit) }
+        if p.step() is .Some(n) { return scroll(.Line, n) }
+    }
+    match p.key {
+        .Char('Q') => do_(.Quit),
+        .Char('T') => .Some(.ThemeCycle),
+        .Char('H') => .Some(.HintsToggle),
+        .Char('B') => .Some(.BreadcrumbToggle),
+        .F(1) => do_(.HelpToggle),
+        .Down => scroll(.Line, 1),
+        .Up => scroll(.Line, -1),
+        .PageDown => scroll(.Page, 1),
+        .PageUp => scroll(.Page, -1),
+        .Home => do_(.GoToStart),
+        .Backspace => .Some(.HelpKey(.Backspace)),
+        .Esc => .Some(.HelpKey(.Cancel)),
+        _ => match typed(p) { .Some(t) => .Some(.HelpKey(t)), .None => .None },
+    }
+}
+
+/// The outline, which types into its filter like the file list.
+pub fn map_outline(press: Press) -> Option<carrel.Action> {
+    let p = press.erase_alias()
+    if p.erase_chord() is .Some(e) { return do_(.OutlineKey(e)) }
+    if p.is_stray("njpkc") { return .None }
+    if p.ctrl() && p.key is .Char(_) {
+        if p.char() == 'c' { return do_(.Quit) }
+        if p.step() is .Some(n) { return do_(.OutlineMove(n)) }
+    }
+    if typed(p) is .Some(t) { return do_(.OutlineKey(t)) }
+    match p.key {
+        .Down => do_(.OutlineMove(1)),
+        .Up => do_(.OutlineMove(-1)),
+        .Enter => do_(.OutlineJump),
+        .Backspace => do_(.OutlineKey(.Backspace)),
+        .Esc => do_(.OutlineKey(.Cancel)),
+        _ => .None,
+    }
+}
+
+/// What a key means in a short list with no filter.
+@derive(Copy)
+priv enum ListKey { Move(i32), Choose, Close, Quit, Letter(u32), Nothing }
+
+priv fn list_key(press: Press) -> ListKey {
+    let p = press.esc_alias()
+    if p.is_stray("njpkc") { return .Nothing }
+    if p.key is .Char(_) {
+        if p.ctrl() && p.char() == 'c' { return .Quit }
+        if p.step() is .Some(n) && (p.ctrl() || p.char() == 'j' || p.char() == 'k') { return .Move(n) }
+        return if p.char() == 'q' { .Close } else { .Letter(p.char()) }
+    }
+    match p.key {
+        .Down => .Move(1),
+        .Up => .Move(-1),
+        .Enter => .Choose,
+        .Esc => .Close,
+        _ => .Nothing,
+    }
+}
+
+/// What links here. Each list closes with the key that opened it, `q` and Esc.
+pub fn map_backlinks(press: Press) -> Option<carrel.Action> {
+    match list_key(press) {
+        .Move(n) => do_(.BacklinksMove(n)),
+        .Choose => do_(.BacklinksOpen),
+        .Close | .Letter('L') => do_(.BacklinksToggle),
+        .Quit => do_(.Quit),
+        .Letter(_) | .Nothing => .None,
+    }
+}
+
+/// What this document points at.
+pub fn map_forward(press: Press) -> Option<carrel.Action> {
+    match list_key(press) {
+        .Move(n) => do_(.ForwardMove(n)),
+        .Choose => do_(.ForwardOpen),
+        .Close | .Letter('l') => do_(.ForwardToggle),
+        .Quit => do_(.Quit),
+        .Letter(_) | .Nothing => .None,
+    }
+}
+
+/// The bookmarks.
+pub fn map_marks(press: Press) -> Option<carrel.Action> {
+    match list_key(press) {
+        .Move(n) => do_(.MarkListMove(n)),
+        .Choose => do_(.MarkListJump),
+        .Close | .Letter('"') | .Letter('\'') => do_(.MarkListToggle),
+        .Quit => do_(.Quit),
+        .Letter(_) | .Nothing => .None,
+    }
+}
+
+/// The settings. Enter is the next value, starting over after the last; the
+/// signs and the sideways arrows are more and less, and stop at the ends.
+pub fn map_settings(press: Press) -> Option<carrel.Action> {
+    match list_key(press) {
+        .Move(n) => .Some(.SettingsMove(n)),
+        .Choose | .Letter(' ') => .Some(.SettingsAdjust(1)),
+        .Close | .Letter(',') => do_(.SettingsToggle),
+        .Quit => do_(.Quit),
+        .Letter('+') | .Letter('=') => .Some(.SettingsAdjust(2)),
+        .Letter('-') | .Letter('_') => .Some(.SettingsAdjust(-1)),
+        .Letter(_) => .None,
+        .Nothing => match press.key {
+            .Right => .Some(.SettingsAdjust(2)),
+            .Left => .Some(.SettingsAdjust(-1)),
+            _ => .None,
+        },
+    }
+}
+
+/// The information card, which scrolls like the page. `g` is one press here:
+/// nothing else on a card begins with it.
+pub fn map_info(press: Press) -> Option<carrel.Action> {
+    let p = press.esc_alias()
+    if p.is_stray("njpkcdufb") { return .None }
+    let c = p.char()
+    if p.ctrl() {
+        match c {
+            'c' => return do_(.Quit),
+            'd' => return scroll(.HalfPage, 1),
+            'u' => return scroll(.HalfPage, -1),
+            'f' => return scroll(.Page, 1),
+            _ => {},
+        }
+        if p.step() is .Some(n) { return scroll(.Line, n) }
+    }
+    match p.key {
+        .Home | .Char('g') => do_(.GoToStart),
+        .End | .Char('G') => do_(.GoToEnd),
+        .Down | .Char('j') => scroll(.Line, 1),
+        .Up | .Char('k') => scroll(.Line, -1),
+        .PageDown | .Char(' ') => scroll(.Page, 1),
+        .PageUp | .Char('b') => scroll(.Page, -1),
+        .Esc | .Char('I') | .Char('q') => do_(.InfoToggle),
+        .Char('Q') => do_(.Quit),
+        _ => .None,
+    }
+}
+
+/// A menu: move, choose, leave. It is a short list under the reader's eyes, so
+/// any other key would do something they cannot see.
+pub fn map_menu(press: Press) -> Option<carrel.Action> {
+    let p = press.esc_alias()
+    if p.is_stray("cnjpk") { return .None }
+    if p.ctrl() && p.key is .Char(_) {
+        if p.char() == 'c' { return do_(.Quit) }
+        if p.step() is .Some(n) { return .Some(.MenuMove(n)) }
+    }
+    match p.key {
+        .Down => .Some(.MenuMove(1)),
+        .Up => .Some(.MenuMove(-1)),
+        .Enter => .Some(.MenuChoose),
+        .Esc | .Char('q') => .Some(.MenuClose),
+        _ => .None,
+    }
+}
+
+/// N and J go down, P and K up: what Ctrl makes of them in every list.
+priv fn Press.step(p: Press) -> Option<i32> {
+    match p.key {
+        .Char('n') | .Char('j') => .Some(1),
+        .Char('p') | .Char('k') => .Some(-1),
+        _ => .None,
+    }
+}
+
+/// Whether Ctrl or Alt is held: then a key is a command or nothing, never text.
+/// Shift is how capitals are typed.
+priv fn Press.is_chord(p: Press) -> bool { p.ctrl() || p.alt() }
+
+/// Whether this is a chord on a character that the asking map does not bind:
+/// carrel binds none with Alt, and with Ctrl only those in `bound`. It does
+/// nothing. A map goes by the character, so without this Ctrl-D would open the
+/// folder chooser as `d` does. Alt-Enter and Ctrl-Left stay Enter and Left.
+priv fn Press.is_stray(p: Press, bound: str) -> bool {
+    let .Char(c) = p.key else { return false }
+    if !p.is_chord() { return false }
+    p.alt() || c >= 128 || std.bytes.find_byte_opt(std.bytes.of_str(bound), c.to_u8()) is .None
+}
+
+/// An Alt chord on a character read as the Esc it most likely was, for the maps
+/// where letters type nothing: a terminal sends Alt-J as Esc and J, so the two
+/// typed fast look the same. Never where letters type, for a cancel would throw
+/// the text away.
+priv fn Press.esc_alias(p: Press) -> Press {
+    if p.key is .Char(_) && p.alt() && !p.ctrl() { Press.plain(.Esc) } else { p }
+}
+
+/// Ctrl-H as the Backspace that many terminals mean by it, for the inputs that
+/// type. Elsewhere Backspace goes back, and Ctrl-H must not.
+priv fn Press.erase_alias(p: Press) -> Press {
+    if p.char() == 'h' && p.ctrl() && !p.alt() { Press.plain(.Backspace) } else { p }
+}
+
+/// Ctrl-W erases a word and Ctrl-U the line, in the inputs that type.
+priv fn Press.erase_chord(p: Press) -> Option<carrel_state.intent.SearchKey> {
+    if !p.ctrl() || p.alt() { return .None }
+    match p.char() { 'w' => .Some(.DeleteWord), 'u' => .Some(.Clear), _ => .None }
+}
+
+/// What the first key a help row names sends, or `None` when the row begins
+/// with a word that is no key: a gesture, or a sentence.
+pub fn help_row_keys(keys: str) -> Option<Vec<Press>> {
+    let token = carrel.keymap.first(keys)
+    let named: Option<term.Key> = match token {
+        "Space" => .Some(.Char(' ')),
+        "Enter" => .Some(.Enter),
+        "Esc" => .Some(.Esc),
+        "Tab" => .Some(.Tab),
+        "Backspace" => .Some(.Backspace),
+        "Home" => .Some(.Home),
+        "End" => .Some(.End),
+        "PgDn" => .Some(.PageDown),
+        "PgUp" => .Some(.PageUp),
+        "↓" => .Some(.Down),
+        "↑" => .Some(.Up),
+        "←" => .Some(.Left),
+        "→" => .Some(.Right),
+        "F1" => .Some(.F(1)),
+        "F3" => .Some(.F(3)),
+        _ => .None,
+    }
+    if named is .Some(key) { return .Some([Press.plain(key)].to_vec()) }
+    if token.starts_with("Ctrl-") {
+        // `Ctrl-N/P` names two; the first is the row's.
+        for c in token[5..].chars() { return .Some([Press.new(.Char(std.text.lower_char(c)), term.CONTROL)].to_vec()) }
+        return .None
+    }
+    if token.starts_with("Shift-") {
+        let key: term.Key = match token[6..].clone() {
+            "Tab" => .BackTab,
+            "←" => .Left,
+            "→" => .Right,
+            _ => return .None,
+        }
+        return .Some([Press.new(key, term.SHIFT)].to_vec())
+    }
+    let out: Vec<Press> = []
+    for c in token.chars() { out.push(Press.plain(.Char(c))) }
+    // One character is a key; two are only after a first key; more are a word.
+    // `42G` is an example of a count.
+    if out.len() == 1 || out.len() == 2 && (out[0].char() == 'g' || out[0].char() == 'z') { .Some(out) } else { .None }
+}
+
+/// What a click on a help row does: what the first of its keys that does
+/// anything on this screen does. `← Backspace` on the file list is why it is not
+/// just the first: `←` belongs to the folder chooser. The tables carry the
+/// answer; the tests hold them to this.
+pub fn help_row_action(keys: str, home: bool) -> Option<carrel.Action> {
+    // `click a tag` must not be read as the key `a`.
+    if help_row_keys(keys) is .None { return .None }
+    for word in std.text.split_whitespace(keys) {
+        let .Some(presses) = help_row_keys(word) else { continue }
+        let k = Keys.new()
+        let action: Option<carrel.Action> = .None
+        for p in presses { action = if home { k.map_home(p, .Normal) } else { k.map(p, false) } }
+        if action is .Some(_) { return action }
+    }
+    .None
+}
+
+/// Where the scrollbar's thumb is, its first row and its length. The painter
+/// draws it and a drag grabs it by this one function. At the last scroll
+/// position it touches the bottom: a thumb that stops short says there is more.
+pub fn thumb_geometry(text_h: u16, total_rows: u32, scroll_row: u32) -> (u16, u16) {
+    if text_h == 0 || text_h.to_u32() >= total_rows { return (0, text_h) }
+    let h = text_h.to_f64()
+    let len = std.f64.to_u32_sat(std.f64.round(h * h / total_rows.to_f64()))
+    let len = std.num.clamp(len, 1, text_h.to_u32()).to_u16()
+    let track = text_h - len
+    let max_scroll = total_rows - text_h.to_u32()
+    let top = std.f64.to_u32_sat(std.f64.round(scroll_row.to_f64() / max_scroll.to_f64() * track.to_f64()))
+    (std.num.min(top, track.to_u32()).to_u16(), len)
+}
+
+/// Where a grabbed thumb puts the document: `thumb_geometry` backward.
+/// `grab_offset` is where in the thumb the pointer took hold, so that the thumb
+/// follows the hand and does not jump to it.
+pub fn drag_target(pointer_y: u16, grab_offset: u16, text_h: u16, total_rows: u32, max_scroll: u32) -> u32 {
+    let (_, len) = thumb_geometry(text_h, total_rows, 0)
+    let track = text_h - len
+    if track == 0 { return 0 }
+    let up = if pointer_y > grab_offset { pointer_y - grab_offset } else { 0 }
+    let row = std.f64.to_u32_sat(std.f64.round(std.num.min(up, track).to_f64() / track.to_f64() * max_scroll.to_f64()))
+    std.num.min(row, max_scroll)
+}

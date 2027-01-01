@@ -1,0 +1,1202 @@
+// Made by blood/latex/tools/gen_tables.py in the tag rust-final.
+// Do not edit. pulldown-latex is MIT, Copyright 2024 Charles Edward Gagnon: see
+// LICENSE-pulldown-latex.
+namespace latex
+
+/// Control words that read nothing after themselves.
+priv const NO_ARGUMENT: [str; 698] = [
+    "Alpha", "And", "Angstrom", "Bbbk", "Beta", "Bot", "Box", "Bumpeq", "Cap", "Chi", "Colonapprox", "Coloneq",
+    "Coloneqq", "Colonsim", "Cup", "Dash", "Delta", "Diamond", "Doteq", "Downarrow", "Earth", "Epsilon",
+    "Eqcolon", "Eqqcolon", "Eta", "Finv", "Game", "Gamma", "Im", "Iota", "Join", "Kappa", "Lambda", "Leftarrow",
+    "Leftrightarrow", "Lleftarrow", "Longleftarrow", "Longleftrightarrow", "Longrightarrow", "Lsh", "Mu", "Nu",
+    "Omega", "Omicron", "Otimes", "P", "Perp", "Phi", "Pi", "Pr", "Psi", "QED", "Re", "Rho", "Rightarrow",
+    "Rrightarrow", "Rsh", "S", "Sigma", "Subset", "Supset", "Tau", "Theta", "Uparrow", "Updownarrow", "Upsilon",
+    "Vdash", "Vert", "Vvdash", "Xi", "Zeta", "aleph", "alpha", "amalg", "angle", "approx", "approxcolon",
+    "approxcoloncolon", "approxeq", "arccos", "arceq", "arcsin", "arctan", "arg", "ast", "astrosun", "asymp",
+    "backcong", "backdprime", "backepsilon", "backprime", "backsim", "backsimeq", "backslash", "backtrprime",
+    "ballotx", "barwedge", "because", "beta", "beth", "between", "bf", "bigcap", "bigcirc", "bigcup", "bigodot",
+    "bigoplus", "bigotimes", "bigsqcap", "bigsqcup", "bigstar", "bigtimes", "bigtriangledown", "bigtriangleup",
+    "biguplus", "bigvee", "bigwedge", "blackhourglass", "blacklozenge", "blacksquare", "blacktriangle",
+    "blacktriangledown", "blacktriangleleft", "blacktriangleright", "bmod", "bot", "bowtie", "boxast", "boxbox",
+    "boxcircle", "boxdot", "boxminus", "boxplus", "boxtimes", "bullet", "bumpeq", "cal", "cap", "cdot", "cdotp",
+    "cdots", "cent", "centerdot", "checkmark", "chi", "circ", "circeq", "circlearrowleft", "circlearrowright",
+    "circledR", "circledS", "circledast", "circledcirc", "circleddash", "circledequal", "circledparallel",
+    "circledvert", "circlehbar", "clubsuit", "coh", "colon", "colonapprox", "coloncolon", "coloncolonapprox",
+    "coloncolonequals", "coloncolonminus", "coloncolonsim", "coloneq", "coloneqq", "colonequals", "colonminus",
+    "colonsim", "complement", "concavediamond", "concavediamondtickleft", "concavediamondtickright", "cong",
+    "coprod", "copyright", "cos", "cosh", "cot", "coth", "csc", "cup", "curlyeqprec", "curlyeqsucc", "curlyvee",
+    "curlywedge", "curvearrowleft", "curvearrowright", "dag", "dagger", "daleth", "dashleftarrow",
+    "dashrightarrow", "dashv", "dblcolon", "ddag", "ddagger", "ddots", "deg", "degree", "delta", "det",
+    "diagdown", "diagup", "diameter", "diamond", "diamondsuit", "digamma", "dim", "displaystyle", "div",
+    "divideontimes", "doteq", "doteqdot", "dotplus", "dots", "dotsb", "dotsc", "dotsi", "dotsm", "dotso",
+    "doublebarwedge", "doublecap", "downarrow", "downdownarrows", "downharpoonleft", "downharpoonright", "dprime",
+    "ell", "emptyset", "enspace", "epsilon", "eqcirc", "eqcolon", "eqdef", "eqeq", "eqqcolon", "eqsim",
+    "eqslantgtr", "eqslantless", "equiv", "eta", "eth", "euro", "exists", "exp", "fallingdotseq", "female",
+    "fint", "flat", "forall", "frown", "fullouterjoin", "gamma", "gcd", "ge", "geq", "geqq", "geqslant", "gets",
+    "gg", "ggg", "gggtr", "gimel", "gnapprox", "gneq", "gneqq", "gnsim", "gt", "gtrapprox", "gtrdot", "gtreqless",
+    "gtreqqless", "gtrless", "gtrsim", "gvertneqq", "hbar", "heartsuit", "hom", "hookleftarrow", "hookrightarrow",
+    "hourglass", "hslash", "iddots", "idotsin", "iff", "iiiint", "iiint", "iint", "imageof", "imath", "impliedby",
+    "implies", "in", "inf", "infty", "int", "intBar", "intbar", "intcap", "intclockwise", "intcup", "intercal",
+    "intlarhk", "intop", "intx", "iota", "isin", "it", "jmath", "kappa", "ker", "lAngle", "lBrace", "lBrack",
+    "lVert", "lambda", "land", "langle", "lbrace", "lbrack", "lceil", "ldotp", "ldots", "le", "leadsto",
+    "leftarrow", "leftarrowtail", "leftharpoondown", "leftharpoonup", "leftleftarrows", "leftmodels", "leftmoon",
+    "leftouterjoin", "leftrightarrow", "leftrightarrows", "leftrightharpoons", "leftrightsquigarrow",
+    "leftthreetimes", "leq", "leqq", "leqslant", "lessapprox", "lessdot", "lesseqgtr", "lesseqqgtr", "lessgtr",
+    "lesssim", "lfloor", "lg", "lgroup", "lhd", "lightning", "lim", "liminf", "limsup", "ll", "llangle",
+    "llcorner", "lll", "llless", "llparenthesis", "lmoustache", "ln", "lnapprox", "lneq", "lneqq", "lnot",
+    "lnsim", "log", "longleftarrow", "longleftrightarrow", "longmapsto", "longrightarrow", "looparrowleft",
+    "looparrowright", "lor", "lozenge", "lozengeminus", "lparen", "lq", "lrcorner", "lt", "ltimes", "lvert",
+    "lvertneqq", "male", "maltese", "mapsfrom", "mapsto", "mathellipsis", "mathsterling", "mathstrut", "max",
+    "measeq", "measuredangle", "medspace", "mho", "mid", "min", "minuscolon", "minuscoloncolon", "models", "mp",
+    "mu", "multimap", "multimapboth", "multimapinv", "nLeftarrow", "nLeftrightarrow", "nRightarrow", "nVDash",
+    "nVdash", "nabla", "natural", "ncong", "ne", "nearrow", "neg", "negmedspace", "negthickspace", "negthinspace",
+    "neq", "nexists", "ngeq", "ngeqq", "ngeqslant", "ngtr", "ni", "nleftarrow", "nleftrightarrow", "nleq",
+    "nleqq", "nleqslant", "nless", "nmid", "nobreakspace", "notin", "notni", "nparallel", "nprec", "npreceq",
+    "nrightarrow", "nshortmid", "nshortparallel", "nsim", "nsubset", "nsubseteq", "nsubseteqq", "nsucc",
+    "nsucceq", "nsupset", "nsupseteq", "nsupseteqq", "ntriangleleft", "ntrianglelefteq", "ntriangleright",
+    "ntrianglerighteq", "nu", "nvDash", "nvdash", "nwarrow", "obar", "obslash", "odiv", "odot", "ogreaterthan",
+    "oiiint", "oiint", "oint", "olessthan", "omega", "omicron", "ominus", "operp", "oplus", "origof", "oslash",
+    "otimes", "otimeshat", "owns", "parallel", "parr", "partial", "permil", "perp", "phi", "pi", "pitchfork",
+    "pm", "pointint", "pounds", "prec", "precapprox", "preccurlyeq", "preceq", "precnapprox", "precneqq",
+    "precnsim", "precsim", "prime", "prod", "propto", "psi", "qprime", "qquad", "quad", "questeq", "rAngle",
+    "rBrace", "rBrack", "rVert", "rangle", "ratio", "rbrace", "rbrack", "rceil", "restriction", "rfloor",
+    "rgroup", "rhd", "rho", "rightarrow", "rightarrowtail", "rightharpoondown", "rightharpoonup",
+    "rightleftarrows", "rightleftharpoons", "rightmoon", "rightouterjoin", "rightrightarrows", "rightsquigarrow",
+    "rightthreetimes", "risingdotseq", "rm", "rmoustache", "rparen", "rppolint", "rq", "rrangle", "rrparenthesis",
+    "rtimes", "rvert", "scoh", "scpolint", "scriptscriptstyle", "scriptstyle", "searrow", "sec", "setminus", "sf",
+    "sgn", "sharp", "shortmid", "shortparallel", "sigma", "sim", "simeq", "sin", "sincoh", "sinh", "smallfrown",
+    "smallint", "smallsetminus", "smallsmile", "smile", "smiley", "spadesuit", "sphericalangle", "sqcap", "sqcup",
+    "sqint", "sqsubset", "sqsubseteq", "sqsupset", "sqsupseteq", "square", "sslash", "standardstate", "star",
+    "stareq", "strictfi", "strictif", "strut", "subset", "subseteq", "subseteqq", "subsetneq", "subsetneqq",
+    "succ", "succapprox", "succcurlyeq", "succeq", "succnapprox", "succneqq", "succnsim", "succsim", "sum", "sun",
+    "sup", "supset", "supseteq", "supseteqq", "supsetneq", "supsetneqq", "surd", "swarrow", "tan", "tanh", "tau",
+    "textstyle", "therefore", "theta", "thickapprox", "thicksim", "thickspace", "thinspace", "times", "to", "top",
+    "triangle", "triangledown", "triangleleft", "trianglelefteq", "triangleminus", "triangleplus", "triangleq",
+    "triangleright", "trianglerighteq", "triangletimes", "trprime", "tt", "twoheadleftarrow", "twoheadrightarrow",
+    "ulcorner", "unlhd", "unrhd", "uparrow", "updownarrow", "upharpoonleft", "upharpoonright", "uplus", "upsilon",
+    "upuparrows", "urcorner", "vDash", "varDelta", "varGamma", "varLambda", "varOmega", "varPhi", "varPi",
+    "varPsi", "varSigma", "varTheta", "varUpsilon", "varXi", "varclubsuit", "vardiamondsuit", "varepsilon",
+    "varheartsuit", "varkappa", "varnothing", "varointclockwise", "varphi", "varpi", "varpropto", "varrho",
+    "varsigma", "varspadesuit", "varsubsetneq", "varsubsetneqq", "varsupsetneq", "varsupsetneqq", "vartheta",
+    "vartriangle", "vartriangleleft", "vartriangleright", "vcentcolon", "vdash", "vdots", "vee", "veebar",
+    "veeeq", "vert", "wedge", "wedgeq", "whitesquaretickleft", "whitesquaretickright", "with", "wp", "wr", "xi",
+    "yen", "zeta",
+]
+
+/// Control words that read one argument and nothing else.
+priv const ONE_ARGUMENT: [str; 94] = [
+    "Overrightarrow", "acute", "bar", "boldsymbol", "breve", "cancel", "check", "color", "ddot", "dot", "grave",
+    "hat", "mathbb", "mathbbit", "mathbf", "mathbfcal", "mathbffrak", "mathbfit", "mathbfsfit", "mathbfsfup",
+    "mathbfup", "mathbin", "mathcal", "mathclose", "mathfrak", "mathinner", "mathit", "mathnormal", "mathop",
+    "mathopen", "mathord", "mathpunct", "mathrel", "mathring", "mathrm", "mathsf", "mathsfit", "mathsfup",
+    "mathtt", "mathup", "not", "operatorname", "overbrace", "overbracket", "overgroup", "overleftarrow",
+    "overleftharpoon", "overleftrightarrow", "overline", "overparen", "overrightarrow", "overrightharpoon",
+    "pmod", "substack", "symbb", "symbbit", "symbf", "symbfcal", "symbffrak", "symbfit", "symbfsfit", "symbfsfup",
+    "symbfup", "symcal", "symfrak", "symit", "symnormal", "symrm", "symsf", "symsfit", "symsfup", "symtt",
+    "symup", "text", "textbf", "textit", "textrm", "textsf", "texttt", "tilde", "underbar", "underbrace",
+    "underbracket", "undergroup", "underleftarrow", "underleftrightarrow", "underline", "underparen",
+    "underrightarrow", "vec", "widecheck", "widehat", "wideparen", "widetilde",
+]
+
+/// The ones that read two.
+priv const TWO_ARGUMENTS: [str; 12] = [
+    "binom", "cfrac", "colorbox", "dbinom", "dfrac", "frac", "overset", "stackrel", "tbinom", "textcolor",
+    "tfrac", "underset",
+]
+
+/// And three.
+priv const THREE_ARGUMENTS: [str; 1] = [
+    "fcolorbox",
+]
+
+/// Control words that are one row of a table; the rest are in parser.blood.
+priv const SYMBOL_NAMES: [str; 773] = [
+    "Alpha", "And", "Angstrom", "Bbbk", "Beta", "Big", "Bigg", "Biggl", "Biggm", "Biggr", "Bigl", "Bigm", "Bigr",
+    "Bot", "Box", "Bumpeq", "Cap", "Chi", "Colonapprox", "Coloneq", "Coloneqq", "Colonsim", "Cup", "Dash",
+    "Delta", "Diamond", "Doteq", "Downarrow", "Earth", "Epsilon", "Eqcolon", "Eqqcolon", "Eta", "Finv", "Game",
+    "Gamma", "Im", "Iota", "Join", "Kappa", "Lambda", "Leftarrow", "Leftrightarrow", "Lleftarrow",
+    "Longleftarrow", "Longleftrightarrow", "Longrightarrow", "Lsh", "Mu", "Nu", "Omega", "Omicron", "Otimes",
+    "Overrightarrow", "P", "Perp", "Phi", "Pi", "Pr", "Psi", "QED", "Re", "Rho", "Rightarrow", "Rrightarrow",
+    "Rsh", "S", "Sigma", "Subset", "Supset", "Tau", "Theta", "Uparrow", "Updownarrow", "Upsilon", "Vdash", "Vert",
+    "Vvdash", "Xi", "Zeta", "acute", "aleph", "alpha", "amalg", "angle", "approx", "approxcolon",
+    "approxcoloncolon", "approxeq", "arccos", "arceq", "arcsin", "arctan", "arg", "ast", "astrosun", "asymp",
+    "backcong", "backdprime", "backepsilon", "backprime", "backsim", "backsimeq", "backslash", "backtrprime",
+    "ballotx", "bar", "barwedge", "because", "beta", "beth", "between", "bf", "big", "bigcap", "bigcirc",
+    "bigcup", "bigg", "biggl", "biggm", "biggr", "bigl", "bigm", "bigodot", "bigoplus", "bigotimes", "bigr",
+    "bigsqcap", "bigsqcup", "bigstar", "bigtimes", "bigtriangledown", "bigtriangleup", "biguplus", "bigvee",
+    "bigwedge", "blackhourglass", "blacklozenge", "blacksquare", "blacktriangle", "blacktriangledown",
+    "blacktriangleleft", "blacktriangleright", "boldsymbol", "bot", "bowtie", "boxast", "boxbox", "boxcircle",
+    "boxdot", "boxminus", "boxplus", "boxtimes", "breve", "bullet", "bumpeq", "cal", "cap", "cdot", "cdotp",
+    "cdots", "cent", "centerdot", "check", "checkmark", "chi", "circ", "circeq", "circlearrowleft",
+    "circlearrowright", "circledR", "circledS", "circledast", "circledcirc", "circleddash", "circledequal",
+    "circledparallel", "circledvert", "circlehbar", "clubsuit", "coh", "colon", "colonapprox", "coloncolon",
+    "coloncolonapprox", "coloncolonequals", "coloncolonminus", "coloncolonsim", "coloneq", "coloneqq",
+    "colonequals", "colonminus", "colonsim", "complement", "concavediamond", "concavediamondtickleft",
+    "concavediamondtickright", "cong", "coprod", "copyright", "cos", "cosh", "cot", "coth", "csc", "cup",
+    "curlyeqprec", "curlyeqsucc", "curlyvee", "curlywedge", "curvearrowleft", "curvearrowright", "dag", "dagger",
+    "daleth", "dashleftarrow", "dashrightarrow", "dashv", "dblcolon", "ddag", "ddagger", "ddot", "ddots", "deg",
+    "degree", "delta", "det", "diagdown", "diagup", "diameter", "diamond", "diamondsuit", "digamma", "dim",
+    "displaystyle", "div", "divideontimes", "dot", "doteq", "doteqdot", "dotplus", "dotsb", "dotsc", "dotsi",
+    "dotsm", "dotso", "doublebarwedge", "doublecap", "downarrow", "downdownarrows", "downharpoonleft",
+    "downharpoonright", "dprime", "ell", "emptyset", "epsilon", "eqcirc", "eqcolon", "eqdef", "eqeq", "eqqcolon",
+    "eqsim", "eqslantgtr", "eqslantless", "equiv", "eta", "eth", "euro", "exists", "exp", "fallingdotseq",
+    "female", "fint", "flat", "forall", "frown", "fullouterjoin", "gamma", "gcd", "ge", "geq", "geqq", "geqslant",
+    "gets", "gg", "ggg", "gggtr", "gimel", "gnapprox", "gneq", "gneqq", "gnsim", "grave", "gt", "gtrapprox",
+    "gtrdot", "gtreqless", "gtreqqless", "gtrless", "gtrsim", "gvertneqq", "hat", "hbar", "heartsuit", "hom",
+    "hookleftarrow", "hookrightarrow", "hourglass", "hslash", "iddots", "idotsin", "iff", "iiiint", "iiint",
+    "iint", "imageof", "imath", "impliedby", "implies", "in", "inf", "infty", "int", "intBar", "intbar", "intcap",
+    "intclockwise", "intcup", "intercal", "intlarhk", "intop", "intx", "iota", "isin", "it", "jmath", "kappa",
+    "ker", "lAngle", "lBrace", "lBrack", "lVert", "lambda", "land", "langle", "lbrace", "lbrack", "lceil",
+    "ldotp", "ldots", "le", "leadsto", "leftarrow", "leftarrowtail", "leftharpoondown", "leftharpoonup",
+    "leftleftarrows", "leftmodels", "leftmoon", "leftouterjoin", "leftrightarrow", "leftrightarrows",
+    "leftrightharpoons", "leftrightsquigarrow", "leftthreetimes", "leq", "leqq", "leqslant", "lessapprox",
+    "lessdot", "lesseqgtr", "lesseqqgtr", "lessgtr", "lesssim", "lfloor", "lg", "lgroup", "lhd", "lightning",
+    "lim", "ll", "llangle", "llcorner", "lll", "llless", "llparenthesis", "lmoustache", "ln", "lnapprox", "lneq",
+    "lneqq", "lnot", "lnsim", "log", "longleftarrow", "longleftrightarrow", "longmapsto", "longrightarrow",
+    "looparrowleft", "looparrowright", "lor", "lozenge", "lozengeminus", "lparen", "lq", "lrcorner", "lt",
+    "ltimes", "lvert", "lvertneqq", "male", "maltese", "mapsfrom", "mapsto", "mathbb", "mathbbit", "mathbf",
+    "mathbfcal", "mathbffrak", "mathbfit", "mathbfsfit", "mathbfsfup", "mathbfup", "mathcal", "mathellipsis",
+    "mathfrak", "mathit", "mathnormal", "mathring", "mathrm", "mathsf", "mathsfit", "mathsfup", "mathsterling",
+    "mathtt", "mathup", "max", "measeq", "measuredangle", "mho", "mid", "min", "minuscolon", "minuscoloncolon",
+    "models", "mp", "mu", "multimap", "multimapboth", "multimapinv", "nLeftarrow", "nLeftrightarrow",
+    "nRightarrow", "nVDash", "nVdash", "nabla", "natural", "ncong", "ne", "nearrow", "neg", "neq", "nexists",
+    "ngeq", "ngeqq", "ngeqslant", "ngtr", "ni", "nleftarrow", "nleftrightarrow", "nleq", "nleqq", "nleqslant",
+    "nless", "nmid", "notin", "notni", "nparallel", "nprec", "npreceq", "nrightarrow", "nshortmid",
+    "nshortparallel", "nsim", "nsubset", "nsubseteq", "nsubseteqq", "nsucc", "nsucceq", "nsupset", "nsupseteq",
+    "nsupseteqq", "ntriangleleft", "ntrianglelefteq", "ntriangleright", "ntrianglerighteq", "nu", "nvDash",
+    "nvdash", "nwarrow", "obar", "obslash", "odiv", "odot", "ogreaterthan", "oiiint", "oiint", "oint",
+    "olessthan", "omega", "omicron", "ominus", "operp", "oplus", "origof", "oslash", "otimes", "otimeshat",
+    "overbrace", "overbracket", "overgroup", "overleftarrow", "overleftharpoon", "overleftrightarrow", "overline",
+    "overparen", "overrightarrow", "overrightharpoon", "owns", "parallel", "parr", "partial", "permil", "perp",
+    "phi", "pi", "pitchfork", "pm", "pointint", "pounds", "prec", "precapprox", "preccurlyeq", "preceq",
+    "precnapprox", "precneqq", "precnsim", "precsim", "prime", "prod", "propto", "psi", "qprime", "questeq",
+    "rAngle", "rBrace", "rBrack", "rVert", "rangle", "ratio", "rbrace", "rbrack", "rceil", "restriction",
+    "rfloor", "rgroup", "rhd", "rho", "rightarrow", "rightarrowtail", "rightharpoondown", "rightharpoonup",
+    "rightleftarrows", "rightleftharpoons", "rightmoon", "rightouterjoin", "rightrightarrows", "rightsquigarrow",
+    "rightthreetimes", "risingdotseq", "rm", "rmoustache", "rparen", "rppolint", "rq", "rrangle", "rrparenthesis",
+    "rtimes", "rvert", "scoh", "scpolint", "scriptscriptstyle", "scriptstyle", "searrow", "sec", "setminus", "sf",
+    "sgn", "sharp", "shortmid", "shortparallel", "sigma", "sim", "simeq", "sin", "sincoh", "sinh", "smallfrown",
+    "smallsetminus", "smallsmile", "smile", "smiley", "spadesuit", "sphericalangle", "sqcap", "sqcup", "sqint",
+    "sqsubset", "sqsubseteq", "sqsupset", "sqsupseteq", "square", "sslash", "standardstate", "star", "stareq",
+    "strictfi", "strictif", "subset", "subseteq", "subseteqq", "subsetneq", "subsetneqq", "succ", "succapprox",
+    "succcurlyeq", "succeq", "succnapprox", "succneqq", "succnsim", "succsim", "sum", "sun", "sup", "supset",
+    "supseteq", "supseteqq", "supsetneq", "supsetneqq", "swarrow", "symbb", "symbbit", "symbf", "symbfcal",
+    "symbffrak", "symbfit", "symbfsfit", "symbfsfup", "symbfup", "symcal", "symfrak", "symit", "symnormal",
+    "symrm", "symsf", "symsfit", "symsfup", "symtt", "symup", "tan", "tanh", "tau", "textstyle", "therefore",
+    "theta", "thickapprox", "thicksim", "tilde", "times", "to", "top", "triangle", "triangledown", "triangleleft",
+    "trianglelefteq", "triangleminus", "triangleplus", "triangleq", "triangleright", "trianglerighteq",
+    "triangletimes", "trprime", "tt", "twoheadleftarrow", "twoheadrightarrow", "ulcorner", "underbar",
+    "underbrace", "underbracket", "undergroup", "underleftarrow", "underleftrightarrow", "underline",
+    "underparen", "underrightarrow", "unlhd", "unrhd", "uparrow", "updownarrow", "upharpoonleft",
+    "upharpoonright", "uplus", "upsilon", "upuparrows", "urcorner", "vDash", "varDelta", "varGamma", "varLambda",
+    "varOmega", "varPhi", "varPi", "varPsi", "varSigma", "varTheta", "varUpsilon", "varXi", "varclubsuit",
+    "vardiamondsuit", "varepsilon", "varheartsuit", "varkappa", "varnothing", "varointclockwise", "varphi",
+    "varpi", "varpropto", "varrho", "varsigma", "varspadesuit", "varsubsetneq", "varsubsetneqq", "varsupsetneq",
+    "varsupsetneqq", "vartheta", "vartriangle", "vartriangleleft", "vartriangleright", "vcentcolon", "vdash",
+    "vdots", "vec", "vee", "veebar", "veeeq", "vert", "wedge", "wedgeq", "whitesquaretickleft",
+    "whitesquaretickright", "widecheck", "widehat", "wideparen", "widetilde", "with", "wp", "wr", "xi", "yen",
+    "zeta", "{", "|", "}",
+]
+
+/// What each of `SYMBOL_NAMES` does.
+priv const SYMBOLS: [Symbol; 773] = [
+    Symbol { act: .Ordinary, a: 0x0391, b: 0x0000 }, // Alpha
+    Symbol { act: .Binary, a: 0x0026, b: 0x0000 }, // And
+    Symbol { act: .Ordinary, a: 0x212B, b: 0x0000 }, // Angstrom
+    Symbol { act: .Ordinary, a: 0x1D55C, b: 0x0000 }, // Bbbk
+    Symbol { act: .Ordinary, a: 0x0392, b: 0x0000 }, // Beta
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // Big
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // Bigg
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // Biggl
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // Biggm
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // Biggr
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // Bigl
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // Bigm
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // Bigr
+    Symbol { act: .Ordinary, a: 0x2AEB, b: 0x0000 }, // Bot
+    Symbol { act: .Ordinary, a: 0x25A1, b: 0x0000 }, // Box
+    Symbol { act: .Relation, a: 0x224E, b: 0x0000 }, // Bumpeq
+    Symbol { act: .Binary, a: 0x22D2, b: 0x0000 }, // Cap
+    Symbol { act: .Ordinary, a: 0x03A7, b: 0x0000 }, // Chi
+    Symbol { act: .Relation, a: 0x2237, b: 0x2248 }, // Colonapprox
+    Symbol { act: .Relation, a: 0x2237, b: 0x2212 }, // Coloneq
+    Symbol { act: .Relation, a: 0x2A74, b: 0x0000 }, // Coloneqq
+    Symbol { act: .Relation, a: 0x2237, b: 0x223C }, // Colonsim
+    Symbol { act: .Binary, a: 0x22D3, b: 0x0000 }, // Cup
+    Symbol { act: .Relation, a: 0x22AB, b: 0x0000 }, // Dash
+    Symbol { act: .Ordinary, a: 0x0394, b: 0x0000 }, // Delta
+    Symbol { act: .Ordinary, a: 0x25CA, b: 0x0000 }, // Diamond
+    Symbol { act: .Relation, a: 0x2251, b: 0x0000 }, // Doteq
+    Symbol { act: .Relation, a: 0x21D3, b: 0x0000 }, // Downarrow
+    Symbol { act: .Ordinary, a: 0x2295, b: 0x0000 }, // Earth
+    Symbol { act: .Ordinary, a: 0x0395, b: 0x0000 }, // Epsilon
+    Symbol { act: .Relation, a: 0x2212, b: 0x2237 }, // Eqcolon
+    Symbol { act: .Relation, a: 0x003D, b: 0x2237 }, // Eqqcolon
+    Symbol { act: .Ordinary, a: 0x0397, b: 0x0000 }, // Eta
+    Symbol { act: .Ordinary, a: 0x2132, b: 0x0000 }, // Finv
+    Symbol { act: .Ordinary, a: 0x2137, b: 0x0000 }, // Game
+    Symbol { act: .Ordinary, a: 0x0393, b: 0x0000 }, // Gamma
+    Symbol { act: .Ordinary, a: 0x2111, b: 0x0000 }, // Im
+    Symbol { act: .Ordinary, a: 0x0399, b: 0x0000 }, // Iota
+    Symbol { act: .Relation, a: 0x22C8, b: 0x0000 }, // Join
+    Symbol { act: .Ordinary, a: 0x039A, b: 0x0000 }, // Kappa
+    Symbol { act: .Ordinary, a: 0x039B, b: 0x0000 }, // Lambda
+    Symbol { act: .Relation, a: 0x21D0, b: 0x0000 }, // Leftarrow
+    Symbol { act: .Relation, a: 0x21D4, b: 0x0000 }, // Leftrightarrow
+    Symbol { act: .Relation, a: 0x21DA, b: 0x0000 }, // Lleftarrow
+    Symbol { act: .Relation, a: 0x27F8, b: 0x0000 }, // Longleftarrow
+    Symbol { act: .Relation, a: 0x27FA, b: 0x0000 }, // Longleftrightarrow
+    Symbol { act: .Relation, a: 0x27F9, b: 0x0000 }, // Longrightarrow
+    Symbol { act: .Relation, a: 0x21B0, b: 0x0000 }, // Lsh
+    Symbol { act: .Ordinary, a: 0x039C, b: 0x0000 }, // Mu
+    Symbol { act: .Ordinary, a: 0x039D, b: 0x0000 }, // Nu
+    Symbol { act: .Ordinary, a: 0x03A9, b: 0x0000 }, // Omega
+    Symbol { act: .Ordinary, a: 0x039F, b: 0x0000 }, // Omicron
+    Symbol { act: .Binary, a: 0x2A37, b: 0x0000 }, // Otimes
+    Symbol { act: .Accent, a: 0x21D2, b: 0x0000 }, // Overrightarrow
+    Symbol { act: .Ordinary, a: 0x00B6, b: 0x0000 }, // P
+    Symbol { act: .Relation, a: 0x2AEB, b: 0x0000 }, // Perp
+    Symbol { act: .Ordinary, a: 0x03A6, b: 0x0000 }, // Phi
+    Symbol { act: .Ordinary, a: 0x03A0, b: 0x0000 }, // Pi
+    Symbol { act: .MovableFunction, a: 0x0000, b: 0x0000 }, // Pr
+    Symbol { act: .Ordinary, a: 0x03A8, b: 0x0000 }, // Psi
+    Symbol { act: .Ordinary, a: 0x220E, b: 0x0000 }, // QED
+    Symbol { act: .Ordinary, a: 0x211C, b: 0x0000 }, // Re
+    Symbol { act: .Ordinary, a: 0x03A1, b: 0x0000 }, // Rho
+    Symbol { act: .Relation, a: 0x21D2, b: 0x0000 }, // Rightarrow
+    Symbol { act: .Relation, a: 0x21DB, b: 0x0000 }, // Rrightarrow
+    Symbol { act: .Relation, a: 0x21B1, b: 0x0000 }, // Rsh
+    Symbol { act: .Ordinary, a: 0x00A7, b: 0x0000 }, // S
+    Symbol { act: .Ordinary, a: 0x03A3, b: 0x0000 }, // Sigma
+    Symbol { act: .Relation, a: 0x22D0, b: 0x0000 }, // Subset
+    Symbol { act: .Relation, a: 0x22D1, b: 0x0000 }, // Supset
+    Symbol { act: .Ordinary, a: 0x03A4, b: 0x0000 }, // Tau
+    Symbol { act: .Ordinary, a: 0x0398, b: 0x0000 }, // Theta
+    Symbol { act: .Relation, a: 0x21D1, b: 0x0000 }, // Uparrow
+    Symbol { act: .Relation, a: 0x21D5, b: 0x0000 }, // Updownarrow
+    Symbol { act: .Ordinary, a: 0x03A5, b: 0x0000 }, // Upsilon
+    Symbol { act: .Relation, a: 0x22A9, b: 0x0000 }, // Vdash
+    Symbol { act: .Fence, a: 0x2016, b: 0x0000 }, // Vert
+    Symbol { act: .Relation, a: 0x22AA, b: 0x0000 }, // Vvdash
+    Symbol { act: .Ordinary, a: 0x039E, b: 0x0000 }, // Xi
+    Symbol { act: .Ordinary, a: 0x0396, b: 0x0000 }, // Zeta
+    Symbol { act: .Accent, a: 0x00B4, b: 0x0000 }, // acute
+    Symbol { act: .Ordinary, a: 0x2135, b: 0x0000 }, // aleph
+    Symbol { act: .Ordinary, a: 0x03B1, b: 0x0000 }, // alpha
+    Symbol { act: .Binary, a: 0x2A3F, b: 0x0000 }, // amalg
+    Symbol { act: .Ordinary, a: 0x2220, b: 0x0000 }, // angle
+    Symbol { act: .Relation, a: 0x2248, b: 0x0000 }, // approx
+    Symbol { act: .Relation, a: 0x2248, b: 0x003A }, // approxcolon
+    Symbol { act: .Relation, a: 0x2248, b: 0x2237 }, // approxcoloncolon
+    Symbol { act: .Relation, a: 0x224A, b: 0x0000 }, // approxeq
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // arccos
+    Symbol { act: .Relation, a: 0x2258, b: 0x0000 }, // arceq
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // arcsin
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // arctan
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // arg
+    Symbol { act: .Binary, a: 0x002A, b: 0x0000 }, // ast
+    Symbol { act: .Ordinary, a: 0x2609, b: 0x0000 }, // astrosun
+    Symbol { act: .Binary, a: 0x224D, b: 0x0000 }, // asymp
+    Symbol { act: .Relation, a: 0x224C, b: 0x0000 }, // backcong
+    Symbol { act: .Ordinary, a: 0x2036, b: 0x0000 }, // backdprime
+    Symbol { act: .Ordinary, a: 0x03F6, b: 0x0000 }, // backepsilon
+    Symbol { act: .Ordinary, a: 0x2035, b: 0x0000 }, // backprime
+    Symbol { act: .Relation, a: 0x223D, b: 0x0000 }, // backsim
+    Symbol { act: .Relation, a: 0x22CD, b: 0x0000 }, // backsimeq
+    Symbol { act: .Ordinary, a: 0x005C, b: 0x0000 }, // backslash
+    Symbol { act: .Ordinary, a: 0x2037, b: 0x0000 }, // backtrprime
+    Symbol { act: .Ordinary, a: 0x2717, b: 0x0000 }, // ballotx
+    Symbol { act: .Accent, a: 0x203E, b: 0x0000 }, // bar
+    Symbol { act: .Binary, a: 0x2305, b: 0x0000 }, // barwedge
+    Symbol { act: .Relation, a: 0x2235, b: 0x0000 }, // because
+    Symbol { act: .Ordinary, a: 0x03B2, b: 0x0000 }, // beta
+    Symbol { act: .Ordinary, a: 0x2136, b: 0x0000 }, // beth
+    Symbol { act: .Relation, a: 0x226C, b: 0x0000 }, // between
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // bf
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // big
+    Symbol { act: .MovableOp, a: 0x22C2, b: 0x0000 }, // bigcap
+    Symbol { act: .Binary, a: 0x25EF, b: 0x0000 }, // bigcirc
+    Symbol { act: .MovableOp, a: 0x22C3, b: 0x0000 }, // bigcup
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // bigg
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // biggl
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // biggm
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // biggr
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // bigl
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // bigm
+    Symbol { act: .MovableOp, a: 0x2A00, b: 0x0000 }, // bigodot
+    Symbol { act: .MovableOp, a: 0x2A01, b: 0x0000 }, // bigoplus
+    Symbol { act: .MovableOp, a: 0x2A02, b: 0x0000 }, // bigotimes
+    Symbol { act: .SizedDelimiter, a: 0x0000, b: 0x0000 }, // bigr
+    Symbol { act: .MovableOp, a: 0x2A05, b: 0x0000 }, // bigsqcap
+    Symbol { act: .MovableOp, a: 0x2A06, b: 0x0000 }, // bigsqcup
+    Symbol { act: .Ordinary, a: 0x2605, b: 0x0000 }, // bigstar
+    Symbol { act: .MovableOp, a: 0x2A09, b: 0x0000 }, // bigtimes
+    Symbol { act: .Ordinary, a: 0x25BD, b: 0x0000 }, // bigtriangledown
+    Symbol { act: .Ordinary, a: 0x25B3, b: 0x0000 }, // bigtriangleup
+    Symbol { act: .MovableOp, a: 0x2A04, b: 0x0000 }, // biguplus
+    Symbol { act: .MovableOp, a: 0x22C1, b: 0x0000 }, // bigvee
+    Symbol { act: .MovableOp, a: 0x22C0, b: 0x0000 }, // bigwedge
+    Symbol { act: .Binary, a: 0x29D7, b: 0x0000 }, // blackhourglass
+    Symbol { act: .Ordinary, a: 0x29EB, b: 0x0000 }, // blacklozenge
+    Symbol { act: .Ordinary, a: 0x25A0, b: 0x0000 }, // blacksquare
+    Symbol { act: .Ordinary, a: 0x25B2, b: 0x0000 }, // blacktriangle
+    Symbol { act: .Ordinary, a: 0x25BC, b: 0x0000 }, // blacktriangledown
+    Symbol { act: .Ordinary, a: 0x25C0, b: 0x0000 }, // blacktriangleleft
+    Symbol { act: .Ordinary, a: 0x25B6, b: 0x0000 }, // blacktriangleright
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // boldsymbol
+    Symbol { act: .Ordinary, a: 0x22A5, b: 0x0000 }, // bot
+    Symbol { act: .Relation, a: 0x22C8, b: 0x0000 }, // bowtie
+    Symbol { act: .Binary, a: 0x29C6, b: 0x0000 }, // boxast
+    Symbol { act: .Binary, a: 0x29C8, b: 0x0000 }, // boxbox
+    Symbol { act: .Binary, a: 0x29C7, b: 0x0000 }, // boxcircle
+    Symbol { act: .Binary, a: 0x22A1, b: 0x0000 }, // boxdot
+    Symbol { act: .Binary, a: 0x229F, b: 0x0000 }, // boxminus
+    Symbol { act: .Binary, a: 0x229E, b: 0x0000 }, // boxplus
+    Symbol { act: .Binary, a: 0x22A0, b: 0x0000 }, // boxtimes
+    Symbol { act: .Accent, a: 0x02D8, b: 0x0000 }, // breve
+    Symbol { act: .Binary, a: 0x2219, b: 0x0000 }, // bullet
+    Symbol { act: .Relation, a: 0x224F, b: 0x0000 }, // bumpeq
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // cal
+    Symbol { act: .Binary, a: 0x2229, b: 0x0000 }, // cap
+    Symbol { act: .Binary, a: 0x22C5, b: 0x0000 }, // cdot
+    Symbol { act: .Binary, a: 0x00B7, b: 0x0000 }, // cdotp
+    Symbol { act: .Ordinary, a: 0x22EF, b: 0x0000 }, // cdots
+    Symbol { act: .Ordinary, a: 0x00A2, b: 0x0000 }, // cent
+    Symbol { act: .Binary, a: 0x00B7, b: 0x0000 }, // centerdot
+    Symbol { act: .Accent, a: 0x02C7, b: 0x0000 }, // check
+    Symbol { act: .Ordinary, a: 0x2713, b: 0x0000 }, // checkmark
+    Symbol { act: .Ordinary, a: 0x03C7, b: 0x0000 }, // chi
+    Symbol { act: .Binary, a: 0x2218, b: 0x0000 }, // circ
+    Symbol { act: .Relation, a: 0x2257, b: 0x0000 }, // circeq
+    Symbol { act: .Relation, a: 0x21BA, b: 0x0000 }, // circlearrowleft
+    Symbol { act: .Relation, a: 0x21BB, b: 0x0000 }, // circlearrowright
+    Symbol { act: .Ordinary, a: 0x00AE, b: 0x0000 }, // circledR
+    Symbol { act: .Ordinary, a: 0x24C8, b: 0x0000 }, // circledS
+    Symbol { act: .Binary, a: 0x229B, b: 0x0000 }, // circledast
+    Symbol { act: .Binary, a: 0x229A, b: 0x0000 }, // circledcirc
+    Symbol { act: .Binary, a: 0x229D, b: 0x0000 }, // circleddash
+    Symbol { act: .Binary, a: 0x229C, b: 0x0000 }, // circledequal
+    Symbol { act: .Binary, a: 0x29B7, b: 0x0000 }, // circledparallel
+    Symbol { act: .Binary, a: 0x29B6, b: 0x0000 }, // circledvert
+    Symbol { act: .Binary, a: 0x29B5, b: 0x0000 }, // circlehbar
+    Symbol { act: .Ordinary, a: 0x2663, b: 0x0000 }, // clubsuit
+    Symbol { act: .Relation, a: 0x2322, b: 0x0000 }, // coh
+    Symbol { act: .Ordinary, a: 0x003A, b: 0x0000 }, // colon
+    Symbol { act: .Relation, a: 0x003A, b: 0x2248 }, // colonapprox
+    Symbol { act: .Relation, a: 0x2237, b: 0x0000 }, // coloncolon
+    Symbol { act: .Relation, a: 0x2237, b: 0x2248 }, // coloncolonapprox
+    Symbol { act: .Relation, a: 0x2A74, b: 0x0000 }, // coloncolonequals
+    Symbol { act: .Relation, a: 0x2237, b: 0x2212 }, // coloncolonminus
+    Symbol { act: .Relation, a: 0x2237, b: 0x223C }, // coloncolonsim
+    Symbol { act: .Relation, a: 0x003A, b: 0x2212 }, // coloneq
+    Symbol { act: .Relation, a: 0x2254, b: 0x0000 }, // coloneqq
+    Symbol { act: .Relation, a: 0x2254, b: 0x0000 }, // colonequals
+    Symbol { act: .Relation, a: 0x003A, b: 0x2212 }, // colonminus
+    Symbol { act: .Relation, a: 0x003A, b: 0x223C }, // colonsim
+    Symbol { act: .Ordinary, a: 0x2201, b: 0x0000 }, // complement
+    Symbol { act: .Ordinary, a: 0x27E1, b: 0x0000 }, // concavediamond
+    Symbol { act: .Ordinary, a: 0x27E2, b: 0x0000 }, // concavediamondtickleft
+    Symbol { act: .Ordinary, a: 0x27E3, b: 0x0000 }, // concavediamondtickright
+    Symbol { act: .Relation, a: 0x2245, b: 0x0000 }, // cong
+    Symbol { act: .MovableOp, a: 0x2210, b: 0x0000 }, // coprod
+    Symbol { act: .Ordinary, a: 0x00A9, b: 0x0000 }, // copyright
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // cos
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // cosh
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // cot
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // coth
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // csc
+    Symbol { act: .Binary, a: 0x222A, b: 0x0000 }, // cup
+    Symbol { act: .Relation, a: 0x22DE, b: 0x0000 }, // curlyeqprec
+    Symbol { act: .Relation, a: 0x22DF, b: 0x0000 }, // curlyeqsucc
+    Symbol { act: .Binary, a: 0x22CE, b: 0x0000 }, // curlyvee
+    Symbol { act: .Binary, a: 0x22CF, b: 0x0000 }, // curlywedge
+    Symbol { act: .Relation, a: 0x21B6, b: 0x0000 }, // curvearrowleft
+    Symbol { act: .Relation, a: 0x21B7, b: 0x0000 }, // curvearrowright
+    Symbol { act: .Ordinary, a: 0x2020, b: 0x0000 }, // dag
+    Symbol { act: .Ordinary, a: 0x2020, b: 0x0000 }, // dagger
+    Symbol { act: .Ordinary, a: 0x2138, b: 0x0000 }, // daleth
+    Symbol { act: .Relation, a: 0x21E0, b: 0x0000 }, // dashleftarrow
+    Symbol { act: .Relation, a: 0x21E2, b: 0x0000 }, // dashrightarrow
+    Symbol { act: .Relation, a: 0x22A3, b: 0x0000 }, // dashv
+    Symbol { act: .Relation, a: 0x2237, b: 0x0000 }, // dblcolon
+    Symbol { act: .Ordinary, a: 0x2021, b: 0x0000 }, // ddag
+    Symbol { act: .Ordinary, a: 0x2021, b: 0x0000 }, // ddagger
+    Symbol { act: .Accent, a: 0x00A8, b: 0x0000 }, // ddot
+    Symbol { act: .Ordinary, a: 0x22F1, b: 0x0000 }, // ddots
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // deg
+    Symbol { act: .Ordinary, a: 0x00B0, b: 0x0000 }, // degree
+    Symbol { act: .Ordinary, a: 0x03B4, b: 0x0000 }, // delta
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // det
+    Symbol { act: .Ordinary, a: 0x2572, b: 0x0000 }, // diagdown
+    Symbol { act: .Ordinary, a: 0x2571, b: 0x0000 }, // diagup
+    Symbol { act: .Ordinary, a: 0x2300, b: 0x0000 }, // diameter
+    Symbol { act: .Binary, a: 0x22C4, b: 0x0000 }, // diamond
+    Symbol { act: .Ordinary, a: 0x2662, b: 0x0000 }, // diamondsuit
+    Symbol { act: .Ordinary, a: 0x03DD, b: 0x0000 }, // digamma
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // dim
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // displaystyle
+    Symbol { act: .Binary, a: 0x00F7, b: 0x0000 }, // div
+    Symbol { act: .Binary, a: 0x22C7, b: 0x0000 }, // divideontimes
+    Symbol { act: .Accent, a: 0x02D9, b: 0x0000 }, // dot
+    Symbol { act: .Relation, a: 0x2250, b: 0x0000 }, // doteq
+    Symbol { act: .Relation, a: 0x2251, b: 0x0000 }, // doteqdot
+    Symbol { act: .Binary, a: 0x2214, b: 0x0000 }, // dotplus
+    Symbol { act: .Ordinary, a: 0x22EF, b: 0x0000 }, // dotsb
+    Symbol { act: .Ordinary, a: 0x2026, b: 0x0000 }, // dotsc
+    Symbol { act: .Ordinary, a: 0x22EF, b: 0x0000 }, // dotsi
+    Symbol { act: .Ordinary, a: 0x22EF, b: 0x0000 }, // dotsm
+    Symbol { act: .Ordinary, a: 0x2026, b: 0x0000 }, // dotso
+    Symbol { act: .Binary, a: 0x2A5E, b: 0x0000 }, // doublebarwedge
+    Symbol { act: .Binary, a: 0x22D2, b: 0x0000 }, // doublecap
+    Symbol { act: .Relation, a: 0x2193, b: 0x0000 }, // downarrow
+    Symbol { act: .Relation, a: 0x21CA, b: 0x0000 }, // downdownarrows
+    Symbol { act: .Relation, a: 0x21C3, b: 0x0000 }, // downharpoonleft
+    Symbol { act: .Relation, a: 0x21C2, b: 0x0000 }, // downharpoonright
+    Symbol { act: .Ordinary, a: 0x2033, b: 0x0000 }, // dprime
+    Symbol { act: .Ordinary, a: 0x2113, b: 0x0000 }, // ell
+    Symbol { act: .Ordinary, a: 0x2205, b: 0x0000 }, // emptyset
+    Symbol { act: .Ordinary, a: 0x03F5, b: 0x0000 }, // epsilon
+    Symbol { act: .Relation, a: 0x2256, b: 0x0000 }, // eqcirc
+    Symbol { act: .Relation, a: 0x2239, b: 0x0000 }, // eqcolon
+    Symbol { act: .Relation, a: 0x225D, b: 0x0000 }, // eqdef
+    Symbol { act: .Relation, a: 0x2A75, b: 0x0000 }, // eqeq
+    Symbol { act: .Relation, a: 0x2255, b: 0x0000 }, // eqqcolon
+    Symbol { act: .Relation, a: 0x2242, b: 0x0000 }, // eqsim
+    Symbol { act: .Relation, a: 0x2A96, b: 0x0000 }, // eqslantgtr
+    Symbol { act: .Relation, a: 0x2A95, b: 0x0000 }, // eqslantless
+    Symbol { act: .Relation, a: 0x2261, b: 0x0000 }, // equiv
+    Symbol { act: .Ordinary, a: 0x03B7, b: 0x0000 }, // eta
+    Symbol { act: .Ordinary, a: 0x00F0, b: 0x0000 }, // eth
+    Symbol { act: .Ordinary, a: 0x20AC, b: 0x0000 }, // euro
+    Symbol { act: .Ordinary, a: 0x2203, b: 0x0000 }, // exists
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // exp
+    Symbol { act: .Relation, a: 0x2252, b: 0x0000 }, // fallingdotseq
+    Symbol { act: .Ordinary, a: 0x2640, b: 0x0000 }, // female
+    Symbol { act: .Op, a: 0x2A0F, b: 0x0000 }, // fint
+    Symbol { act: .Ordinary, a: 0x266D, b: 0x0000 }, // flat
+    Symbol { act: .Ordinary, a: 0x2200, b: 0x0000 }, // forall
+    Symbol { act: .Relation, a: 0x2322, b: 0x0000 }, // frown
+    Symbol { act: .Ordinary, a: 0x27D7, b: 0x0000 }, // fullouterjoin
+    Symbol { act: .Ordinary, a: 0x03B3, b: 0x0000 }, // gamma
+    Symbol { act: .MovableFunction, a: 0x0000, b: 0x0000 }, // gcd
+    Symbol { act: .Relation, a: 0x2265, b: 0x0000 }, // ge
+    Symbol { act: .Relation, a: 0x2265, b: 0x0000 }, // geq
+    Symbol { act: .Relation, a: 0x2267, b: 0x0000 }, // geqq
+    Symbol { act: .Relation, a: 0x2A7E, b: 0x0000 }, // geqslant
+    Symbol { act: .Relation, a: 0x2190, b: 0x0000 }, // gets
+    Symbol { act: .Relation, a: 0x226B, b: 0x0000 }, // gg
+    Symbol { act: .Relation, a: 0x22D9, b: 0x0000 }, // ggg
+    Symbol { act: .Relation, a: 0x22D9, b: 0x0000 }, // gggtr
+    Symbol { act: .Ordinary, a: 0x2137, b: 0x0000 }, // gimel
+    Symbol { act: .Relation, a: 0x2A8A, b: 0x0000 }, // gnapprox
+    Symbol { act: .Relation, a: 0x2A88, b: 0x0000 }, // gneq
+    Symbol { act: .Relation, a: 0x2269, b: 0x0000 }, // gneqq
+    Symbol { act: .Relation, a: 0x22E7, b: 0x0000 }, // gnsim
+    Symbol { act: .Accent, a: 0x0060, b: 0x0000 }, // grave
+    Symbol { act: .Relation, a: 0x003E, b: 0x0000 }, // gt
+    Symbol { act: .Relation, a: 0x2A86, b: 0x0000 }, // gtrapprox
+    Symbol { act: .Binary, a: 0x22D7, b: 0x0000 }, // gtrdot
+    Symbol { act: .Relation, a: 0x22DB, b: 0x0000 }, // gtreqless
+    Symbol { act: .Relation, a: 0x2A8C, b: 0x0000 }, // gtreqqless
+    Symbol { act: .Relation, a: 0x2277, b: 0x0000 }, // gtrless
+    Symbol { act: .Relation, a: 0x2273, b: 0x0000 }, // gtrsim
+    Symbol { act: .Relation, a: 0x2269, b: 0xFE00 }, // gvertneqq
+    Symbol { act: .Accent, a: 0x005E, b: 0x0000 }, // hat
+    Symbol { act: .Ordinary, a: 0x210F, b: 0x0000 }, // hbar
+    Symbol { act: .Ordinary, a: 0x2661, b: 0x0000 }, // heartsuit
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // hom
+    Symbol { act: .Relation, a: 0x21A9, b: 0x0000 }, // hookleftarrow
+    Symbol { act: .Relation, a: 0x21AA, b: 0x0000 }, // hookrightarrow
+    Symbol { act: .Binary, a: 0x29D6, b: 0x0000 }, // hourglass
+    Symbol { act: .Ordinary, a: 0x210F, b: 0x0000 }, // hslash
+    Symbol { act: .Ordinary, a: 0x22F0, b: 0x0000 }, // iddots
+    Symbol { act: .Ordinary, a: 0x22EF, b: 0x0000 }, // idotsin
+    Symbol { act: .Relation, a: 0x27FA, b: 0x0000 }, // iff
+    Symbol { act: .Op, a: 0x2A0C, b: 0x0000 }, // iiiint
+    Symbol { act: .Op, a: 0x222D, b: 0x0000 }, // iiint
+    Symbol { act: .Op, a: 0x222C, b: 0x0000 }, // iint
+    Symbol { act: .Relation, a: 0x22B7, b: 0x0000 }, // imageof
+    Symbol { act: .Ordinary, a: 0x0131, b: 0x0000 }, // imath
+    Symbol { act: .Relation, a: 0x27F8, b: 0x0000 }, // impliedby
+    Symbol { act: .Relation, a: 0x27F9, b: 0x0000 }, // implies
+    Symbol { act: .Relation, a: 0x2208, b: 0x0000 }, // in
+    Symbol { act: .MovableFunction, a: 0x0000, b: 0x0000 }, // inf
+    Symbol { act: .Ordinary, a: 0x221E, b: 0x0000 }, // infty
+    Symbol { act: .Op, a: 0x222B, b: 0x0000 }, // int
+    Symbol { act: .Op, a: 0x2A0E, b: 0x0000 }, // intBar
+    Symbol { act: .Op, a: 0x2A0D, b: 0x0000 }, // intbar
+    Symbol { act: .Op, a: 0x2A19, b: 0x0000 }, // intcap
+    Symbol { act: .Op, a: 0x2231, b: 0x0000 }, // intclockwise
+    Symbol { act: .Op, a: 0x2A1A, b: 0x0000 }, // intcup
+    Symbol { act: .Binary, a: 0x22BA, b: 0x0000 }, // intercal
+    Symbol { act: .Op, a: 0x2A17, b: 0x0000 }, // intlarhk
+    Symbol { act: .MovableOp, a: 0x222B, b: 0x0000 }, // intop
+    Symbol { act: .Op, a: 0x2A18, b: 0x0000 }, // intx
+    Symbol { act: .Ordinary, a: 0x03B9, b: 0x0000 }, // iota
+    Symbol { act: .Relation, a: 0x2208, b: 0x0000 }, // isin
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // it
+    Symbol { act: .Ordinary, a: 0x0237, b: 0x0000 }, // jmath
+    Symbol { act: .Ordinary, a: 0x03BA, b: 0x0000 }, // kappa
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // ker
+    Symbol { act: .Fence, a: 0x27EA, b: 0x0000 }, // lAngle
+    Symbol { act: .Fence, a: 0x2983, b: 0x0000 }, // lBrace
+    Symbol { act: .Fence, a: 0x27E6, b: 0x0000 }, // lBrack
+    Symbol { act: .Fence, a: 0x2016, b: 0x0000 }, // lVert
+    Symbol { act: .Ordinary, a: 0x03BB, b: 0x0000 }, // lambda
+    Symbol { act: .Binary, a: 0x2227, b: 0x0000 }, // land
+    Symbol { act: .Fence, a: 0x27E8, b: 0x0000 }, // langle
+    Symbol { act: .Fence, a: 0x007B, b: 0x0000 }, // lbrace
+    Symbol { act: .Fence, a: 0x005B, b: 0x0000 }, // lbrack
+    Symbol { act: .Fence, a: 0x2308, b: 0x0000 }, // lceil
+    Symbol { act: .Binary, a: 0x002E, b: 0x0000 }, // ldotp
+    Symbol { act: .Ordinary, a: 0x2026, b: 0x0000 }, // ldots
+    Symbol { act: .Relation, a: 0x2264, b: 0x0000 }, // le
+    Symbol { act: .Relation, a: 0x21DD, b: 0x0000 }, // leadsto
+    Symbol { act: .Relation, a: 0x2190, b: 0x0000 }, // leftarrow
+    Symbol { act: .Relation, a: 0x21A2, b: 0x0000 }, // leftarrowtail
+    Symbol { act: .Relation, a: 0x21BD, b: 0x0000 }, // leftharpoondown
+    Symbol { act: .Relation, a: 0x21BC, b: 0x0000 }, // leftharpoonup
+    Symbol { act: .Relation, a: 0x21C7, b: 0x0000 }, // leftleftarrows
+    Symbol { act: .Binary, a: 0x22A8, b: 0x0000 }, // leftmodels
+    Symbol { act: .Ordinary, a: 0x263E, b: 0x0000 }, // leftmoon
+    Symbol { act: .Ordinary, a: 0x27D5, b: 0x0000 }, // leftouterjoin
+    Symbol { act: .Relation, a: 0x2194, b: 0x0000 }, // leftrightarrow
+    Symbol { act: .Relation, a: 0x21C6, b: 0x0000 }, // leftrightarrows
+    Symbol { act: .Relation, a: 0x21CB, b: 0x0000 }, // leftrightharpoons
+    Symbol { act: .Relation, a: 0x21AD, b: 0x0000 }, // leftrightsquigarrow
+    Symbol { act: .Binary, a: 0x22CB, b: 0x0000 }, // leftthreetimes
+    Symbol { act: .Relation, a: 0x2264, b: 0x0000 }, // leq
+    Symbol { act: .Relation, a: 0x2266, b: 0x0000 }, // leqq
+    Symbol { act: .Relation, a: 0x2A7D, b: 0x0000 }, // leqslant
+    Symbol { act: .Relation, a: 0x2A85, b: 0x0000 }, // lessapprox
+    Symbol { act: .Binary, a: 0x22D6, b: 0x0000 }, // lessdot
+    Symbol { act: .Relation, a: 0x22DA, b: 0x0000 }, // lesseqgtr
+    Symbol { act: .Relation, a: 0x2A8B, b: 0x0000 }, // lesseqqgtr
+    Symbol { act: .Relation, a: 0x2276, b: 0x0000 }, // lessgtr
+    Symbol { act: .Relation, a: 0x2272, b: 0x0000 }, // lesssim
+    Symbol { act: .Fence, a: 0x230A, b: 0x0000 }, // lfloor
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // lg
+    Symbol { act: .Fence, a: 0x27EE, b: 0x0000 }, // lgroup
+    Symbol { act: .Binary, a: 0x22B2, b: 0x0000 }, // lhd
+    Symbol { act: .Ordinary, a: 0x21AF, b: 0x0000 }, // lightning
+    Symbol { act: .MovableFunction, a: 0x0000, b: 0x0000 }, // lim
+    Symbol { act: .Relation, a: 0x226A, b: 0x0000 }, // ll
+    Symbol { act: .Fence, a: 0x2989, b: 0x0000 }, // llangle
+    Symbol { act: .Fence, a: 0x2514, b: 0x0000 }, // llcorner
+    Symbol { act: .Relation, a: 0x22D8, b: 0x0000 }, // lll
+    Symbol { act: .Relation, a: 0x22D8, b: 0x0000 }, // llless
+    Symbol { act: .Fence, a: 0x2987, b: 0x0000 }, // llparenthesis
+    Symbol { act: .Fence, a: 0x23B0, b: 0x0000 }, // lmoustache
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // ln
+    Symbol { act: .Relation, a: 0x2A89, b: 0x0000 }, // lnapprox
+    Symbol { act: .Relation, a: 0x2A87, b: 0x0000 }, // lneq
+    Symbol { act: .Relation, a: 0x2268, b: 0x0000 }, // lneqq
+    Symbol { act: .Ordinary, a: 0x00AC, b: 0x0000 }, // lnot
+    Symbol { act: .Relation, a: 0x22E6, b: 0x0000 }, // lnsim
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // log
+    Symbol { act: .Relation, a: 0x27F5, b: 0x0000 }, // longleftarrow
+    Symbol { act: .Relation, a: 0x27F7, b: 0x0000 }, // longleftrightarrow
+    Symbol { act: .Relation, a: 0x27FC, b: 0x0000 }, // longmapsto
+    Symbol { act: .Relation, a: 0x27F6, b: 0x0000 }, // longrightarrow
+    Symbol { act: .Relation, a: 0x21AB, b: 0x0000 }, // looparrowleft
+    Symbol { act: .Relation, a: 0x21AC, b: 0x0000 }, // looparrowright
+    Symbol { act: .Binary, a: 0x2228, b: 0x0000 }, // lor
+    Symbol { act: .Ordinary, a: 0x25CA, b: 0x0000 }, // lozenge
+    Symbol { act: .Binary, a: 0x27E0, b: 0x0000 }, // lozengeminus
+    Symbol { act: .Fence, a: 0x0028, b: 0x0000 }, // lparen
+    Symbol { act: .Ordinary, a: 0x2018, b: 0x0000 }, // lq
+    Symbol { act: .Fence, a: 0x2518, b: 0x0000 }, // lrcorner
+    Symbol { act: .Relation, a: 0x003C, b: 0x0000 }, // lt
+    Symbol { act: .Binary, a: 0x22C9, b: 0x0000 }, // ltimes
+    Symbol { act: .Fence, a: 0x007C, b: 0x0000 }, // lvert
+    Symbol { act: .Relation, a: 0x2268, b: 0xFE00 }, // lvertneqq
+    Symbol { act: .Ordinary, a: 0x2642, b: 0x0000 }, // male
+    Symbol { act: .Ordinary, a: 0x2720, b: 0x0000 }, // maltese
+    Symbol { act: .Relation, a: 0x21A4, b: 0x0000 }, // mapsfrom
+    Symbol { act: .Relation, a: 0x21A6, b: 0x0000 }, // mapsto
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbb
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbbit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbf
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbfcal
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbffrak
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbfit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbfsfit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbfsfup
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathbfup
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathcal
+    Symbol { act: .Ordinary, a: 0x2026, b: 0x0000 }, // mathellipsis
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathfrak
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathnormal
+    Symbol { act: .Accent, a: 0x02DA, b: 0x0000 }, // mathring
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathrm
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathsf
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathsfit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathsfup
+    Symbol { act: .Ordinary, a: 0x00A3, b: 0x0000 }, // mathsterling
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathtt
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // mathup
+    Symbol { act: .MovableFunction, a: 0x0000, b: 0x0000 }, // max
+    Symbol { act: .Relation, a: 0x225E, b: 0x0000 }, // measeq
+    Symbol { act: .Ordinary, a: 0x2221, b: 0x0000 }, // measuredangle
+    Symbol { act: .Ordinary, a: 0x2127, b: 0x0000 }, // mho
+    Symbol { act: .Relation, a: 0x2223, b: 0x0000 }, // mid
+    Symbol { act: .MovableFunction, a: 0x0000, b: 0x0000 }, // min
+    Symbol { act: .Relation, a: 0x2239, b: 0x0000 }, // minuscolon
+    Symbol { act: .Relation, a: 0x2212, b: 0x2237 }, // minuscoloncolon
+    Symbol { act: .Relation, a: 0x22A8, b: 0x0000 }, // models
+    Symbol { act: .Binary, a: 0x2213, b: 0x0000 }, // mp
+    Symbol { act: .Ordinary, a: 0x00B5, b: 0x0000 }, // mu
+    Symbol { act: .Relation, a: 0x22B8, b: 0x0000 }, // multimap
+    Symbol { act: .Relation, a: 0x29DF, b: 0x0000 }, // multimapboth
+    Symbol { act: .Relation, a: 0x27DC, b: 0x0000 }, // multimapinv
+    Symbol { act: .Relation, a: 0x21CD, b: 0x0000 }, // nLeftarrow
+    Symbol { act: .Relation, a: 0x21CE, b: 0x0000 }, // nLeftrightarrow
+    Symbol { act: .Relation, a: 0x21CF, b: 0x0000 }, // nRightarrow
+    Symbol { act: .Relation, a: 0x22AF, b: 0x0000 }, // nVDash
+    Symbol { act: .Relation, a: 0x22AE, b: 0x0000 }, // nVdash
+    Symbol { act: .Ordinary, a: 0x2207, b: 0x0000 }, // nabla
+    Symbol { act: .Ordinary, a: 0x266E, b: 0x0000 }, // natural
+    Symbol { act: .Relation, a: 0x2246, b: 0x0000 }, // ncong
+    Symbol { act: .Relation, a: 0x2260, b: 0x0000 }, // ne
+    Symbol { act: .Relation, a: 0x2197, b: 0x0000 }, // nearrow
+    Symbol { act: .Ordinary, a: 0x00AC, b: 0x0000 }, // neg
+    Symbol { act: .Relation, a: 0x2260, b: 0x0000 }, // neq
+    Symbol { act: .Ordinary, a: 0x2204, b: 0x0000 }, // nexists
+    Symbol { act: .Relation, a: 0x2271, b: 0x0000 }, // ngeq
+    Symbol { act: .Relation, a: 0x2271, b: 0x0000 }, // ngeqq
+    Symbol { act: .Relation, a: 0x2271, b: 0x0000 }, // ngeqslant
+    Symbol { act: .Relation, a: 0x226F, b: 0x0000 }, // ngtr
+    Symbol { act: .Relation, a: 0x220B, b: 0x0000 }, // ni
+    Symbol { act: .Relation, a: 0x219A, b: 0x0000 }, // nleftarrow
+    Symbol { act: .Relation, a: 0x21AE, b: 0x0000 }, // nleftrightarrow
+    Symbol { act: .Relation, a: 0x2270, b: 0x0000 }, // nleq
+    Symbol { act: .Relation, a: 0x2270, b: 0x0000 }, // nleqq
+    Symbol { act: .Relation, a: 0x2270, b: 0x0000 }, // nleqslant
+    Symbol { act: .Relation, a: 0x226E, b: 0x0000 }, // nless
+    Symbol { act: .Relation, a: 0x2224, b: 0x0000 }, // nmid
+    Symbol { act: .Relation, a: 0x2209, b: 0x0000 }, // notin
+    Symbol { act: .Relation, a: 0x220C, b: 0x0000 }, // notni
+    Symbol { act: .Relation, a: 0x2226, b: 0x0000 }, // nparallel
+    Symbol { act: .Relation, a: 0x2280, b: 0x0000 }, // nprec
+    Symbol { act: .Relation, a: 0x22E0, b: 0x0000 }, // npreceq
+    Symbol { act: .Relation, a: 0x219B, b: 0x0000 }, // nrightarrow
+    Symbol { act: .Relation, a: 0x2224, b: 0x0000 }, // nshortmid
+    Symbol { act: .Relation, a: 0x2226, b: 0x0000 }, // nshortparallel
+    Symbol { act: .Relation, a: 0x2241, b: 0x0000 }, // nsim
+    Symbol { act: .Relation, a: 0x2284, b: 0x0000 }, // nsubset
+    Symbol { act: .Relation, a: 0x2288, b: 0x0000 }, // nsubseteq
+    Symbol { act: .Relation, a: 0x2288, b: 0x0000 }, // nsubseteqq
+    Symbol { act: .Relation, a: 0x2281, b: 0x0000 }, // nsucc
+    Symbol { act: .Relation, a: 0x22E1, b: 0x0000 }, // nsucceq
+    Symbol { act: .Relation, a: 0x2285, b: 0x0000 }, // nsupset
+    Symbol { act: .Relation, a: 0x2289, b: 0x0000 }, // nsupseteq
+    Symbol { act: .Relation, a: 0x2289, b: 0x0000 }, // nsupseteqq
+    Symbol { act: .Relation, a: 0x22EA, b: 0x0000 }, // ntriangleleft
+    Symbol { act: .Relation, a: 0x22EC, b: 0x0000 }, // ntrianglelefteq
+    Symbol { act: .Relation, a: 0x22EB, b: 0x0000 }, // ntriangleright
+    Symbol { act: .Relation, a: 0x22ED, b: 0x0000 }, // ntrianglerighteq
+    Symbol { act: .Ordinary, a: 0x03BD, b: 0x0000 }, // nu
+    Symbol { act: .Relation, a: 0x22AD, b: 0x0000 }, // nvDash
+    Symbol { act: .Relation, a: 0x22AC, b: 0x0000 }, // nvdash
+    Symbol { act: .Relation, a: 0x2196, b: 0x0000 }, // nwarrow
+    Symbol { act: .Binary, a: 0x233D, b: 0x0000 }, // obar
+    Symbol { act: .Binary, a: 0x29B8, b: 0x0000 }, // obslash
+    Symbol { act: .Binary, a: 0x2A38, b: 0x0000 }, // odiv
+    Symbol { act: .Binary, a: 0x2299, b: 0x0000 }, // odot
+    Symbol { act: .Binary, a: 0x29C1, b: 0x0000 }, // ogreaterthan
+    Symbol { act: .Op, a: 0x2230, b: 0x0000 }, // oiiint
+    Symbol { act: .Op, a: 0x222F, b: 0x0000 }, // oiint
+    Symbol { act: .Op, a: 0x222E, b: 0x0000 }, // oint
+    Symbol { act: .Binary, a: 0x29C0, b: 0x0000 }, // olessthan
+    Symbol { act: .Ordinary, a: 0x03C9, b: 0x0000 }, // omega
+    Symbol { act: .Ordinary, a: 0x03BF, b: 0x0000 }, // omicron
+    Symbol { act: .Binary, a: 0x2296, b: 0x0000 }, // ominus
+    Symbol { act: .Binary, a: 0x29B9, b: 0x0000 }, // operp
+    Symbol { act: .Binary, a: 0x2295, b: 0x0000 }, // oplus
+    Symbol { act: .Relation, a: 0x22B6, b: 0x0000 }, // origof
+    Symbol { act: .Binary, a: 0x2298, b: 0x0000 }, // oslash
+    Symbol { act: .Binary, a: 0x2297, b: 0x0000 }, // otimes
+    Symbol { act: .Binary, a: 0x2A36, b: 0x0000 }, // otimeshat
+    Symbol { act: .AccentLimits, a: 0x23DE, b: 0x0000 }, // overbrace
+    Symbol { act: .AccentLimits, a: 0x23B4, b: 0x0000 }, // overbracket
+    Symbol { act: .AccentLimits, a: 0x23E0, b: 0x0000 }, // overgroup
+    Symbol { act: .Accent, a: 0x2190, b: 0x0000 }, // overleftarrow
+    Symbol { act: .Accent, a: 0x21BC, b: 0x0000 }, // overleftharpoon
+    Symbol { act: .Accent, a: 0x2194, b: 0x0000 }, // overleftrightarrow
+    Symbol { act: .Accent, a: 0x203E, b: 0x0000 }, // overline
+    Symbol { act: .Accent, a: 0x23DC, b: 0x0000 }, // overparen
+    Symbol { act: .Accent, a: 0x2192, b: 0x0000 }, // overrightarrow
+    Symbol { act: .Accent, a: 0x21C0, b: 0x0000 }, // overrightharpoon
+    Symbol { act: .Relation, a: 0x220B, b: 0x0000 }, // owns
+    Symbol { act: .Relation, a: 0x2225, b: 0x0000 }, // parallel
+    Symbol { act: .Binary, a: 0x214B, b: 0x0000 }, // parr
+    Symbol { act: .Ordinary, a: 0x2202, b: 0x0000 }, // partial
+    Symbol { act: .Ordinary, a: 0x2030, b: 0x0000 }, // permil
+    Symbol { act: .Relation, a: 0x27C2, b: 0x0000 }, // perp
+    Symbol { act: .Ordinary, a: 0x03D5, b: 0x0000 }, // phi
+    Symbol { act: .Ordinary, a: 0x03C0, b: 0x0000 }, // pi
+    Symbol { act: .Relation, a: 0x22D4, b: 0x0000 }, // pitchfork
+    Symbol { act: .Binary, a: 0x00B1, b: 0x0000 }, // pm
+    Symbol { act: .Op, a: 0x2A15, b: 0x0000 }, // pointint
+    Symbol { act: .Ordinary, a: 0x00A3, b: 0x0000 }, // pounds
+    Symbol { act: .Relation, a: 0x227A, b: 0x0000 }, // prec
+    Symbol { act: .Relation, a: 0x2AB7, b: 0x0000 }, // precapprox
+    Symbol { act: .Relation, a: 0x227C, b: 0x0000 }, // preccurlyeq
+    Symbol { act: .Relation, a: 0x2AAF, b: 0x0000 }, // preceq
+    Symbol { act: .Relation, a: 0x2AB9, b: 0x0000 }, // precnapprox
+    Symbol { act: .Relation, a: 0x2AB5, b: 0x0000 }, // precneqq
+    Symbol { act: .Relation, a: 0x22E8, b: 0x0000 }, // precnsim
+    Symbol { act: .Relation, a: 0x227E, b: 0x0000 }, // precsim
+    Symbol { act: .Ordinary, a: 0x2032, b: 0x0000 }, // prime
+    Symbol { act: .MovableOp, a: 0x220F, b: 0x0000 }, // prod
+    Symbol { act: .Relation, a: 0x221D, b: 0x0000 }, // propto
+    Symbol { act: .Ordinary, a: 0x03C8, b: 0x0000 }, // psi
+    Symbol { act: .Ordinary, a: 0x2057, b: 0x0000 }, // qprime
+    Symbol { act: .Relation, a: 0x225F, b: 0x0000 }, // questeq
+    Symbol { act: .Fence, a: 0x27EB, b: 0x0000 }, // rAngle
+    Symbol { act: .Fence, a: 0x2984, b: 0x0000 }, // rBrace
+    Symbol { act: .Fence, a: 0x27E7, b: 0x0000 }, // rBrack
+    Symbol { act: .Fence, a: 0x2016, b: 0x0000 }, // rVert
+    Symbol { act: .Fence, a: 0x27E9, b: 0x0000 }, // rangle
+    Symbol { act: .Ordinary, a: 0x003A, b: 0x0000 }, // ratio
+    Symbol { act: .Fence, a: 0x007D, b: 0x0000 }, // rbrace
+    Symbol { act: .Fence, a: 0x005D, b: 0x0000 }, // rbrack
+    Symbol { act: .Fence, a: 0x2309, b: 0x0000 }, // rceil
+    Symbol { act: .Relation, a: 0x21BE, b: 0x0000 }, // restriction
+    Symbol { act: .Fence, a: 0x230B, b: 0x0000 }, // rfloor
+    Symbol { act: .Fence, a: 0x27EF, b: 0x0000 }, // rgroup
+    Symbol { act: .Binary, a: 0x22B3, b: 0x0000 }, // rhd
+    Symbol { act: .Ordinary, a: 0x03C1, b: 0x0000 }, // rho
+    Symbol { act: .Relation, a: 0x2192, b: 0x0000 }, // rightarrow
+    Symbol { act: .Relation, a: 0x21A3, b: 0x0000 }, // rightarrowtail
+    Symbol { act: .Relation, a: 0x21C1, b: 0x0000 }, // rightharpoondown
+    Symbol { act: .Relation, a: 0x21C0, b: 0x0000 }, // rightharpoonup
+    Symbol { act: .Relation, a: 0x21C4, b: 0x0000 }, // rightleftarrows
+    Symbol { act: .Relation, a: 0x21CC, b: 0x0000 }, // rightleftharpoons
+    Symbol { act: .Ordinary, a: 0x263D, b: 0x0000 }, // rightmoon
+    Symbol { act: .Ordinary, a: 0x27D6, b: 0x0000 }, // rightouterjoin
+    Symbol { act: .Relation, a: 0x21C9, b: 0x0000 }, // rightrightarrows
+    Symbol { act: .Relation, a: 0x21DD, b: 0x0000 }, // rightsquigarrow
+    Symbol { act: .Binary, a: 0x22CC, b: 0x0000 }, // rightthreetimes
+    Symbol { act: .Relation, a: 0x2253, b: 0x0000 }, // risingdotseq
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // rm
+    Symbol { act: .Fence, a: 0x23B1, b: 0x0000 }, // rmoustache
+    Symbol { act: .Fence, a: 0x0029, b: 0x0000 }, // rparen
+    Symbol { act: .Op, a: 0x2A12, b: 0x0000 }, // rppolint
+    Symbol { act: .Ordinary, a: 0x2032, b: 0x0000 }, // rq
+    Symbol { act: .Fence, a: 0x298A, b: 0x0000 }, // rrangle
+    Symbol { act: .Fence, a: 0x2988, b: 0x0000 }, // rrparenthesis
+    Symbol { act: .Binary, a: 0x22CA, b: 0x0000 }, // rtimes
+    Symbol { act: .Fence, a: 0x007C, b: 0x0000 }, // rvert
+    Symbol { act: .Relation, a: 0x2322, b: 0x0000 }, // scoh
+    Symbol { act: .Op, a: 0x2A13, b: 0x0000 }, // scpolint
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // scriptscriptstyle
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // scriptstyle
+    Symbol { act: .Relation, a: 0x2198, b: 0x0000 }, // searrow
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // sec
+    Symbol { act: .Binary, a: 0x2216, b: 0x0000 }, // setminus
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // sf
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // sgn
+    Symbol { act: .Ordinary, a: 0x266F, b: 0x0000 }, // sharp
+    Symbol { act: .Relation, a: 0x2223, b: 0x0000 }, // shortmid
+    Symbol { act: .Relation, a: 0x2225, b: 0x0000 }, // shortparallel
+    Symbol { act: .Ordinary, a: 0x03C3, b: 0x0000 }, // sigma
+    Symbol { act: .Relation, a: 0x223C, b: 0x0000 }, // sim
+    Symbol { act: .Relation, a: 0x2243, b: 0x0000 }, // simeq
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // sin
+    Symbol { act: .Relation, a: 0x2323, b: 0x0000 }, // sincoh
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // sinh
+    Symbol { act: .Relation, a: 0x2322, b: 0x0000 }, // smallfrown
+    Symbol { act: .Binary, a: 0x2216, b: 0x0000 }, // smallsetminus
+    Symbol { act: .Relation, a: 0x2323, b: 0x0000 }, // smallsmile
+    Symbol { act: .Relation, a: 0x2323, b: 0x0000 }, // smile
+    Symbol { act: .Ordinary, a: 0x263A, b: 0x0000 }, // smiley
+    Symbol { act: .Ordinary, a: 0x2660, b: 0x0000 }, // spadesuit
+    Symbol { act: .Ordinary, a: 0x2222, b: 0x0000 }, // sphericalangle
+    Symbol { act: .Binary, a: 0x2293, b: 0x0000 }, // sqcap
+    Symbol { act: .Binary, a: 0x2294, b: 0x0000 }, // sqcup
+    Symbol { act: .Op, a: 0x2A16, b: 0x0000 }, // sqint
+    Symbol { act: .Relation, a: 0x228F, b: 0x0000 }, // sqsubset
+    Symbol { act: .Relation, a: 0x2291, b: 0x0000 }, // sqsubseteq
+    Symbol { act: .Relation, a: 0x2290, b: 0x0000 }, // sqsupset
+    Symbol { act: .Relation, a: 0x2292, b: 0x0000 }, // sqsupseteq
+    Symbol { act: .Ordinary, a: 0x25A1, b: 0x0000 }, // square
+    Symbol { act: .Binary, a: 0x2AFD, b: 0x0000 }, // sslash
+    Symbol { act: .Ordinary, a: 0x29B5, b: 0x0000 }, // standardstate
+    Symbol { act: .Binary, a: 0x22C6, b: 0x0000 }, // star
+    Symbol { act: .Relation, a: 0x225B, b: 0x0000 }, // stareq
+    Symbol { act: .Relation, a: 0x297C, b: 0x0000 }, // strictfi
+    Symbol { act: .Relation, a: 0x297D, b: 0x0000 }, // strictif
+    Symbol { act: .Relation, a: 0x2282, b: 0x0000 }, // subset
+    Symbol { act: .Relation, a: 0x2286, b: 0x0000 }, // subseteq
+    Symbol { act: .Relation, a: 0x2AC5, b: 0x0000 }, // subseteqq
+    Symbol { act: .Relation, a: 0x228A, b: 0x0000 }, // subsetneq
+    Symbol { act: .Relation, a: 0x2ACB, b: 0x0000 }, // subsetneqq
+    Symbol { act: .Relation, a: 0x227B, b: 0x0000 }, // succ
+    Symbol { act: .Relation, a: 0x2AB8, b: 0x0000 }, // succapprox
+    Symbol { act: .Relation, a: 0x227D, b: 0x0000 }, // succcurlyeq
+    Symbol { act: .Relation, a: 0x2AB0, b: 0x0000 }, // succeq
+    Symbol { act: .Relation, a: 0x2ABA, b: 0x0000 }, // succnapprox
+    Symbol { act: .Relation, a: 0x2AB6, b: 0x0000 }, // succneqq
+    Symbol { act: .Relation, a: 0x22E9, b: 0x0000 }, // succnsim
+    Symbol { act: .Relation, a: 0x227F, b: 0x0000 }, // succsim
+    Symbol { act: .MovableOp, a: 0x2211, b: 0x0000 }, // sum
+    Symbol { act: .Ordinary, a: 0x263C, b: 0x0000 }, // sun
+    Symbol { act: .MovableFunction, a: 0x0000, b: 0x0000 }, // sup
+    Symbol { act: .Relation, a: 0x2283, b: 0x0000 }, // supset
+    Symbol { act: .Relation, a: 0x2287, b: 0x0000 }, // supseteq
+    Symbol { act: .Relation, a: 0x2AC6, b: 0x0000 }, // supseteqq
+    Symbol { act: .Relation, a: 0x228B, b: 0x0000 }, // supsetneq
+    Symbol { act: .Relation, a: 0x2ACC, b: 0x0000 }, // supsetneqq
+    Symbol { act: .Relation, a: 0x2199, b: 0x0000 }, // swarrow
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbb
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbbit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbf
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbfcal
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbffrak
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbfit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbfsfit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbfsfup
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symbfup
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symcal
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symfrak
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symnormal
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symrm
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symsf
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symsfit
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symsfup
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symtt
+    Symbol { act: .FontGroup, a: 0x0000, b: 0x0000 }, // symup
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // tan
+    Symbol { act: .Function, a: 0x0000, b: 0x0000 }, // tanh
+    Symbol { act: .Ordinary, a: 0x03C4, b: 0x0000 }, // tau
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // textstyle
+    Symbol { act: .Relation, a: 0x2234, b: 0x0000 }, // therefore
+    Symbol { act: .Ordinary, a: 0x03B8, b: 0x0000 }, // theta
+    Symbol { act: .Relation, a: 0x2248, b: 0x0000 }, // thickapprox
+    Symbol { act: .Relation, a: 0x223C, b: 0x0000 }, // thicksim
+    Symbol { act: .Accent, a: 0x007E, b: 0x0000 }, // tilde
+    Symbol { act: .Binary, a: 0x00D7, b: 0x0000 }, // times
+    Symbol { act: .Relation, a: 0x2192, b: 0x0000 }, // to
+    Symbol { act: .Ordinary, a: 0x22A4, b: 0x0000 }, // top
+    Symbol { act: .Ordinary, a: 0x25B3, b: 0x0000 }, // triangle
+    Symbol { act: .Ordinary, a: 0x25BD, b: 0x0000 }, // triangledown
+    Symbol { act: .Ordinary, a: 0x25C3, b: 0x0000 }, // triangleleft
+    Symbol { act: .Relation, a: 0x22B4, b: 0x0000 }, // trianglelefteq
+    Symbol { act: .Binary, a: 0x2A3A, b: 0x0000 }, // triangleminus
+    Symbol { act: .Binary, a: 0x2A39, b: 0x0000 }, // triangleplus
+    Symbol { act: .Relation, a: 0x225C, b: 0x0000 }, // triangleq
+    Symbol { act: .Ordinary, a: 0x25B9, b: 0x0000 }, // triangleright
+    Symbol { act: .Relation, a: 0x22B5, b: 0x0000 }, // trianglerighteq
+    Symbol { act: .Binary, a: 0x2A3B, b: 0x0000 }, // triangletimes
+    Symbol { act: .Ordinary, a: 0x2034, b: 0x0000 }, // trprime
+    Symbol { act: .StateChange, a: 0x0000, b: 0x0000 }, // tt
+    Symbol { act: .Relation, a: 0x219E, b: 0x0000 }, // twoheadleftarrow
+    Symbol { act: .Relation, a: 0x21A0, b: 0x0000 }, // twoheadrightarrow
+    Symbol { act: .Fence, a: 0x250C, b: 0x0000 }, // ulcorner
+    Symbol { act: .Under, a: 0x005F, b: 0x0000 }, // underbar
+    Symbol { act: .UnderLimits, a: 0x23DF, b: 0x0000 }, // underbrace
+    Symbol { act: .UnderLimits, a: 0x23B5, b: 0x0000 }, // underbracket
+    Symbol { act: .UnderLimits, a: 0x23E1, b: 0x0000 }, // undergroup
+    Symbol { act: .Under, a: 0x2190, b: 0x0000 }, // underleftarrow
+    Symbol { act: .Under, a: 0x2194, b: 0x0000 }, // underleftrightarrow
+    Symbol { act: .Under, a: 0x005F, b: 0x0000 }, // underline
+    Symbol { act: .UnderLimits, a: 0x23DD, b: 0x0000 }, // underparen
+    Symbol { act: .Under, a: 0x2192, b: 0x0000 }, // underrightarrow
+    Symbol { act: .Binary, a: 0x22B4, b: 0x0000 }, // unlhd
+    Symbol { act: .Binary, a: 0x22B5, b: 0x0000 }, // unrhd
+    Symbol { act: .Relation, a: 0x2191, b: 0x0000 }, // uparrow
+    Symbol { act: .Relation, a: 0x2195, b: 0x0000 }, // updownarrow
+    Symbol { act: .Relation, a: 0x21BF, b: 0x0000 }, // upharpoonleft
+    Symbol { act: .Relation, a: 0x21BE, b: 0x0000 }, // upharpoonright
+    Symbol { act: .Binary, a: 0x228E, b: 0x0000 }, // uplus
+    Symbol { act: .Ordinary, a: 0x03C5, b: 0x0000 }, // upsilon
+    Symbol { act: .Relation, a: 0x21C8, b: 0x0000 }, // upuparrows
+    Symbol { act: .Fence, a: 0x2510, b: 0x0000 }, // urcorner
+    Symbol { act: .Relation, a: 0x22A8, b: 0x0000 }, // vDash
+    Symbol { act: .Ordinary, a: 0x1D6E5, b: 0x0000 }, // varDelta
+    Symbol { act: .Ordinary, a: 0x1D6E4, b: 0x0000 }, // varGamma
+    Symbol { act: .Ordinary, a: 0x1D6EC, b: 0x0000 }, // varLambda
+    Symbol { act: .Ordinary, a: 0x1D6FA, b: 0x0000 }, // varOmega
+    Symbol { act: .Ordinary, a: 0x1D6F7, b: 0x0000 }, // varPhi
+    Symbol { act: .Ordinary, a: 0x1D6F1, b: 0x0000 }, // varPi
+    Symbol { act: .Ordinary, a: 0x1D6F9, b: 0x0000 }, // varPsi
+    Symbol { act: .Ordinary, a: 0x1D6F4, b: 0x0000 }, // varSigma
+    Symbol { act: .Ordinary, a: 0x1D6E9, b: 0x0000 }, // varTheta
+    Symbol { act: .Ordinary, a: 0x1D6F6, b: 0x0000 }, // varUpsilon
+    Symbol { act: .Ordinary, a: 0x1D6EF, b: 0x0000 }, // varXi
+    Symbol { act: .Ordinary, a: 0x2667, b: 0x0000 }, // varclubsuit
+    Symbol { act: .Ordinary, a: 0x2666, b: 0x0000 }, // vardiamondsuit
+    Symbol { act: .Ordinary, a: 0x03B5, b: 0x0000 }, // varepsilon
+    Symbol { act: .Ordinary, a: 0x2665, b: 0x0000 }, // varheartsuit
+    Symbol { act: .Ordinary, a: 0x03F0, b: 0x0000 }, // varkappa
+    Symbol { act: .Ordinary, a: 0x2300, b: 0x0000 }, // varnothing
+    Symbol { act: .Op, a: 0x2232, b: 0x0000 }, // varointclockwise
+    Symbol { act: .Ordinary, a: 0x03C6, b: 0x0000 }, // varphi
+    Symbol { act: .Ordinary, a: 0x03D6, b: 0x0000 }, // varpi
+    Symbol { act: .Relation, a: 0x221D, b: 0x0000 }, // varpropto
+    Symbol { act: .Ordinary, a: 0x03F1, b: 0x0000 }, // varrho
+    Symbol { act: .Ordinary, a: 0x03C2, b: 0x0000 }, // varsigma
+    Symbol { act: .Ordinary, a: 0x2664, b: 0x0000 }, // varspadesuit
+    Symbol { act: .Relation, a: 0x228A, b: 0xFE00 }, // varsubsetneq
+    Symbol { act: .Relation, a: 0x2ACB, b: 0xFE00 }, // varsubsetneqq
+    Symbol { act: .Relation, a: 0x228B, b: 0xFE00 }, // varsupsetneq
+    Symbol { act: .Relation, a: 0x2ACC, b: 0xFE00 }, // varsupsetneqq
+    Symbol { act: .Ordinary, a: 0x03D1, b: 0x0000 }, // vartheta
+    Symbol { act: .Ordinary, a: 0x25B3, b: 0x0000 }, // vartriangle
+    Symbol { act: .Relation, a: 0x22B2, b: 0x0000 }, // vartriangleleft
+    Symbol { act: .Relation, a: 0x22B3, b: 0x0000 }, // vartriangleright
+    Symbol { act: .Ordinary, a: 0x003A, b: 0x0000 }, // vcentcolon
+    Symbol { act: .Relation, a: 0x22A2, b: 0x0000 }, // vdash
+    Symbol { act: .Ordinary, a: 0x22EE, b: 0x0000 }, // vdots
+    Symbol { act: .Accent, a: 0x2192, b: 0x0000 }, // vec
+    Symbol { act: .Binary, a: 0x2228, b: 0x0000 }, // vee
+    Symbol { act: .Binary, a: 0x22BB, b: 0x0000 }, // veebar
+    Symbol { act: .Relation, a: 0x225A, b: 0x0000 }, // veeeq
+    Symbol { act: .Fence, a: 0x007C, b: 0x0000 }, // vert
+    Symbol { act: .Binary, a: 0x2227, b: 0x0000 }, // wedge
+    Symbol { act: .Relation, a: 0x2259, b: 0x0000 }, // wedgeq
+    Symbol { act: .Ordinary, a: 0x27E4, b: 0x0000 }, // whitesquaretickleft
+    Symbol { act: .Ordinary, a: 0x27E5, b: 0x0000 }, // whitesquaretickright
+    Symbol { act: .Accent, a: 0x02C7, b: 0x0000 }, // widecheck
+    Symbol { act: .Accent, a: 0x005E, b: 0x0000 }, // widehat
+    Symbol { act: .Accent, a: 0x23DC, b: 0x0000 }, // wideparen
+    Symbol { act: .Accent, a: 0x007E, b: 0x0000 }, // widetilde
+    Symbol { act: .Binary, a: 0x0026, b: 0x0000 }, // with
+    Symbol { act: .Ordinary, a: 0x2118, b: 0x0000 }, // wp
+    Symbol { act: .Binary, a: 0x2240, b: 0x0000 }, // wr
+    Symbol { act: .Ordinary, a: 0x03BE, b: 0x0000 }, // xi
+    Symbol { act: .Ordinary, a: 0x00A5, b: 0x0000 }, // yen
+    Symbol { act: .Ordinary, a: 0x03B6, b: 0x0000 }, // zeta
+    Symbol { act: .Fence, a: 0x007B, b: 0x0000 }, // {
+    Symbol { act: .Ordinary, a: 0x2225, b: 0x0000 }, // |
+    Symbol { act: .Fence, a: 0x007D, b: 0x0000 }, // }
+]
+
+/// Control words that name a delimiter, after `\left`, `\big` and the like.
+priv const DELIMITER_NAMES: [str; 46] = [
+    "Downarrow", "Uparrow", "Updownarrow", "Vert", "backslash", "downarrow", "lAngle", "lBrace", "lBrack",
+    "lVert", "langle", "lbrace", "lbrack", "lceil", "lfloor", "lgroup", "llangle", "llcorner", "llparenthesis",
+    "lmoustache", "lparen", "lrcorner", "lvert", "rAngle", "rBrace", "rBrack", "rVert", "rangle", "rbrace",
+    "rbrack", "rceil", "rfloor", "rgroup", "rmoustache", "rparen", "rrangle", "rrparenthesis", "rvert",
+    "ulcorner", "uparrow", "updownarrow", "urcorner", "vert", "{", "|", "}",
+]
+
+/// The delimiter each of `DELIMITER_NAMES` names.
+priv const DELIMITERS: [u32; 46] = [
+    0x21D3, // Downarrow
+    0x21D1, // Uparrow
+    0x21D5, // Updownarrow
+    0x2016, // Vert
+    0x005C, // backslash
+    0x2193, // downarrow
+    0x27EA, // lAngle
+    0x2983, // lBrace
+    0x27E6, // lBrack
+    0x2016, // lVert
+    0x27E8, // langle
+    0x007B, // lbrace
+    0x005B, // lbrack
+    0x2308, // lceil
+    0x230A, // lfloor
+    0x27EE, // lgroup
+    0x2989, // llangle
+    0x2514, // llcorner
+    0x2987, // llparenthesis
+    0x23B0, // lmoustache
+    0x0028, // lparen
+    0x2518, // lrcorner
+    0x007C, // lvert
+    0x27EB, // rAngle
+    0x2984, // rBrace
+    0x27E7, // rBrack
+    0x2016, // rVert
+    0x27E9, // rangle
+    0x007D, // rbrace
+    0x005D, // rbrack
+    0x2309, // rceil
+    0x230B, // rfloor
+    0x27EF, // rgroup
+    0x23B1, // rmoustache
+    0x0029, // rparen
+    0x298A, // rrangle
+    0x2988, // rrparenthesis
+    0x007C, // rvert
+    0x250C, // ulcorner
+    0x2191, // uparrow
+    0x2195, // updownarrow
+    0x2510, // urcorner
+    0x007C, // vert
+    0x007B, // {
+    0x2016, // |
+    0x007D, // }
+]
+
+/// Characters that are binary operators.
+priv const BINARY: [Run; 50] = [
+    Run { first: 0x002B, last: 0x002B },
+    Run { first: 0x002F, last: 0x002F },
+    Run { first: 0x005C, last: 0x005C },
+    Run { first: 0x00B1, last: 0x00B1 },
+    Run { first: 0x00B7, last: 0x00B7 },
+    Run { first: 0x00D7, last: 0x00D7 },
+    Run { first: 0x00F7, last: 0x00F7 },
+    Run { first: 0x2022, last: 0x2022 },
+    Run { first: 0x2040, last: 0x2040 },
+    Run { first: 0x2044, last: 0x2044 },
+    Run { first: 0x204E, last: 0x204E },
+    Run { first: 0x2061, last: 0x2062 },
+    Run { first: 0x2213, last: 0x2219 },
+    Run { first: 0x2227, last: 0x222A },
+    Run { first: 0x2238, last: 0x2238 },
+    Run { first: 0x223E, last: 0x223E },
+    Run { first: 0x2240, last: 0x2240 },
+    Run { first: 0x228C, last: 0x228E },
+    Run { first: 0x2293, last: 0x22A1 },
+    Run { first: 0x22B9, last: 0x22BD },
+    Run { first: 0x22C4, last: 0x22C7 },
+    Run { first: 0x22C9, last: 0x22CC },
+    Run { first: 0x22CE, last: 0x22CF },
+    Run { first: 0x22D2, last: 0x22D3 },
+    Run { first: 0x2305, last: 0x2306 },
+    Run { first: 0x233D, last: 0x233D },
+    Run { first: 0x25B2, last: 0x25B9 },
+    Run { first: 0x25BC, last: 0x25C5 },
+    Run { first: 0x25CA, last: 0x25CB },
+    Run { first: 0x25E6, last: 0x25E6 },
+    Run { first: 0x25EB, last: 0x25EC },
+    Run { first: 0x25F8, last: 0x25FF },
+    Run { first: 0x2605, last: 0x2606 },
+    Run { first: 0x27CE, last: 0x27CF },
+    Run { first: 0x27D1, last: 0x27D1 },
+    Run { first: 0x27E0, last: 0x27E5 },
+    Run { first: 0x29B6, last: 0x29B9 },
+    Run { first: 0x29C0, last: 0x29C1 },
+    Run { first: 0x29C4, last: 0x29C8 },
+    Run { first: 0x29D6, last: 0x29D7 },
+    Run { first: 0x29E2, last: 0x29E2 },
+    Run { first: 0x29EB, last: 0x29EB },
+    Run { first: 0x29F5, last: 0x29F7 },
+    Run { first: 0x29FA, last: 0x29FB },
+    Run { first: 0x29FE, last: 0x29FF },
+    Run { first: 0x2A22, last: 0x2A58 },
+    Run { first: 0x2A71, last: 0x2A72 },
+    Run { first: 0x2AF4, last: 0x2AF6 },
+    Run { first: 0x2AFB, last: 0x2AFB },
+    Run { first: 0x2AFD, last: 0x2AFE },
+]
+
+/// Characters that are relations.
+priv const RELATION: [Run; 44] = [
+    Run { first: 0x003A, last: 0x003A },
+    Run { first: 0x003C, last: 0x003E },
+    Run { first: 0x2020, last: 0x2021 },
+    Run { first: 0x204F, last: 0x2050 },
+    Run { first: 0x2190, last: 0x21B3 },
+    Run { first: 0x21B6, last: 0x21B7 },
+    Run { first: 0x21BA, last: 0x21FF },
+    Run { first: 0x2208, last: 0x220D },
+    Run { first: 0x221D, last: 0x221D },
+    Run { first: 0x2223, last: 0x2226 },
+    Run { first: 0x2234, last: 0x2237 },
+    Run { first: 0x2239, last: 0x223D },
+    Run { first: 0x2241, last: 0x228B },
+    Run { first: 0x228F, last: 0x2292 },
+    Run { first: 0x22A2, last: 0x22A3 },
+    Run { first: 0x22A5, last: 0x22B8 },
+    Run { first: 0x22C8, last: 0x22C8 },
+    Run { first: 0x22CD, last: 0x22CD },
+    Run { first: 0x22D0, last: 0x22D1 },
+    Run { first: 0x22D4, last: 0x22FF },
+    Run { first: 0x2322, last: 0x2323 },
+    Run { first: 0x233F, last: 0x233F },
+    Run { first: 0x237C, last: 0x237C },
+    Run { first: 0x23B0, last: 0x23B1 },
+    Run { first: 0x27C2, last: 0x27CB },
+    Run { first: 0x27CD, last: 0x27CD },
+    Run { first: 0x27D2, last: 0x27D4 },
+    Run { first: 0x27DA, last: 0x27DF },
+    Run { first: 0x27F0, last: 0x27FF },
+    Run { first: 0x2900, last: 0x297F },
+    Run { first: 0x29CE, last: 0x29D5 },
+    Run { first: 0x29DF, last: 0x29DF },
+    Run { first: 0x29E1, last: 0x29E1 },
+    Run { first: 0x29E3, last: 0x29E6 },
+    Run { first: 0x29F4, last: 0x29F4 },
+    Run { first: 0x2A59, last: 0x2A59 },
+    Run { first: 0x2A66, last: 0x2A70 },
+    Run { first: 0x2A73, last: 0x2AE0 },
+    Run { first: 0x2AE2, last: 0x2AF0 },
+    Run { first: 0x2AF2, last: 0x2AF3 },
+    Run { first: 0x2AF7, last: 0x2AFA },
+    Run { first: 0x2B00, last: 0x2B11 },
+    Run { first: 0x2B30, last: 0x2B4C },
+    Run { first: 0x2B95, last: 0x2B95 },
+]
+
+/// Characters that open or close.
+priv const BRACKETS: [Run; 13] = [
+    Run { first: 0x0028, last: 0x0029 },
+    Run { first: 0x005B, last: 0x005B },
+    Run { first: 0x005D, last: 0x005D },
+    Run { first: 0x2308, last: 0x230B },
+    Run { first: 0x23B0, last: 0x23B1 },
+    Run { first: 0x250C, last: 0x250C },
+    Run { first: 0x2510, last: 0x2510 },
+    Run { first: 0x2514, last: 0x2514 },
+    Run { first: 0x2518, last: 0x2518 },
+    Run { first: 0x27E6, last: 0x27EB },
+    Run { first: 0x27EE, last: 0x27EF },
+    Run { first: 0x2983, last: 0x2984 },
+    Run { first: 0x2987, last: 0x298A },
+]
+
+/// Delimiters that do neither, and stand for themselves elsewhere.
+priv const BARS: [Run; 9] = [
+    Run { first: 0x002F, last: 0x002F },
+    Run { first: 0x007C, last: 0x007C },
+    Run { first: 0x2016, last: 0x2016 },
+    Run { first: 0x2191, last: 0x2191 },
+    Run { first: 0x2193, last: 0x2193 },
+    Run { first: 0x2195, last: 0x2195 },
+    Run { first: 0x21D1, last: 0x21D1 },
+    Run { first: 0x21D3, last: 0x21D3 },
+    Run { first: 0x21D5, last: 0x21D5 },
+]
+
+/// The `dvipsnames` colors, matched as written.
+priv const DVIPS_COLORS: [str; 68] = [
+    "Apricot", "Aquamarine", "Bittersweet", "Black", "Blue", "BlueGreen", "BlueViolet", "BrickRed", "Brown",
+    "BurntOrange", "CadetBlue", "CarnationPink", "Cerulean", "CornflowerBlue", "Cyan", "Dandelion", "DarkOrchid",
+    "Emerald", "ForestGreen", "Fuchsia", "Goldenrod", "Gray", "Green", "GreenYellow", "JungleGreen", "Lavender",
+    "LimeGreen", "Magenta", "Mahogany", "Maroon", "Melon", "MidnightBlue", "Mulberry", "NavyBlue", "OliveGreen",
+    "Orange", "OrangeRed", "Orchid", "Peach", "Periwinkle", "PineGreen", "Plum", "ProcessBlue", "Purple",
+    "RawSienna", "Red", "RedOrange", "RedViolet", "Rhodamine", "RoyalBlue", "RoyalPurple", "RubineRed", "Salmon",
+    "SeaGreen", "Sepia", "SkyBlue", "SpringGreen", "Tan", "TealBlue", "Thistle", "Turquoise", "Violet",
+    "VioletRed", "White", "WildStrawberry", "Yellow", "YellowGreen", "YellowOrange",
+]
+
+/// The CSS colors, matched in any case.
+priv const CSS_COLORS: [str; 148] = [
+    "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black", "blanchedalmond",
+    "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse", "chocolate", "coral", "cornflowerblue",
+    "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod", "darkgray", "darkgreen", "darkgrey",
+    "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon",
+    "darkseagreen", "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise", "darkviolet", "deeppink",
+    "deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite", "forestgreen", "fuchsia",
+    "gainsboro", "ghostwhite", "gold", "goldenrod", "gray", "green", "greenyellow", "grey", "honeydew", "hotpink",
+    "indianred", "indigo", "ivory", "khaki", "lavender", "lavenderblush", "lawngreen", "lemonchiffon",
+    "lightblue", "lightcoral", "lightcyan", "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey",
+    "lightpink", "lightsalmon", "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey",
+    "lightsteelblue", "lightyellow", "lime", "limegreen", "linen", "magenta", "maroon", "mediumaquamarine",
+    "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue", "mediumspringgreen",
+    "mediumturquoise", "mediumvioletred", "midnightblue", "mintcream", "mistyrose", "moccasin", "navajowhite",
+    "navy", "oldlace", "olive", "olivedrab", "orange", "orangered", "orchid", "palegoldenrod", "palegreen",
+    "paleturquoise", "palevioletred", "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "purple",
+    "rebeccapurple", "red", "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen",
+    "seashell", "sienna", "silver", "skyblue", "slateblue", "slategray", "slategrey", "snow", "springgreen",
+    "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet", "wheat", "white", "whitesmoke",
+    "yellow", "yellowgreen",
+]

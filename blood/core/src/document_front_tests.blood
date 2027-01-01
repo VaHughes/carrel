@@ -1,0 +1,233 @@
+/// The frontmatter card, and what copying it gives back.
+namespace carrel_core
+
+test "yaml frontmatter becomes a card and not a heading" {
+    let doc = Document.parse("---\ntitle: My Note\ntags: [a, b]\n---\n\n# Heading\n")
+    assert is_card(nth_block(doc, 0))
+    assert nth_text(doc, 0).contains("title")
+    assert nth_text(doc, 0).contains("My Note")
+}
+
+priv fn value_col_of(src: str) -> u16 {
+    let doc = Document.parse(src)
+    if nth_block(doc, 0).kind is .Metadata { value_col, .. } { value_col } else { 0 }
+}
+
+test "the value column follows the widest key, sixteen cells at most" {
+    assert value_col_of("---\na: 1\nlonger_key: 2\n---\n") == 12
+    assert value_col_of("---\na: 1\nthis_key_is_much_longer_than_sixteen: 2\n---\n") == 18
+}
+
+test "values are aligned in the text and map back to the source" {
+    let src = "---\na: 1\nlonger_key:\t2\ntags:\nkey:   three\n---\n"
+    let doc = Document.parse(src)
+    assert nth_text(doc, 0) == "a:          1\nlonger_key: 2\ntags:\nkey:        three\n"
+    for value in ["1", "2", "three"] { assert_maps_home(doc, value) }
+}
+/// The first `word` shown comes from a `word` in the source.
+priv fn assert_maps_home(doc: Document, word: str) {
+    let at = doc.to_src(DocByte { raw: place(doc, word) }).raw.to_u64()
+    assert doc.source[at..].starts_with(word)
+}
+
+test "crlf frontmatter is aligned line by line" {
+    let doc = Document.parse("---\r\ntitle: Hello\r\ntags: [a, b]\r\n---\r\n\r\nbody\r\n")
+    assert nth_text(doc, 0) == "title: Hello\ntags:  [a, b]\n"
+    for word in ["title", "Hello", "tags", "[a, b]"] { assert_maps_home(doc, word) }
+}
+
+/// Each line's value column in cells, for the lines with a value.
+priv fn value_cols(doc: Document) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let .Metadata { format, .. } = nth_block(doc, 0).kind else { return out }
+    for line in std.text.lines(nth_text(doc, 0)) {
+        if meta_split(line, format) is .Some(m) { out.push(layout.display_width(line[..m.value])) }
+    }
+    out
+}
+
+test "yaml splits at its colon and toml at its equals sign" {
+    let doc = Document.parse("---\na=b: c\nlonger: d\nurl = x\n---\n")
+    assert nth_text(doc, 0) == "a=b:    c\nlonger: d\nurl = x\n"
+    let doc = Document.parse("+++\n\"x:y\" = 1\n'a=b' = 2\nlonger = 3\n+++\n")
+    assert nth_text(doc, 0) == "\"x:y\" =  1\n'a=b' =  2\nlonger = 3\n"
+}
+
+test "a tab inside a key is measured expanded" {
+    let cols = value_cols(Document.parse("---\na\tb: 1\ncc: 2\n---\n"))
+    assert cols.len() == 2
+    assert cols[0] == cols[1]
+}
+
+test "toml frontmatter is a card too" {
+    assert is_card(nth_block(Document.parse("+++\ntitle = \"My Note\"\n+++\n\ntext\n"), 0))
+}
+
+priv fn copy_all(doc: Document) -> str { doc.copy_text(Span { start: 0, end: doc.text.len().to_u32() }) ?? "none" }
+
+test "a copy restores the card's padding and nothing else" {
+    let doc = Document.parse("+++\na=1\nlonger = 2\n+++\n\nTom &amp; \"Jerry\"   x\n")
+    assert copy_all(doc).starts_with("a=1\nlonger = 2\n")
+    assert doc.text.starts_with("a=       1\nlonger = 2\n")
+    assert copy_all(doc).contains("Tom & \u{201c}Jerry\u{201d}")
+    assert doc.copy_text(Span { start: 0, end: doc.text.len().to_u32() + 1 }) is .None
+}
+
+test "copying the card gives back every byte the author wrote" {
+    for src in [
+        "---\na: x\ty\nbb: 2\n---\n", "---\na\tb: 1\ncc: 2\n---\n", "+++\na\t= 1\nbb = 2\n+++\n",
+        "---\ntags:\n\t- a\n\t- b\nk:\tv\n---\n", "---\r\na:\tx\ty\r\nbb: 2\r\n---\r\n",
+        "---\nf: H~2~O x^2^ ~/a~ www.example.com &amp; \"q\" -- e\n---\n",
+    ] {
+        let doc = Document.parse(src)
+        assert is_card(nth_block(doc, 0))
+        let body = std.text.replace(src, "\r\n", "\n")
+        assert doc.copy_text(nth_block(doc, 0).doc) == .Some(body[4..body.len() - 4].clone())
+    }
+}
+
+test "a crlf file copies with lf everywhere" {
+    let doc = Document.parse("---\r\na: 1\r\nbb: 2\r\n---\r\n\r\none\r\ntwo\r\n\r\n```\r\nc1\r\nc2\r\n```\r\n")
+    let all = copy_all(doc)
+    assert !all.contains("\r")
+    assert all.starts_with("a: 1\nbb: 2\n")
+    assert all.contains("c1\nc2")
+}
+
+test "a partial copy of the card is exact at both ends" {
+    let doc = Document.parse("---\na: x\ty z\nbb: 2\n---\n")
+    let x = place(doc, "x")
+    let y = place(doc, "y")
+    assert doc.copy_text(Span { start: y, end: y + 1 }) == .Some("y")
+    assert doc.copy_text(Span { start: x, end: x + 2 }) == .Some("x\t")
+    assert doc.copy_text(Span { start: y - 1, end: y + 1 }) == .Some("\ty")
+    assert doc.copy_text(Span { start: x, end: y + 2 }) == .Some("x\ty ")
+}
+
+/// Openings that are, and are not, frontmatter.
+const TRICKY: [str; 29] = [
+    "---\ntags: [a]\ntitle: T\n---\n",
+    "---\n\ntags: [a]\ntitle: T\n---\n",
+    "---\n---\n",
+    "---\n---\ntags: [a]\n---\n",
+    "---\ntags: [a]\ntitle: T\n---\t\n",
+    "---\t\ntags: [a]\ntitle: T\n---\n",
+    "--- \ntags: [a]\ntitle: T\n---\n",
+    "---\ntags: [a]\ntitle: T\n---  \n",
+    "\u{feff}---\ntags: [a]\ntitle: T\n---\n",
+    "---\ntags: [a]\ntitle: T\n...\n",
+    "+++\ntags: [a]\ntitle: T\n...\n",
+    "+++\ntags = [\"a\"]\ntitle = \"T\"\n+++\n",
+    "+++\ntags: [a]\ntitle: T\n+++\n",
+    "---\ntags = [a]\ntitle = T\n---\n",
+    "+++\ntags = [\"a\"]\n---\n+++\n",
+    "---\r\ntags: [a]\r\ntitle: T\r\n---\r\n",
+    " ---\ntags: [a]\ntitle: T\n---\n",
+    "----\ntags: [a]\ntitle: T\n----\n",
+    "---\ntags: [a]\ntitle: T\n",
+    "---\ntags: [a]\ntitle: T\n---",
+    "---\ntags:[a]\ntitle:T\n---\n",
+    "---\n  tags: [a]\n  title: T\n---\n",
+    "---\n# a comment\ntags: [a]\n---\n",
+    "---\nmeta:\n  title: Nested\ntags:\n\t- a\n---\n# Heading\n",
+    "---\ntags: [a]\n---\n\n---\ntags: [b]\ntitle: Later\n---\n",
+    "# Title\n\n---\ntags: [a]\ntitle: T\n---\n",
+    "\n---\ntags: [a]\ntitle: T\n---\n",
+    "---",
+    "",
+]
+
+test "the frontmatter finder agrees with the parse" {
+    let cards: u64 = 0
+    for src in TRICKY {
+        let doc = Document.parse(src)
+        let card = doc.block_count() > 0 && is_card(nth_block(doc, 0))
+        let found = document.frontmatter(src)
+        assert found.is_some() == card
+        if found is .Some(fm) {
+            cards += 1
+            let .Metadata { format, .. } = nth_block(doc, 0).kind else { return std.test.fail_msg("no card") }
+            assert fm.format == format
+            let body = std.text.replace(text.cut(src, fm.body).to_owned(), "\r\n", "\n")
+            assert doc.copy_text(nth_block(doc, 0).doc) == .Some(body)
+        }
+    }
+    assert cards >= 8 && cards < TRICKY.len() - 8
+    // The end is the fence's, not its newline's.
+    let .Some(fm) = document.frontmatter("\u{feff}---\na: 1\n---\nbody") else { return std.test.fail_msg("none") }
+    assert fm.body == Span { start: 7, end: 12 }
+    assert fm.end == 15
+    let .Some(fm) = document.frontmatter("---\na: 1\n---") else { return std.test.fail_msg("none") }
+    assert fm.body == Span { start: 4, end: 9 }
+    assert fm.end == 12
+}
+
+test "the card's body is shown raw" {
+    assert nth_text(Document.parse("---\nf: H~2~O x^2^ ~/a~\n---\n"), 0) == "f: H~2~O x^2^ ~/a~\n"
+}
+
+test "a card has one value column whatever the gap before the separator" {
+    for src in [
+        "+++\na=1\nlonger = 2\n+++\n", "---\na : 1\nbb: 2\n---\n", "+++\na\t= 1\nbb = 2\n+++\n",
+        "---\na  :  x\nlonger_key: y\n---\n",
+        "---\nthis_key_is_much_longer_than_sixteen: x\na: y\nbb : z\n---\n",
+    ] {
+        let cols = value_cols(Document.parse(src))
+        let from: u64 = 0
+        if src.contains("sixteen") {
+            // A key past the cap keeps one blank after its colon.
+            assert cols[0] == 38
+            from = 1
+        }
+        assert cols.len() >= from + 2
+        for i in from..cols.len() { assert cols[i] == cols[from] }
+    }
+}
+
+priv fn card_count(src: str) -> u64 {
+    let doc = Document.parse(src)
+    let n: u64 = 0
+    for node in doc.nodes { if is_card(node) { n += 1 } }
+    n
+}
+
+test "a fenced section in the middle is markdown and not frontmatter" {
+    let mid = "---\n## Section\n\nAnother: line.\n\n---\n"
+    let doc = Document.parse("# T\n\nIntro.\n\n${mid}\nEnd.\n")
+    assert doc.block_count() == 7
+    assert is_heading(nth_block(doc, 0))
+    assert nth_block(doc, 1).kind is .Paragraph
+    assert nth_block(doc, 2).kind is .Rule
+    assert is_heading(nth_block(doc, 3))
+    assert nth_block(doc, 4).kind is .Paragraph
+    assert nth_block(doc, 5).kind is .Rule
+    assert nth_block(doc, 6).kind is .Paragraph
+    assert doc.text.contains("Another: line.")
+    // After real frontmatter: a card, then markdown, every byte mapping home.
+    let src = "---\na: 1\n---\n\nIntro.\n\n${mid}\nEnd.\n"
+    assert card_count(src) == 1
+    let doc = Document.parse(src)
+    assert is_card(nth_block(doc, 0))
+    for word in ["Intro.", "Section", "Another: line.", "End."] { assert_maps_home(doc, word) }
+    for src in ["Text.\n\n+++\na = 1\n+++\n", "> ---\n> a: b\n> ---\n", "- item\n\n  ---\n  a: b\n  ---\n"] {
+        assert card_count(src) == 0
+    }
+}
+
+test "frontmatter after a byte-order mark, with a dot closer or alone" {
+    for src in [
+        "\u{feff}---\ntitle: Hi\n---\n\nbody\n", "---\ntitle: Hi\n...\n\nbody\n", "---\ntitle: Hi\n---\n",
+        "---\ntitle: Hi\n---", "---\r\ntitle: Hi\r\n---\r\n",
+    ] {
+        let doc = Document.parse(src)
+        assert is_card(nth_block(doc, 0))
+        assert_maps_home(doc, "Hi")
+        if doc.text.contains("body") { assert_maps_home(doc, "body") }
+    }
+    // The mark is no text before the first line, with or without a card.
+    let doc = Document.parse("\u{feff}# Title\n\nbody\n")
+    assert is_heading(nth_block(doc, 0))
+    assert nth_text(doc, 0) == "Title"
+    assert_maps_home(doc, "body")
+    for src in ["---\n\ntitle: Hi\n---\n", "----\ntitle: Hi\n----\n", " ---\na: b\n---\n"] { assert card_count(src) == 0 }
+}

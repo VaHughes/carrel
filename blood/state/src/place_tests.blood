@@ -1,0 +1,158 @@
+namespace carrel_state.place
+
+priv fn kept(hash: u64, nth: u32, off: i32, prev: Option<u64>, next: Option<u64>) -> Option<Kept> {
+    .Some(Kept { hash, nth, off, prev, next })
+}
+
+test "a place is spelled with its sign and reads back" {
+    let cases: Vec<(Place, str)> = [
+        (.Src { src: 1024, delta: 16, block: .None }, "s1024+16"),
+        (.Src { src: 7, delta: -5, block: .None }, "s7-5"),
+        (.Src { src: 0, delta: 0, block: .None }, "s0+0"),
+        (.Legacy(1234), "1234"),
+        (.Src { src: 40, delta: 2, block: kept(0xab, 3, -1, .None, .None) }, "s40+2@00000000000000ab.3-1"),
+        (.Src { src: 0, delta: 0, block: kept(std.u64.MAX, 0, 12, .None, .None) }, "s0+0@ffffffffffffffff.0+12"),
+        (
+            .Src { src: 7, delta: -3, block: kept(0xab, 1, 0, .Some(0x1234), .None) },
+            "s7-3@00000000000000ab.1+0^0000000000001234",
+        ),
+        (
+            .Src { src: 7, delta: 0, block: kept(0xab, 0, 2, .Some(0x1234), .Some(0)) },
+            "s7+0@00000000000000ab.0+2^0000000000001234^0000000000000000",
+        ),
+    ]
+    for c in cases {
+        assert c.0.encode() == c.1
+        assert decode(c.1) == Option.Some(c.0)
+        // The comma some builds wrote between the two neighbors still reads.
+        assert decode(c.1.replace("1234^", "1234,")) == Option.Some(c.0)
+    }
+}
+
+test "nothing this version did not write is read as a place" {
+    for junk in [
+        "", "s", "s12", "s+1", "sx+1", "s1+x", "v2:9", "-4", "12.5", "s1+0@", "s1+0@ab.0+1",
+        "s1+0@00000000000000ab", "s1+0@00000000000000ab.x+1", "s1+0@00000000000000ab.0",
+        "s1+0@zzzzzzzzzzzzzzzz.0+1",
+    ] {
+        assert decode(junk) is .None
+    }
+}
+
+test "the copy of a repeated block is told by its neighbors, then by count" {
+    let k = (kept(5, 1, 0, .Some(8), .Some(9))) ?? Kept { hash: 0, nth: 0, off: 0 }
+    assert pick([1u64, 5, 2, 5, 3], k) == Option.Some(3u64) // no neighbor left: by count
+    assert pick([8u64, 5, 9, 5, 3, 5], k) == Option.Some(1u64) // both neighbors
+    assert pick([8u64, 5, 1, 5, 9], k) == Option.Some(3u64) // one each: the nearer count
+    assert pick([5u64, 1], k) is .None // neither, and fewer copies
+    let bare = Kept { hash: 5, nth: 4, off: 0 }
+    assert pick([5u64, 1, 5, 2], bare) == Option.Some(2u64) // by count, to the last
+    let ends = Kept { hash: 5, nth: 0, off: 0, prev: .Some(FIRST), next: .Some(FIRST) }
+    assert pick([5u64], ends) == Option.Some(0u64)
+}
+
+priv fn parse(src: str) -> carrel_core.Document { carrel_core.Document.parse(src) }
+priv fn byte(d: u32) -> carrel_core.DocByte { carrel_core.DocByte { raw: d } }
+
+/// Where each `needle` starts in the text of `doc`.
+priv fn starts(doc: carrel_core.Document, needle: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..doc.text.len() {
+        if std.text.is_char_boundary(doc.text, i) && doc.text[i..].starts_with(needle) { out.push(i.to_u32()) }
+    }
+    out
+}
+
+priv fn rest(doc: carrel_core.Document, d: carrel_core.DocByte) -> view str { doc.text[d.raw.to_u64()..] }
+
+test "a kept place counts repeated paragraphs and reads their neighbors" {
+    let old = parse("# Before\n\nRepeated café.\n\nBetween.\n\nRepeated café.\n\nBetween again.\n\nRepeated café.\n")
+    let new = parse("# A longer introduction\n\nRepeated café.\n\nDifferent middle.\n\nRepeated café.\n")
+    let was = starts(old, "Repeated café.")
+    let now = starts(new, "Repeated café.")
+    assert was.len() == 3 && now.len() == 2
+    for i in 0..3 {
+        for off in [-1i64, 0, 2] {
+            let at = byte((was[i].to_i64() + off).to_u32())
+            let place = Place.kept(old, at)
+            assert place.resolve(old) == at
+            // The third copy is gone, but it was the last block and so is the
+            // second now: the like neighbor makes it the most like copy.
+            let want = now[std.num.min(i, 1)].to_i64() + off
+            assert place.resolve(new).raw.to_i64() == want
+            assert place.finds_its_block(new)
+        }
+    }
+    let gone = parse("No matching paragraph.\n")
+    for start in was {
+        let place = Place.kept(old, byte(start))
+        assert place.resolve(gone) == Place.of(old, byte(start)).resolve(gone)
+        assert !place.finds_its_block(gone)
+    }
+}
+
+test "a place always resolves inside the text where a character starts" {
+    let doc = parse("“Quoted” — naïve\n")
+    let places: Vec<Place> = [
+        .Legacy(1), .Legacy(std.u32.MAX), .Src { src: 9999, delta: 50, block: .None },
+        .Src { src: 0, delta: -50, block: .None }, .Src { src: 2, delta: 1, block: .None },
+    ]
+    for p in places {
+        let at = p.resolve(doc).raw.to_u64()
+        assert at < doc.text.len()
+        assert std.text.is_char_boundary(doc.text, at)
+    }
+    let empty = parse("")
+    for p in places { assert p.resolve(empty).raw == 0 }
+    assert Place.kept(empty, byte(0)) == Place.Src { src: 0, delta: 0, block: .None }
+}
+
+test "every byte of a rewritten run comes back exactly" {
+    let doc = parse("\"One\" -- two... <https://a.b> `x`\n\n- $$x^2$$ and &amp;\n\n| a | b |\n|---|---|\n| c | d |\n")
+    for i in 0..doc.text.len() {
+        if !std.text.is_char_boundary(doc.text, i) { continue }
+        assert Place.of(doc, byte(i.to_u32())).resolve(doc).raw.to_u64() == i
+        assert Place.kept(doc, byte(i.to_u32())).resolve(doc).raw.to_u64() == i
+    }
+}
+
+test "a block edited in place is told from one that went" {
+    let doc = parse("one\n\ntwo\n\nthree\n")
+    let place = Place.kept(doc, byte(starts(doc, "two")[0]))
+    let reworded = parse("one\n\ntwo, reworded\n\nthree\n")
+    assert place.edited_in_place(reworded) && !place.finds_its_block(reworded)
+    assert !place.edited_in_place(parse("one\n\nthree\n"))
+    assert !place.edited_in_place(parse(""))
+    assert !place.edited_in_place(parse("zero\n\ntwo, reworded\n\nthree\n"))
+    assert !Place.of(doc, byte(4)).edited_in_place(reworded)
+    // The first block and the last have an end for a neighbor.
+    let last = Place.kept(doc, byte(starts(doc, "three")[0]))
+    assert last.edited_in_place(parse("one\n\ntwo\n\nfour\n"))
+    assert Place.kept(doc, byte(0)).edited_in_place(parse("zero\n\ntwo\n\nthree\n"))
+}
+
+// The rest are crates/carrel-state/tests/kept_copies.rs.
+
+test "a copy inserted above does not take a kept place over" {
+    let doc = parse("# Doc\n\nIntro.\n\nSame.\n\nTarget body here.\n")
+    let place = Place.kept(doc, byte(starts(doc, "Same.")[0]))
+    let after = parse("# Doc\n\nSame.\n\nIntro.\n\nSame.\n\nTarget body here.\n")
+    assert place.resolve(after).raw == starts(after, "Same.")[1]
+}
+
+test "a kept place whose copy is deleted stays where it was" {
+    let filler = "Para.\n\n".repeat(50)
+    let doc = parse("Same.\n\n${filler}Near.\n\nSame.\n\nEnd.\n")
+    let place = Place.kept(doc, byte(starts(doc, "Same.")[1]))
+    let after = parse("Same.\n\n${filler}Near.\n\nEnd.\n")
+    assert place.resolve(after).raw > starts(after, "Near.")[0]
+}
+
+test "rewording the block before one copy does not move its place to another" {
+    let pair = "Q: Why?\n\nSee the manual.\n\n"
+    let doc = parse("# FAQ\n\n${pair.repeat(3)}")
+    let place = Place.kept(doc, byte(starts(doc, "See the manual.")[2]))
+    let after = parse("# FAQ\n\n${pair.repeat(2)}Q: Why is that?\n\nSee the manual.\n\n")
+    assert place.resolve(after).raw == starts(after, "See the manual.")[2]
+    assert rest(after, place.resolve(after)).starts_with("See the manual.")
+}

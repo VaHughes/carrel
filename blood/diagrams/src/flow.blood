@@ -1,0 +1,477 @@
+/// A flowchart's statements and the graph they make: merman-core's
+/// `flowchart_grammar.lalrpop` and `flowchart/{accessibility,build,semantic,
+/// subgraph}.rs`, with merman-ascii's `graph/adapter.rs`. Copyright (c) 2026
+/// merman contributors, MIT OR Apache-2.0; see diagrams/LICENSE-merman.
+namespace diagram_art.flow
+
+priv struct Named { id: str, label: Option<Label> = .None, data: Option<str> = .None }
+
+priv struct Wire { id: Option<str>, link: Link, label: Option<str> }
+
+/// Subgraphs stand between `Open` and `Close`, so that nothing here recurs.
+priv enum Stmt {
+    /// Groups of nodes, each joined to the next by a wire.
+    Chain(Vec<Vec<Named>>, Vec<Wire>),
+    Data(str, str), Open(Heading), Close, Turn(diagram_art.graph.Dir), Style(str), Links(Vec<u64>),
+}
+
+priv struct Reader { toks: Vec<Tok>, at: u64 = 0 }
+
+priv fn peek_is(r: Reader, want: Tok) -> bool { r.at < r.toks.len() && r.toks[r.at] == want }
+
+priv fn skip_seps(mut r: Reader) { while peek_is(r, .Sep) { r.at += 1 } }
+
+priv fn next_id(mut r: Reader) -> Option<str> {
+    if r.at < r.toks.len() && r.toks[r.at] is .Id(id) {
+        r.at += 1
+        return .Some(id.clone())
+    }
+    .None
+}
+
+priv struct Script { dir: Option<diagram_art.graph.Dir>, stmts: Vec<Stmt> }
+
+priv fn read_script(move toks: Vec<Tok>) -> Script fails { diagram_art.Refused } {
+    let r = Reader { toks: move toks }
+    skip_seps(mut r)
+    if !peek_is(r, .Header) { fail .NotDrawable }
+    r.at += 1
+    let dir: Option<diagram_art.graph.Dir> = .None
+    if r.at < r.toks.len() && r.toks[r.at] is .Direction(d) {
+        dir = .Some(d)
+        r.at += 1
+    }
+    let stmts: Vec<Stmt> = []
+    let open: u64 = 0
+    loop {
+        skip_seps(mut r)
+        if r.at >= r.toks.len() { break }
+        match r.toks[r.at] {
+            .Subgraph => {
+                r.at += 1
+                let h = Heading {}
+                if r.at < r.toks.len() && r.toks[r.at] is .Title(t) {
+                    h = t.clone()
+                    r.at += 1
+                }
+                if !peek_is(r, .Sep) { fail .NotDrawable }
+                open += 1
+                stmts.push(.Open(move h))
+            }
+            .End => {
+                if open == 0 { fail .NotDrawable }
+                open -= 1
+                r.at += 1
+                stmts.push(.Close)
+            }
+            .Turn(d) => {
+                stmts.push(.Turn(d))
+                r.at += 1
+            }
+            .Style(id) => {
+                stmts.push(.Style(id.clone()))
+                r.at += 1
+            }
+            .Links(which) => {
+                stmts.push(.Links(which.clone()))
+                r.at += 1
+            }
+            .Quiet => { r.at += 1 }
+            _ => { stmts.push(chain(mut r)?) }
+        }
+    }
+    if open > 0 { fail .NotDrawable }
+    Script { dir: dir, stmts: move stmts }
+}
+
+priv fn chain(mut r: Reader) -> Stmt fails { diagram_art.Refused } {
+    let groups: Vec<Vec<Named>> = []
+    let wires: Vec<Wire> = []
+    let start = r.at
+    loop {
+        let group: Vec<Named> = []
+        loop {
+            group.push(named(mut r)?)
+            if !peek_is(r, .Amp) { break }
+            r.at += 1
+        }
+        groups.push(move group)
+        let id: Option<str> = .None
+        if r.at < r.toks.len() && r.toks[r.at] is .EdgeId(e) {
+            id = .Some(e.clone())
+            r.at += 1
+        }
+        if r.at < r.toks.len() && r.toks[r.at] is .Arrow(link) {
+            r.at += 1
+            let label: Option<str> = .None
+            if r.at < r.toks.len() && r.toks[r.at] is .EdgeLabel(t) {
+                label = .Some(t.clone())
+                r.at += 1
+            }
+            wires.push(Wire { id: move id, link: link, label: move label })
+        } else if id is .Some(_) {
+            fail .NotDrawable
+        } else {
+            break
+        }
+    }
+    if groups.len() == 1 && groups[0].len() == 1 && groups[0][0].label is .None {
+        if groups[0][0].data is .Some(d) {
+            // A class may follow the data only where the node is in a chain.
+            if r.at != start + 2 { fail .NotDrawable }
+            return .Data(groups[0][0].id.clone(), d.clone())
+        }
+    }
+    .Chain(move groups, move wires)
+}
+
+priv fn named(mut r: Reader) -> Named fails { diagram_art.Refused } {
+    let .Some(id) = next_id(mut r) else { fail .NotDrawable }
+    let n = Named { id: move id }
+    if r.at < r.toks.len() && r.toks[r.at] is .Label(l) {
+        n.label = .Some(l.clone())
+        r.at += 1
+    }
+    if r.at < r.toks.len() && r.toks[r.at] is .Data(d) {
+        n.data = .Some(d.clone())
+        r.at += 1
+    }
+    if peek_is(r, .Class) {
+        r.at += 1
+        if next_id(mut r) is .None { fail .NotDrawable }
+    }
+    n
+}
+
+/// The lines that describe the diagram to a screen reader, blanked.
+priv fn descriptions_blanked(s: view str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while from < s.len() {
+        let end = std.num.min(diagram_art.line_end(s, from) + 1, s.len())
+        let line = diagram_art.trim_front(s[from..end]).to_owned()
+        let to = from
+        if line.starts_with("accTitle") {
+            if diagram_art.trim_front(line[8..line.len()]).starts_with(":") { to = end }
+        } else if line.starts_with("accDescr") {
+            let rest = diagram_art.trim_front(line[8..line.len()]).to_owned()
+            if rest.starts_with(":") { to = end }
+            if rest.starts_with("{") {
+                let open = end - rest.len()
+                to = match s.find_sub_in(open, s.len(), "}") {
+                    .Some(i) => i + 1
+                    .None => s.len()
+                }
+            }
+        }
+        if to == from {
+            out.push(s[from..end])
+            from = end
+            continue
+        }
+        for i in from..to { out.push(if s.byte(i) == '\n' { "\n" } else { " " }) }
+        from = to
+    }
+    out
+}
+
+priv struct Vertex {
+    id: str,
+    label: Option<str> = .None,
+    /// `None` when Mermaid has the shape and text does not.
+    shape: Option<diagram_art.graph.Shape> = .Some(.Rect),
+    icon: bool = false,
+}
+
+priv struct Build {
+    vertices: Vec<Vertex> = [],
+    index: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+    edges: Vec<Joined> = [],
+    edge_ids: std.BTreeSet<str> = std.BTreeSet.new(),
+    pairs: std.BTreeMap<str, u64> = std.BTreeMap.new(),
+}
+
+priv struct Joined { from: u64, to: u64, id: str, label: Option<str>, link: Link }
+
+priv fn vertex(mut b: Build, id: str) -> u64 {
+    if b.index.get_cloned(id) is .Some(at) { return at }
+    let at = b.vertices.len()
+    b.vertices.push(Vertex { id: id.clone() })
+    b.index.insert(id.clone(), at)
+    at
+}
+
+/// The settings inside `@{ .. }`.
+priv fn data_of(raw: str) -> diagram_art.Value fails { diagram_art.Refused } {
+    let text = if raw.contains("\n") { "$raw\n" } else { "{\n$raw\n}" }
+    diagram_art.parse_yaml(text)?
+}
+
+priv fn scalar(v: diagram_art.Value) -> Option<str> {
+    match v {
+        .Text(s) => .Some(s.clone())
+        .Number(_) | .Flag(_) => .Some(v.shown())
+        _ => .None
+    }
+}
+
+/// `v` with what `data` says of it.
+priv fn describe(mut v: Vertex, data: diagram_art.Value) fails { diagram_art.Refused } {
+    if data.at("shape") is .Some(.Text(name)) {
+        if name != std.text.lower(name) || name.contains("_") { fail .NotDrawable }
+        v.shape = shape_named(name)?
+    }
+    let given: Option<str> = match data.at("label") {
+        .Some(l) => scalar(l)
+        .None => .None
+    }
+    if given is .Some(l) { v.label = .Some(l.clone()) }
+    let pictured = false
+    for key in ["icon", "img"] {
+        if data.at(key) is .Some(i) { if scalar(i) is .Some(_) { pictured = true } }
+    }
+    if pictured { v.icon = true }
+}
+
+priv fn add_chain(mut b: Build, groups: Vec<Vec<Named>>, wires: Vec<Wire>) fails { diagram_art.Refused } {
+    let numbered: Vec<Vec<u64>> = []
+    for group in groups {
+        let row: Vec<u64> = []
+        for n in group {
+            let at = vertex(mut b, n.id)
+            if n.label is .Some(l) {
+                b.vertices[at].label = .Some(l.text.clone())
+                b.vertices[at].shape = .Some(l.shape)
+            }
+            if n.data is .Some(d) { describe(mut b.vertices[at], data_of(d)?)? }
+            row.push(at)
+        }
+        numbered.push(move row)
+    }
+    for w in 0..wires.len() {
+        let left = numbered[w].clone()
+        let right = numbered[w + 1].clone()
+        for from in left {
+            for to in right {
+                let given: Option<str> = .None
+                if from == left[left.len() - 1] && to == right[0] { given = wires[w].id.clone() }
+                add_edge(mut b, from, to, given, wires[w])
+            }
+        }
+    }
+}
+
+priv fn add_edge(mut b: Build, from: u64, to: u64, given: Option<str>, w: Wire) {
+    let pair = "$from $to"
+    let before: u64 = b.pairs.get_cloned(pair) ?? 0
+    let id = ""
+    if given is .Some(g) { if b.edge_ids.insert(g.clone()) { id = g.clone() } }
+    if id.is_empty() {
+        let n: u64 = if before == 0 { 0 } else { before + 1 }
+        id = "L_${b.vertices[from].id}_${b.vertices[to].id}_$n"
+        let _ = b.edge_ids.insert(id.clone())
+    }
+    b.pairs.insert(move pair, before + 1)
+    b.edges.push(Joined { from: from, to: to, id: move id, label: w.label.clone(), link: w.link })
+}
+
+priv struct Sub {
+    id: str = "",
+    title: str = "",
+    dir: Option<diagram_art.graph.Dir> = .None,
+    members: Vec<str> = [],
+}
+
+priv struct Frame { head: Heading, items: Vec<str> = [], dir: Option<diagram_art.graph.Dir> = .None }
+
+/// The subgraphs, each after the ones inside it. A node belongs to the first
+/// that names it.
+priv fn subgraphs(script: Script, inherited: Option<diagram_art.graph.Dir>) -> Vec<Sub> {
+    let out: Vec<Sub> = []
+    let taken: std.BTreeSet<str> = std.BTreeSet.new()
+    let open: Vec<Frame> = []
+    for s in script.stmts {
+        let depth = open.len()
+        match s {
+            .Open(h) => { open.push(Frame { head: h.clone() }) }
+            .Close => {
+                let .Some(f) = open.try_pop() else { continue }
+                let sub = closed(f, out.len(), taken, inherited)
+                for m in sub.members { let _ = taken.insert(m.clone()) }
+                if depth > 1 { open[depth - 2].items.push(sub.id.clone()) }
+                out.push(move sub)
+            }
+            .Turn(d) => { if depth > 0 { open[depth - 1].dir = .Some(d) } }
+            .Data(id, _) => { if depth > 0 { open[depth - 1].items.push(id.clone()) } }
+            .Chain(groups, wires) => {
+                if depth > 0 {
+                    let ids: Vec<str> = []
+                    for g in groups { for n in g { ids.push(n.id.clone()) } }
+                    if !wires.is_empty() { ids.reverse() }
+                    for id in ids { open[depth - 1].items.push(id.clone()) }
+                }
+            }
+            .Style(_) | .Links(_) => {}
+        }
+    }
+    out
+}
+
+priv fn closed(f: Frame, number: u64, taken: std.BTreeSet<str>, inherited: Option<diagram_art.graph.Dir>) -> Sub {
+    let id = unquoted(f.head.id)
+    let spaced = false
+    for c in f.head.title.chars() { if is_blank(c) { spaced = true } }
+    if id.is_empty() || (f.head.same && spaced) { id = "subGraph$number" }
+    let members: Vec<str> = []
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for m in f.items {
+        if tidy(m).is_empty() || !seen.insert(m.clone()) || taken.contains(m) { continue }
+        members.push(m.clone())
+    }
+    Sub { id: move id, title: unquoted(f.head.title), dir: if f.dir is .Some(_) { f.dir } else { inherited }, members: move members }
+}
+
+/// The graph a flowchart draws.
+pub fn read(s: diagram_art.Source) -> diagram_art.graph.Graph fails { diagram_art.Refused } {
+    let script = read_script(read_words(descriptions_blanked(s.code))?)?
+    let inherit = s.config.flag("flowchart.inheritDir") ?? false
+    let subs = subgraphs(script, if inherit { script.dir } else { .None })
+    let sub_ids: std.BTreeSet<str> = std.BTreeSet.new()
+    for sub in subs { let _ = sub_ids.insert(sub.id.clone()) }
+
+    let b = Build {}
+    for st in script.stmts {
+        match st {
+            .Chain(groups, wires) => { add_chain(mut b, groups, wires)? }
+            .Data(id, _) => { if !b.edge_ids.contains(id) { let _ = vertex(mut b, id) } }
+            .Style(id) => { if !sub_ids.contains(id) && !b.edge_ids.contains(id) { let _ = vertex(mut b, id) } }
+            _ => {}
+        }
+    }
+    let edge_ids: std.BTreeSet<str> = std.BTreeSet.new()
+    for e in b.edges { let _ = edge_ids.insert(e.id.clone()) }
+    for st in script.stmts {
+        match st {
+            .Style(id) => { if !sub_ids.contains(id) { let _ = vertex(mut b, id) } }
+            .Links(which) => { for i in which { if i >= b.edges.len() { fail .NotDrawable } } }
+            .Data(id, raw) => {
+                let data = data_of(raw)?
+                if !edge_ids.contains(id) {
+                    let at = vertex(mut b, id)
+                    describe(mut b.vertices[at], data)?
+                }
+            }
+            _ => {}
+        }
+    }
+    let elk = s.code.starts_with("flowchart-elk") || s.config.text("flowchart.defaultRenderer") == .Some("elk")
+    if elk { for sub in subs { let _ = vertex(mut b, sub.id) } }
+    graph_of(script.dir ?? .Down, b, subs, s.config)?
+}
+
+priv fn graph_of(dir: diagram_art.graph.Dir, b: Build, subs: Vec<Sub>, config: diagram_art.Config) -> diagram_art.graph.Graph fails { diagram_art.Refused } {
+    let g = diagram_art.graph.Graph.new(dir)
+    let weight = diagram_art.Weight { items: b.vertices.len() + b.edges.len() + subs.len(), depth: depth_of(subs) }
+    // Counted before the labels are copied: an edge label is written once and
+    // an `&` list may repeat it 2,000 times.
+    for e in b.edges { if e.label is .Some(l) { weight.text += l.len() } }
+    weight.check()?
+    let drawable = true
+    for v in b.vertices {
+        let label = diagram_art.sanitized(diagram_art.decoded(v.label ?? v.id.clone()), config)
+        if label.len() >= 2 && label.starts_with("\"") && label.ends_with("\"") {
+            let inner = label[1..label.len() - 1].clone()
+            label = move inner
+        }
+        weight.text += v.id.len() * 2 + label.len() + 20
+        let shape = v.shape ?? .Rect
+        if v.icon || v.shape is .None { drawable = false }
+        g.nodes.push(diagram_art.graph.Node { id: g.id(v.id), label: move label, shape: shape })
+    }
+    for e in b.edges {
+        let label: Option<str> = .None
+        if e.label is .Some(raw) {
+            let clean = diagram_art.sanitized(diagram_art.decoded(raw), config)
+            let text = diagram_art.trimmed(clean).to_owned()
+            if !text.is_empty() { label = .Some(move text) }
+        }
+        weight.text += e.id.len() + b.vertices[e.from].id.len() + b.vertices[e.to].id.len() + 30
+        if e.link.arrow is .None || e.link.stroke is .None { drawable = false }
+        g.edges.push(diagram_art.graph.Edge {
+            from: g.id(b.vertices[e.from].id), to: g.id(b.vertices[e.to].id), label: move label,
+            stroke: e.link.stroke ?? .Normal, arrow: e.link.arrow ?? true, length: std.num.min(e.link.length, 10).to_i64(),
+        })
+    }
+    let known: std.BTreeSet<str> = std.BTreeSet.new()
+    for sub in subs { let _ = known.insert(sub.id.clone()) }
+    for v in b.vertices { let _ = known.insert(v.id.clone()) }
+    for sub in subs {
+        let members: Vec<u32> = []
+        for m in sub.members {
+            if m.contains("\n") || !known.contains(m) { drawable = false }
+            weight.text += m.len()
+            members.push(g.id(m))
+        }
+        let turned: Option<diagram_art.graph.Dir> = match sub.dir {
+            .Some(.Left) => .Some(.Right)
+            .Some(.Up) => .Some(.Down)
+            _ => sub.dir
+        }
+        let title = diagram_art.decoded(diagram_art.sanitized(sub.title, config))
+        weight.text += sub.id.len() + title.len()
+        g.groups.push(diagram_art.graph.Group { id: g.id(sub.id), title: move title, dir: turned, members: move members })
+    }
+    weight.check()?
+    flow_fits(b)?
+    if !drawable { fail .NotDrawable }
+    g
+}
+
+/// How deep the subgraphs nest. A member may be named before it is defined, so
+/// this goes by the finished list.
+priv fn depth_of(subs: Vec<Sub>) -> u64 {
+    let index: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..subs.len() { index.insert(subs[i].id.clone(), i) }
+    let depth: Vec<u64> = Vec.filled(subs.len(), 1)
+    let incoming: Vec<u64> = Vec.filled(subs.len(), 0)
+    let children: Vec<Vec<u64>> = []
+    for sub in subs {
+        let row: Vec<u64> = []
+        for m in sub.members {
+            if index.get_cloned(m) is .Some(c) {
+                row.push(c)
+                incoming[c] += 1
+            }
+        }
+        children.push(move row)
+    }
+    let queue: Vec<u64> = []
+    for i in 0..subs.len() { if incoming[i] == 0 { queue.push(i) } }
+    let at: u64 = 0
+    let deepest: u64 = 0
+    while at < queue.len() {
+        let parent = queue[at]
+        at += 1
+        for c in children[parent] {
+            depth[c] = std.num.max(depth[c], depth[parent] + 1)
+            incoming[c] -= 1
+            if incoming[c] == 0 { queue.push(c) }
+        }
+    }
+    for d in depth { deepest = std.num.max(deepest, d) }
+    deepest
+}
+
+/// The layout costs the most where many edges meet.
+priv fn flow_fits(b: Build) fails { diagram_art.Refused } {
+    let n = b.vertices.len()
+    if n > diagram_art.MAX_FLOW_NODES || n * b.edges.len() > diagram_art.MAX_FLOW_WORK { fail .TooLarge }
+    let degree: Vec<u64> = Vec.filled(n, 0)
+    for e in b.edges {
+        degree[e.from] += 1
+        degree[e.to] += 1
+    }
+    let hubs: u64 = 0
+    for d in degree { hubs += d * d }
+    if hubs > diagram_art.MAX_FLOW_HUBS { fail .TooLarge }
+}

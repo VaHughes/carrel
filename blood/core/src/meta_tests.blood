@@ -1,0 +1,29 @@
+namespace carrel_core
+
+/// `key|value`, or `-` for a line that is not one.
+priv fn parts(line: str, format: MetaFormat) -> str {
+    let .Some(m) = meta_split(line, format) else { return "-" }
+    "${line[..m.key_end]}|${line[m.value..]}"
+}
+
+test "a frontmatter key line is flush left and split at its own separator" {
+    assert parts("title: x", .Yaml) == "title|x"
+    assert parts("tags:", .Yaml) == "tags|"
+    assert parts("time: 12:30", .Yaml) == "time|12:30"
+    assert parts("a:b: c", .Yaml) == "a:b|c"
+    assert parts("a=b: c", .Yaml) == "a=b|c"
+    assert parts("\"a: b\": c", .Yaml) == "\"a: b\"|c"
+    assert parts("url = x", .Yaml) == "-"
+    assert parts("https://example.com", .Yaml) == "-"
+    assert parts("  - item", .Yaml) == "-"
+    assert parts("- item", .Yaml) == "-"
+    assert parts("# comment: x", .Yaml) == "-"
+    assert parts(": x", .Yaml) == "-"
+    assert parts("url = \"https://x\"", .Toml) == "url|\"https://x\""
+    assert parts("a=1", .Toml) == "a|1"
+    assert parts("\"x:y\" = 1", .Toml) == "\"x:y\"|1"
+    assert parts("'a=b' = 2", .Toml) == "'a=b'|2"
+    assert parts("\"open = 1", .Toml) == "-"
+    assert parts("title: x", .Toml) == "-"
+    assert parts("[section]", .Toml) == "-"
+}

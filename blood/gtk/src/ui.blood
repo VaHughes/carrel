@@ -1,0 +1,310 @@
+/// The toolkit as a program sees it. One `Ui` holds every object the program
+/// keeps, and lends them out as `Id`s: a number and a count of how often its
+/// place was used, never an address. An `Id` whose object was let go is
+/// noticed and stops the program; it cannot reach freed memory.
+///
+/// C never gets a closure or a pointer into the program. A signal's handler is
+/// one of the few functions in callbacks.blood, which put an `Event` in a
+/// queue; the program takes events from `Ui.next` and changes its own state in
+/// plain code. What a handler needs to know lives in a box of its own, freed
+/// by GObject together with the connection.
+namespace gtk
+
+/// The display could not be opened, or the application not be registered.
+@derive(Show)
+pub struct NoDisplay { pub why: str }
+
+/// What belongs together and goes together: a window with all that is in it.
+/// Events of a scope that has ended are dropped.
+@derive(Copy, Eq, Show)
+pub struct Scope { priv n: u32 }
+/// No scope: no event is ever of it.
+pub fn Scope.none() -> Scope { Scope { n: 0 } }
+
+/// An object of the kind `T` that a `Ui` keeps.
+@derive(Copy, Eq)
+pub struct Id<T> { priv at: u32, priv turn: u32 }
+
+priv struct Slot {
+    object: Option<Obj>,
+    turn: u32,
+    scope: u32,
+    handlers: Vec<u64>,
+    /// The box a web view's `Gate` is in, or 0. It goes with the handler.
+    gate: u64 = 0,
+}
+
+pub linear struct Ui {
+    priv app: Obj,
+    priv queue: u64,
+    priv slots: Vec<Slot>,
+    priv free: Vec<u32>,
+    /// Scopes that have not ended.
+    priv scopes: Vec<u32>,
+    priv last_scope: u32,
+    /// What scopes have asked and may not have been told.
+    priv asking: Vec<Asking>,
+    priv last_timer: u32,
+    /// Timers that have not fired: GLib's number, the scope and the tag.
+    priv timers: Vec<Timer>,
+    priv stage_type: u64,
+}
+
+/// A question: what calls it off, and the hook its answer brings.
+@derive(Copy)
+priv struct Asking { scope: u32, tag: u32, cancel: Obj, hook: u64 }
+
+@derive(Copy)
+priv struct Timer { source: u32, scope: u32, tag: u32, serial: u32 }
+
+/// `s` for C. C ends a string at its first NUL, so one inside becomes the
+/// character a browser puts in its place.
+fn cstr(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    if let_nul(s) { return std.ffi.CStr.from_str(s.replace("\0", "\u{FFFD}")) ?? c"" }
+    std.ffi.CStr.from_str(s) ?? c""
+}
+
+priv fn let_nul(s: str) -> bool { std.bytes.find_byte_opt(s, 0) is .Some(_) }
+
+/// A path for C; one with a NUL inside names nothing.
+fn cpath(path: [u8]) -> std.ffi.CStr needs { std.mem.Arena } {
+    std.ffi.CStr.from_bytes(path) ?? c""
+}
+
+/// A copy of a string C lent. What is not UTF-8 is not text.
+fn lent(s: Option<std.ffi.CStr>) -> str {
+    match s { .Some(c) => c.to_str() ?? "", .None => "" }
+}
+
+/// A copy of a string C gave away, which is freed.
+fn given(s: Option<std.ffi.CStr>) -> str needs { Toolkit } {
+    let .Some(c) = s else { return "" }
+    let out = c.to_str() ?? ""
+    C.g_free(c.as_ptr())
+    out
+}
+
+/// The bytes of a path C gave away, which is freed.
+fn given_path(s: Option<std.ffi.CStr>) -> Option<Vec<u8>> needs { Toolkit } {
+    let .Some(c) = s else { return .None }
+    let out = bytes_at(c.as_ptr())
+    C.g_free(c.as_ptr())
+    .Some(out)
+}
+
+/// What went wrong in C, which is freed: its code and its words.
+fn failure(error: u64) -> (i32, str) needs { Toolkit } {
+    if error == 0 { return (0, "") }
+    let e = RawError {}
+    let _ = Own.error_at(mut e, error, 16)
+    let words = std.text.from_utf8(bytes_at(e.message)) ?? ""
+    C.g_error_free(Obj { raw: error })
+    (e.code, words)
+}
+
+/// The bytes of the C string at `at`.
+priv fn bytes_at(at: u64) -> Vec<u8> needs { Toolkit } {
+    if at == 0 { return [] }
+    let n = Own.length(at)
+    let out = Vec.filled<u8>(n, 0)
+    if n > 0 { let _ = Own.bytes_at(mut out, at, n) }
+    out
+}
+
+/// Start the toolkit for the program `name`. Call it once, on the program's
+/// first thread.
+pub fn open(app_id: str, name: str) -> Ui needs { Toolkit } fails { NoDisplay } {
+    // What GTK calls the program to the desktop and in the list of recent files.
+    provide { std.mem.Arena } { C.g_set_prgname(cstr(name)) }
+    if C.gtk_init_check() == 0 { fail NoDisplay { why: "no display could be opened" } }
+    provide { std.mem.Arena } {
+        let app = C.gtk_application_new(.Some(cstr(app_id)), APPLICATION_FLAGS_NON_UNIQUE)
+        let error: u64 = 0
+        if C.g_application_register(app, .None, mut error) == 0 {
+            C.g_object_unref(app)
+            fail NoDisplay { why: failure(error).1 }
+        }
+        Ui {
+            app,
+            queue: std.hot.box_new_shared<Vec<Event>>([]),
+            slots: [],
+            free: [],
+            scopes: [],
+            last_scope: 0,
+            asking: [],
+            last_timer: 0,
+            timers: [],
+            stage_type: 0,
+        }
+    }
+}
+
+/// Let everything go and shut the application down. The number of objects
+/// that were still kept, scopes included, is given back.
+pub fn Ui.close(move ui: Ui) -> u64 needs { Toolkit } {
+    let left: u64 = 0
+    let open = ui.scopes.clone()
+    for n in open {
+        left += ui.count(Scope { n })
+        ui.end(Scope { n })
+    }
+    let Ui { app, queue, .. } = move ui
+    // A window's last frame and WebKit's farewell are still on their way.
+    for _ in 0..200 {
+        if C.g_main_context_iteration(.None, 0) == 0 { break }
+    }
+    C.g_object_unref(app)
+    let _ = std.hot.try_box_drop<Vec<Event>>(queue)
+    left
+}
+
+pub fn Ui.scope(mut ui: Ui) -> Scope {
+    ui.last_scope += 1
+    ui.scopes.push(ui.last_scope)
+    Scope { n: ui.last_scope }
+}
+
+pub fn Ui.is_open(ui: Ui, s: Scope) -> bool { ui.scopes.contains(s.n) }
+
+/// How many objects of `s` are kept.
+pub fn Ui.count(ui: Ui, s: Scope) -> u64 {
+    let n: u64 = 0
+    for slot in ui.slots { if slot.object.is_some() && slot.scope == s.n { n += 1 } }
+    n
+}
+
+/// For a question of `s`: what calls it off, and the hook of its answer.
+fn Ui.asks(mut ui: Ui, s: Scope, tag: u32) -> (Obj, u64) needs { Toolkit } {
+    ui.forget_answered()
+    let hook = ui.hook(s, tag)
+    let cancel = C.g_cancellable_new()
+    ui.asking.push(Asking { scope: s.n, tag, cancel, hook })
+    (cancel, hook)
+}
+priv fn Ui.forget_answered(mut ui: Ui) needs { Toolkit } {
+    let open: Vec<Asking> = []
+    for a in ui.asking { if is_hook(a.hook) { open.push(a) } else { C.g_object_unref(a.cancel) } }
+    ui.asking = open
+}
+
+/// Take back the questions of `s` with `tag`: their dialogs close, and nothing
+/// is told of them.
+pub fn Ui.withdraw(mut ui: Ui, s: Scope, tag: u32) needs { Toolkit } {
+    ui.forget_answered()
+    let all = ui.asking.clone()
+    for a in all {
+        if a.scope != s.n || a.tag != tag { continue }
+        let _ = std.hot.try_with_box_mut<Hook, ()>(a.hook, { h => h.scope = 0 })
+        C.g_cancellable_cancel(.Some(a.cancel))
+    }
+}
+
+/// Call off what `s` has asked and not been told, and wait for the answers.
+/// Each frees what its question holds, the dialog too: were the window under
+/// the dialog gone by then, GTK would destroy the dialog twice.
+fn Ui.call_off(mut ui: Ui, s: Scope) needs { Toolkit } {
+    ui.forget_answered()
+    let mine: Vec<Asking> = []
+    for a in ui.asking { if a.scope == s.n { mine.push(a) } }
+    for a in mine { C.g_cancellable_cancel(.Some(a.cancel)) }
+    // The answers are ready, and come within a turn or two of the loop.
+    for _ in 0..200 {
+        if !mine.any({ a => is_hook(a.hook) }) { break }
+        let _ = C.g_main_context_iteration(.None, 0)
+    }
+    for a in mine { C.g_object_unref(a.cancel) }
+    ui.asking.retain({ a => a.scope != s.n })
+}
+
+/// End `s`: call off its questions, cancel its timers, disconnect its handlers and let its objects
+/// go. Its events that are still queued will not be seen.
+pub fn Ui.end(mut ui: Ui, s: Scope) needs { Toolkit } {
+    ui.call_off(s)
+    let open: Vec<u32> = []
+    for n in ui.scopes { if n != s.n { open.push(n) } }
+    ui.scopes = open
+    let timers: Vec<Timer> = []
+    for t in ui.timers {
+        if t.scope == s.n { if !ui.queued(t.serial) { let _ = C.g_source_remove(t.source) } } else { timers.push(t) }
+    }
+    ui.timers = timers
+    // All are disconnected before the first goes: letting one go can make
+    // another speak.
+    for slot in ui.slots {
+        if slot.scope != s.n { continue }
+        if slot.object is .Some(o) {
+            for h in slot.handlers { C.g_signal_handler_disconnect(o, h) }
+        }
+    }
+    let going: Vec<Obj> = []
+    for i in 0..ui.slots.len() {
+        if ui.slots[i].scope != s.n { continue }
+        if ui.slots[i].object is .Some(o) { going.push(o) }
+        ui.clear(i)
+    }
+    for o in going { C.g_object_unref(o) }
+}
+
+priv fn Ui.clear(mut ui: Ui, at: u64) {
+    if ui.slots[at].object.is_none() { return }
+    ui.slots[at].object = .None
+    ui.slots[at].handlers = []
+    ui.slots[at].gate = 0
+    ui.slots[at].turn += 1
+    ui.free.push(at.to_u32())
+}
+
+/// Keep `object`, whose one reference is handed over.
+fn Ui.adopt<T>(mut ui: Ui, s: Scope, object: Obj) -> Id<T> {
+    assert ui.scopes.contains(s.n)
+    let at: Option<u32> = (try ui.free.pop()).ok()
+    match at {
+        .Some(at) => {
+            let i = at.to_u64()
+            ui.slots[i].object = .Some(object)
+            ui.slots[i].scope = s.n
+            Id { at, turn: ui.slots[i].turn }
+        }
+        .None => {
+            ui.slots.push(Slot { object: .Some(object), turn: 0, scope: s.n, handlers: [] })
+            Id { at: (ui.slots.len() - 1).to_u32(), turn: 0 }
+        }
+    }
+}
+
+/// Any widget, whatever its kind.
+@derive(Copy) pub struct Any {}
+impl Widget for Any {}
+pub fn Id.any<T: Widget>(id: Id<T>) -> Id<Any> { Id { at: id.at, turn: id.turn } }
+
+/// Keep a new widget, which belongs to nobody yet.
+fn Ui.keep<T>(mut ui: Ui, s: Scope, widget: Obj) -> Id<T> needs { Toolkit } {
+    ui.adopt<T>(s, C.g_object_ref_sink(widget))
+}
+
+/// The object behind `id`.
+fn Ui.of<T>(ui: Ui, id: Id<T>) -> Obj {
+    let at = id.at.to_u64()
+    assert at < ui.slots.len() && ui.slots[at].turn == id.turn
+    let .Some(o) = ui.slots[at].object else { return stale() }
+    o
+}
+
+priv fn stale() -> Obj {
+    assert false
+    Obj { raw: 0 }
+}
+
+/// Whether `id` still names an object.
+pub fn Ui.has<T>(ui: Ui, id: Id<T>) -> bool {
+    let at = id.at.to_u64()
+    at < ui.slots.len() && ui.slots[at].turn == id.turn && ui.slots[at].object.is_some()
+}
+
+/// Stop keeping `id`. A widget lives on while it is in a window, and what it
+/// does is still told; the program only cannot name it any more.
+pub fn Ui.let_go<T>(mut ui: Ui, id: Id<T>) needs { Toolkit } {
+    let o = ui.of(id)
+    ui.clear(id.at.to_u64())
+    C.g_object_unref(o)
+}
