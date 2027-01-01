@@ -47,7 +47,7 @@ permissions:
 #      `build-local-artifacts`;
 #   2. every third-party action pinned to a commit SHA rather than a tag;
 #   3. Ghostmachine routing, and the containers of the Linux builds and
-#      of the global artifacts.
+#      of the global artifacts, with git let into the checkout there.
 #      Keep external fork checks and native macOS/ARM builds on hosted runners.
 #   4. `gh release create` without `--target` (see the step for why);
 #   5. Blood, which dist knows nothing of: the steps that install it, in the
@@ -231,6 +231,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      # dist makes the source archive with git, which refuses a checkout that
+      # belongs to another user, as it does in a container.
+      - name: Let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       # For the archive of Blood packages, which is fetched here (dist-workspace.toml).
       - name: Blood (pinned)
         run: scripts/install-toolchain.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
