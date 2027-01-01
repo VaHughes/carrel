@@ -20,8 +20,10 @@ Last updated: 2027-01-01 (Carrel is rewritten in Blood on the branch `blood-port
   - Memory with a 1 MB document open: 10 to 19 MB, which is 1 to 2 MB more than the
     Rust, or less. While it is read in, prose, tables and lists take 3 to 11 MB more.
     Searching across files takes about a tenth of the time for two common words.
-  - On GitHub, the gate, the desktop tests and the release plan pass (2026-12-30).
-  - **Never run: macOS, an ARM machine, and the jobs that build and publish a release.**
+  - On GitHub, the gate, the desktop tests, all six builds and the job that makes the
+    installer, the Homebrew formula and the source archives pass (2027-01-01, draft PR #2).
+  - **Built, but never run: the Mac and ARM programs. Never run at all: the jobs that
+    publish a release.**
   - Entries below this one, down to "Open", are from the Rust version, and the names in
     them are its names.
 
@@ -650,8 +652,9 @@ Before the Blood version can replace the released one:
    those who ran `cargo install carrel` are told (nothing new can be published to
    crates.io), and whether the AUR, Nix and COPR recipes may download a prebuilt compiler,
    Blood 0.0.25, which is pre-alpha.
-2. **The six builds.** The gate and the plan pass on GitHub; build all six targets there
-   with `pr-run-mode = "upload"` before the first tag (PORTING.md, "The switch", step 6).
+2. **Publishing.** All six targets build on GitHub (PORTING.md, "The switch", step 6).
+   `host`, `deb.yml` and `publish.yml` first run in earnest at the first tag. If a Mac job
+   is cancelled as "not acquired by Runner", GitHub had no machine free: rerun the failed jobs.
 3. **Mac and ARM.** Try the programs on such machines.
 4. The local commands `carrel` and `carrel-gtk` still start the last Rust builds in
    `target/` and `frontends/carrel-gtk/target/`; `blood run -- install` replaces them.

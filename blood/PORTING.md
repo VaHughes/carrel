@@ -1172,10 +1172,11 @@ in that tag.
    longer applies, the document moved on: make the change by hand.
 5. Bring `docs/STATUS.md` and `CHANGELOG.md` up to date. The patches have done it for
    the other documents, but for what changed in the code since they were made.
-6. Run the gates again, commit, push a branch and let CI run. Done: the gate,
-   the desktop tests and the release plan passed on 2026-12-30. A pull request runs `release.yml` through its plan only,
-   so try all six builds before the first tag, with `pr-run-mode = "upload"` in
-   `dist-workspace.toml` on that branch.
+6. Run the gates again, commit, push a branch and let CI run. Done on
+   2027-01-01, in draft PR #2, with all six builds. A pull request runs `release.yml`
+   through its plan only; `pr-run-mode = "upload"` in `dist-workspace.toml` makes it
+   build too, and was taken out again. The builds found two defects, both fixed: a call
+   only Linux has was reachable on a Mac, and git refused the checkout in a container.
 7. Try the Mac and ARM programs on such machines. Then release as
    `docs/DEVELOPMENT.md` says.
 
@@ -1200,7 +1201,7 @@ in the test.
 
 ### What has been tried
 
-On 2026-12-29, on one x86-64 machine, from a rehearsed switch. "Ran" is `--version`
+On 2026-12-29, on one x86-64 machine, from a rehearsed switch, but for the row of GitHub's. "Ran" is `--version`
 and `--plain README.md`, the same bytes for
 the same README. The full screen was not
 ported in the tree they were made from, so none has opened a document in one.
@@ -1210,7 +1211,7 @@ ported in the tree they were made from, so none has opened a document in one.
 | x86_64 GNU archive | AlmaLinux 8, glibc 2.28, by the steps of `release.yml` | AlmaLinux 8, Ubuntu 22.04 |
 | x86_64 musl archive | Ubuntu 24.04, by the same steps | Alpine 3.22, Debian 12 |
 | aarch64 musl | Debian 13, from x86_64 | under qemu only |
-| the other three targets | no finished archive | no |
+| all six targets, and the installer, formula and source archives | GitHub, by `release.yml`, 2027-01-01 | the two x86_64 Linux ones, on Arch; the Mac and ARM ones nowhere |
 | shell installer | by dist | over the last Rust release: Ubuntu 22.04, AlmaLinux 8, Alpine 3.22 |
 | `PKGBUILD-carrel`, `-bin` | Arch, no network, checks run | Arch |
 | `carrel.spec`, with the desktop | Fedora 43, no network, tests run | Fedora 43 |
@@ -1226,5 +1227,6 @@ The desktop reader's window test passes with GTK 4.14 and with this machine's.
 tests passed afterwards, and the program opened `README.md` on a pseudo-terminal and
 closed it.
 
-Not tried, and not claimed to work: anything on macOS; the ARM builds on an ARM
-machine; the jobs on GitHub that build and publish a release; the download links of a release, as there is none.
+Not tried, and not claimed to work: running anything on macOS; the ARM builds on an
+ARM machine; the jobs on GitHub that publish a release; the download links of a release,
+as there is none.
