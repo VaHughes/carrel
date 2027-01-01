@@ -21,6 +21,8 @@ ci = "github"
 installers = ["shell", "homebrew"]
 # A GitHub repo to push Homebrew formulas to
 tap = "VaHughes/homebrew-tap"
+# TEMPORARY: a pull request builds all six targets, to try the step that runs them.
+pr-run-mode = "upload"
 # Publish jobs to run in CI
 publish-jobs = []
 # `release.yml` is HAND-EDITED and must stay that way, so dist may not check it
