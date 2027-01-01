@@ -1174,7 +1174,7 @@ changes**, and copy again what it names.
 ### The switch
 
 Steps 1 to 5 were done on 2026-12-29, on the branch `blood-port`. It and the tag
-`rust-final` are pushed, and the branch is draft PR #2. `switch-over.sh` and `check-copies.sh` are
+`rust-final` were pushed, and the branch was merged as PR #2 on 2027-01-01 and deleted. `switch-over.sh` and `check-copies.sh` are
 in that tag.
 
 1. The tables in "The finished program, from outside" say where each test of

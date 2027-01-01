@@ -5,7 +5,7 @@ Last updated: 2027-01-01 (Carrel is rewritten in Blood, and 2027.1.1 is its firs
 ## Current state
 
 - **Rewritten in Blood (2026-12-29), merged 2027-01-01 (PR #2) and released as
-  2027.1.1.** The terminal reader, the desktop reader, everything they were built on, the
+  2027.1.1, on GitHub, as `.deb`s, by Homebrew and in COPR.** The terminal reader, the desktop reader, everything they were built on, the
   tests, the scripts, the recipes and the workflows are Blood's; the Rust is in the tag
   `rust-final` and nowhere else. What it does is what the Rust did, but for the
   differences listed in [PORTING.md](../blood/PORTING.md), "Where the port differs on
@@ -26,7 +26,7 @@ Last updated: 2027-01-01 (Carrel is rewritten in Blood, and 2027.1.1 is its firs
   - Entries below this one, down to "Open", are from the Rust version, and the names in
     them are its names.
 
-- **The desktop reader's home page and folder sidebar (2026-12-26), unreleased.** What it
+- **The desktop reader's home page and folder sidebar (2026-12-26).** What it
   does is in its README, now in [blood/carrel_gtk](../blood/carrel_gtk/README.md); how it is built is in
   ARCHITECTURE. `carrel-state` gained the `viewed` state file and `gtk.` settings.
   Measured on the maintainer's machine at 60 Hz: every transition runs at 16 to 17 ms a frame
@@ -650,6 +650,12 @@ On a Mac, by PORTING.md, "On macOS":
 1. A window that changes and changes back within 50 ms is not noticed.
 2. A picture in a folder that may be entered but not listed is not shown.
 3. Going on after `kill -TSTP` has not been seen to work.
+4. CI does not run the gate on a Mac or on ARM. The one Mac run found two bugs that stopped
+   people (a save that did not wait its turn, and nothing could be piped in), so it is worth
+   adding, or doing by hand after a change to the terminal or file code.
+
+Of 2027.1.1, `brew install`, `dnf install` and installing a `.deb` were not tried; the
+installer, all checksums, the tap's formula and COPR's version were.
 
 Packaging / discoverability (quiet channels only; announcements are deferred by maintainer
 decision — do not propose them):
@@ -670,8 +676,8 @@ decision — do not propose them):
    2027-02-12 (six-month minimum age; its bot closes earlier PRs). awesome-cli-apps:
    archived, skip. Usage as of 2026-12-09: 0 stars, no issues from anyone else, and
    crates.io downloads flat at 15–20 per version (mirrors and our own release checks).
-4. **Repository secrets** (`CARGO_REGISTRY_TOKEN`, `HOMEBREW_TAP_DEPLOY_KEY`,
-   `COPR_CONFIG`) all worked at 2026.11.24; the COPR token expires 2027-02-12. The
+4. **Repository secrets** (`HOMEBREW_TAP_DEPLOY_KEY`, `COPR_CONFIG`) worked at
+   2027.1.1, and `CARGO_REGISTRY_TOKEN` is no longer used; the COPR token expires 2027-02-12. The
    2026.11.24 backports were retired from every recipe for 2026.12.9.
 
 Known terminal reader limits:

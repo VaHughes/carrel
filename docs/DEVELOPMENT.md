@@ -291,7 +291,8 @@ separate `ghost-ci-public` Ubuntu 24.04 VM on ghostmachine. Labels are
 this VM; its filesystem, credentials and network are separate from private CI
 and production. The runner has no host filesystem mounts or LAN access.
 
-Native macOS and ARM release builds remain on free GitHub-hosted runners. dist picks
+Native macOS and ARM release builds remain on free GitHub-hosted runners. A Mac job
+cancelled as "not acquired by Runner" found no machine free: `gh run rerun ID --failed`. dist picks
 their images; both Mac programs are built on `macos-15`, pinned in `dist-workspace.toml`
 (`[dist.github-custom-runners]`) because GitHub retired the `macos-14` dist 0.32 chose,
 and a retired image fails the job in a second and skips the publish.
