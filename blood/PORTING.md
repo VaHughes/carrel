@@ -1245,5 +1245,6 @@ The desktop reader's window test passes with GTK 4.14 and with this machine's.
 tests passed afterwards, and the program opened `README.md` on a pseudo-terminal and
 closed it.
 
-Not tried, and not claimed to work: the jobs on GitHub that publish a release; the download links of a release,
-as there is none.
+Released as 2027.1.1 on 2027-01-01. Every job that publishes passed. Checked from the public
+addresses: the checksums, the installer, the formula in the tap, and the version COPR offers
+on Fedora 43 and 44. Not tried: `brew install`, `dnf install`, and installing the `.deb`.
