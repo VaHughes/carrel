@@ -81,10 +81,34 @@ test "a closed terminal ends it" {
     }
 }
 
+/// The end of its session can take the terminal too (macOS), so this asks before.
+@tag("program")
+test "the mode is back while the shell goes on" {
+    provide { Live } {
+        in_temp { d =>
+            put(d, "a.md", "# A page\n\nwords\n")?
+            let how = on(["a.md"])
+            how.shell = "\"$@\"; echo \"LEFT=$$?\"; read -r x"
+            let p = start(d, how)?
+            defer p.end()
+            p.shows("words")?
+            check(mode_of(p.held).words != p.before.words, "it is raw while it reads", p.shown())?
+            p.send("q")?
+            p.writes("LEFT=0")?
+            let now = mode_of(p.held)
+            check(now.words == p.before.words, "the mode was ${p.before.words[0]} ${p.before.words[1]} ${p.before.words[2]} ${p.before.words[3]} and is ${now.words[0]} ${now.words[1]} ${now.words[2]} ${now.words[3]}", p.shown())?
+            p.send("\n")?
+            p.finish()?.well()?
+        }?
+    }
+}
+
 /// Stopped and gone on with, under a shell with jobs. Ctrl-Z is a key of no
 /// meaning here, for the terminal is raw; what stops it is `kill -TSTP`.
 /// To a group that no shell looks after the kernel sends no stop at all.
-@tag("program")
+/// On macOS the reader gives the terminal back, but its `sh`, an old bash, says
+/// nothing of the stop, so going on is not seen to work there.
+@tag("program") @target(os: "linux")
 test "a stop gives the terminal back and going on takes it again" {
     provide { Live } {
         in_temp { d =>

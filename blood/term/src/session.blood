@@ -23,7 +23,8 @@ pub struct Size { pub cols: u16, pub rows: u16 }
 /// SIGQUIT is watched instead, because dying of it leaves a core file.
 pub linear struct Session {
     /// Where keys come from: the standard input, or `/dev/tty` when that is
-    /// a pipe or a file.
+    /// a pipe or a file. macOS cannot wait for `/dev/tty` (kqueue says EINVAL), so
+    /// there it is the terminal that is painted on, the standard output.
     priv keys: std.os.Fd,
     priv owned: bool,
     priv poll: std.sys.Poller,
@@ -101,8 +102,9 @@ pub fn Session.open(mouse: bool) -> Session
     needs { std.sys.Tty, std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Signals, std.os.ExitCleanup, std.os.EpollSys, std.sys.ProcSys }
     fails { std.sys.IoError }
 {
-    let owned = !std.sys.Stdio.is_tty(0)
-    let keys = if owned { std.sys.Fs.open("/dev/tty", .ReadWrite)? } else { std.os.from_raw(0) }
+    let piped = !std.sys.Stdio.is_tty(0)
+    let owned = piped && std.os.linux()
+    let keys = if owned { std.sys.Fs.open("/dev/tty", .ReadWrite)? } else { std.os.from_raw(if piped { 1 } else { 0 }) }
     let .Some(quit) = (try std.sys.Signals.open([.Quit])).ok() else {
         drop_keys(move keys, owned)
         fail os_error("signals")
@@ -151,7 +153,7 @@ pub fn Session.close(move s: Session) needs { std.sys.Fs, std.sys.Poll, std.sys.
     drop_keys(move keys, owned)
 }
 
-/// The standard input is not ours to close.
+/// The standard input and output are not ours to close.
 priv fn drop_keys(move keys: std.os.Fd, owned: bool) needs { std.sys.Fs } {
     if owned { std.sys.Fs.close_quiet(move keys) } else { let _ = std.os.into_raw(move keys) }
 }

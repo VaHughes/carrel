@@ -483,10 +483,13 @@ fn Program.send(mut p: Program, keys: str) needs { Real } fails { Wrong } {
     }
 }
 
-/// The window changes, and whoever has the terminal is told.
-fn Program.resize(mut p: Program, cols: u16, rows: u16) needs { C } fails { std.os.Errno } {
+/// The window changes, and whoever has the terminal is told. On macOS the reader
+/// looks at the size now and then, and one that came and went between two looks is
+/// not seen, so there this waits for the look.
+fn Program.resize(mut p: Program, cols: u16, rows: u16) needs { Real } fails { std.os.Errno } {
     p.screen.resize(cols.to_u64(), rows.to_u64())
     let _ = C.set_size(p.out, TIOCSWINSZ, Window { rows, cols, x: 0, y: 0 })?
+    if !std.os.linux() { p.watch(150) }
 }
 
 /// To the program itself, or to all that runs in its session's first group.
@@ -508,7 +511,10 @@ fn Program.finish(mut p: Program) -> Ended needs { Real } fails { Wrong } {
         p.turn(5)
     }
     let mode = if p.held >= 0 { mode_of(p.held) } else { no_mode() }
-    let same = p.held < 0 || mode.words == p.before.words
+    // macOS takes the terminal from everyone when its session ends, and then it has
+    // no mode to ask for; "the mode is back while the shell goes on" asks before.
+    let gone = !std.os.linux() && mode.words == no_mode().words
+    let same = p.held < 0 || gone || mode.words == p.before.words
     shut(mut p.held)
     while p.out >= 0 || p.err >= 0 {
         if std.sys.Clock.now() > end { fail wrong("something it started goes on", p.shown()) }

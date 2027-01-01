@@ -246,12 +246,7 @@ test "a window that changes keeps the search and selection and note and menu" {
                 p.shows("/needle")?
                 p.send("\r")?
                 p.shows("1 of 2")?
-                for (cols, rows) in [(80u16, 24u16), (20, 5), (40, 8), (24, 6)] {
-                    p.resize(cols, rows)?
-                    // macOS tells of no size: it is looked at, and one that came and
-                    // went between two looks is not seen.
-                    if !std.os.linux() { p.frames(2)? }
-                }
+                for (cols, rows) in [(80u16, 24u16), (20, 5), (40, 8), (24, 6)] { p.resize(cols, rows)? }
                 p.shows("1 of 2")?
                 p.send("n")?
                 p.shows("2 of 2")?
