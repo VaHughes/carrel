@@ -67,7 +67,7 @@ let
 in
 clangStdenv.mkDerivation (finalAttrs: {
   pname = "carrel";
-  version = "2026.12.26";
+  version = "2027.1.1";
 
   src = fetchFromGitHub {
     owner = "VaHughes";

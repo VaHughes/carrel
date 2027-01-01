@@ -7,7 +7,7 @@
 # recipes to it. It is for the terminal program; the GTK one adds OFL-1.1.
 [package]
 name = "carrel"
-version = "2026.12.26"
+version = "2027.1.1"
 description = "A quiet place to read your markdown."
 repository = "https://github.com/VaHughes/carrel"
 homepage = "https://github.com/VaHughes/carrel"

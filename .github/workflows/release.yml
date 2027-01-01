@@ -51,7 +51,8 @@ permissions:
 #      Keep external fork checks and native macOS/ARM builds on hosted runners.
 #   4. `gh release create` without `--target` (see the step for why);
 #   5. Blood, which dist knows nothing of: the steps that install it, in the
-#      jobs that build. dist runs `blood run -- build --dist`, by dist.toml.
+#      jobs that build. dist runs `blood run -- build --dist`, by dist.toml;
+#   6. the step that runs each program once it is built.
 on:
   pull_request:
   push:
@@ -185,6 +186,16 @@ jobs:
           # Actually do builds and make zips and whatnot
           dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
           echo "dist ran successfully"
+      # Nothing else here runs the programs for the Macs and for ARM. The Intel
+      # Mac's runs on Apple silicon, under Rosetta.
+      - name: Run what was built
+        run: |
+          try="$RUNNER_TEMP/try"
+          mkdir "$try"
+          tar xf "target/distrib/carrel-${{ join(matrix.targets, '-') }}.tar.xz" -C "$try" --strip-components 1
+          [ "$("$try/carrel" --version)" = "carrel $(cat blood/VERSION)" ]
+          "$try/carrel" --plain README.md > "$try/plain.txt"
+          grep -F 'brew install VaHughes/tap/carrel' "$try/plain.txt"
       - id: cargo-dist
         name: Post-build
         # We force bash here just because github makes it really hard to get values up

@@ -1,7 +1,7 @@
 /// Text the program carries whole. Written by `generate pages`.
 namespace carrel.pages
 
-pub const VERSION: str = "2026.12.26"
+pub const VERSION: str = "2027.1.1"
 
 /// `--help`.
 pub const USAGE: str = """

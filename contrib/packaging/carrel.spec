@@ -9,7 +9,7 @@
 # `rpmbuild --with desktop` also makes carrel-gtk.
 %bcond desktop 0
 Name:           carrel
-Version:        2026.12.26
+Version:        2027.1.1
 Release:        1%{?dist}
 Summary:        A quiet place to read your markdown — a terminal markdown reader
 # Carrel's code, and that ported or embedded in it: THIRD-PARTY-NOTICES.
@@ -96,6 +96,11 @@ blood run -- test %{?with_desktop:--desktop}
 %endif
 
 %changelog
+* Fri Jan 01 2027 Joshua Hughes <hughes238@gmail.com> - 2027.1.1-1
+- Rewritten in Blood: the same documents, keys, settings and notes
+- Searching across files is faster and finds matches it used to pass over
+- A global git ignore file no longer hides documents from the list
+
 * Sat Dec 26 2026 Joshua Hughes <hughes238@gmail.com> - 2026.12.26-1
 - Concurrent readers keep each other's settings; a failed save is reported
 - Plain output on dumb terminals; partial stdin is kept when a read fails

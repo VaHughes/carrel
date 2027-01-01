@@ -2,7 +2,7 @@
 
 Versions are calendar dates, `YYYY.M.D` (Eastern time).
 
-## Unreleased
+## 2027.1.1
 
 - **Carrel is rewritten in Blood.** It reads the same documents, keys, settings, reading
   places, bookmarks and notes. `cargo install carrel` stays at 2026.12.26; use the
