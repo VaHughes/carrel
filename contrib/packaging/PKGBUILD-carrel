@@ -19,8 +19,8 @@ source_x86_64=("https://github.com/anomalyco/blood/releases/download/v$_blood/bl
 source_aarch64=("https://github.com/anomalyco/blood/releases/download/v$_blood/blood-$_blood-linux-arm64.tar.gz")
 noextract=("carrel-blood-packages-$pkgver.tar.xz"
            "blood-$_blood-linux-x86_64.tar.gz" "blood-$_blood-linux-arm64.tar.gz")
-sha256sums=('0000000000000000000000000000000000000000000000000000000000000000'
-            '0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums=('952d715646654a772e240038868e08aee38ba7c92a07ae272f71d21f7759b6af'
+            '9b4ef081ea9fd0735f64e89d9b6040aa0bffb6faf9f15f34cf15e82664a55957')
 sha256sums_x86_64=('0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84')
 sha256sums_aarch64=('68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249')
 

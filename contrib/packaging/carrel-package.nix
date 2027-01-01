@@ -73,13 +73,13 @@ clangStdenv.mkDerivation (finalAttrs: {
     owner = "VaHughes";
     repo = "carrel";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    hash = "sha256-gM3Qwb9A9XuceDw1CxRibYtScrgt7B3KRoYyjnYFBpQ=";
   };
 
   # The Blood packages Carrel uses, so that the build needs no network.
   packages = fetchurl {
     url = "https://github.com/VaHughes/carrel/releases/download/v${finalAttrs.version}/carrel-blood-packages.tar.xz";
-    hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    hash = "sha256-m07wgeqf0HNfZOidm2BAqgv/tvr58V80zxXoJmSlWVc=";
   };
 
   nativeBuildInputs = [ blood ];

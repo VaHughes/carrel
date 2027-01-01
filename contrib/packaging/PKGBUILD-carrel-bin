@@ -14,8 +14,8 @@ provides=('carrel')
 conflicts=('carrel')
 source_x86_64=("$url/releases/download/v$pkgver/carrel-x86_64-unknown-linux-musl.tar.xz")
 source_aarch64=("$url/releases/download/v$pkgver/carrel-aarch64-unknown-linux-musl.tar.xz")
-sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
-sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_x86_64=('f26143c233f90c351e36d9aa23f9dfd6ece015c2baa5f1a4ae7a8715e79dbc41')
+sha256sums_aarch64=('5d298ff518f614ab68ceb7eeaddbe06f301736201e7bb8ba597aa389d67c7db2')
 
 # dist FLATTENS every `include` entry to the archive root: `contrib/carrel.1`
 # arrives as `carrel.1`.
