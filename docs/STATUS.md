@@ -1,11 +1,11 @@
 # Status
 
-Last updated: 2027-01-01 (Carrel is rewritten in Blood on the branch `blood-port`, not on `main` and not released; 2026.12.26, in Rust, is what people install)
+Last updated: 2027-01-01 (Carrel is rewritten in Blood, and 2027.1.1 is its first release)
 
 ## Current state
 
-- **Rewritten in Blood (2026-12-29), on the branch `blood-port`: pushed, open as draft
-  PR #2, not on `main`, not released.** The terminal reader, the desktop reader, everything they were built on, the
+- **Rewritten in Blood (2026-12-29), merged 2027-01-01 (PR #2) and released as
+  2027.1.1.** The terminal reader, the desktop reader, everything they were built on, the
   tests, the scripts, the recipes and the workflows are Blood's; the Rust is in the tag
   `rust-final` and nowhere else. What it does is what the Rust did, but for the
   differences listed in [PORTING.md](../blood/PORTING.md), "Where the port differs on
@@ -13,17 +13,16 @@ Last updated: 2027-01-01 (Carrel is rewritten in Blood on the branch `blood-port
   - Compared with the Rust by programs that run both: documents, layouts, searches,
     pictures, diagrams, math, the state files, and every cell of the screen through
     millions of random steps.
-  - Tests: 2,282 of the code, 66 that drive the finished terminal reader, 17 that drive
+  - Tests: 2,283 of the code, 67 that drive the finished terminal reader, 17 that drive
     the desktop reader on a private display, 8 of the bindings and the terminal layer, 29 of
     the tasks. `blood run -- test --desktop` and `test --window` run all but the 8, which
     are `blood test --tag built` in `blood/`.
   - Memory with a 1 MB document open: 10 to 19 MB, which is 1 to 2 MB more than the
     Rust, or less. While it is read in, prose, tables and lists take 3 to 11 MB more.
     Searching across files takes about a tenth of the time for two common words.
-  - On GitHub, the gate, the desktop tests, all six builds and the job that makes the
-    installer, the Homebrew formula and the source archives pass (2027-01-01, draft PR #2).
-  - **Built, but never run: the Mac and ARM programs. Never run at all: the jobs that
-    publish a release.**
+  - The gate passed on a Mac (Apple silicon) and on ARM Linux (2027-01-01), and the tests
+    that drive the terminal reader passed on the Intel Mac's program, under Rosetta. CI
+    runs it on x86-64 Linux only. Each release starts every program it builds.
   - Entries below this one, down to "Open", are from the Rust version, and the names in
     them are its names.
 
@@ -646,18 +645,11 @@ Last updated: 2027-01-01 (Carrel is rewritten in Blood on the branch `blood-port
 
 ## Open
 
-Before the Blood version can replace the released one:
+On a Mac, by PORTING.md, "On macOS":
 
-1. **The owner decides** whether it goes to `main`, and two things that come with it: what
-   those who ran `cargo install carrel` are told (nothing new can be published to
-   crates.io), and whether the AUR, Nix and COPR recipes may download a prebuilt compiler,
-   Blood 0.0.25, which is pre-alpha.
-2. **Publishing.** All six targets build on GitHub (PORTING.md, "The switch", step 6).
-   `host`, `deb.yml` and `publish.yml` first run in earnest at the first tag. If a Mac job
-   is cancelled as "not acquired by Runner", GitHub had no machine free: rerun the failed jobs.
-3. **Mac and ARM.** Try the programs on such machines.
-4. The local commands `carrel` and `carrel-gtk` still start the last Rust builds in
-   `target/` and `frontends/carrel-gtk/target/`; `blood run -- install` replaces them.
+1. A window that changes and changes back within 50 ms is not noticed.
+2. A picture in a folder that may be entered but not listed is not shown.
+3. Going on after `kill -TSTP` has not been seen to work.
 
 Packaging / discoverability (quiet channels only; announcements are deferred by maintainer
 decision — do not propose them):
@@ -759,6 +751,10 @@ shares `core` and `state`; what it does is in its
   backlinks, diagrams drawn as pictures, math typeset beyond the terminal's text.
 
 ## Recent decisions
+
+- 2027-01-01: **The Blood version is merged and released** (owner). `cargo install carrel`
+  stays at 2026.12.26, and the README says what to do instead. COPR builds with the
+  prebuilt Blood 0.0.25; nothing is submitted to the AUR or to nixpkgs yet.
 
 - 2026-12-30: **The rewrite in Blood is complete, and these files stay as they are**
   (owner): `scripts/install-toolchain.sh`, the shell completions, the stylesheets, the

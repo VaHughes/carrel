@@ -122,8 +122,7 @@ ways above, in that order: the installer script puts `carrel` in the same folder
 
 Prebuilt archives for every target are on the
 [releases page](https://github.com/VaHughes/carrel/releases). The programs for macOS and for
-ARM are built like the others, but this version has not yet been run on either: if one
-misbehaves, please open an issue. AUR recipes for `carrel`
+ARM pass the same tests as the others, on such machines. AUR recipes for `carrel`
 and `carrel-bin` are prepared but not yet published.
 
 **Open `.md` files from your file manager** (optional, Linux): install

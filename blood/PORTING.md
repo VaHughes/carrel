@@ -789,10 +789,28 @@ variable, or with a file that is not there, every one of them fails. So a bare
 - Ctrl-Z is no stop, for the terminal is raw; only `kill -TSTP` is. The kernel stops
   nobody in a session without a shell that has jobs, so that test runs one.
 
-On macOS two tests do not run (`@target(os: "linux")`): names that are not UTF-8, which
-its file system refuses, and a full disk, as it has no `/dev/full`. `ulimit -v` does
-nothing there either, so the endless pipe is seen to be cut and not to fit in 4 GB. None
-of it has been run on a Mac.
+On macOS three of these do not run (`@target(os: "linux")`): names that are not UTF-8,
+which its file system refuses, a full disk, as it has no `/dev/full`, and a stop that is
+gone on with, as its `sh` says nothing of a stop. Nor do five of the tests of the code, for
+such names. `ulimit -v` does nothing there either, so the endless pipe is seen to be cut
+and not to fit in 4 GB.
+
+#### On macOS
+
+The gate passed on a Mac on 2027-01-01. Tests of names that differ only in case want a disk
+that tells case apart, so put `TMPDIR` on one (`hdiutil create -fs "Case-sensitive APFS"`).
+
+- `kqueue` refuses `/dev/tty` with EINVAL. With a document piped in, keys come from the
+  standard output, which is the terminal.
+- It numbers its errors otherwise from 35 on, and 11 too. `carrel_state.os_fault` takes
+  this system's number. A literal one is a mistake.
+- A terminal has no size to set until its other side is open. Files that `posix_spawn`
+  opens do not give a new session its terminal; the shell has to open it again.
+- When a session ends, its terminal is taken from everyone, and has no mode to ask for.
+- There is no `O_PATH`, so a folder that may not be listed is not passed through to a
+  picture in it.
+- A call that only Linux has must be behind `std.os.linux()`; a check made when running
+  does not let it compile.
 
 The 83 tests of the Rust that ran its program. Here **P** is `program_tests`, and **C**
 is `carrel/src/command_tests.blood`, which asks the same of the same code in-process.
@@ -1211,7 +1229,7 @@ ported in the tree they were made from, so none has opened a document in one.
 | x86_64 GNU archive | AlmaLinux 8, glibc 2.28, by the steps of `release.yml` | AlmaLinux 8, Ubuntu 22.04 |
 | x86_64 musl archive | Ubuntu 24.04, by the same steps | Alpine 3.22, Debian 12 |
 | aarch64 musl | Debian 13, from x86_64 | under qemu only |
-| all six targets, and the installer, formula and source archives | GitHub, by `release.yml`, 2027-01-01 | the two x86_64 Linux ones, on Arch; the Mac and ARM ones nowhere |
+| all six targets, and the installer, formula and source archives | GitHub, by `release.yml`, 2027-01-01 | each on its own system, there; the Intel Mac's under Rosetta |
 | shell installer | by dist | over the last Rust release: Ubuntu 22.04, AlmaLinux 8, Alpine 3.22 |
 | `PKGBUILD-carrel`, `-bin` | Arch, no network, checks run | Arch |
 | `carrel.spec`, with the desktop | Fedora 43, no network, tests run | Fedora 43 |
@@ -1227,6 +1245,5 @@ The desktop reader's window test passes with GTK 4.14 and with this machine's.
 tests passed afterwards, and the program opened `README.md` on a pseudo-terminal and
 closed it.
 
-Not tried, and not claimed to work: running anything on macOS; the ARM builds on an
-ARM machine; the jobs on GitHub that publish a release; the download links of a release,
+Not tried, and not claimed to work: the jobs on GitHub that publish a release; the download links of a release,
 as there is none.
