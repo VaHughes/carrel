@@ -1,11 +1,11 @@
 # Status
 
-Last updated: 2026-12-29 (Carrel is rewritten in Blood on the branch `blood-port`, not on `main` and not released; 2026.12.26, in Rust, is what people install)
+Last updated: 2027-01-01 (Carrel is rewritten in Blood on the branch `blood-port`, not on `main` and not released; 2026.12.26, in Rust, is what people install)
 
 ## Current state
 
-- **Rewritten in Blood (2026-12-29), on the local branch `blood-port`: not pushed, not
-  released.** The terminal reader, the desktop reader, everything they were built on, the
+- **Rewritten in Blood (2026-12-29), on the branch `blood-port`: pushed, open as draft
+  PR #2, not on `main`, not released.** The terminal reader, the desktop reader, everything they were built on, the
   tests, the scripts, the recipes and the workflows are Blood's; the Rust is in the tag
   `rust-final` and nowhere else. What it does is what the Rust did, but for the
   differences listed in [PORTING.md](../blood/PORTING.md), "Where the port differs on
@@ -20,7 +20,8 @@ Last updated: 2026-12-29 (Carrel is rewritten in Blood on the branch `blood-port
   - Memory with a 1 MB document open: 10 to 19 MB, which is 1 to 2 MB more than the
     Rust, or less. While it is read in, prose, tables and lists take 3 to 11 MB more.
     Searching across files takes about a tenth of the time for two common words.
-  - **Never run: macOS, an ARM machine, and the new workflows on GitHub.**
+  - On GitHub, the gate, the desktop tests and the release plan pass (2026-12-30).
+  - **Never run: macOS, an ARM machine, and the jobs that build and publish a release.**
   - Entries below this one, down to "Open", are from the Rust version, and the names in
     them are its names.
 
@@ -649,7 +650,7 @@ Before the Blood version can replace the released one:
    those who ran `cargo install carrel` are told (nothing new can be published to
    crates.io), and whether the AUR, Nix and COPR recipes may download a prebuilt compiler,
    Blood 0.0.25, which is pre-alpha.
-2. **CI.** Push a branch and watch the workflows for the first time; build all six targets
+2. **The six builds.** The gate and the plan pass on GitHub; build all six targets there
    with `pr-run-mode = "upload"` before the first tag (PORTING.md, "The switch", step 6).
 3. **Mac and ARM.** Try the programs on such machines.
 4. The local commands `carrel` and `carrel-gtk` still start the last Rust builds in

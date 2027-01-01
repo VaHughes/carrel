@@ -1155,8 +1155,8 @@ changes**, and copy again what it names.
 
 ### The switch
 
-Steps 1 to 5 were done on 2026-12-29, on the local branch `blood-port`, where the tag
-`rust-final` is too. Nothing has been pushed. `switch-over.sh` and `check-copies.sh` are
+Steps 1 to 5 were done on 2026-12-29, on the branch `blood-port`. It and the tag
+`rust-final` are pushed, and the branch is draft PR #2. `switch-over.sh` and `check-copies.sh` are
 in that tag.
 
 1. The tables in "The finished program, from outside" say where each test of
@@ -1172,8 +1172,8 @@ in that tag.
    longer applies, the document moved on: make the change by hand.
 5. Bring `docs/STATUS.md` and `CHANGELOG.md` up to date. The patches have done it for
    the other documents, but for what changed in the code since they were made.
-6. Run the gates again, commit, push a branch and let CI run. Its workflows have
-   never run on GitHub. A pull request runs `release.yml` through its plan only,
+6. Run the gates again, commit, push a branch and let CI run. Done: the gate,
+   the desktop tests and the release plan passed on 2026-12-30. A pull request runs `release.yml` through its plan only,
    so try all six builds before the first tag, with `pr-run-mode = "upload"` in
    `dist-workspace.toml` on that branch.
 7. Try the Mac and ARM programs on such machines. Then release as
@@ -1227,4 +1227,4 @@ tests passed afterwards, and the program opened `README.md` on a pseudo-terminal
 closed it.
 
 Not tried, and not claimed to work: anything on macOS; the ARM builds on an ARM
-machine; every workflow on GitHub; the download links of a release, as there is none.
+machine; the jobs on GitHub that build and publish a release; the download links of a release, as there is none.
