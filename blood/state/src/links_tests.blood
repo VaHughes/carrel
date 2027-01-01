@@ -86,7 +86,8 @@ test "an image opens only at its canonical path, links and fifos refused" {
             carrel_state.chmod(at(dir, "real"), 0o100)?
             let passed = opens(pic)
             carrel_state.chmod(at(dir, "real"), 0o700)?
-            assert passed
+            // macOS has no O_PATH, and the picture stays unread there.
+            assert passed == std.os.linux()
             carrel_state.link(at(dir, "real"), at(dir, "alias"))?
             carrel_state.link(pic, at(dir, "link.png"))?
             carrel_state.make_fifo(at(dir, "pipe.png"))?

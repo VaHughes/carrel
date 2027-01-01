@@ -315,6 +315,7 @@ test "writing through a symlink keeps the link, a dangling one too" {
     }
 }
 
+@target(os: "linux")
 test "paths that are not utf-8 are their own documents" {
     provide { carrel_state.OnDisk } {
         carrel_state.in_temp { dir =>

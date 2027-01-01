@@ -250,7 +250,7 @@ test "a linked lock file is refused" {
                     assert false
                 },
                 .Err(e) => {
-                    assert e.text == "could not open the save lock (.lock): Too many levels of symbolic links (os error 40)"
+                    assert e.text == "could not open the save lock (.lock): Too many levels of symbolic links (os error ${carrel_state.LOOP})"
                 },
             }
             assert !carrel_state.exists(at(dir, "elsewhere"))

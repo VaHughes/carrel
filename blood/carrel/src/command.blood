@@ -60,10 +60,10 @@ priv fn errno(kind: std.sys.IoKind) -> i32 {
         .NotDir => 20,
         .IsDir => 21,
         .Invalid => 22,
-        .NotEmpty => 39,
-        .TimedOut => 110,
+        .NotEmpty => if std.os.linux() { 39 } else { 66 },
+        .TimedOut => if std.os.linux() { 110 } else { 60 },
         .BrokenPipe => 32,
-        .WouldBlock => 11,
+        .WouldBlock => std.os.EAGAIN,
         .UnexpectedEof => 5,
         .Other { code } => code,
     }

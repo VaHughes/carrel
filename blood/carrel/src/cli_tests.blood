@@ -64,6 +64,7 @@ test "what is not a place in a file is left whole" {
     }
 }
 
+@target(os: "linux")
 test "a name that is not utf8 is a file and may carry a place" {
     provide { carrel.temp.OnDisk } {
         carrel.temp.in_temp { d =>

@@ -32,8 +32,39 @@ pub struct Fault { pub kind: Kind, pub text: str }
 
 pub fn fault(kind: Kind, text: str) -> Fault { Fault { kind, text: text.clone() } }
 
-/// The failure errno `code` stands for, worded as Rust words it.
-pub fn os_fault(code: i32) -> Fault {
+/// The failure errno `code` of this system stands for, worded as Rust words it on
+/// Linux, and with the number this system has for it.
+pub fn os_fault(code: i32) -> Fault { fault_of(if std.os.linux() { code } else { from_macos(code) }, code) }
+
+/// Linux's number for what macOS calls `code`; -1 for what Linux has not. They
+/// agree to 34, but for 11.
+fn from_macos(code: i32) -> i32 {
+    match code {
+        11 => 35,
+        35 => 11,
+        36 => 115,
+        37 => 114,
+        x if x >= 38 && x <= 61 => x + 50,
+        62 => 40,
+        63 => 36,
+        64 => 112,
+        65 => 113,
+        66 => 39,
+        68 => 87,
+        69 => 122,
+        70 => 116,
+        77 => 37,
+        78 => 38,
+        84 => 75,
+        89 => 125,
+        92 => 84,
+        102 => 95,
+        _ => if code < 35 { code } else { -1 },
+    }
+}
+
+/// What Linux calls `code`, and this system `shown`.
+fn fault_of(code: i32, shown: i32) -> Fault {
     let kind: Kind = match code {
         1 | 13 => .PermissionDenied,
         2 => .NotFound,
@@ -54,8 +85,8 @@ pub fn os_fault(code: i32) -> Fault {
         _ => .Other,
     }
     let known = code >= 0 && code < 134 && !ERRNO[code.to_u64()].is_empty()
-    let words = if known { ERRNO[code.to_u64()].clone() } else { "Unknown error $code" }
-    Fault { kind, text: "$words (os error $code)" }
+    let words = if known { ERRNO[code.to_u64()].clone() } else { "Unknown error $shown" }
+    Fault { kind, text: "$words (os error $shown)" }
 }
 
 /// Linux's `strerror`, by errno: `os.strerror(n)` in Python for 0 to 133.

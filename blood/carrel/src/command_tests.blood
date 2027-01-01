@@ -129,6 +129,7 @@ test "a pipe and a file decide alike" {
     }
 }
 
+@target(os: "linux")
 test "a file name that is not utf8 opens and is named escaped" {
     provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>
@@ -330,6 +331,7 @@ test "the reports strip control characters from the document's lines" {
 
 /// Escaped where it can be seen, and not dropped: two names that differ in one
 /// control character must still read as two.
+@target(os: "linux")
 test "the piped listing escapes hostile names and keeps them apart" {
     provide { carrel.temp.OnDisk, Live } {
         carrel.temp.in_temp { d =>

@@ -208,8 +208,9 @@ fn never_wait(fd: i32) needs { std.os.Libc } fails { std.os.Errno } {
     let _ = std.os.Libc.fcntl(fd, std.os.F_SETFL, std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)? | std.os.O_NONBLOCK)?
 }
 
-/// A new terminal: the test's side of it, and the name of the program's.
-fn a_terminal(cols: u16, rows: u16) -> (i32, str) needs { C, std.os.Libc } fails { std.os.Errno } {
+/// A new terminal: the test's side of it, and the name of the program's. On macOS
+/// it has no size to set until that one is open.
+fn a_terminal() -> (i32, str) needs { C, std.os.Libc } fails { std.os.Errno } {
     let fd = C.posix_openpt(std.os.O_RDWR | O_NOCTTY)?
     errdefer std.os.close_quiet(std.os.from_raw(fd))
     let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, 1)?
@@ -218,7 +219,6 @@ fn a_terminal(cols: u16, rows: u16) -> (i32, str) needs { C, std.os.Libc } fails
     let name = std.bytes.Bytes.zeroed(128)
     let code = C.ptsname_r(fd, mut name.slice_mut(0, 128))
     if code != 0 { fail std.os.Errno { code } }
-    let _ = C.set_size(fd, TIOCSWINSZ, Window { rows, cols, x: 0, y: 0 })?
     let len = std.bytes.find_byte(name.view_of(), 0, name.len(), 0)
     (fd, name.to_str_range(0, len) ?? "")
 }
@@ -292,10 +292,11 @@ fn start(dir: str, how: How) -> Program needs { Real } fails { Wrong, std.os.Err
     defer std.sys.ProcSys.actions_destroy(mut actions)
     if how.size is .Some(size) {
         let (cols, rows) = size
-        let (fd, name) = a_terminal(cols, rows)?
+        let (fd, name) = a_terminal()?
         p.out = fd
         p.screen = Screen.new(cols.to_u64(), rows.to_u64())
         p.held = std.os.Libc.open(name, std.os.O_RDWR | O_NOCTTY | std.os.O_CLOEXEC, 0)?
+        let _ = C.set_size(fd, TIOCSWINSZ, Window { rows, cols, x: 0, y: 0 })?
         p.before = mode_of(p.held)
         // It leads a session with no terminal, and so the first that it opens is
         // its own.
