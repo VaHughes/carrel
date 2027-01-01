@@ -21,6 +21,9 @@ ci = "github"
 installers = ["shell", "homebrew"]
 # A GitHub repo to push Homebrew formulas to
 tap = "VaHughes/homebrew-tap"
+# TEMPORARY, for the first builds of the Blood version on GitHub: a pull request
+# builds all six targets, and publishes nothing. Remove before merging.
+pr-run-mode = "upload"
 # Publish jobs to run in CI
 publish-jobs = []
 # `release.yml` is HAND-EDITED and must stay that way, so dist may not check it
